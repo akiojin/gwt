@@ -206,15 +206,13 @@ fn board_post_dispatches_under_remote_provider_config_via_local_fallback() {
 fn local_board_succeeds_when_discussion_worker_and_origin_recording_fail() {
     use gwt_core::{
         coordination::{AuthorKind, BoardEntry, BoardEntryKind},
-        test_support::{env_lock, ScopedEnvVar},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
-    let _lock = env_lock().lock().unwrap();
     let fixture = fixture();
-    let _home = ScopedEnvVar::set("HOME", fixture.home.path());
-    let _profile = ScopedEnvVar::set("USERPROFILE", fixture.home.path());
+    let _home = ScopedGwtHome::set(fixture.home.path());
     let unavailable = fixture.home.path().join("unavailable-worker");
     std::fs::write(&unavailable, "not an executable").unwrap();
-    let _bin = ScopedEnvVar::set("GWT_BIN_PATH", &unavailable);
+    let _bin = ScopedEnvOverride::set("GWT_BIN_PATH", &unavailable);
     assert!(hidden_command(&unavailable).spawn().is_err());
     let work = fixture.project.path().join(".gwt/work");
     std::fs::create_dir_all(&work).unwrap();

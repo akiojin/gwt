@@ -801,6 +801,11 @@ fn develop_pull_request_workflows_also_run_for_the_merge_queue() {
                 // Notifications are for failed push runs, not merge-queue gates.
                 continue;
             }
+            if id == SPECS_GATE_JOB {
+                // Not a check: it only decides whether others may skip. When
+                // it skips for the queue, every job reading it runs.
+                continue;
+            }
             let condition = condition(body);
             assert!(
                 !condition.contains("github.event_name") || condition.contains("merge_group"),
@@ -943,11 +948,26 @@ fn required_checks_are_never_gated_by_the_path_filter() {
 
 const SPECS_ONLY_SCRIPT: &str = "scripts/ci_specs_only.py";
 const SPECS_GATE_JOB: &str = "specs-only";
-/// Deciding from the file list needs a runner. Only a pull request titled as
-/// a spec change pays for it; every other run resolves the gate as skipped at
-/// once, so its jobs do not queue behind a gate (a queue hop cost a median of
-/// 59 minutes on 2026-12-09).
+/// Deciding from the file list needs a runner. Among pull requests only one
+/// titled as a spec change pays for it; every other pull request resolves the
+/// gate as skipped at once, so its jobs do not queue behind a gate (a queue
+/// hop cost a median of 59 minutes on 2026-12-09).
 const SPECS_TITLE_PREFILTER: &str = "startsWith(github.event.pull_request.title, 'docs(specs)')";
+/// A develop push gates no merge, so the gate job always decides for it: 16
+/// of 34 Lint, 9 of 27 Build and 10 of 28 Coverage push runs that completed
+/// between 2026-12-09T20:34Z and 2026-12-10T12:13Z covered spec files only
+/// and still ran the skipped jobs (medians of 12.8, 23.8 and 48.1 runner
+/// minutes a run; 875 in total, 262 of them on macOS).
+const SPECS_GATE_ADMISSION: &str =
+    "github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)')";
+
+/// `(workflow with the gate job, workflow whose develop push runs it reads)`.
+/// coverage.yml is only called; its push runs belong to coverage-ci.yml.
+const SPECS_GATE_PUSH_HISTORY: &[(&str, &str)] = &[
+    ("lint.yml", "lint.yml"),
+    ("build.yml", "build.yml"),
+    ("coverage.yml", "coverage-ci.yml"),
+];
 
 /// `(workflow, gate job, jobs that skip on a specs-only change)`.
 const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
@@ -1178,6 +1198,26 @@ const SPECS_DECISION_COMMANDS: &[&str] = &[
     "python3 scripts/ci_specs_only.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\"",
 ];
 
+/// The gate job's decision, command for command. A push lists everything
+/// since the last pushed tree its workflow ran to completion, because a
+/// pending push run can be replaced before it starts; the event's own range
+/// would then call a replaced code push specs-only. Without such a tree
+/// (`conservative=true`) or with a failed diff nothing is listed, which is
+/// not specs-only. The pull request branch is `SPECS_DECISION_COMMANDS`.
+const SPECS_GATE_COMMANDS: &[&str] = &[
+    "files=\"\"",
+    "if [ \"$GITHUB_EVENT_NAME\" = push ]; then",
+    "range=$(python3 scripts/ci_push_range.py --runs-file \"$RUNNER_TEMP/ci-push-runs.json\" --head \"$PUSH_HEAD\" --event-base \"$PUSH_BASE\") || range=\"\"",
+    "if grep -qx 'conservative=false' <<<\"$range\"; then",
+    "files=$(git diff --name-only --no-renames \"$(sed -n 's/^base=//p' <<<\"$range\")\" \"$PUSH_HEAD\") || files=\"\"",
+    "fi",
+    "elif [ \"$(git rev-list --parents -n 1 HEAD | wc -w)\" -eq 3 ]; then",
+    "files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=\"\"",
+    "fi",
+    "echo \"$files\"",
+    "python3 scripts/ci_specs_only.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\"",
+];
+
 /// The commands of a `run:` script, without comments and indentation.
 fn script_commands(run: &str) -> Vec<&str> {
     run.lines()
@@ -1301,7 +1341,7 @@ fn every_workflow_takes_the_specs_only_decision_from_one_script() {
         "{TEST_WORKFLOW}: the classifier must call `{SPECS_ONLY_SCRIPT}`"
     );
 
-    for file in ["lint.yml", "build.yml", "coverage.yml"] {
+    for (file, history_workflow) in SPECS_GATE_PUSH_HISTORY {
         let doc = workflow(file);
         let gate = jobs(&doc)
             .get(SPECS_GATE_JOB)
@@ -1309,23 +1349,68 @@ fn every_workflow_takes_the_specs_only_decision_from_one_script() {
         let condition = condition(gate);
         assert_eq!(
             condition,
-            format!("${{{{ {SPECS_TITLE_PREFILTER} }}}}"),
-            "{file}: `{SPECS_GATE_JOB}` must take a runner only for a spec-titled pull request"
+            format!("${{{{ {SPECS_GATE_ADMISSION} }}}}"),
+            "{file}: `{SPECS_GATE_JOB}` must take a runner only for a develop push or a spec-titled pull request"
         );
         assert_eq!(
             gate.get("runs-on").and_then(Value::as_str),
             Some("ubuntu-slim"),
             "{file}: `{SPECS_GATE_JOB}` only lists files"
         );
-        let scripts = run_scripts(gate);
-        assert!(
-            scripts.contains(SPECS_ONLY_SCRIPT),
-            "{file}: `{SPECS_GATE_JOB}` must call `{SPECS_ONLY_SCRIPT}`"
-        );
         assert_eq!(
-            script_commands(&scripts),
-            SPECS_DECISION_COMMANDS,
-            "{file}: `{SPECS_GATE_JOB}` must list the tested merge commit's files, both paths of a rename included, with the reviewed script"
+            gate["permissions"]["actions"].as_str(),
+            Some("read"),
+            "{file}: `{SPECS_GATE_JOB}` reads its workflow's run history"
+        );
+        assert_eq!(gate["permissions"]["contents"].as_str(), Some("read"));
+
+        let steps = gate["steps"].as_sequence().expect("gate steps");
+        let text = |step: &Value, key: &str| step[key].as_str().unwrap_or_default().to_string();
+        assert_eq!(steps.len(), 3, "{file}: checkout, push history, decision");
+
+        // `0` alone is false in an expression and would select the other arm.
+        let checkout = &steps[0];
+        assert!(text(checkout, "uses").starts_with("actions/checkout@"));
+        assert_eq!(
+            text(&checkout["with"], "fetch-depth"),
+            "${{ github.event_name == 'push' && '0' || '2' }}",
+            "{file}: a push needs the commits back to the last pushed tree that ran, a pull request the tested merge commit and its parents"
+        );
+        let sparse = text(&checkout["with"], "sparse-checkout");
+        assert_eq!(
+            sparse.lines().collect::<Vec<_>>(),
+            [SPECS_ONLY_SCRIPT, "scripts/ci_push_range.py"],
+            "{file}: `{SPECS_GATE_JOB}` checks out the two scripts it runs"
+        );
+
+        let history = &steps[1];
+        assert_eq!(text(history, "if"), "github.event_name == 'push'");
+        assert_eq!(
+            history["continue-on-error"].as_bool(),
+            Some(true),
+            "{file}: an unreadable history must run everything, not fail the gate"
+        );
+        let history_run = text(history, "run");
+        assert!(
+            history_run.contains(&format!("actions/workflows/{history_workflow}/runs"))
+                && history_run.contains("-f event=push")
+                && history_run.contains("-f status=completed")
+                && history_run.contains("> \"$RUNNER_TEMP/ci-push-runs.json\""),
+            "{file}: the push decision must read the completed push runs of {history_workflow}, got {history_run:?}"
+        );
+
+        let decision = &steps[2];
+        assert_eq!(text(decision, "id"), "classify");
+        assert!(
+            decision.get("if").is_none() && decision.get("continue-on-error").is_none(),
+            "{file}: a decision that fails must fail the gate, which runs every job"
+        );
+        let env = serde_yaml::to_string(&decision["env"]).unwrap();
+        assert!(env.contains("github.event.before") && env.contains("github.event.after"));
+        assert_eq!(
+            script_commands(&text(decision, "run")),
+            SPECS_GATE_COMMANDS,
+            "{file}: `{SPECS_GATE_JOB}` must decide with the reviewed script, command for command"
         );
         let output = gate
             .get("outputs")
@@ -1337,6 +1422,20 @@ fn every_workflow_takes_the_specs_only_decision_from_one_script() {
             "{file}: `{SPECS_GATE_JOB}` must expose `specs_only`, got {output:?}"
         );
     }
+
+    // The history named above must be the history of the runs that execute
+    // the gate: a workflow that is only called has no push runs of its own.
+    let called = workflow("coverage.yml");
+    assert!(
+        triggers(&called).get("push").is_none(),
+        "coverage.yml: a push trigger of its own would need its own run history"
+    );
+    let caller = workflow("coverage-ci.yml");
+    assert!(triggers(&caller).get("push").is_some());
+    assert_eq!(
+        job(&caller, "coverage")["uses"].as_str(),
+        Some("./.github/workflows/coverage.yml")
+    );
 }
 
 fn collect_specs_mentions(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
