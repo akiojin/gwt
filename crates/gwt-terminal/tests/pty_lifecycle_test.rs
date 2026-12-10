@@ -24,8 +24,14 @@ fn sleep_config(secs: &str) -> SpawnConfig {
     }
 }
 
-fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
+/// How long the sleeper would live if nothing killed it. Longer than
+/// `HANG_GUARD`, so the child can only be gone because the drop killed it.
+const SLEEPER_SECS: &str = "3600";
+
+fn wait_for_exit(pid: u32) -> bool {
+    // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a child the drop did not kill; the sleeper outlives it, so only the observed exit passes.
+    let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+    // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
     while Instant::now() < deadline {
         if !is_alive(pid) {
             return true;
@@ -42,15 +48,15 @@ fn is_alive(pid: u32) -> bool {
 
 #[test]
 fn dropping_pty_handle_terminates_child() {
-    let handle = PtyHandle::spawn(sleep_config("60")).expect("spawn failed");
+    let handle = PtyHandle::spawn(sleep_config(SLEEPER_SECS)).expect("spawn failed");
     let pid = handle.process_id().expect("process_id unavailable");
     assert!(is_alive(pid), "Child {pid} should be alive before drop");
 
     drop(handle);
 
     assert!(
-        wait_for_exit(pid, Duration::from_secs(5)),
-        "Child {pid} should be terminated within 5s of dropping PtyHandle"
+        wait_for_exit(pid),
+        "Child {pid} should be terminated by dropping PtyHandle"
     );
 }
 
@@ -59,7 +65,7 @@ fn dropping_pane_terminates_child() {
     let pane = Pane::new(
         "lifecycle-pane".to_string(),
         "/bin/sleep".to_string(),
-        vec!["60".to_string()],
+        vec![SLEEPER_SECS.to_string()],
         80,
         24,
         HashMap::new(),
@@ -73,7 +79,7 @@ fn dropping_pane_terminates_child() {
     drop(pane);
 
     assert!(
-        wait_for_exit(pid, Duration::from_secs(5)),
-        "Child {pid} should be terminated within 5s of dropping Pane"
+        wait_for_exit(pid),
+        "Child {pid} should be terminated by dropping Pane"
     );
 }

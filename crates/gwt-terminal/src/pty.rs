@@ -2565,7 +2565,7 @@ mod tests {
     use super::*;
     use crate::test_util::{
         answer_cursor_position_query, echo_command, env_command, lock_pty_test, program_text,
-        pwd_command, read_until_contains, read_with_timeout, sleep_command, stdin_echo_command,
+        pwd_command, read_until, read_until_contains, sleep_command, stdin_echo_command,
         success_command, TestCommand,
     };
     use tracing::{
@@ -3058,8 +3058,7 @@ mod tests {
         let handle = PtyHandle::spawn(echo_config("hello")).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "hello").expect("read failed");
+        let output = read_until_contains(reader, "hello").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("hello"), "Expected 'hello' in: {text}");
     }
@@ -3072,8 +3071,7 @@ mod tests {
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
         handle.write_input(b"test-input\n").expect("write failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "test-input").expect("read failed");
+        let output = read_until_contains(reader, "test-input").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("test-input"),
@@ -3231,7 +3229,7 @@ mod tests {
         let (handle, _temp) = unread_output_handle();
         let reader = handle.reader().expect("reader");
         handle.kill().expect("kill");
-        let output = read_until_contains(reader, Duration::from_secs(2), "unread teardown output")
+        let output = read_until_contains(reader, "unread teardown output")
             .expect("teardown must leave output to the existing reader");
         assert!(String::from_utf8_lossy(&output).contains("unread teardown output"));
     }
@@ -3403,8 +3401,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output = read_until_contains(reader, Duration::from_secs(5), "GWT_TEST_VAR=test_value")
-            .expect("read failed");
+        let output = read_until_contains(reader, "GWT_TEST_VAR=test_value").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("GWT_TEST_VAR=test_value"),
@@ -3439,7 +3436,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output = read_with_timeout(reader, Duration::from_secs(5), |text| {
+        let output = read_until(reader, |text| {
             cwd_output_matches(text.trim(), &canonical_temp)
         })
         .expect("read failed");
@@ -3474,7 +3471,7 @@ mod tests {
             .unwrap_or(temp)
             .display()
             .to_string();
-        let output = read_with_timeout(reader, Duration::from_secs(5), |text| {
+        let output = read_until(reader, |text| {
             cwd_output_matches(text.trim(), &canonical_temp)
         })
         .expect("read failed");
@@ -3524,9 +3521,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "GWT_REMOVE_CHECK=expected")
-                .expect("read failed");
+        let output = read_until_contains(reader, "GWT_REMOVE_CHECK=expected").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("GWT_REMOVE_CHECK=expected"),

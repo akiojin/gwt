@@ -2441,8 +2441,7 @@ mod tests {
         answer_cursor_position_query(pane.pty());
 
         let reader = pane.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "vt100-test").expect("read failed");
+        let output = read_until_contains(reader, "vt100-test").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("vt100-test"),
@@ -2458,8 +2457,7 @@ mod tests {
 
         let reader = pane.reader().expect("reader failed");
         pane.write_input(b"pane-input\n").expect("write failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "pane-input").expect("read failed");
+        let output = read_until_contains(reader, "pane-input").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("pane-input"),
@@ -2849,8 +2847,9 @@ mod tests {
     /// reader — a reader clone is a descriptor of its own and would mask what
     /// these tests measure.
     #[cfg(unix)]
-    fn wait_for_exit_without_reader(pane: &mut Pane, within: Duration) {
-        let deadline = std::time::Instant::now() + within;
+    fn wait_for_exit_without_reader(pane: &mut Pane) {
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a child that never exits; the observed status decides the verdict.
+        let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         loop {
             if pane
                 .check_status()
@@ -2858,10 +2857,8 @@ mod tests {
             {
                 return;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "child did not exit within {within:?}"
-            );
+            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
             // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2881,7 +2878,7 @@ mod tests {
             "spawning a pane must open PTY descriptors: {baseline} -> {while_running}"
         );
 
-        wait_for_exit_without_reader(&mut pane, Duration::from_secs(5));
+        wait_for_exit_without_reader(&mut pane);
 
         assert_eq!(
             open_tty_fds(),
@@ -2908,7 +2905,7 @@ mod tests {
 
         for cycle in 0..CYCLES {
             let mut pane = test_pane(&format!("fd-cycle-{cycle}"), success_command());
-            wait_for_exit_without_reader(&mut pane, Duration::from_secs(5));
+            wait_for_exit_without_reader(&mut pane);
             drop(pane);
             if cycle % SAMPLE_EVERY == SAMPLE_EVERY - 1 {
                 samples.push((cycle + 1, open_tty_fds()));
