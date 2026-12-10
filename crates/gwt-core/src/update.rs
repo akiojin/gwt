@@ -6519,7 +6519,11 @@ mod tests {
                 .unwrap();
         });
         started_rx.recv().unwrap();
+        // A thread blocked in the kernel file lock raises no event, so silence
+        // is the only observation. Load can only delay the stager, which keeps
+        // the silence, so this second cannot fail a correct implementation.
         assert!(matches!(
+            // test-hygiene: allow-wall-clock-deadline Observation window for a blocked kernel lock wait; host load lengthens the silence and cannot break it.
             finished_rx.recv_timeout(std::time::Duration::from_secs(1)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
