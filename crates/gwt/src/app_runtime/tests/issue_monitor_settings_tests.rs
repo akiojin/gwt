@@ -175,7 +175,7 @@ fn app_runtime_issue_monitor_profiles_choices_reuse_wizard_sources_without_rewri
         "model:\n  provider: fixture\n  default: fixture-default\nproviders:\n  fixture:\n    models: [fixture-first, fixture-default, fixture-second]\n  other:\n    models: [other-provider-model]\n",
     )
     .expect("Hermes model suggestions");
-    let _hermes_home = ScopedEnvVar::set("HERMES_HOME", &hermes_home);
+    let _hermes_home = ScopedEnvOverride::set("HERMES_HOME", &hermes_home);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -930,8 +930,7 @@ fn app_runtime_agent_settings_update_preserves_the_saved_profile_and_wizard() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -947,6 +946,8 @@ fn app_runtime_agent_settings_update_preserves_the_saved_profile_and_wizard() {
     let bin = write_fixture_runners(temp.path(), &["npm", "codex"]);
     let mut settings = Settings::default();
     pin_launch_agents(&mut settings, &bin);
+    // The CLI update runs on a detached worker thread, which a thread-local
+    // pin does not reach; PATH stays a process-level write here.
     let _path = ScopedEnvVar::set(
         "PATH",
         &settings.profiles.get("default").unwrap().env_vars["PATH"],
@@ -1864,15 +1865,14 @@ fn app_runtime_issue_monitor_auto_tier_change_starts_fresh() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
 
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
@@ -1911,15 +1911,14 @@ fn app_runtime_issue_monitor_auto_same_tier_override_starts_fresh() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
 
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
@@ -1956,15 +1955,14 @@ fn app_runtime_issue_monitor_auto_answered_handoff_defers_tier_selection() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
 
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
@@ -2009,15 +2007,14 @@ fn app_runtime_issue_monitor_resume_waits_for_selected_fixed_tool() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _pane_url = ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _pane_url = ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
 
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),

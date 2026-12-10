@@ -436,7 +436,7 @@ fn continue_work_without_durable_session_starts_projection_only_handoff() {
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
     fs::create_dir_all(&codex_home).unwrap();
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let fake_codex = write_fake_codex(temp.path());
     let _path = prepend_tool_parent_to_path(&fake_codex);
     let (mut runtime, repo, owner, work_id) = projection_only_continue_runtime(
@@ -1470,7 +1470,7 @@ fn projection_only_continue_spawn_failure_aborts_without_committing_candidate_st
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
     fs::create_dir_all(&codex_home).unwrap();
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let (_runtime, repo, authority, work_id) =
         owner_continuation_seed(temp.path(), "projection-only-spawn-failure");
     let child_environment = gwt_agent::LaunchEnvironment::from_active_profile(
@@ -3214,7 +3214,7 @@ fn continue_work_authenticated_session_start_commits_successor_and_work_exactly_
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let (_runtime, repo, owner_key, work_id) =
         owner_continuation_seed(temp.path(), "continue-owner-exactly-once");
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);

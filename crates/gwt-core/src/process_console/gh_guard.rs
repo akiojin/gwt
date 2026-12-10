@@ -47,7 +47,7 @@ pub fn unsandboxed_gh_denial(label: &str) -> Option<String> {
     if !FORBID_UNSANDBOXED.load(Ordering::Relaxed) {
         return None;
     }
-    denial_for_env(label, |name| std::env::var_os(name).is_some())
+    denial_for_env(label, |name| crate::env::var_os(name).is_some())
 }
 
 /// Pure decision core: refuse unless one of the markers is present.

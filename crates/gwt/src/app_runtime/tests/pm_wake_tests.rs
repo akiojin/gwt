@@ -1199,8 +1199,7 @@ fn malformed_or_old_quiet_timestamps_can_select_a_prompt_but_never_refresh_head(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let origin = temp.path().join("wake-origin.git");
@@ -1284,8 +1283,7 @@ fn pm_spawn_prepares_the_worktree_for_a_bare_layout_project() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let canonical_home = fs::canonicalize(temp.path()).expect("canonical test home");
-    let _home = ScopedEnvVar::set("HOME", &canonical_home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &canonical_home);
+    let _home = ScopedGwtHome::set(&canonical_home);
     let _gwt_home = ScopedGwtHome::set(canonical_home.join(".gwt"));
 
     // A seed repository with one commit, cloned bare into the layout the
@@ -2099,7 +2097,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);

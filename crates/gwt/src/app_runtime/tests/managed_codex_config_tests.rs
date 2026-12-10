@@ -12,8 +12,7 @@ fn active_work_projection_build_reads_the_work_items_cache_without_deep_copying(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let (runtime, _events, _window_id) = active_work_off_loop_setup(temp.path(), &repo);
     let work_items_cache = Arc::clone(
@@ -61,8 +60,7 @@ fn active_work_projection_refresh_off_the_loop_matches_the_on_loop_build() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let (mut runtime, _events, _window_id) = active_work_off_loop_setup(temp.path(), &repo);
 
@@ -116,8 +114,7 @@ fn runtime_hook_terminal_state_refreshes_active_work_off_the_gui_event_loop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, probe, _window_id) = owner_browser_input_fixture(temp.path());
     let owner = runtime.test_project_owners.values().next().unwrap().clone();
@@ -2690,8 +2687,7 @@ fn workspace_view_for_tab_omits_work_item_history_from_workspace_state() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
 

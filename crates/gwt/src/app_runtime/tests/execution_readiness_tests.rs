@@ -1140,7 +1140,7 @@ fn assert_grok_startup_progress(accepted: Option<&str>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", temp.path().join(".grok"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", temp.path().join(".grok"));
     let fixture = owner_monitor_fresh_fixture_with_control_budget(
         temp.path(),
         "grok-blocked-initial-prompt",
@@ -1368,7 +1368,7 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // State outcomes use the existing SPEC #4740 worker budget seam.
-    let _prefs_budget = ScopedEnvVar::set(
+    let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()
@@ -1492,8 +1492,8 @@ fn assert_fresh_monitor_startup_failures_stop(failures: &[&str]) {
         }
         // New/retried held-phase transactions use 250ms; started transactions
         // retain the budget captured before the holder was acquired.
-        let held_prefs_budget =
-            deferred.then(|| ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "250"));
+        let held_prefs_budget = deferred
+            .then(|| ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "250"));
         let holder = deferred.then(|| {
             gwt_core::operation_deadline::NamedFileLock::acquire_quiet(
                 &prefs_path.with_extension("lock"),
@@ -2083,7 +2083,7 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Both setup and ScanNow assert state outcomes under the existing worker seam.
-    let _prefs_budget = ScopedEnvVar::set(
+    let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()
@@ -2551,7 +2551,7 @@ fn leave_owner_fresh_activated_before_projection_commit(fixture: &OwnerFreshLaun
         )
         .unwrap();
     probe.with_agent_environment(|| {
-        let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
+        let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
         probe
             .issuer
             .promote_prepared(&token, &fixture.pending.binding)
@@ -3499,7 +3499,7 @@ fn automatic_resume_capability_install(fail_install: bool) {
         .unwrap();
     settings.save(&gwt_core::paths::gwt_config_path()).unwrap();
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     pane_control_tests::control_init_repo(&project);
     seed_owner_fixture_roster(&project, 8);
     configure_owner_fixture_tools(&project, &["pane-contract-fixture", "codex"]);
@@ -4102,7 +4102,7 @@ fn fresh_execution_prevalidation_conflict_leaves_work_writable_and_retains_candi
     let mut pending = fixture.pending.clone();
     pending.request.principal_id = "mismatched-process-local-principal".into();
     let result = probe.with_agent_environment(|| {
-        let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
+        let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
         gwt::project_runtime::continuation::finalize_fresh_execution_launch(
             &pending,
             probe.active_session.as_ref(),
