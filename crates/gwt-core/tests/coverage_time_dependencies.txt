@@ -33,11 +33,6 @@ crates/gwt-core/tests/index_coordinator.rs|read_when_published|assert!(start.ela
 crates/gwt-core/tests/index_coordinator.rs|run_helper_role|letdeadline=Instant::now()+Duration::from_secs(20)|1
 crates/gwt-core/tests/index_coordinator.rs|run_helper_role|while!stop.exists()&&Instant::now()<deadline|1
 crates/gwt-core/tests/index_coordinator.rs|wait_success|Noneifstart.elapsed()>=deadline=>|1
-crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log|letdeadline=Instant::now()+Duration::from_secs(5)|1
-crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log|while!content.contains()&&Instant::now()<deadline|1
-crates/gwt-core/tests/migration_workflow_test.rs|apply_refuses_while_a_work_writer_holds_the_canonical_store_lock|letrefused=receiver.recv_timeout(std::time::Duration::from_secs(10)).expect()|1
-crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file|letdeadline=Instant::now()+Duration::from_secs(5)|1
-crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file|while!content.contains()&&Instant::now()<deadline|1
 crates/gwt-core/tests/watcher_native.rs|native_watcher_delivers_fifty_files|letbatch=tokio::time::timeout(Duration::from_secs(30),handle.recv_batch()).await.expect().expect()|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_does_not_wait_for_lingering_descendant_pipes|assert!(elapsed<Duration::from_secs(LINGERING_DESCENDANT_SECS),)|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_kills_descendants_when_job_is_unavailable|letdeadline=Instant::now()+Duration::from_secs(30)|1
