@@ -528,7 +528,7 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
     );
     assert!(aggregate.unread);
     assert!(runtime.refresh_project_aggregates().is_empty());
-    let tray = runtime.tray_snapshot();
+    let tray = runtime.tray_snapshot_after_aggregate_refresh();
     assert_eq!(
         tray.projects
             .iter()
@@ -537,6 +537,38 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
             .error_count,
         1
     );
+}
+
+#[test]
+fn project_aggregate_status_reader_respects_registered_addresses_and_first_duplicate() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let id = "a::agent";
+    runtime.window_pty_statuses.remove(id);
+    runtime.window_hook_states.remove(id);
+    let tab = runtime.tab_mut("a").unwrap();
+    let mut stored = tab.workspace.persisted().clone();
+    stored.windows.insert(
+        0,
+        sample_window("agent", WindowPreset::Shell, WindowProcessStatus::Error),
+    );
+    tab.workspace = gwt::WindowRegistry::from_persisted(stored);
+
+    let statuses = runtime.project_agent_statuses(&context);
+    assert_eq!(statuses.get(id), Some(&WindowProcessStatus::Error));
+    let address = runtime.window_lookup.get_mut(id).unwrap();
+    address.tab_id = "b".into();
+    address.raw_id = "agent".into();
+    let redirected = runtime.window_status(id).unwrap();
+    assert_ne!(redirected, WindowProcessStatus::Error);
+    assert_eq!(
+        runtime.project_agent_statuses(&context).get(id),
+        Some(&redirected)
+    );
+    runtime.window_lookup.remove(id);
+    assert!(!runtime.project_agent_statuses(&context).contains_key(id));
 }
 
 #[test]
@@ -815,6 +847,12 @@ fn project_notification_silent_process_install_does_not_infer_agent_running() {
         Instant::now() + Duration::from_secs(300),
     );
     let intents = runtime.notification_coordinator.drain_intents();
+    runtime.window_lookup.remove(id);
+    assert_eq!(
+        runtime.project_agent_statuses(&context).get(id),
+        Some(&WindowProcessStatus::Starting),
+        "a live runtime remains authoritative while its window address is absent"
+    );
     owner_fixture_block_on(owner.shutdown());
     assert!(intents.is_empty(), "PTY liveness is not Agent Running");
 }

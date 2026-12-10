@@ -16,6 +16,7 @@ pub mod launch_output_mirror;
 pub mod launch_payload;
 pub mod launch_readiness;
 pub mod monitor;
+mod output_wire;
 pub(crate) mod owner;
 pub mod pm_delivery;
 pub(crate) mod presence;

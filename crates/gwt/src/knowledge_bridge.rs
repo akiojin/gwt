@@ -849,6 +849,18 @@ pub fn refresh_knowledge_bridge_cache(repo_path: &Path, force: bool) -> Result<b
         return Ok(false);
     }
     let cache_root = issue_cache_root_for_repo_path_or_detached(repo_path);
+    // Issue #8121: inside the TTL no sync runs and nothing can have changed,
+    // so answer from the marker instead of fingerprinting the corpus twice.
+    if !force
+        && !crate::issue_cache::issue_cache_refresh_status(
+            &cache_root,
+            ISSUE_CACHE_TTL,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+        .stale
+    {
+        return Ok(false);
+    }
     FLIGHTS
         .get_or_init(KnowledgeCacheRefreshFlights::default)
         .run(&cache_root, force, || {

@@ -433,6 +433,7 @@ impl AppRuntime {
                     window_id.clone(),
                     generation,
                     Box::new(config),
+                    true,
                 )
             }
             _ => Err(format!("{} cannot be launched directly", preset.title())),

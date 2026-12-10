@@ -18,6 +18,7 @@
 //! `persistence` (load/save, migration, event recording, rebuild, prune).
 
 mod agents;
+mod close_log_fingerprint;
 mod identity;
 pub mod io_profile;
 mod lifecycle;
@@ -34,6 +35,11 @@ pub(crate) use persistence::{
 pub use persistence::ScopedWorkItemsDecodeObserver;
 
 pub use agents::{WorkKind, WorkspaceAgentSummary, SHELL_WORK_AGENT_ID};
+pub use close_log_fingerprint::{close_log_fingerprint, verified_close_log_fingerprint};
+pub(crate) use close_log_fingerprint::{
+    read_close_log, record_close_log_validated, recorded_close_log_fingerprint,
+    validated_close_log_prefix,
+};
 pub use identity::{
     can_upgrade_work_owner, canonical_work_id, successor_work_id, work_owner_for_branch,
     workspace_group_key_for_item,
@@ -108,13 +114,13 @@ pub use persistence::{
     update_workspace_projection_with_journal_for_resolved_work_target_with_provenance,
     update_workspace_projection_with_journal_for_work_event_root,
     update_workspace_projection_with_journal_paths,
-    update_workspace_projection_with_journal_paths_at, with_exact_workspace_done_read_only,
-    with_workspace_current_and_work_items_lock, workspace_close_projection_needs_rebuild,
-    workspace_projection_stale_reason, workspace_state_external_commit_resolution,
-    workspace_state_external_commit_resolution_at, workspace_state_transaction_is_pending_at,
-    workspace_work_event_from_board_entry, workspace_work_event_shard_matches,
-    worktree_sources_needing_backfill, ClassifiedProjection, DecodedWorkspaceWorkEvent,
-    ExactWorkspaceTerminalPolicy, ExternalWorkspaceCommitAuthority,
+    update_workspace_projection_with_journal_paths_at, validate_watcher_work_items,
+    with_exact_workspace_done_read_only, with_workspace_current_and_work_items_lock,
+    workspace_close_projection_needs_rebuild, workspace_projection_stale_reason,
+    workspace_state_external_commit_resolution, workspace_state_external_commit_resolution_at,
+    workspace_state_transaction_is_pending_at, workspace_work_event_from_board_entry,
+    workspace_work_event_shard_matches, worktree_sources_needing_backfill, ClassifiedProjection,
+    DecodedWorkspaceWorkEvent, ExactWorkspaceTerminalPolicy, ExternalWorkspaceCommitAuthority,
     ExternalWorkspaceCommitDecision, ExternalWorkspaceCommitRecovery,
     ExternalWorkspaceCommitResolution, PruneAction, PruneSkipReason, PruneSummary,
     ResumeOwnerBleedRepairReport, SessionBoundWorkspaceMutationTarget,

@@ -92,6 +92,16 @@ use crate::{
 };
 
 #[test]
+fn storing_a_work_scan_value_reports_whether_it_changed() {
+    let root = Path::new("/project");
+    let mut values = HashMap::new();
+    assert!(!super::store_work_scan_value(&mut values, root, vec!["a"]));
+    assert!(super::store_work_scan_value(&mut values, root, vec!["a"]));
+    assert!(!super::store_work_scan_value(&mut values, root, vec!["b"]));
+    assert_eq!(values[root], vec!["b"]);
+}
+
+#[test]
 fn pty_start_gate_helper() {
     gwt::project_runtime::test_support::run_pty_start_gate_helper();
 }

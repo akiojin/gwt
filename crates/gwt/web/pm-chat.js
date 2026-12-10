@@ -113,8 +113,12 @@ export function createPmWindowModel() {
         if (!request || !Number.isSafeInteger(event.request_id) || event.request_id <= request.applied
           || event.request_id > request.issued || !validVersion(event.version)) return state;
         const version = previous.reportsVersion;
+        // Issue #8121: a delta leaves `reports` out while the list this window
+        // holds is current, so only a snapshot must carry it.
+        const reportsSent = Array.isArray(event.reports);
         if (request.force !== null) {
           if (event.request_id !== request.force || event.snapshot !== true) return state;
+          if (!reportsSent && !event.error) return state;
           if (version?.epoch === event.version.epoch && event.version.revision < version.revision) return state;
         } else {
           if (event.snapshot !== false) return state;
@@ -142,7 +146,7 @@ export function createPmWindowModel() {
           // The gwtd decision queue (Issue #7742). An unreadable queue sends
           // none: the last applied queue stays.
           decisions: validDecisions(event.decisions) ? event.decisions : previous.decisions,
-          reports: event.error ? previous.reports : (event.reports || []).map(report => ({ ...report,
+          reports: event.error || !reportsSent ? previous.reports : event.reports.map(report => ({ ...report,
             content: report.structured ? { type: 'text', body: reportDisplayText(report) }
               : { type: 'markdown', body: report.body || '', body_html: report.body_html || '' },
             detailsContent: report.structured ? { type: 'markdown', body: reportDetailsMarkdown(report.structured),

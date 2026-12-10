@@ -68,6 +68,10 @@ pub enum GwtError {
     #[error("workspace operation {operation_id} is in flight; wait for its finalizer to complete and retry in 5 seconds (completion may take longer); no recovery action is needed while it is running")]
     WorkspaceOperationInFlight { operation_id: String },
 
+    /// Another writer changed authoritative Work bytes after intake prepared its inputs.
+    #[error("work events intake snapshot changed; retry on the next poll")]
+    WorkEventsIntakeSnapshotChanged,
+
     /// Existing Workspace state could not be read safely.
     #[error(transparent)]
     WorkspaceStateLoad(#[from] WorkspaceStateLoadError),
