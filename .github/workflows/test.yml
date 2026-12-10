@@ -1525,22 +1525,39 @@ jobs:
         id: headed-webview-evidence
         # Keep Git/Rust-based regressions on the hosted runner. Only browser
         # specs need this image's baked-in browsers and OS dependencies.
-        # One browser worker owns the display so a second Chromium window
+        # One browser worker owns its display so a second Chromium window
         # cannot interrupt native focus or commit a pending IME composition.
+        # Each theme runs in its own container with its own Xvfb, so the two
+        # single-worker runs overlap without sharing a display (Issue #5170).
         run: |
           version="$(tr -d '[:space:]' < scripts/playwright-version.txt)"
+          image="mcr.microsoft.com/playwright:v${version}-noble"
           evidence=crates/gwt/playwright/test-results/ci-headed
           mkdir -p "$evidence"
-          docker run --rm --init --ipc=host \
-            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
-            --workdir /workspace --env CI=true \
-            --env GWT_CI_HEADED_EVIDENCE=1 \
-            --env GWT_HEADED_E2E_REPORT="/workspace/$evidence/report.json" \
-            "mcr.microsoft.com/playwright:v${version}-noble" \
-            xvfb-run -a bash scripts/run-visual-tests.sh \
-              --workers=1 --retries=0 --headed \
-              --output="/workspace/$evidence/browser" \
-              --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs
+          docker pull --quiet "$image"
+          pids=()
+          for theme in dark light; do
+            (
+              set -o pipefail
+              docker run --rm --init --ipc=host \
+                --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+                --workdir /workspace --env CI=true \
+                --env GWT_CI_HEADED_EVIDENCE=1 \
+                --env GWT_HEADED_E2E_REPORT="/workspace/$evidence/report-$theme.json" \
+                "$image" \
+                xvfb-run -a bash scripts/run-visual-tests.sh \
+                  --project="chromium-$theme" --workers=1 --retries=0 --headed \
+                  --output="/workspace/$evidence/browser/$theme" \
+                  --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs \
+                2>&1 | sed -u "s/^/[$theme] /"
+            ) &
+            pids+=("$!")
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          # The review reads one report: add the two measured per-theme reports.
+          node -e 'const fs = require("node:fs"); const [dir] = process.argv.slice(1); const total = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "passed" }; for (const theme of ["dark", "light"]) { const r = JSON.parse(fs.readFileSync(`${dir}/report-${theme}.json`, "utf8")); for (const key of ["chromium_dark_passed", "chromium_light_passed", "failed"]) total[key] += r[key]; if (r.status !== "passed") total.status = r.status; for (const key of ["artifacts", "diagnostics"]) if (r[key]) (total[key] ??= []).push(...r[key]); } fs.writeFileSync(`${dir}/report.json`, JSON.stringify(total));' "$GITHUB_WORKSPACE/$evidence"
+          test "$failed" -eq 0
           node -e 'const a = require("node:assert/strict"); const r = require(process.argv[1]); a.equal(r.status, "passed"); a.equal(r.failed, 0); a.ok(r.chromium_dark_passed > 0); a.ok(r.chromium_light_passed > 0);' "$GITHUB_WORKSPACE/$evidence/report.json"
           for theme in dark light; do
             test -n "$(find "$evidence/browser" -path "*-chromium-$theme/*.png" -print -quit)"
