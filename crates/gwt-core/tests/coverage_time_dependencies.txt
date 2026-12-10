@@ -18,9 +18,6 @@ crates/gwt-agent/src/prepare.rs|public_prepare_bounds_a_hanging_direct_runner_pr
 crates/gwt-agent/src/prepare.rs|runner_probe_deadline_includes_pipe_eof_and_kills_descendants|letdeadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt-agent/src/prepare.rs|runner_probe_rejects_completion_observed_after_absolute_deadline|assert!(started.elapsed()<Duration::from_millis(400),)|1
 crates/gwt-core/src/coordination.rs|prompt_board_tail_bounds_reads_with_twelve_thousand_entries|assert!(elapsed<Duration::from_millis(200),)|1
-crates/gwt-core/src/index_coordinator.rs|a_newcomer_queues_behind_the_waiter|granted_rx.recv_timeout(Duration::from_secs(30)).expect()|1
-crates/gwt-core/src/index_coordinator.rs|wait_until|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/src/index_coordinator.rs|wait_until|letdeadline=Instant::now()+Duration::from_secs(30)|1
 crates/gwt-core/src/process_console/spawn.rs|spawn_logged_blocking_stops_finite_sleep_at_scoped_deadline|assert!(started.elapsed()<FINITE_SLEEP_TERMINATION_BOUND,,started.elapsed())|1
 crates/gwt-core/src/process_console/spawn.rs|spawn_logged_inner|Some(Instant::now()+budget)|1
 crates/gwt-core/src/process_console/spawn.rs|wait_for_pid_file|letdeadline=Instant::now()+crate::deadline_budget::HANG_GUARD|1
@@ -36,16 +33,6 @@ crates/gwt-core/tests/index_coordinator.rs|read_when_published|assert!(start.ela
 crates/gwt-core/tests/index_coordinator.rs|run_helper_role|letdeadline=Instant::now()+Duration::from_secs(20)|1
 crates/gwt-core/tests/index_coordinator.rs|run_helper_role|while!stop.exists()&&Instant::now()<deadline|1
 crates/gwt-core/tests/index_coordinator.rs|wait_success|Noneifstart.elapsed()>=deadline=>|1
-crates/gwt-core/tests/issue_refresh.rs|coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_coalesces_into_a_running_issue_job|assert!(Instant::now()<deadline,)|2
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_coalesces_into_a_running_issue_job|letdeadline=Instant::now()+Duration::from_secs(20)|2
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_publishes_failure_when_spawn_is_impossible|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_publishes_failure_when_spawn_is_impossible|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_runs_issue_index_through_the_coordinator|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_runs_issue_index_through_the_coordinator|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure|letdeadline=Instant::now()+Duration::from_secs(20)|1
 crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log|letdeadline=Instant::now()+Duration::from_secs(5)|1
 crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log|while!content.contains()&&Instant::now()<deadline|1
 crates/gwt-core/tests/migration_workflow_test.rs|apply_refuses_while_a_work_writer_holds_the_canonical_store_lock|letrefused=receiver.recv_timeout(std::time::Duration::from_secs(10)).expect()|1
