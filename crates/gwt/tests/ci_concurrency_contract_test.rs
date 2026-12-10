@@ -61,11 +61,12 @@ const REQUIRED_CHECKS: &[&str] = &[
 ];
 
 /// Heavy, non-required jobs in `test.yml` that a documentation edit cannot
-/// affect: the Windows agent launch E2E job. The
+/// affect: the Windows agent launch E2E job and the Windows live browser
+/// checks that used to run inside it (Issue #5170). The
 /// three-pass Windows default-parallel job used to be listed here; Issue #4134
 /// AC-1 moved it out of the pull-request path into `nightly.yml`, where a
 /// per-PR path filter has nothing to skip.
-const DOCS_SKIPPABLE_JOBS: &[&str] = &["test-windows-agent-launch-e2e"];
+const DOCS_SKIPPABLE_JOBS: &[&str] = &["test-windows-agent-launch-e2e", "test-windows-live"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -985,6 +986,7 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
             "test-windows-rust",
             "test-windows-rust-lib",
             "test-windows-warm",
+            "test-windows-live",
             "test-windows-required",
             "test-windows-agent-launch-e2e",
             "test-frontend",

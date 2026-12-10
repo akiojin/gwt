@@ -1299,6 +1299,96 @@ jobs:
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
+  # Issue #5170: these two live browser checks ran at the end of the provider
+  # launch job, after its build, its tests and a second build for operational
+  # binaries (p50 22.0 minutes over 16 pull request runs on 2026-12-10, the
+  # last job to finish in 6 of them). They own a job that starts with the
+  # provider launch job; `Test (Rust, Windows)` requires it.
+  test-windows-live:
+    name: Test (Windows live browser checks)
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-live
+      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
+    needs: source-sync
+    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.specs_only != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Snapshot real HOME project stores
+        id: home-guard
+        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: windows-workspace
+        continue-on-error: true
+      # The provider launch job's cargo test enables test-only features in the
+      # binaries it emits. This job never runs cargo test, so the browser
+      # exercises the production path.
+      - name: Build checkout binaries for Windows cold restart
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        # Browser download and Cargo use separate caches. Join both before the
+        # checks. The installer keeps its bounded retries within this cap.
+        shell: bash
+        run: |
+          bash scripts/install-playwright-browsers.sh browsers &
+          browser_pid=$!
+          build_status=0
+          { cargo build -p gwt --example exact_relaunch_capacity && cargo build -p gwt --bin gwt --bin gwtd; } || build_status=$?
+          browser_status=0
+          wait "$browser_pid" || browser_status=$?
+          if [ "$build_status" -ne 0 ]; then exit "$build_status"; fi
+          exit "$browser_status"
+        timeout-minutes: 30
+      - name: Verify Windows Works cold restart in both themes
+        shell: bash
+        env:
+          GWT_PLAYWRIGHT_EXACT_RELAUNCH: "1"
+          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/windows-works-headed.json
+        run: |
+          bash scripts/run-visual-tests.sh exact-relaunch-live.spec.ts \
+            --grep 'Works shows the real PM and four implementation children after reload' \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
+          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
+        timeout-minutes: 20
+      # Issue #7451: two projects under one HOME share the machine limit on a
+      # native ConPTY host. The slot returns, the other project is admitted,
+      # and the original owner resumes; neither may exceed the limit.
+      # Issue #5170: about 150 of each theme's 220 seconds wait for the second
+      # project's own retry. Each theme's fixture owns its HOME, ports, and
+      # processes, so the two themes run in separate workers at the same time.
+      - name: Verify shared machine slot return across two projects in both themes
+        shell: bash
+        env:
+          GWT_PLAYWRIGHT_QUEUE_LAUNCH: "1"
+          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/windows-shared-pool-headed.json
+        run: |
+          bash scripts/run-visual-tests.sh issue-queue-launch-live.spec.ts \
+            --grep 'Issue #7451 shared HOME returns one machine slot' \
+            --project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on \
+            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
+          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
+        timeout-minutes: 30
+      - name: Retain Windows cold restart evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-works-cold-restart
+          path: |
+            crates/gwt/playwright/test-results/
+            ${{ runner.temp }}/windows-works-headed.json*
+            ${{ runner.temp }}/windows-shared-pool-headed.json*
+          if-no-files-found: warn
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
   # Issue #4821: core stability and both default slices start together; the
   # protected check requires every slice and warm latency to succeed.
   test-windows-required:
@@ -1306,7 +1396,7 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-required
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
-    needs: [test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, source-sync]
+    needs: [test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-live, source-sync]
     if: ${{ always() && needs.source-sync.outputs.specs_only != 'true' }}
     # This job only evaluates the completed Windows results.
     runs-on: ubuntu-slim
@@ -1319,8 +1409,12 @@ jobs:
           WINDOWS_RESULT: ${{ needs.test-windows-rust.result }}
           WINDOWS_LIB_RESULT: ${{ needs.test-windows-rust-lib.result }}
           WARM_RESULT: ${{ needs.test-windows-warm.result }}
+          LIVE_RESULT: ${{ needs.test-windows-live.result }}
+          DOCS_ONLY: ${{ needs.source-sync.outputs.docs_only }}
         run: |
-          echo "Windows core stability: $CORE_STABILITY_RESULT; regressions: $WINDOWS_RESULT; library regressions: $WINDOWS_LIB_RESULT"
+          echo "Windows core stability: $CORE_STABILITY_RESULT; regressions: $WINDOWS_RESULT; library regressions: $WINDOWS_LIB_RESULT; live browser checks: $LIVE_RESULT"
+          # A documentation-only change skips the live browser checks; nothing else may.
+          test "$LIVE_RESULT" = success || { test "$DOCS_ONLY" = true && test "$LIVE_RESULT" = skipped; }
           test "$CORE_STABILITY_RESULT" = success && test "$INDEX_STABILITY_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$WINDOWS_LIB_RESULT" = success && test "$WARM_RESULT" = success
 
   # The default-parallel determinism proof lives in nightly.yml (Issue #4134
@@ -1351,24 +1445,13 @@ jobs:
         continue-on-error: true
       # Build once, then exercise both installed provider commands through
       # the same direct probe, Session persistence, and ConPTY launch routes.
-      # The integration build also emits gwt and gwtd for the cold restart;
-      # a preceding cargo build repeats work with a different feature graph.
-      - name: Build Windows agent launch E2E and cold restart binaries
+      # Issue #5170: the live browser checks need operational binaries, which
+      # this test-feature build cannot provide; they run in test-windows-live.
+      - name: Build Windows agent launch E2E binaries
         # Test inherits dev; keep assertions/features while omitting CI line tables.
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
-        # Browser download and Cargo use separate caches. Join both before tests.
-        # The installer keeps its bounded retries within this preparation cap.
-        shell: bash
-        run: |
-          bash scripts/install-playwright-browsers.sh browsers &
-          browser_pid=$!
-          build_status=0
-          cargo test -p gwt --test windows_agent_launch_e2e --no-run || build_status=$?
-          browser_status=0
-          wait "$browser_pid" || browser_status=$?
-          if [ "$build_status" -ne 0 ]; then exit "$build_status"; fi
-          exit "$browser_status"
+        run: cargo test -p gwt --test windows_agent_launch_e2e --no-run
         timeout-minutes: 30
       # Issue #4644 AC-5: the non-ignored contract tests in this cfg(windows)
       # target (e.g. the Hub bootstrap reply classifier) are compiled nowhere
@@ -1429,55 +1512,6 @@ jobs:
           done
           exit "$status"
         timeout-minutes: 60
-      # Tests and the example enable test-only features. Restore the ordinary
-      # checkout binaries last so the browser exercises the production path.
-      - name: Build checkout binaries for Windows cold restart
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-        run: |
-          cargo build -p gwt --example exact_relaunch_capacity
-          cargo build -p gwt --bin gwt --bin gwtd
-        timeout-minutes: 30
-      - name: Verify Windows Works cold restart in both themes
-        shell: bash
-        env:
-          GWT_PLAYWRIGHT_EXACT_RELAUNCH: "1"
-          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/windows-works-headed.json
-        run: |
-          bash scripts/run-visual-tests.sh exact-relaunch-live.spec.ts \
-            --grep 'Works shows the real PM and four implementation children after reload' \
-            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
-            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
-          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
-        timeout-minutes: 20
-      # Issue #7451: two projects under one HOME share the machine limit on a
-      # native ConPTY host. The slot returns, the other project is admitted,
-      # and the original owner resumes; neither may exceed the limit.
-      # Issue #5170: about 150 of each theme's 220 seconds wait for the second
-      # project's own retry. Each theme's fixture owns its HOME, ports, and
-      # processes, so the two themes run in separate workers at the same time.
-      - name: Verify shared machine slot return across two projects in both themes
-        shell: bash
-        env:
-          GWT_PLAYWRIGHT_QUEUE_LAUNCH: "1"
-          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/windows-shared-pool-headed.json
-        run: |
-          bash scripts/run-visual-tests.sh issue-queue-launch-live.spec.ts \
-            --grep 'Issue #7451 shared HOME returns one machine slot' \
-            --project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on \
-            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
-          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
-        timeout-minutes: 30
-      - name: Retain Windows cold restart evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-works-cold-restart
-          path: |
-            crates/gwt/playwright/test-results/
-            ${{ runner.temp }}/windows-works-headed.json*
-            ${{ runner.temp }}/windows-shared-pool-headed.json*
-          if-no-files-found: warn
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
@@ -1607,7 +1641,7 @@ jobs:
         timeout-minutes: 13
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-index-e2e, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-index-e2e, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-live, test-windows-required, test-windows-agent-launch-e2e, test-frontend]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure
