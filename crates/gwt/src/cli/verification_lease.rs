@@ -207,7 +207,7 @@ fn has_node_options(assignments: &[(String, String)]) -> bool {
             key == "NODE_OPTIONS" || (cfg!(windows) && key.eq_ignore_ascii_case("NODE_OPTIONS"))
         })
         .map_or_else(
-            || std::env::var_os("NODE_OPTIONS").is_some_and(|value| !value.is_empty()),
+            || gwt_core::env::var_os("NODE_OPTIONS").is_some_and(|value| !value.is_empty()),
             |(_, value)| !value.is_empty(),
         )
 }
