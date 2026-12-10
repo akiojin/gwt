@@ -2280,7 +2280,7 @@ mod tests {
             "[build]\ntarget-dir='configured-target'\n",
         )
         .unwrap();
-        let _target = gwt_core::test_support::ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = gwt_core::test_support::ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         assert_eq!(
             super::effective_cargo_target(&root, "cargo test --workspace", false).unwrap(),
             Some(root.join("configured-target"))
@@ -2338,7 +2338,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         for command in [
             "rustc --version",
             "git diff --check",
@@ -2391,7 +2391,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         for command in [
             "node --test \"scripts/coverage-summary.test.mjs\"",
             "node.exe --test ./scripts/coverage-summary.test.mjs",
@@ -2418,8 +2418,10 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options =
-            gwt_core::test_support::ScopedEnvVar::set("NODE_OPTIONS", "--require=./wrapper.cjs");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::set(
+            "NODE_OPTIONS",
+            "--require=./wrapper.cjs",
+        );
         for command in [
             "node scripts/check-coverage-threshold.mjs summary.json 90",
             "node --test scripts/coverage-summary.test.mjs",

@@ -1977,9 +1977,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _home_env = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env =
+            gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", home.path());
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         let _home = ScopedGwtHome::set(home.path());
         std::fs::create_dir_all(home.path().join(".gwt")).unwrap();
         std::fs::write(
@@ -2050,10 +2051,12 @@ mod tests {
             .unwrap_or_else(|| original_home.join(".cargo").into_os_string());
         let rustup_home = std::env::var_os("RUSTUP_HOME")
             .unwrap_or_else(|| original_home.join(".rustup").into_os_string());
-        let _cargo_home = gwt_core::test_support::ScopedEnvVar::set("CARGO_HOME", cargo_home);
-        let _rustup_home = gwt_core::test_support::ScopedEnvVar::set("RUSTUP_HOME", rustup_home);
-        let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _cargo_home = gwt_core::test_support::ScopedEnvOverride::set("CARGO_HOME", cargo_home);
+        let _rustup_home =
+            gwt_core::test_support::ScopedEnvOverride::set("RUSTUP_HOME", rustup_home);
+        let _home_env = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env =
+            gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", home.path());
         let _home = ScopedGwtHome::set(home.path());
         std::fs::create_dir_all(home.path().join(".gwt")).unwrap();
         std::fs::write(
@@ -2091,7 +2094,7 @@ mod tests {
         let mut second_env = crate::cli::TestEnv::new(second.path().to_path_buf());
         let first_admission = {
             let _session =
-                gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "foreign-session");
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", "foreign-session");
             super::admit(
                 &mut first_env,
                 first.path(),
@@ -2367,7 +2370,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lease_root = IsolatedLeaseRoot::new();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "self-hold-session");
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", "self-hold-session");
         let worktree = tempfile::tempdir().unwrap();
         let other = TargetKey::verification("other-repo", "other-worktree");
         let JobAdmission::Owner(guard) = lease_root
@@ -2413,8 +2416,10 @@ mod tests {
             .unwrap();
         lease.record_artifact_lock(&artifacts.lock_path);
         let unrelated_target = tempfile::tempdir().unwrap();
-        let _target =
-            gwt_core::test_support::ScopedEnvVar::set("CARGO_TARGET_DIR", unrelated_target.path());
+        let _target = gwt_core::test_support::ScopedEnvOverride::set(
+            "CARGO_TARGET_DIR",
+            unrelated_target.path(),
+        );
         assert!(
             self_hold_in_pool(
                 Instant::now(),
