@@ -445,6 +445,10 @@ impl CloseCause {
 pub(crate) struct ClosingRuntime {
     incarnation: u64,
     pm_worktree: bool,
+    /// Exit lifecycle messages for this incarnation that arrived while the
+    /// close held the runtime. A rejected close replays them; without that
+    /// the returned pane stays in `pending_exit` forever.
+    held_exit: Vec<OwnerMessage>,
 }
 
 fn runtime_uses_pm_worktree(runtime: &WindowRuntime) -> bool {
@@ -6396,6 +6400,7 @@ impl OwnerState {
                 ClosingRuntime {
                     incarnation: runtime.incarnation,
                     pm_worktree: runtime_uses_pm_worktree(&runtime),
+                    held_exit: Vec::new(),
                 },
             );
             let (reply, closed) = oneshot::channel();
@@ -8437,6 +8442,7 @@ impl OwnerState {
                 ClosingRuntime {
                     incarnation,
                     pm_worktree: runtime_uses_pm_worktree(&runtime),
+                    held_exit: Vec::new(),
                 },
             );
             let deferred = self
@@ -8459,6 +8465,7 @@ impl OwnerState {
             ClosingRuntime {
                 incarnation,
                 pm_worktree: runtime_uses_pm_worktree(&runtime),
+                held_exit: Vec::new(),
             },
         );
         let readiness_inflight = self.readiness_inflight(&id, incarnation);
@@ -9955,6 +9962,7 @@ impl OwnerState {
                 ClosingRuntime {
                     incarnation,
                     pm_worktree: runtime.as_ref().is_some_and(runtime_uses_pm_worktree),
+                    held_exit: Vec::new(),
                 },
             );
             let expected_session_id = panes
@@ -10073,13 +10081,22 @@ impl OwnerState {
                 .get(&close.id)
                 .is_some_and(|closing| closing.incarnation == incarnation)
             {
-                self.closing.remove(&close.id);
+                let held_exit = self
+                    .closing
+                    .remove(&close.id)
+                    .map(|closing| closing.held_exit)
+                    .unwrap_or_default();
                 if let Some(runtime) = close.runtime {
                     if self.stopping {
                         let (reply, _) = oneshot::channel();
                         self.start_close(close.id, runtime, CloseCause::GuiLifetime, reply);
                     } else {
                         self.runtimes.insert(close.id, runtime);
+                        // The Owner has the same incarnation back: finish the
+                        // natural exit the rejected close interrupted.
+                        for message in held_exit {
+                            let _ = self.sender.send(message);
+                        }
                     }
                 }
             }
@@ -11759,8 +11776,33 @@ impl OwnerState {
         );
     }
 
+    /// Keep an exit lifecycle message that arrived for the exact incarnation
+    /// a close currently holds away from the Owner.
+    fn hold_exit_for_close(&mut self, id: &str, incarnation: u64, message: OwnerMessage) {
+        if self.runtimes.contains_key(id) {
+            return;
+        }
+        if let Some(closing) = self
+            .closing
+            .get_mut(id)
+            .filter(|closing| closing.incarnation == incarnation)
+        {
+            closing.held_exit.push(message);
+        }
+    }
+
     fn exit_reaped(&mut self, id: String, incarnation: u64, result: Result<(), String>) {
         if self.exact(&id, incarnation).is_err() {
+            let held = id.clone();
+            self.hold_exit_for_close(
+                &held,
+                incarnation,
+                OwnerMessage::ExitReaped {
+                    id,
+                    incarnation,
+                    result,
+                },
+            );
             return;
         }
         if let Err(error) = result {
@@ -11799,7 +11841,18 @@ impl OwnerState {
     fn exit_drained(&mut self, id: String, incarnation: u64, result: Result<(), String>) {
         if self.exact(&id, incarnation).is_err() {
             // Explicit close/replacement owns the captured wrapper now. It
-            // must never resurrect a pane when this completion arrives late.
+            // must never resurrect a pane when this completion arrives late;
+            // only a close that hands the same incarnation back replays it.
+            let held = id.clone();
+            self.hold_exit_for_close(
+                &held,
+                incarnation,
+                OwnerMessage::ExitDrained {
+                    id,
+                    incarnation,
+                    result,
+                },
+            );
             return;
         }
         let runtime = self.runtimes.get_mut(&id).unwrap();
@@ -12172,6 +12225,27 @@ impl OwnerState {
                 exit_confirmed,
             } if self.exact(&id, incarnation).is_ok() => {
                 self.owner_status_event(id, incarnation, status, detail, exit_confirmed);
+                return;
+            }
+            PaneRuntimeEvent::Status {
+                id,
+                incarnation,
+                status,
+                detail,
+                exit_confirmed: true,
+            } => {
+                let held = id.clone();
+                self.hold_exit_for_close(
+                    &held,
+                    incarnation,
+                    OwnerMessage::Pane(PaneRuntimeEvent::Status {
+                        id,
+                        incarnation,
+                        status,
+                        detail,
+                        exit_confirmed: true,
+                    }),
+                );
                 return;
             }
             _ => return,
@@ -14576,6 +14650,7 @@ mod tests {
             ClosingRuntime {
                 incarnation: 2,
                 pm_worktree: false,
+                held_exit: Vec::new(),
             },
         );
         let status = state.project_execution_status(None);
@@ -17533,21 +17608,32 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn stalled_peer_close_is_not_run_after_its_requester_disconnects() {
+    /// Run a peer close whose requester disconnects while its worker is
+    /// stalled before acceptance, so the Owner gets the pane back unaccepted.
+    /// `before_close` runs on the installed pane, `while_held` during the
+    /// stall. Returns whether the close was accepted.
+    fn reject_stalled_peer_close(
+        root: &std::path::Path,
+        before_close: impl FnOnce(&mut OwnerState, &str),
+        while_held: impl FnOnce(&mut OwnerState, &str),
+    ) -> (
+        OwnerState,
+        mpsc::Receiver<OwnerMessage>,
+        OwnerHandle,
+        String,
+        bool,
+    ) {
         use super::super::agent_frontend::{
             set_owner_agent_dispatch_test_hook, OwnerAgentDispatchTestStage,
         };
 
-        let root = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
-        let (snapshot, pane) = unbound_fixture(root.path());
-        let (mut state, receiver, handle) = owner_fixture(root.path());
-        state.project_key = gwt_core::paths::project_scope_hash(root.path()).to_string();
+        let (snapshot, pane) = unbound_fixture(root);
+        let (mut state, receiver, handle) = owner_fixture(root);
+        state.project_key = gwt_core::paths::project_scope_hash(root).to_string();
         let id = format!("{}::pane", state.project_key);
         let registry = state.agent_registry.as_ref().unwrap();
         let row = super::super::agent_dispatch::owned_process_window_state(
-            root.path(),
+            root,
             &id,
             Some(&snapshot),
             None,
@@ -17557,7 +17643,7 @@ mod tests {
         .unwrap();
         super::super::agent_dispatch::publish_owned_process_window(
             registry,
-            root.path(),
+            root,
             &id,
             None,
             row,
@@ -17569,13 +17655,11 @@ mod tests {
         state
             .install_pane(id.clone(), 1, pane, Arc::new(AtomicBool::new(true)))
             .unwrap();
-        let caller = gwt_agent::Session::new(
-            root.path(),
-            "main",
-            gwt_agent::AgentId::Custom("caller".into()),
-        );
+        before_close(&mut state, &id);
+        let caller =
+            gwt_agent::Session::new(root, "main", gwt_agent::AgentId::Custom("caller".into()));
         caller.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let token = state.issuer.issue(root.path(), &caller.id).unwrap().token;
+        let token = state.issuer.issue(root, &caller.id).unwrap().token;
         let grant = state.issuer.grant_for_test(&token).unwrap();
         let requester = "expired-peer-close";
         state.clients.register_pane_for_test(requester.into());
@@ -17599,6 +17683,7 @@ mod tests {
             },
         );
         gwt_core::test_support::recv_event(&wait_for_worker, "peer close worker entered");
+        while_held(&mut state, &id);
         // The requester gave up while the worker was stalled before acceptance.
         state.clients.unregister(requester);
         drop(release);
@@ -17617,6 +17702,15 @@ mod tests {
             .as_ref()
             .is_some_and(|close| close.accepted);
         state.agent_dispatch_finished(*completion);
+        (state, receiver, handle, id, accepted)
+    }
+
+    #[tokio::test]
+    async fn stalled_peer_close_is_not_run_after_its_requester_disconnects() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (state, receiver, handle, id, accepted) =
+            reject_stalled_peer_close(root.path(), |_, _| {}, |_, _| {});
         let owner_retained_pane =
             state.runtimes.contains_key(&id) && !state.closing.contains_key(&id);
         let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
@@ -17629,6 +17723,42 @@ mod tests {
         assert!(
             owner_retained_pane,
             "abandoned peer close took the live pane from the Owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_close_replays_the_exit_completion_it_held() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        // The pane exits naturally, and its reap completes while the close
+        // holds the runtime away from the Owner.
+        let (state, receiver, handle, id, accepted) = reject_stalled_peer_close(
+            root.path(),
+            |state, id| {
+                state.runtimes.get_mut(id).unwrap().pending_exit = Some(PendingExit {
+                    status: WindowProcessStatus::Stopped,
+                    detail: None,
+                    pm_crash_candidate: false,
+                });
+            },
+            |state, id| state.exit_reaped(id.to_string(), 1, Ok(())),
+        );
+        let replayed = receiver.try_iter().any(|message| {
+            matches!(
+                message,
+                OwnerMessage::ExitReaped { id: reaped, incarnation: 1, result: Ok(()) } if reaped == id
+            )
+        });
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture shutdown after releasing the worker.
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.shutdown())
+            .await
+            .unwrap();
+        actor.join().unwrap();
+        assert!(!accepted, "abandoned peer close ran after its deadline");
+        assert!(
+            replayed,
+            "the exit completion dropped during the held close was never replayed"
         );
     }
 
@@ -17962,6 +18092,7 @@ mod drop_tests {
             ClosingRuntime {
                 incarnation: 1,
                 pm_worktree: false,
+                held_exit: Vec::new(),
             },
         );
         state.reconcile_failed_retirements(tick(102));
