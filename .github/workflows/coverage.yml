@@ -23,36 +23,71 @@ env:
 jobs:
   # Issue #5170 (pr-ci-throughput FR-020..FR-022): a change whose files are
   # all spec Markdown skips the jobs that never read a spec file. Deciding
-  # needs the file list, and so a runner. Only a pull request titled as a spec
-  # change pays for it: for every other run this job resolves as skipped at
-  # once and the jobs below start without queueing behind it (one queue hop
-  # cost a median of 59 minutes on 2026-12-09). The title only admits the
-  # check; the files decide. Other events carry no title, so the job skips
-  # for them. A failed or skipped decision runs everything. Pinned by
-  # crates/gwt/tests/ci_concurrency_contract_test.rs.
+  # needs the file list, and so a runner. Among pull requests only one titled
+  # as a spec change pays for it: for every other pull request this job
+  # resolves as skipped at once and the jobs below start without queueing
+  # behind it (one queue hop cost a median of 59 minutes on 2026-12-09). The
+  # title only admits the check; the files decide.
+  # A develop push gates no merge, so it always pays the hop: 16 of 34 Lint,
+  # 9 of 27 Build and 10 of 28 Coverage push runs that completed between
+  # 2026-12-09T20:34Z and 2026-12-10T12:13Z covered spec files only and still
+  # ran the jobs skipped here (medians of 12.8, 23.8 and 48.1 runner minutes
+  # a run; 875 in total, 262 of them on macOS). Pending push runs are
+  # replaced, so the range starts at the last pushed tree this workflow ran
+  # to completion (scripts/ci_push_range.py); without such a tree nothing is
+  # listed. merge_group carries no title and skips this job.
+  # A failed or skipped decision, or an empty list, runs everything. Pinned
+  # by crates/gwt/tests/ci_concurrency_contract_test.rs.
   specs-only:
     name: Classify specs-only change
-    if: ${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    if: ${{ github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)') }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # The push classification reads this workflow's own run history.
+      actions: read
     outputs:
       specs_only: ${{ steps.classify.outputs.specs_only }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # The merge commit under test and its parents.
-          fetch-depth: 2
-          sparse-checkout: scripts/ci_specs_only.py
+          # A pull request needs the merge commit under test and its parents.
+          # A push needs the commits back to the last pushed tree that ran.
+          # The sparse checkout already fetches without blobs, and the diff
+          # reads trees only. The strings keep `0` from reading as false.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          sparse-checkout: |
+            scripts/ci_specs_only.py
+            scripts/ci_push_range.py
           sparse-checkout-cone-mode: false
+      - name: Read the push run history of this workflow
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUSH_BRANCH: ${{ github.ref_name }}
+        run: gh api --method GET "repos/$REPO/actions/workflows/coverage-ci.yml/runs" -f branch="$PUSH_BRANCH" -f event=push -f status=completed -f per_page=100 > "$RUNNER_TEMP/ci-push-runs.json"
       - name: Classify changed files
         id: classify
         shell: bash
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.event.after }}
         run: |
-          # The first parent of the tested merge commit is the current base
-          # tip. Any other checkout shape lists nothing, which is not
-          # specs-only. --no-renames lists both paths of a renamed file.
+          # Pull request: the first parent of the tested merge commit is the
+          # current base tip. Push: everything since the last pushed tree this
+          # workflow ran to completion. Any other shape, an unreadable history
+          # or a failed diff lists nothing, which is not specs-only.
+          # --no-renames lists both paths of a renamed file.
           files=""
-          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            range=$(python3 scripts/ci_push_range.py --runs-file "$RUNNER_TEMP/ci-push-runs.json" --head "$PUSH_HEAD" --event-base "$PUSH_BASE") || range=""
+            if grep -qx 'conservative=false' <<<"$range"; then
+              files=$(git diff --name-only --no-renames "$(sed -n 's/^base=//p' <<<"$range")" "$PUSH_HEAD") || files=""
+            fi
+          elif [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
             files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
           fi
           echo "$files"

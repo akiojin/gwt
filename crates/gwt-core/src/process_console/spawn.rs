@@ -2710,7 +2710,9 @@ mod tests {
     /// Observe fixture readiness before starting the deadline under test.
     /// The outer guard diagnoses a hung fixture, not a slow process startup.
     fn wait_for_pid_file(path: &std::path::Path) -> u32 {
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a fixture that never records its pid; the observed pid file decides.
         let deadline = Instant::now() + crate::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a fixture that never records its pid; the observed pid file decides.
         while std::time::Instant::now() < deadline {
             if let Some(pid) = std::fs::read_to_string(path)
                 .ok()
@@ -2728,8 +2730,10 @@ mod tests {
 
     #[cfg(windows)]
     fn wait_for_process_exit_windows(pid: u32) {
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         let deadline = Instant::now() + crate::deadline_budget::HANG_GUARD;
         let filter = format!("PID eq {pid}");
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         while std::time::Instant::now() < deadline {
             let output = crate::process::hidden_command("tasklist")
                 .args(["/FI", filter.as_str(), "/NH"])
@@ -2767,6 +2771,7 @@ mod tests {
     fn wait_for_process_exit(pid: u32) {
         // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         let deadline = std::time::Instant::now() + crate::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         while std::time::Instant::now() < deadline {
             let status = crate::process::hidden_command("kill")
                 .args(["-0", &pid.to_string()])

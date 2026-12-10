@@ -2880,12 +2880,14 @@ mod transport_tests {
             listener
                 .set_nonblocking(true)
                 .expect("nonblocking loopback listener");
-            let accept_deadline = Instant::now() + Duration::from_secs(2);
+            // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a client that never connects; the accepted connection decides the verdict.
+            let accept_deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(error)
                         if error.kind() == std::io::ErrorKind::WouldBlock
+                            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
                             && Instant::now() < accept_deadline =>
                     {
                         // test-hygiene: allow-short-duration polling interval inside the accept deadline loop; no assertion reads it
