@@ -2825,7 +2825,7 @@ fn workspace_view_marks_only_the_registered_pm_window() {
     );
 
     let native_home = temp.path().join("claude-home");
-    let _claude_home = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &native_home);
+    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native_home);
     let native_dir = native_home.join("projects/project");
     fs::create_dir_all(&native_dir).expect("native transcript directory");
     fs::write(
