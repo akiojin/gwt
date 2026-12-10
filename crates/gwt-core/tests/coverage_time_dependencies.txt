@@ -18,9 +18,6 @@ crates/gwt-agent/src/prepare.rs|public_prepare_bounds_a_hanging_direct_runner_pr
 crates/gwt-agent/src/prepare.rs|runner_probe_deadline_includes_pipe_eof_and_kills_descendants|letdeadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt-agent/src/prepare.rs|runner_probe_rejects_completion_observed_after_absolute_deadline|assert!(started.elapsed()<Duration::from_millis(400),)|1
 crates/gwt-core/src/coordination.rs|prompt_board_tail_bounds_reads_with_twelve_thousand_entries|assert!(elapsed<Duration::from_millis(200),)|1
-crates/gwt-core/src/index_coordinator.rs|a_newcomer_queues_behind_the_waiter|granted_rx.recv_timeout(Duration::from_secs(30)).expect()|1
-crates/gwt-core/src/index_coordinator.rs|wait_until|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/src/index_coordinator.rs|wait_until|letdeadline=Instant::now()+Duration::from_secs(30)|1
 crates/gwt-core/src/process_console/spawn.rs|spawn_logged_blocking_stops_finite_sleep_at_scoped_deadline|assert!(started.elapsed()<FINITE_SLEEP_TERMINATION_BOUND,,started.elapsed())|1
 crates/gwt-core/src/process_console/spawn.rs|spawn_logged_inner|Some(Instant::now()+budget)|1
 crates/gwt-core/src/process_console/spawn.rs|wait_for_pid_file|letdeadline=Instant::now()+crate::deadline_budget::HANG_GUARD|1
