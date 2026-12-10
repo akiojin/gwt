@@ -797,24 +797,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_reports_stale_metadata_and_not_ready_exit() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         use std::os::unix::fs::PermissionsExt;
 
-        let _lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).expect("home");
-        let _home = ScopedEnvVar::set("HOME", &home);
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _home = ScopedGwtHome::set(&home);
 
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         let git = |args: &[&str], cwd: &std::path::Path| {
-            let output = gwt_core::process::hidden_command("git")
+            // The fixture home is not handed to a child, so keep host Git
+            // configuration out of the fixture repository explicitly.
+            let output = gwt_core::test_support::fixture_git_command(cwd)
                 .args(args)
-                .current_dir(cwd)
                 .output()
                 .expect("git");
             assert!(
@@ -840,10 +837,10 @@ mod tests {
         git(&["commit", "-m", "init"], &repo);
 
         let runner_log = tmp.path().join("runner-log.txt");
-        let _log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+        let _log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
         let payload =
             r#"{"ok": true, "scopes": {"issues": {"state": "stale"}}, "stale_scopes": ["issues"]}"#;
-        let _payload_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
+        let _payload_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
         let python = gwt_core::runtime::project_index_python_path();
         std::fs::create_dir_all(python.parent().expect("venv dir")).expect("create venv dir");
         std::fs::write(
@@ -878,9 +875,9 @@ mod tests {
         assert!(out.contains("\"stale_scopes\""), "{out}");
 
         // Missing scopes return the typed retryable exit code (FR-388).
-        let _wait = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "100");
+        let _wait = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "100");
         let missing_payload = r#"{"ok": true, "scopes": {"issues": {"state": "missing"}}}"#;
-        let _missing_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
+        let _missing_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
         let mut out = String::new();
         let mut not_ready = command;
         not_ready.json = true;

@@ -1678,7 +1678,15 @@ mod tests {
             before_response: impl Fn() + Send + Sync + 'static,
             redirect_location: Option<String>,
         ) -> Self {
-            let runtime = Runtime::new().expect("terminal bridge runtime");
+            // The server answers away from the test thread, where a
+            // thread-local pin would not apply: its threads take the caller's
+            // environment pins (SPEC #4072).
+            let fixture_env = gwt_core::env::overrides();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .on_thread_start(move || std::mem::forget(fixture_env.install()))
+                .build()
+                .expect("terminal bridge runtime");
             let listener = runtime
                 .block_on(TcpListener::bind(("127.0.0.1", 0)))
                 .expect("terminal bridge listener");
@@ -4716,8 +4724,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let server = TerminalBridgeServer::start(
@@ -4736,8 +4743,10 @@ format_version: Some(1),
             pr: None,
         };
         with_terminal_bridge_env(&fixture, &server, |env| {
+            let fixture_env = gwt_core::env::overrides();
             let result = std::thread::scope(|scope| {
                 let finalizer = scope.spawn(move || {
+                    let _env = fixture_env.install();
                     gwt_core::workspace_projection::transact_workspace_state_at_with_commit(
                         &current,
                         &works,
@@ -4817,8 +4826,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let initial_event_count = fixture.canonical_work().events.len();
         let repo = fixture.git.repo.clone();
