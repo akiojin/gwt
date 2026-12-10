@@ -2,7 +2,7 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -122,7 +122,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-054**: `board` は repo-scoped index scope として `~/.gwt/index/<repo-hash>/board/` に格納され、`index-board` / `search-board` / `gwt index rebuild --scope board` / `status.board` を公開する。
 - **FR-055**: Board index は `~/.gwt/projects/<repo-hash>/coordination/events.manifest.json` と segmented event history を入力とし、legacy `$PROJECT/.gwt/coordination` を fallback として読む。
 - **FR-056**: Board search results は entry id、kind、author、title_summary、body preview、audience、topics、owners、distance を返し、GUI 側で Board audience scope に合わせて visibility filter を適用する。
-- **FR-057**: GUI は `WindowPreset::Index` / `WindowSurface::Index` を持ち、Canvas/Add Window と command palette から dedicated Index window を開ける。
+- **FR-057**: GUI は `WindowPreset::Index` / `WindowSurface::Index` を持ち、Canvas/Add Window と command palette から dedicated Index window を開ける。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-058**: Settings ウィンドウから Index tab/panel を撤去し、`settings:open target=index` は dedicated Index window へ route する。
 - **FR-059**: Index window は Search と Health の 2 tab を持ち、Search では scope toggles、Files/Docs worktree select、result list、preview detail、Open action を提供する。
 - **FR-060**: `search_project_index` WebSocket request は query、request_id、scope list、optional worktree hash を受け、`project_index_search_results` または `project_index_search_error` を client-scoped に返す。
@@ -175,10 +175,10 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-107**: Board current-workspace audience updates continue to derive their IDs after both `workspace_state` and `active_work_projection` changes.
 - **FR-108**: `renderAppState()` must skip full `renderProjectTabs()` when the incoming tab shell key is unchanged from the currently rendered tab shell key.
 - **FR-109**: The tab shell key includes tab order, tab id, tab title, tab project root, and `active_tab_id`. It intentionally excludes workspace window geometry and viewport state.
-- **FR-110**: Runtime status dot updates continue through `applyStatus()` / `refreshProjectTabDots()` and must not require a full Project Tabs render on every `workspace_state`.
-- **FR-111**: Any added, removed, reordered, renamed, re-rooted, or active-tab-changed project tab still triggers a full Project Tabs render immediately.
-- **FR-112**: `renderProjectPicker()` must not call `renderRecentProjects()` while the picker is hidden because an active project tab exists.
-- **FR-113**: The visible picker still renders Recent Projects when no active project tab exists.
+- **FR-110**: Runtime status dot updates continue through `applyStatus()` / `refreshProjectTabDots()` and must not require a full Project Tabs render on every `workspace_state`.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-111**: Any added, removed, reordered, renamed, re-rooted, or active-tab-changed project tab still triggers a full Project Tabs render immediately.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-112**: `renderProjectPicker()` must not call `renderRecentProjects()` while the picker is hidden because an active project tab exists.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-113**: The visible picker still renders Recent Projects when no active project tab exists.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-114**: The Open Project split menu continues to render current Recent Projects when the menu is opened, even if hidden picker renders were skipped.
 - **FR-115**: Re-rendering Recent Projects must be guarded by a recent-project key so unchanged lists do not rebuild the same DOM repeatedly.
 - **FR-116**: `renderWorkspace()` must apply viewport changes before evaluating any window-shell skip guard.
@@ -212,7 +212,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-144**: `renderWorkspace()` must keep clearing `focusedId` when there is no valid topmost active window.
 - **FR-145**: `applyStatus()` must track a per-window runtime status key and return before chip/label/overlay/telemetry/window-list/project-tab-dot writes when normalized runtime state, effective detail, preset, and runtime visibility are unchanged.
 - **FR-146**: The runtime status key must include normalized runtime state, effective detail text, preset/runtime-status visibility, and the derived agent telemetry state.
-- **FR-147**: A changed runtime state or detail must still update `windowRuntimeStateMap`, `detailMap`, the visible status chip/title/overlay, Operator telemetry, Window List rows, and project tab dots.
+- **FR-147**: A changed runtime state or detail must still update `windowRuntimeStateMap`, `detailMap`, the visible status chip/title/overlay, Operator telemetry, Window List rows, and project tab dots.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-148**: Status events for windows that are not mounted must still update the runtime/detail maps and refresh dependent list/tab-dot surfaces only when the runtime status key changes.
 - **FR-149**: Removing a window must clear its runtime status key with the other per-window render/runtime state.
 - **FR-150**: Preset/body remounts must not inherit stale runtime status DOM state; preset/runtime visibility changes must invalidate the runtime status key.
@@ -470,7 +470,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-033**: Settings の `Index` タブで `scope × worktree` テーブルが描画され、scope 単位および worktree 単位の `Rebuild` で個別修復が走る。rebuild 完了は WebSocket 経由でテーブル更新に反映される。（原典 SC-033）
 - **AC-034**: 複数 worktree の片方だけが `files` / `files-docs` 不健全のとき、worktree タブの dot indicator が当該 worktree のみ赤になる。`issues` / `specs` のみ不健全のときはどの worktree タブにも dot を出さない。Superseded by SPEC-2013 SC-008: Index health ready/repairing/error must not affect the project-tab Agent activity dot.（原典 SC-034）
 - **AC-035**: 上部 badge を click すると、状態が `repair_required` / `error` / `repairing` のどれであっても Settings.Index タブが直接開く。（原典 SC-035）
-- **AC-036**: Add Window modal と command palette から Index window を開け、Settings ウィンドウには Index tab が残らない。（原典 SC-036）
+- **AC-036**: Add Window modal と command palette から Index window を開け、Settings ウィンドウには Index tab が残らない。（原典 SC-036）（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-037**: `search_project_index` request が `board` と `files-docs` scope を含めて deserialize され、result event は typed target (`issue` / `spec` / `lesson` / `board` / `file`) を serialize する。（原典 SC-037）
 - **AC-038**: `search-board` は Board coordination history から entry を index/search し、status payload は `board` scope health を返す。（原典 SC-038）
 - **AC-039**: Index Health tab は `board` row を含む repo-shared scopes と per-worktree `files` / `files-docs` を同じ table で表示し、Rebuild 操作を dispatch できる。（原典 SC-039）
@@ -876,3 +876,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目184 を統合し、FR-427・AC-071 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の現行版に ID つきで定義されていながら v1 に無かった 164 件を原文のまま追加した（Phase 35〜60 の FR-156〜FR-289 が 134 件、2026-07-04 Index Window Follow-up の FR-365〜FR-370 が 6 件、Phase 69 の FR-371〜FR-378 が 8 件〔原典の Phase 70 優先の注記つき〕、Phase 71 の AS-20〜AS-33 が 14 件、Issue #4840 の AC-9 revised contract が 2 件〔AC-4840-9' / AC-4840-9''〕）。原典の行の折り返し位置で切り詰められていた 46 件（FR-379〜FR-401 のうち 23 件、AC-041〜AC-056 のうち 13 件、NF-002〜NF-012 のうち 10 件）の本文を原典の全文へ差し替えた。転記注記の「欠番あり」を事実（原典の欠番は FR-290〜FR-364）に直した。既存 ID の付け替えはない。
 - v3 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の ID なしの規範的な箇条を照合し、仕様に無かった 290 件を AC-072〜AC-361 として原文のまま追加した（受け入れシナリオ 277 件〔US-1〜US-6、2026-05-15〜06-06 の Amendment 20 節、Phase 36〜60、2026-07-04 Index Window Follow-up、Phase 69、Phase 70、Phase 70a、Issue #3815 Addendum〕、Issue #3815 Addendum の成功基準 3 件、Phase 61〜65 と Issue #4298 / #4840 / #6956 / #6979 の Acceptance・成功基準の文 10 件）。2026-06-17 Cross-reference（`works` semantic scope）の導入文と 5 項を FR-428〜FR-433 として、Phase 71 の Out of Scope 5 項と Issue #4205 / #4698 / #4840 / #6979 の節の範囲外の文 4 件を対象外へ、原文のまま追加した。既存の行の文面と ID は変えていない（FR-156〜FR-289 の移動もしていない）。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-057、AC-036、FR-110、FR-111、FR-112、FR-113、FR-147。文面は変えていない。

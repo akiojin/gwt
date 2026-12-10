@@ -2,7 +2,7 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -44,6 +44,13 @@ gwt バイナリへ埋め込まれたスキル bundle の Worktree への配布�
 - Phase 29 Addendum（Issue #3830）の Out of Scope：WebSocket protocol, server principal structure, pane teardown semantics, Issue Monitor policy, and GUI rendering are unchanged.
 - Issue #4125 の節の Out of scope：parser/runtime ownership types, persistence format, execution settlement gates, and daemon/Host bridge recovery.
 - Issue #5609 の節の Out of scope：other I/O paths, new configuration/locking abstractions, hook content, UI, retained handles, and the separate nextest stress-result defect.
+- parser/runtime ownership types, persistence format, execution settlement gates, and daemon/Host bridge recovery.（補完 2026-12-10：原典 spec コメント 6623555809 280 行、「Issue #4125: build lifecycle owner parameter alignment」の「Out of scope:」段落。直前の ID は FR-014r）
+- new fallback configuration/state, broad trust, GUI presentation, verification admission, and changes to intentionally pinned private fixture projects.（補完 2026-12-10：原典 spec コメント 6623555809 334 行、「Issue #5270: Stable identity across browser-check and launch」の「Out of scope:」段落。直前の ID は AC-5270-6）
+- other I/O paths, new configuration/locking abstractions, hook content, UI, retained handles, and the separate nextest stress-result defect.（補完 2026-12-10：原典 spec コメント 6623555809 350 行、「Issue #5609: Windows atomic managed asset publication」の「Out of scope:」段落。直前の ID は FR-PUBLISH-5609-2）
+- restore producer修復、旧第3入力の再開、Work終端意味変更、Normal/ledger writer全体、任意state clear、新API、全skill一般化、parent全体のDone判定。（補完 2026-12-10：原典 spec コメント 6623555809 395 行、「Acceptance Criteria」の「Non-goals:」段落。直前の ID は AC-907）
+- existing six-state health display and exact labeled metadata acceptance, with same seven backend cases (no Cartesian expansion), plus one pre-existing CI fixture observing exact Closed(error=None) physical completion. Production hook/UI/owner/trust/lifecycle/guard/threads behavior is unchanged. Review's three intents were addressed and replied on PR #6676. Original d05 normal CI2066PASS/1FAIL and its old coverage, local daemon-source/Node26 trace FAILs, unknown original CI mailbox order, historical4735/3165/6576 FAIL/UNKNOWN and all budgets remain preserved. This record supersedes only the active T-HUX2-022 current-head AC907 pending status; it does not retroactively change any old failure.（補完 2026-12-10：原典 spec コメント 6623555809 452 行、「2026-11-03 T-HUX2-022 finite slice delivered (PR #6676)」の「Scope:」段落）
+- durable job/status API、新store/queue/configレイヤ、writer/trust/launch/runtime owner契約の再設計、別owner4777の復元精算修正。（補完 2026-12-10：原典 spec コメント 6623556045 76 行、「2026-11-03 PR6687 review remediation Plan」の「Non-goals:」段落）
+- timeout値の増加、global default変更、unknown/rejected時のfallback緩和、test assertionの弱体化、4777の他source取込、branch/cherry-pick/worktree操作、親Issue全体やinstalled own-actorの受入。（補完 2026-12-10：原典 spec コメント 6623556045 93 行、「2026-11-03 repeated coverage failure: bounded existing dependency repair」の「Non-goals:」段落）
 
 ## 用語
 
@@ -530,6 +537,12 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - **AS-LC-05**: diagnosisと実操作が一致し、通常未完了ActiveのStopと既#4623 fallbackを保持。
 - **AS-LC-06**: 通常検証・review・配布後だけ正規本人が新経路を利用でき、旧診断の再開や親受入へ流用しない。
 
+### 段落単位の欠けの補完（2026-12-10、原典の「Acceptance:」段落、補完時に付番）
+
+- **AC-908**: #4125 AC-1 through AC-3 are the owner checklist. Both distributed gwt-execute assets document the accepted params; existing CLI lifecycle tests cover the accepted shape and a focused skill contract regression prevents guidance drift.（補完 2026-12-10：原典 spec コメント 6623555809 279 行、「Issue #4125: build lifecycle owner parameter alignment」の「Acceptance:」段落。直前の ID は FR-014r。元は ID なし、補完時に付番）
+- **AC-909**: offline/unmatched socketでrepairをqueueせず、live送信とread recoveryは維持。lost repairは旧replyを採用せずunknownを保持し、通常read/refreshが前回修復結果を誤って消さない。同rootはbusyの相関付きerror、別rootは並行可、正常/IO error/spawn失敗/closure破棄でflight解放。元のlive headed暗明で安全なmanaged command driftがGUI repair後に期待bytesへ戻り、no-opを見逃さない。fresh完全matrix、独立review/threads、必須CI/scoped coverageと通常配送まで継続。（補完 2026-12-10：原典 spec コメント 6623556045 77 行、「2026-11-03 PR6687 review remediation Plan」の「Acceptance:」段落。元は ID なし、補完時に付番）
+- **AC-910**: 元Completed restore/terminal convergenceの既存testsを追加した全canonical matrixにPASS、元のassertは不変、失敗時は既tracing captureでboundary errorを出す。修正後exact-head必須CI/coverage成功まで配送を完了扱いにしない。前2FAIL/旧UNKNOWNを保存。（補完 2026-12-10：原典 spec コメント 6623556045 94 行、「2026-11-03 repeated coverage failure: bounded existing dependency repair」の「Acceptance:」段落。元は ID なし、補完時に付番）
+
 ## 非機能要件
 
 - **NF-001**: 管理対象 Claude/Codex hook の再生成は、ユーザー定義 hook と無関係な top-level 設定の 100% を保持しなければならない。（原典 NFR-001）
@@ -558,3 +571,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v1 r4（2026-12-08、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）の現行版に ID つきの定義行があり本ファイルに定義行が無かった 12 件（FR-033h・FR-033i・FR-033j、FR-BC-001〜FR-BC-004、FR-HBIN-011・FR-HBIN-012、SC-033h・SC-033i・SC-033j）を、原典の ID と文面のまま追加した。既存の行は変更なし。
 - v2 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555809、「Issue #4267: Provider-specific generated guidance」）で FR-4267-2 の直後に続き、仕様のどこにも無かった「Acceptance: …」の行（FR-4267-1・FR-4267-2 の受け入れ条件と、足してはならないものの列挙。1 行）を、FR-4267-2 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
 - v3 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）に同じ ID の定義が無い行 130 件と、原典の ID なしの規範的な箇条を照合した。FR-212 に、落ちていた「#4798 AC-2 clarification」の後半 1 文と原典の見出し語を戻した（差し替え 1 件）。原典に在って仕様に無かった受け入れシナリオ・成功基準・受け入れの箇条 82 件を AC-109〜AC-190 として、ID つきの AS-BC-1〜4・AS-LC-01〜06（10 件）を原典の ID のまま、2026-05-13 Review closure の closure contract を FR-217 として足した。対象外の節に、原典の Out of Scope の項目 11 件（2026-08-04 Update 4、2026-08-12 Correction 3、Phase 29 Addendum 2、Issue #4125 の節 1、Issue #5609 の節 1）を足した。振る舞いの節の Issue #4125 の段落に、訳で落ちていた条件を含む原文 2 箇条を併記した。ほかの行は変更なし。
+- v4 r1（2026-12-10、#8149）：段落単位の欠け 10 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 7 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-908〜AC-910 の 3 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
