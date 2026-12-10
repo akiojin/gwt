@@ -388,7 +388,17 @@ jobs:
 
   build-dmg:
     name: Build DMG installer (macOS ${{ matrix.expected_arch }})
-    needs: create-tag
+    # Issue #5170: this job used to repeat build-gwt's release build for the
+    # same target. One release build takes 45 to 68 minutes of a macOS runner
+    # (about 5 for the dependencies, the rest in the workspace LTO), so a
+    # candidate held four macOS runners for most of an hour and pull request
+    # checks waited behind it: release jobs were 1252 of the 2385 macOS
+    # runner minutes measured on 2026-12-10, with the macOS runners at their
+    # concurrency limit 83% of the time. The DMG packages the binaries
+    # build-gwt built from the stamped version, so the app reports the same
+    # version as the portable archive. Pinned by
+    # crates/gwt/tests/release_workflow_contract_test.rs.
+    needs: [create-tag, build-gwt]
     if: needs.create-tag.outputs.tag_name != ''
     runs-on: macos-latest
     env:
@@ -397,54 +407,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            expected_arch: arm64
+          - expected_arch: arm64
+            archive_name: gwt-macos-arm64.tar.gz
             dmg_name: gwt-macos-arm64.dmg
-          - target: x86_64-apple-darwin
-            expected_arch: x86_64
+          - expected_arch: x86_64
+            archive_name: gwt-macos-x86_64.tar.gz
             dmg_name: gwt-macos-x86_64.dmg
     steps:
+      # The app bundle takes its icon from the repository.
       - uses: actions/checkout@v7
-      # Issue #8213: develop carries the version of the last formal release.
-      # A release candidate is built from that source with its own version, so
-      # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
-      # this checkout; Cargo rewrites Cargo.lock for the workspace packages.
-      - name: Apply release candidate version
-        if: needs.create-tag.outputs.prerelease == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' Cargo.toml
-          grep -m1 '^version = ' Cargo.toml
-      - name: Reset broken pre-installed Rust on macOS runners
-        shell: bash
-        run: |
-          set -e
-          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
-          # macOS images can provide rustup outside ~/.cargo/bin via Homebrew.
-          # After the home reset, dtolnay's `command -v rustup` still finds it
-          # and skips both its install and the $CARGO_HOME/bin PATH update.
-          # That leaves no rustc/cargo proxy under ~/.cargo/bin and aborts
-          # later steps with "rustc: command not found". Run rustup-init
-          # ourselves so the proxies live under ~/.cargo/bin, then prepend
-          # that directory so dtolnay picks our rustup over the stray one.
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain none --no-modify-path
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/download-artifact@v8
         with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: gwt-dmg-${{ matrix.expected_arch }}
-        continue-on-error: true
-      - name: Build gwt bundle binaries
-        run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd
+          name: ${{ matrix.archive_name }}
+          path: build-gwt-artifact
       - name: Prepare arch-specific binaries
         run: |
+          set -euo pipefail
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/gwt dist/gwt
-          cp target/${{ matrix.target }}/release/gwtd dist/gwtd
+          tar -xzf "build-gwt-artifact/${{ matrix.archive_name }}" -C dist gwt gwtd
           test "$(lipo -archs dist/gwt)" = "${{ matrix.expected_arch }}"
           test "$(lipo -archs dist/gwtd)" = "${{ matrix.expected_arch }}"
       - name: Create app bundle
