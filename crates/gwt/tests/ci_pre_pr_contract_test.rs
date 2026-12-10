@@ -10,33 +10,132 @@ fn workflow(name: &str) -> Value {
     .unwrap()
 }
 
+const WINDOWS_LIVE_JOB: &str = "test-windows-live";
+const WINDOWS_LIVE_STEPS: [&str; 4] = [
+    "Build checkout binaries for Windows cold restart",
+    "Verify Windows Works cold restart in both themes",
+    "Verify shared machine slot return across two projects in both themes",
+    "Retain Windows cold restart evidence",
+];
+
+/// Issue #5170: `Test (Windows agent launch)` decided the Test workflow in 6
+/// of 16 pull request runs on 2026-12-10 (p50 22.0 minutes). It built the
+/// provider E2E, ran it, rebuilt the operational binaries, and only then ran
+/// the two live browser checks. The browser checks own a job that starts with
+/// the provider E2E instead of after it; `Test (Rust, Windows)` requires it.
 #[test]
-fn windows_cold_restart_restores_operational_binaries_after_cargo_tests() {
+fn windows_live_browser_checks_own_a_job_required_by_rust_windows() {
     let document = workflow("test.yml");
-    let steps = document["jobs"]["test-windows-agent-launch-e2e"]["steps"]
+    let jobs = &document["jobs"];
+    let live = &jobs[WINDOWS_LIVE_JOB];
+    let agent = &jobs["test-windows-agent-launch-e2e"];
+    assert_eq!(live["name"], "Test (Windows live browser checks)");
+    assert_eq!(live["needs"], "source-sync");
+    assert_eq!(live["if"], agent["if"]);
+    assert_eq!(live["runs-on"], "windows-latest");
+    assert!(live["continue-on-error"].is_null());
+    assert!(live["strategy"].is_null());
+    let steps = live["steps"].as_sequence().unwrap();
+    let agent_steps = agent["steps"].as_sequence().unwrap();
+    for name in WINDOWS_LIVE_STEPS {
+        assert!(steps.iter().any(|step| step["name"] == name), "{name}");
+        assert!(
+            agent_steps.iter().all(|step| step["name"] != name),
+            "{name} must not lengthen the provider launch job"
+        );
+    }
+    // Same shared dependency cache as the other Windows jobs.
+    assert!(steps.iter().any(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|uses| uses.starts_with("Swatinem/rust-cache@"))
+            && step["with"]["shared-key"] == "windows-workspace"
+    }));
+    let retain = steps
+        .iter()
+        .find(|step| step["name"] == "Retain Windows cold restart evidence")
+        .unwrap();
+    assert_eq!(retain["if"], "${{ always() }}");
+    assert_eq!(retain["with"]["name"], "windows-works-cold-restart");
+    let paths = retain["with"]["path"].as_str().unwrap();
+    for path in [
+        "crates/gwt/playwright/test-results/",
+        "windows-works-headed.json",
+        "windows-shared-pool-headed.json",
+    ] {
+        assert!(paths.contains(path), "{path}");
+    }
+
+    // A documentation-only change skips the job, as it did inside the provider
+    // launch job; any other outcome than success fails the required check.
+    let gate = &jobs["test-windows-required"];
+    assert!(gate["needs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|need| need == WINDOWS_LIVE_JOB));
+    let require = gate["steps"][0].clone();
+    assert_eq!(
+        require["env"]["LIVE_RESULT"],
+        "${{ needs.test-windows-live.result }}"
+    );
+    assert_eq!(
+        require["env"]["DOCS_ONLY"],
+        "${{ needs.source-sync.outputs.docs_only }}"
+    );
+    let run = require["run"].as_str().unwrap();
+    let check = run
+        .lines()
+        .find(|line| line.contains("LIVE_RESULT") && line.contains("test "))
+        .unwrap();
+    #[cfg(unix)]
+    for (result, docs_only, passes) in [
+        ("success", "", true),
+        ("success", "true", true),
+        ("skipped", "true", true),
+        ("skipped", "", false),
+        ("skipped", "false", false),
+        ("failure", "true", false),
+        ("cancelled", "true", false),
+    ] {
+        let status =
+            gwt_core::process::resolved_command(gwt_core::process::ProcessPlanRequest::new("bash"))
+                .unwrap()
+                .args(["-e", "-o", "pipefail", "-c", check])
+                .env("LIVE_RESULT", result)
+                .env("DOCS_ONLY", docs_only)
+                .status()
+                .unwrap();
+        assert_eq!(status.success(), passes, "{result} / {docs_only:?}");
+    }
+    assert!(document["jobs"]["report-post-merge-failure"]["needs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|need| need == WINDOWS_LIVE_JOB));
+}
+
+/// `cargo test` arms test-gh-guard in the binaries it emits. The live job
+/// never runs it, so its one build produces the operational binaries the
+/// browser uses, while the Chromium download overlaps the build.
+#[test]
+fn windows_cold_restart_uses_operational_binaries_built_in_its_own_job() {
+    let document = workflow("test.yml");
+    let steps = document["jobs"][WINDOWS_LIVE_JOB]["steps"]
         .as_sequence()
         .unwrap();
-    let last_test = steps
-        .iter()
-        .rposition(|step| {
-            step["run"]
-                .as_str()
-                .is_some_and(|run| run.contains("cargo test"))
-        })
-        .unwrap();
-    let restore = steps
-        .iter()
-        .position(|step| step["name"] == "Build checkout binaries for Windows cold restart")
-        .unwrap();
-    let browser = steps
-        .iter()
-        .position(|step| step["name"] == "Verify Windows Works cold restart in both themes")
-        .unwrap();
-    assert!(
-        last_test < restore && restore < browser,
-        "cargo test arms test-gh-guard; restore operational binaries before headed verification"
-    );
-    let build = steps[restore]["run"].as_str().unwrap();
+    for step in steps {
+        let run = step["run"].as_str().unwrap_or_default();
+        assert!(!run.contains("cargo test") && !run.contains("nextest"));
+    }
+    let position = |name: &str| steps.iter().position(|step| step["name"] == name).unwrap();
+    let restore = position("Build checkout binaries for Windows cold restart");
+    assert!(restore < position("Verify Windows Works cold restart in both themes"));
+    let preparation = &steps[restore];
+    assert_eq!(preparation["shell"], "bash");
+    assert_eq!(preparation["timeout-minutes"], 30);
+    assert_eq!(preparation["env"]["CARGO_PROFILE_DEV_DEBUG"], "0");
+    let build = preparation["run"].as_str().unwrap();
     assert!(
         build
             .find("cargo build -p gwt --example exact_relaunch_capacity")
@@ -45,6 +144,65 @@ fn windows_cold_restart_restores_operational_binaries_after_cargo_tests() {
                 .find("cargo build -p gwt --bin gwt --bin gwtd")
                 .unwrap()
     );
+    // Execute the workflow body: the download and the build must overlap and
+    // be joined, including when either fails. The FIFO avoids
+    // scheduling-time assertions.
+    #[cfg(unix)]
+    {
+        let probe = r#"
+mkfifo "$PROBE_DIR/ready" "$PROBE_DIR/release"
+exec 3<>"$PROBE_DIR/ready"
+exec 4<>"$PROBE_DIR/release"
+bash() {
+    test "$*" = 'scripts/install-playwright-browsers.sh browsers' || return 98
+    printf 'ready\n' >&3
+    read -r -t 5 -u 4 || return 97
+    touch "$PROBE_DIR/browser-finished"
+    return "$BROWSER_EXIT"
+}
+cargo() {
+    case "$*" in
+        'build -p gwt --example exact_relaunch_capacity')
+            read -r -t 5 -u 3 || return 97
+            printf 'release\n' >&4
+            touch "$PROBE_DIR/example-finished"
+            return "$EXAMPLE_EXIT" ;;
+        'build -p gwt --bin gwt --bin gwtd')
+            touch "$PROBE_DIR/binaries-finished"
+            return "$BUILD_EXIT" ;;
+        *) return 98 ;;
+    esac
+}
+"#;
+        for (example_exit, build_exit, browser_exit, expected) in [
+            (0, 0, 0, 0),
+            (0, 17, 0, 17),
+            (0, 0, 19, 19),
+            (0, 17, 19, 17),
+            (23, 0, 0, 23),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let result = gwt_core::process::resolved_command(
+                gwt_core::process::ProcessPlanRequest::new("bash"),
+            )
+            .unwrap()
+            .args(["-e", "-o", "pipefail", "-c"])
+            .arg(format!("{probe}\n{build}"))
+            .env("PROBE_DIR", dir.path())
+            .env("EXAMPLE_EXIT", example_exit.to_string())
+            .env("BUILD_EXIT", build_exit.to_string())
+            .env("BROWSER_EXIT", browser_exit.to_string())
+            .output()
+            .unwrap();
+            assert_eq!(result.status.code(), Some(expected), "{result:?}");
+            // A failed example build never produces the binaries.
+            let binaries = dir.path().join("binaries-finished").exists();
+            assert_eq!(binaries, example_exit == 0, "{result:?}");
+            for marker in ["example-finished", "browser-finished"] {
+                assert!(dir.path().join(marker).exists(), "{marker}");
+            }
+        }
+    }
 }
 
 /// Issue #5170: each theme of the shared machine slot check spends most of its
@@ -54,7 +212,7 @@ fn windows_cold_restart_restores_operational_binaries_after_cargo_tests() {
 #[test]
 fn windows_shared_slot_check_runs_both_themes_side_by_side() {
     let document = workflow("test.yml");
-    let steps = document["jobs"]["test-windows-agent-launch-e2e"]["steps"]
+    let steps = document["jobs"][WINDOWS_LIVE_JOB]["steps"]
         .as_sequence()
         .unwrap();
     let step = |name: &str| steps.iter().find(|step| step["name"] == name).unwrap();
