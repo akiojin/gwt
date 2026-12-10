@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -440,6 +440,24 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-200**: The Monitor owns automatic queue admission when autonomous_mode is true. A registered project PM uses issue.monitor.priority.move as the canonical single-Issue ordering operation, including before an Issue has an inbox row. The saved order applies when eligible candidates arrive and before the next normal launch; existing urgent precedence, readiness, claims and active launches remain authoritative. Priority does not grant eligibility.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
 - **FR-201**: Registered PM queue.push, including force:true takeover, and queue.remove are refused in autonomous mode before any GitHub claim or preference mutation, with a reason and priority.move recovery. These queue exclusions and foreign-claim takeovers remain available to the GUI owner and retain historical behavior with autonomous mode OFF. Existing identity-bound stop safety and user-owned hold controls remain separate lifecycle contracts, not PM queue admission.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
 - **FR-202**: Automatic refill uses saved priority order for candidate selection and stored normal queue order. open_pr_pending_delivery entries do not consume refill capacity; active/pending ownership still does. Closed/completed terminal entries follow the existing retirement contract. No labels/readiness eligibility or PM priority decision policy is changed.（元は ID なし、転記時に付番。原典「Issue #7508: autonomous PM queue contract (2026-11-18)」の本文）
+
+### PM の報告の原則（2026-12-10、オーナー明言）
+
+specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜FR-030）を、置き場の決定（2026-12-10 オーナー承認「PM 報告の 5 条は本仕様へ」）で移した。主語は PM である。スケジューラーが持つのは報告の材料（同仕様 FR-022）だけで、画面に何を出すかは specs/pm/pm-window-chat-only.md（FR-003）が定める。本節は報告の中身の規則を定める。
+
+- **FR-203**: PM の定期の報告は、対象の課題が 1 つでも開いている限り、「何が動いたか」「何が詰まっているか」「次に何が起きるか」の 3 つを必ず含む。（根拠：2026-12-10 00:43 オーナー明言。2026-12-10 のオーナー裁定の要点 (8)）
+- **FR-204**: 「変化なし」だけの報告は、報告として扱わない。PM はそれを出さない。（根拠：2026-12-10 00:43 オーナー明言「変化なしは報告ではない」。裁定の要点 (8)「変化なしとだけ言う報告は不可」）
+- **FR-205**: 変化が無いと述べるときは、何について変化が無いのかを示す。対象を示さない「変化なし」は無効とする。（根拠：2026-12-10 00:48 オーナー追加明言）
+- **FR-206**: 課題が開いているのに変化が無い状態は、中立の状態ではなく問題として扱う。PM は、止まっている理由と次の一手を添えて、問題として報告する。（根拠：2026-12-10 00:48 オーナー追加明言。裁定の要点 (8)「変化の無い open な Issue は問題として理由と次手を添える」）
+- **FR-207**: 全体として「変化なし」と報告してよいのは、対象の課題がすべて閉じているときだけとする。（根拠：2026-12-10 00:43 オーナー明言「変化なしの報告を PM がするのは、全ての Issue が無くなったときぐらい」）
+
+未決：課題が「止まっている」と見なすまでの時間（FR-206）。決定が無い。
+
+既存の規則との関係（解決はしない。所在だけを挙げる）：
+
+- 「変化の無いサイクルは黙る」（Issue #5306 の規律）、FR-151 の「全カテゴリが空のときだけ無出力終了できる」、AC-047 の「状態・影響・要求 action が同じ次 tick は Reports を新規投稿しない」、specs/pm/pm-window-chat-only.md FR-003 の「報告しないサイクルは画面に何も増やさない」は、「変化なし」という報告を出さない点で FR-204 と同じ向きである。
+- 開いている課題に動きが無いことを問題として報告する（FR-206）と、同じ状態の次のサイクルは投稿しない（AC-047）のあいだで、止まったままの課題をどの頻度で報告し直すかは、どちらにも定めが無い。FR-150（未解消待ちは毎サイクル再掲する）と RPT（報告頻度）の優先関係も含めて、裁定が無い。
+- FR-178（止まった作業は、理由と次の手つきで知らせる）は FR-206 と同じ向きである。
 
 ## 受け入れ基準
 
@@ -1161,6 +1179,13 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **AC-118**: User scenario: opening Reports or Execution Log shows the latest content initially. New content follows the tail while the reader is at the bottom; a reader reviewing history keeps their position, including tab switches and PM window hide/reveal.（元は ID なし、転記時に付番。原典「Issue #6235 — Reports / Execution Log scroll continuity (2026-10-26)」の「User scenario:」の段落）
 - **AC-119**: Success criteria: focused pm-chat / terminal-viewport-reflow Node tests and pm-chat-live headed cases pass, fresh canonical pre-pr verification passes, and the Ready PR merges into develop.（元は ID なし、転記時に付番。原典「Issue #6235 — Reports / Execution Log scroll continuity (2026-10-26)」の「Success criteria:」の文）
 
+### PM の報告の原則（2026-12-10、オーナー明言）
+
+- **AC-120**: 開いている課題がある状態の定期の報告に、動いたこと・詰まっていること・次に起きることの 3 つがある。（検証方法：報告の内容の確認）（FR-203）
+- **AC-121**: 開いている課題がある状態で、「変化なし」だけの報告が出ない。変化が無いと述べる報告には、対象が示されている。（検証方法：動きの無い時間帯の報告の確認）（FR-204、FR-205）
+- **AC-122**: 開いている課題に動きが無いとき、報告がそれを問題として挙げ、止まっている理由と次の一手を含む。（検証方法：課題を止めた状態での報告の確認）（FR-206）
+- **AC-123**: 対象の課題がすべて閉じているときにだけ、全体としての「変化なし」が報告される。（検証方法：課題が残っている状態と、すべて閉じた状態の報告の比較）（FR-207）
+
 ## 非機能要件
 
 FR-046〜063 cross-cutting completion criteria（原典）:
@@ -1202,3 +1227,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v4 r1（2026-12-09、#8149）：原典（Issue #3431 の spec コメント 7172891848、「T235 配送観測のpure分類」）で AC-3431-DCLASS3 の直後に続く行のうち、仕様のどこにも無かった対象外の 1 文（「新しいremote取得・schema/store・GUIは対象外。」）を、AC-3431-DCLASS3 の行の末尾へ原文のまま戻した。同じ行の残り（T235〜T238 と親 SPEC の未完了の状態、User Verification Result、Agent Visual Check）は状態と配送の記録であり転記していない。ID・既存の文面・ほかの行は変えていない。
 - v5 r1（2026-12-09、#8149）：原典に同じ ID の無い行と、要件 10 件（FR-006／029／046／047／064／115／125／126／127／130）に原典が後から足した補足を、原典（Issue #3431 の spec コメント 9 件、7172888327〜7172892268）と照合した。補足は 10 件すべてで欠落または要約があり、原典の文面で補った（差し替え 5 件：FR-006・FR-064・FR-125・FR-126・FR-127 の括弧書き。追記 5 件：FR-029・FR-046・FR-047・FR-115・FR-130）。原典に同じ ID の無い行では FR-3431-R7 の「根拠」の言い換えを原典の「観測」「根拠」の 2 箇条に差し替えた（1 件）。原典の ID なしの規範的な箇条で仕様に無かった 112 件を、原典の文面のまま追加した（機能要件 FR-183〜FR-202 の 20 件：Issue #3550／#3538 の是正 4 箇条、Issue #3812・#5286・#5306・#3897・#6235・#7508 の節の本文。受け入れ基準 AC-067〜AC-119 の 53 件：2026-08-06 の追加受け入れシナリオ、Issue #3550／#3538 の Corrective acceptance scenarios、各 Addendum の成功基準、Issue #6235 の User scenario。「対象外」へ見出しが Out of scope の節の 14 項目、「振る舞い」へユーザーストーリー 9 件とエッジケース 16 件）。原典に同じ ID の無いほかの行（AC-001〜AC-060 の集約の行を含む）は変更していない。既存の ID の付け替えはない。原典で要件の群の後ろに空行をはさんで付く「Acceptance:」「Out of scope:」「Non-goals:」の段落は、付け先が未決のため追加していない。
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-090。文面は変えていない。
+- v7 r1（2026-12-10、#8149）：意味変更。PM の報告の原則（FR-203〜FR-207、AC-120〜AC-123）を追加した。specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜FR-030、AC-018〜AC-021）を、置き場の決定（2026-12-10 オーナー承認）で移したもので、文面は移す前と同じ。根拠は 2026-12-10 00:43・00:48 のオーナー明言と、2026-12-10 のオーナー裁定の要点 (8)。既存の報告の規則（Issue #5306、FR-150・FR-151、AC-047、RPT）との関係は節の末尾に所在だけを挙げ、既存の行は変えていない。「止まっている」と見なすまでの時間は未決。
