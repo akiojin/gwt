@@ -261,9 +261,6 @@ crates/gwt/src/issue_monitor.rs|authority_fence_clear_waits_for_the_stable_prefs
 crates/gwt/src/issue_monitor.rs|authority_fence_clear_waits_for_the_stable_prefs_lock|letcompleted_while_locked=done_rx.recv_timeout(std::time::Duration::from_millis(100)).ok()|1
 crates/gwt/src/issue_monitor.rs|authority_fence_clear_waits_for_the_stable_prefs_lock|started_rx.recv_timeout(std::time::Duration::from_secs(1)).expect()|1
 crates/gwt/src/issue_monitor_worker.rs|github_remote_owner_and_repo_stops_hanging_program_at_operation_deadline|assert!(started.elapsed()<std::time::Duration::from_millis(1_500),,started.elapsed())|1
-crates/gwt/src/knowledge_bridge.rs|knowledge_cache_refresh_single_flight_force_waits_then_syncs_after_fresh_skip|letdeadline=Instant::now()+Duration::from_secs(30)|1
-crates/gwt/src/knowledge_bridge.rs|knowledge_cache_refresh_single_flight_force_waits_then_syncs_after_fresh_skip|started.recv_timeout(Duration::from_secs(30)).expect()|1
-crates/gwt/src/knowledge_bridge.rs|knowledge_cache_refresh_single_flight_force_waits_then_syncs_after_fresh_skip|whileArc::strong_count(&flight)<3&&Instant::now()<deadline|1
 crates/gwt/src/launch_runtime.rs|launch_worktree_materialization_waits_for_same_branch_lock|assert!(std::time::Instant::now()<guard_expiry,)|1
 crates/gwt/src/launch_runtime.rs|launch_worktree_materialization_waits_for_same_branch_lock|let(result,working_dir)=rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD).expect()|1
 crates/gwt/src/launch_runtime.rs|launch_worktree_materialization_waits_for_same_branch_lock|letguard_expiry=std::time::Instant::now()+gwt_core::deadline_budget::HANG_GUARD|1
@@ -281,9 +278,6 @@ crates/gwt/src/perf/dispatch.rs|minute_summary_uses_the_existing_perf_sink_and_k
 crates/gwt/src/perf/global.rs|collection_stays_inside_its_own_cpu_budget_over_a_burst|assert!(elapsed<Duration::from_secs(20),)|1
 crates/gwt/src/project_runtime.rs|physical_spawn_completes_without_gui_runtime|assert!(std::time::Instant::now()<deadline,)|1
 crates/gwt/src/project_runtime.rs|physical_spawn_completes_without_gui_runtime|letdeadline=std::time::Instant::now()+std::time::Duration::from_secs(5)|1
-crates/gwt/src/project_transport.rs|authenticated_http_and_websocket_dispatch_without_gui|assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(5),received.recv()).await.unwrap(),Some(TransportEvent::AgentFrontend|1
-crates/gwt/src/project_transport.rs|client_hub_dispatch_releases_lock_before_serializing_and_sending|letdispatch_paused=dispatch_paused_rx.recv_timeout(Duration::from_secs(5))|1
-crates/gwt/src/project_transport.rs|client_hub_dispatch_releases_lock_before_serializing_and_sending|letregistered=register_done_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/runtime_gc.rs|namespace_gc_runs_at_startup_periodically_and_stops_with_owner|assert!(matches!(events.recv_timeout(Duration::from_secs(30)),Err(mpsc::RecvTimeoutError::Disconnected)))|1
 crates/gwt/src/runtime_gc.rs|namespace_gc_runs_at_startup_periodically_and_stops_with_owner|events.recv_timeout(Duration::from_secs(30)).expect()|2
 crates/gwt/src/start_work.rs|launch_agent_base_branch_stops_hanging_git_at_operation_deadline|assert!(started.elapsed()<std::time::Duration::from_millis(1_500),,started.elapsed())|1
