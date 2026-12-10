@@ -1320,9 +1320,12 @@ mod store_consolidation {
                 apply_store_consolidation(&layout_root, &manifest_hash, TEST_SESSION).is_err(),
             );
         });
-        let refused = receiver
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the migration must refuse instead of blocking on a live writer");
+        // The refusal itself is the event; a migration that blocks on the
+        // live writer never sends and is stopped by the shared hang guard.
+        let refused = gwt_core::test_support::recv_event(
+            &receiver,
+            "the migration to refuse instead of blocking on a live writer",
+        );
 
         assert!(refused, "a held canonical lock must fail the migration");
         assert!(
