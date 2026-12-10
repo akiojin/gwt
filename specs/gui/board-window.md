@@ -2,8 +2,8 @@
 id: board-window
 title: Board ウィンドウ — chat timeline・投稿・Board 優先スクロール
 area: gui
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on:
   - coordination-domain
@@ -137,7 +137,7 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - **FR-025**: 自分宛 mention / reply の新着時はアプリ内 notification を表示し、クリックで該当 Board entry にジャンプする。OS notification は v1 scope 外とする（2026-05-07 更新）。
 - **FR-026**: Board GUI の `For you` 判定は domain/application 側で定義された self audience semantics と矛盾してはならない。GUI 固有の view helper は `mentions.target_kind=user` の存在だけでなく、受信者を表す typed key と self keys の一致を扱えるようにする（2026-05-07 arch review follow-up）。
 - **FR-027**: Reply / audience UI の tests は class 名の存在確認だけに依存せず、少なくとも reply selection、submit mentions、For you filtering、mention notification click の state transition を検証する（2026-05-07 arch review follow-up）。
-- **FR-028**: Board window は Add Window / Command Palette / hotkey / Window List などの programmatic open/focus 導線で選択された場合、SPEC-2008 の non-agent default maximize contract に従わなければならない（2026-05-09 更新。Board は独自の geometry policy を持たず、Shell / Claude / Codex / Agent 以外の non-agent surface と同じく、開く/選択時に viewport padding 24px で最大化される）。
+- **FR-028**: Board window は Add Window / Command Palette / hotkey / Window List などの programmatic open/focus 導線で選択された場合、SPEC-2008 の non-agent default maximize contract に従わなければならない（2026-05-09 更新。Board は独自の geometry policy を持たず、Shell / Claude / Codex / Agent 以外の non-agent surface と同じく、開く/選択時に viewport padding 24px で最大化される）。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-029**: Board は Agent 投稿に source badge を表示し、`origin_agent_id` / `origin_branch` / `origin_session_id` から投稿元を短く識別できるようにする（2026-05-11 更新）。
 - **FR-030**: `origin_session_id` が現 runtime の active Agent session と一致する場合、Board entry action は `Focus Agent` として同じ Agent window を restore/focus する（2026-05-11 更新）。
 - **FR-031**: live session が存在しない場合、Board entry action は `Resume Agent` として `~/.gwt/sessions/<origin_session_id>.toml` を読み込み、保存済み `agent_session_id` を使って exact resume する。該当 session file または `agent_session_id` が存在しない場合、latest session などへの fallback は行わず Board error を返す（2026-05-11 更新）。
@@ -200,3 +200,4 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B13 として、項目16・213 を統合し、FR-033〜FR-037・AC-017〜AC-019 を追記した。項目16は項目152による一部置き換え後の形で取り込んだ。掲示板の正本の書き方（意味変更表 D4）の確定はバッチ B30 で行う。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-05）：意味変更（変換計画の別表 D4）。#7007 設計項目の変換バッチ B30 として、掲示板の正本の確定に追随した。FR-034・AC-017 を確定形に書き換え：端末を跨ぐ PM の引き継ぎは正本である GitHub Discussions の引き継ぎ投稿で受け渡し、掲示板には取得元を明示する（旧文の「有効条件は実体の選択に従う」は置き換え）。根拠はオーナー決定（2026-12-04 15:09、DECISIONS.md「掲示板の正本」）。正本モデルの正本は specs/core/board-remote-discussion-sync.md（同バッチで v2 へ版上げ）。対応表は specs/MIGRATION.md を参照。
 - v2 r2（2026-12-09、#8149）：変更注記（v2）の未整理 3 点のうち (1)(2) に、答えの場所（core/board-remote-discussion-sync の FR-012〜FR-014）を追記した。要件の文面は変えていない。
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-028。文面は変えていない。
