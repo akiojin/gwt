@@ -5734,9 +5734,13 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn wait_until(mut done: impl FnMut() -> bool, context: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let started = Instant::now();
         while !done() {
-            assert!(Instant::now() < deadline, "{context}");
+            assert!(
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed condition decides the verdict.
+                started.elapsed() < crate::deadline_budget::HANG_GUARD,
+                "{context}"
+            );
             // test-hygiene: allow-short-duration Polling interval inside the hang-guard loop; the observed condition decides.
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -5843,9 +5847,10 @@ mod tests {
             matches!(refused, Err(CoordinatorError::Timeout { .. })),
             "a newcomer must queue behind the waiter instead of taking the freed lease"
         );
-        granted_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the earliest waiter must be granted the freed lease");
+        crate::test_support::recv_event(
+            &granted_rx,
+            "the earliest waiter to be granted the freed lease",
+        );
 
         release_waiter.send(()).expect("release the granted waiter");
         waiter.join().unwrap();
