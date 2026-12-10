@@ -36,16 +36,6 @@ crates/gwt-core/tests/index_coordinator.rs|read_when_published|assert!(start.ela
 crates/gwt-core/tests/index_coordinator.rs|run_helper_role|letdeadline=Instant::now()+Duration::from_secs(20)|1
 crates/gwt-core/tests/index_coordinator.rs|run_helper_role|while!stop.exists()&&Instant::now()<deadline|1
 crates/gwt-core/tests/index_coordinator.rs|wait_success|Noneifstart.elapsed()>=deadline=>|1
-crates/gwt-core/tests/issue_refresh.rs|coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_coalesces_into_a_running_issue_job|assert!(Instant::now()<deadline,)|2
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_coalesces_into_a_running_issue_job|letdeadline=Instant::now()+Duration::from_secs(20)|2
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_publishes_failure_when_spawn_is_impossible|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_publishes_failure_when_spawn_is_impossible|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_runs_issue_index_through_the_coordinator|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_runs_issue_index_through_the_coordinator|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure|assert!(Instant::now()<deadline,)|1
-crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure|letdeadline=Instant::now()+Duration::from_secs(20)|1
 crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log|letdeadline=Instant::now()+Duration::from_secs(5)|1
 crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log|while!content.contains()&&Instant::now()<deadline|1
 crates/gwt-core/tests/migration_workflow_test.rs|apply_refuses_while_a_work_writer_holds_the_canonical_store_lock|letrefused=receiver.recv_timeout(std::time::Duration::from_secs(10)).expect()|1
