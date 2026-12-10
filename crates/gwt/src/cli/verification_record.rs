@@ -12769,6 +12769,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
         let _node_options = ScopedEnvOverride::unset("NODE_OPTIONS");
         let home = tempfile::tempdir().unwrap();
@@ -13034,6 +13035,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
         let original_home = dirs::home_dir().unwrap();
         let cargo_home = std::env::var_os("CARGO_HOME")

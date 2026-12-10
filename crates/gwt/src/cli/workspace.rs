@@ -8002,6 +8002,7 @@ pub(crate) mod tests {
     #[test]
     fn workspace_ensure_rebinds_continued_session_to_existing_canonical_work_once() {
         let _guard = env_guard();
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let gwt_home = tempfile::tempdir().expect("gwt home");
         let _home = ScopedHome::set(gwt_home.path());
         let temp = tempfile::tempdir().expect("tempdir");
