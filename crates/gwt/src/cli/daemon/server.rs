@@ -1816,7 +1816,7 @@ async fn run_issue_monitor_authority_retry(
     let run_claim = Arc::clone(&retry_claimed);
     #[cfg(all(test, unix))]
     let retry_started = test_hooks.startup_retry_started.clone();
-    let mut retry = tokio::task::spawn_blocking(move || {
+    let mut retry = spawn_blocking_with_caller_env(move || {
         if run_claim.swap(true, Ordering::AcqRel) {
             return None;
         }
@@ -2272,7 +2272,7 @@ fn spawn_issue_monitor_worker(
                                     let comment_id = *authorization_comment_id;
                                     let revision = evidence_revision.clone();
                                     let pm = resident_pm_session.clone();
-                                    let verified = tokio::task::spawn_blocking(move || {
+                                    let verified = spawn_blocking_with_caller_env(move || {
                                         verify_merged_evidence_grant(&scope, &dispatch, comment_id, &revision, &pm)
                                     }).await;
                                     if !matches!(verified, Ok(true)) {
@@ -8008,7 +8008,7 @@ fn spawn_issue_monitor_scan_with_deadline(
 ) -> tokio::task::JoinHandle<
     Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure>,
 > {
-    tokio::task::spawn_blocking(move || {
+    spawn_blocking_with_caller_env(move || {
         // Automatic scans and their retries share the bounded Monitor cache.
         let _read_max_age = read_max_age.map(gwt_git::gh_rest::ScopedMonitorReadMaxAge::enter);
         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -8781,7 +8781,7 @@ fn spawn_issue_monitor_effect(
     #[cfg(test)] effect_override: Option<Arc<IssueMonitorEffectOverride>>,
 ) -> InFlightIssueMonitorEffect {
     let receipt = effect.clone();
-    let handle = tokio::task::spawn_blocking(move || {
+    let handle = spawn_blocking_with_caller_env(move || {
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _timing =
             crate::issue_monitor_worker::IssueMonitorScanTiming::start(match &effect.payload {
@@ -8791,8 +8791,8 @@ fn spawn_issue_monitor_effect(
             });
         #[cfg(all(test, unix))]
         if let (Some(started), Some(release)) = (
-            std::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED"),
-            std::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE"),
+            gwt_core::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED"),
+            gwt_core::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE"),
         ) {
             let _ = fs::write(started, b"started");
             while !Path::new(&release).exists() && Instant::now() < deadline {
@@ -9226,13 +9226,28 @@ fn verify_merged_evidence_grant(
         )
 }
 
+/// `spawn_blocking` for work done on the caller's behalf: the blocking thread
+/// reads the environment the caller sees (SPEC #4072). Production installs no
+/// thread-local overrides, so this is plain `spawn_blocking` there.
+fn spawn_blocking_with_caller_env<F, R>(work: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let env_overrides = gwt_core::env::overrides();
+    tokio::task::spawn_blocking(move || {
+        let _env = env_overrides.install();
+        work()
+    })
+}
+
 /// The monitor's HTTP client plus the explicit repository identity that
 /// owner-resolution style mutations (verified close) require.
 fn issue_monitor_http_client_with_repository(
     scope: &RuntimeScope,
 ) -> Result<(HttpIssueClient, gwt_github::client::RepositoryIdentity), String> {
     #[cfg(all(test, unix))]
-    if let Some(marker) = std::env::var_os("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER") {
+    if let Some(marker) = gwt_core::env::var_os("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER") {
         let _ = fs::write(marker, b"attempted");
     }
     let (owner, repo) =
@@ -12752,7 +12767,7 @@ mod tests {
         RuntimeTarget, DAEMON_PROTOCOL_VERSION,
     };
     use gwt_core::operation_deadline::ScopedOperationClock;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use tempfile::TempDir;
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -13113,15 +13128,15 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only");
-        let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-        let _rest = ScopedEnvVar::set("GWT_OWNER_GITHUB_REST_BASE", "https://example.invalid");
+        let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only");
+        let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+        let _rest = ScopedEnvOverride::set("GWT_OWNER_GITHUB_REST_BASE", "https://example.invalid");
         let _graphql =
-            ScopedEnvVar::set("GWT_OWNER_GITHUB_GRAPHQL_URL", "http://127.0.0.1:1/graphql");
-        let _owner_token = ScopedEnvVar::set("GWT_OWNER_GITHUB_TOKEN", "fixture-only");
+            ScopedEnvOverride::set("GWT_OWNER_GITHUB_GRAPHQL_URL", "http://127.0.0.1:1/graphql");
+        let _owner_token = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TOKEN", "fixture-only");
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         init_git_repo(temp.path());
         git_remote_add_origin(temp.path(), "https://github.com/fixture/queue.git");
         let error = super::issue_monitor_http_client(&sample_scope(&temp))
@@ -13155,11 +13170,11 @@ mod tests {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only-token");
-        let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-        let _rest = ScopedEnvVar::unset("GWT_OWNER_GITHUB_REST_BASE");
-        let _graphql = ScopedEnvVar::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
-        let _owner_token = ScopedEnvVar::unset("GWT_OWNER_GITHUB_TOKEN");
+        let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only-token");
+        let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+        let _rest = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_REST_BASE");
+        let _graphql = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
+        let _owner_token = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_TOKEN");
         let temp = TempDir::new().expect("repo");
         init_git_repo(temp.path());
         git_remote_add_origin(temp.path(), "https://github.com/fixture/repo.git");
@@ -13614,12 +13629,12 @@ exit 0
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod slow git shim");
     }
 
-    fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvVar {
+    fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvOverride {
         let mut paths = vec![fake_gh.parent().expect("fake gh parent").to_path_buf()];
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        ScopedEnvVar::set("PATH", std::env::join_paths(paths).expect("join PATH"))
+        ScopedEnvOverride::set("PATH", std::env::join_paths(paths).expect("join PATH"))
     }
 
     /// The single budget for every wait in this module whose outcome must be
@@ -19901,9 +19916,9 @@ exit 0
         .expect("seed machine Manual capacity");
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
-        let _budget = ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "1000");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
+        let _budget = ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "1000");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20054,10 +20069,10 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
         let _budget = (mode == "open_pr_readback_hang")
-            .then(|| ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "300"));
+            .then(|| ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "300"));
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20199,14 +20214,14 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
-        let _failure = ScopedEnvVar::set(
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _failure = ScopedEnvOverride::set(
             "GWT_FAKE_GH_OPEN_PR_FAILURE",
             if failed { "1" } else { "0" },
         );
         let call_log = temp.path().join("gh-calls.log");
-        let _call_log = ScopedEnvVar::set("GWT_FAKE_GH_CALL_LOG", &call_log);
+        let _call_log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &call_log);
 
         const IN_FLIGHT_COUNT: u64 = 150;
         const QUEUED_ISSUE: u64 = 44;
@@ -20233,7 +20248,7 @@ exit 0
             serde_json::to_string(&issues).expect("issue list json"),
         )
         .expect("write issue list");
-        let _issue_list = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _issue_list = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20354,8 +20369,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "branch_protection_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "branch_protection_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20435,8 +20450,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20520,10 +20535,10 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
         // GitHub closed #44 after the scan that produced the cached result.
-        let _state = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_STATE", "CLOSED");
+        let _state = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_STATE", "CLOSED");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20600,9 +20615,9 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
-        let _view = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_VIEW_FAILS", "1");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _view = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_VIEW_FAILS", "1");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20698,8 +20713,8 @@ exit 0
         .expect("seed machine Manual capacity");
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20825,8 +20840,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20951,8 +20966,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "merge_success");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "merge_success");
 
         let workspace_home = temp.path().join("workspace");
         let bare_repo = workspace_home.join("repo.git");
@@ -21045,8 +21060,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
         let issue_list = temp.path().join("issues.json");
         fs::write(
             &issue_list,
@@ -21058,7 +21073,7 @@ exit 0
             .to_string(),
         )
         .unwrap();
-        let _issues = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _issues = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -21228,8 +21243,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "claim_probe_rate_limited");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "claim_probe_rate_limited");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -21323,8 +21338,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "claim_probe_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "claim_probe_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -21402,8 +21417,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "claim_probe_timeout");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "claim_probe_timeout");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
         init_git_repo(&repo);
@@ -21497,8 +21512,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "merge_success");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "merge_success");
 
         let workspace_home = temp.path().join("workspace");
         let bare_repo = workspace_home.join("repo.git");
@@ -21566,8 +21581,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
         // Issue #4033: these tests assert on the settlement state machine, not
         // on how fast this host writes a small JSON file. The production 250 ms
         // prefs budget decided their verdict on a loaded runner, so give the
@@ -21767,7 +21782,8 @@ exit 0
 
                 // AC-4: a human reopens #43 (the live row comes back Open at a
                 // newer revision). The same merge must not fire again.
-                let _reopened = ScopedEnvVar::set("GWT_FAKE_GH_REVISION", "2026-09-02T00:00:00Z");
+                let _reopened =
+                    ScopedEnvOverride::set("GWT_FAKE_GH_REVISION", "2026-09-02T00:00:00Z");
                 // Reopening on GitHub does not implicitly schedule another launch.
                 monitor.terminal_queue_push(&[43], "test", "2026-09-02T00:00:00Z");
                 crate::save_issue_monitor_prefs(prefs_path, &monitor.prefs())
@@ -22036,8 +22052,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -22106,8 +22122,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "completion_recovery");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "completion_recovery");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -22161,8 +22177,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "completion_closed");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "completion_closed");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -22267,12 +22283,12 @@ exit 0
         let active_scan_path = temp.path().join("active-scan");
         let overlap_scan_path = temp.path().join("overlap-scan");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -22357,14 +22373,14 @@ exit 0
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _prefs_budget = pin_prefs_hang_guard();
         let _worker_prefs_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create isolated gwt home");
         // The scan's spawn_blocking thread must read the same seeded prefs.
-        let _home = ScopedEnvVar::set("HOME", &home);
+        let _home = ScopedEnvOverride::set("HOME", &home);
         crate::machine_agent_settings::set(
             Some(2),
             crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -22390,18 +22406,18 @@ exit 0
         )
         .expect("write live candidates");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
-        let _issues = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _issues = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
         let effect_started = temp.path().join("claim-before-permit-started");
         let effect_release = temp.path().join("claim-before-permit-release");
         let client_marker = temp.path().join("claim-http-client-started");
         let _effect_started =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
         let _effect_release =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -22547,19 +22563,19 @@ exit 0
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _prefs_budget = pin_prefs_hang_guard();
         let _worker_prefs_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
         // Issue #6877 AC-2: scan 2 is a timer-only scan that must observe the
         // rewritten candidate list through the fake gh; keep its reads live.
-        let _periodic_read_max_age = ScopedEnvVar::set(
+        let _periodic_read_max_age = ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_ISSUE_MONITOR_PERIODIC_READ_MAX_AGE_MS",
             "0",
         );
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", &home);
+        let _home = ScopedEnvOverride::set("HOME", &home);
         crate::machine_agent_settings::set(
             Some(3),
             crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -22589,18 +22605,18 @@ exit 0
         let effect_release = temp.path().join("claim-before-permit-release");
         let client_marker = temp.path().join("claim-http-client-started");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
-        let _issues = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_STARTED", &scan_started);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_RELEASE", &scan_release);
-        let _calls = ScopedEnvVar::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _issues = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_STARTED", &scan_started);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_RELEASE", &scan_release);
+        let _calls = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
         let _effect_started =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
         let _effect_release =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -22859,14 +22875,15 @@ exit 0
         let mutation_marker_path = temp.path().join("remote-mutation");
         let http_client_marker_path = temp.path().join("claim-http-client");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
-        let _mutation = ScopedEnvVar::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker_path);
-        let _http_client = ScopedEnvVar::set(
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
+        let _mutation =
+            ScopedEnvOverride::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker_path);
+        let _http_client = ScopedEnvOverride::set(
             "GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER",
             &http_client_marker_path,
         );
@@ -23158,7 +23175,7 @@ exit 0
         .expect("seed stale startup grant");
         let client_marker = temp.path().join("claim-http-client-started");
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let hub = BroadcastHub::new();
         let shutdown = Arc::new(DaemonShutdown::new());
         let worker = spawn_issue_monitor_worker_with_config_and_timeout(
@@ -23212,12 +23229,12 @@ exit 0
         let active_path = temp.path().join("active-scan");
         let overlap_path = temp.path().join("overlap-scan");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_path);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_path);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -23340,8 +23357,8 @@ exit 0
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create gwt home");
         let _home = ScopedGwtHome::set(&home);
-        let _process_home = ScopedEnvVar::set("HOME", &home);
-        let _process_profile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _process_home = ScopedEnvOverride::set("HOME", &home);
+        let _process_profile = ScopedEnvOverride::set("USERPROFILE", &home);
         let fake_gh = temp.path().join("gh");
         fs::write(
             &fake_gh,
@@ -23384,12 +23401,12 @@ exit 1
         let disarm_done = temp.path().join("disarm-done");
         let effect_calls = temp.path().join("effect-calls");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _arm_started = ScopedEnvVar::set("GWT_FAKE_ARM_STARTED", &arm_started);
-        let _arm_release = ScopedEnvVar::set("GWT_FAKE_ARM_RELEASE", &arm_release);
-        let _arm_done = ScopedEnvVar::set("GWT_FAKE_ARM_DONE", &arm_done);
-        let _disarm_done = ScopedEnvVar::set("GWT_FAKE_DISARM_DONE", &disarm_done);
-        let _effect_calls = ScopedEnvVar::set("GWT_FAKE_EFFECT_CALLS", &effect_calls);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _arm_started = ScopedEnvOverride::set("GWT_FAKE_ARM_STARTED", &arm_started);
+        let _arm_release = ScopedEnvOverride::set("GWT_FAKE_ARM_RELEASE", &arm_release);
+        let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
+        let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
+        let _effect_calls = ScopedEnvOverride::set("GWT_FAKE_EFFECT_CALLS", &effect_calls);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -23575,8 +23592,8 @@ exit 1
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
         let mutation_marker = temp.path().join("unexpected-remote-mutation");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mutation = ScopedEnvVar::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mutation = ScopedEnvOverride::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -25109,18 +25126,18 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _worker_prefs_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
         // SPEC #4740: the retry runs on a blocking-pool thread, where the test
         // thread's pin cannot reach. Its attempt budget is not the subject:
         // the retry must reach the verdict once the lock is released.
         let _worker_attempt_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS", "60000");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         let _home = ScopedGwtHome::set(&home);
-        let _worker_home = ScopedEnvVar::set("HOME", &home);
+        let _worker_home = ScopedEnvOverride::set("HOME", &home);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("repo");
         init_git_repo(&repo);
@@ -25903,23 +25920,12 @@ exit 1
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            // The worker schedules its immediate first scan before the
-            // prepared effect. Keep a separate blocking slot so this test
-            // deterministically reaches the started-effect abort boundary;
-            // the queued-effect case is covered by the adjacent test.
-            .max_blocking_threads(2)
-            .enable_all()
-            .on_thread_start(|| std::mem::forget(pin_prefs_hang_guard()))
-            .build()
-            .expect("runtime");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create home");
         let _home = ScopedGwtHome::set(&home);
-        let _process_home = ScopedEnvVar::set("HOME", &home);
-        let _process_profile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _process_home = ScopedEnvOverride::set("HOME", &home);
+        let _process_profile = ScopedEnvOverride::set("USERPROFILE", &home);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -25964,12 +25970,29 @@ exit 1
         let effect_started = temp.path().join("effect-before-permit-started");
         let effect_release = temp.path().join("effect-before-permit-release");
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let _effect_started =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
         let _effect_release =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
 
+        // The runtime's threads act for this fixture, so they read the
+        // environment it pinned above.
+        let fixture_env = gwt_core::env::overrides();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            // The worker schedules its immediate first scan before the
+            // prepared effect. Keep a separate blocking slot so this test
+            // deterministically reaches the started-effect abort boundary;
+            // the queued-effect case is covered by the adjacent test.
+            .max_blocking_threads(2)
+            .enable_all()
+            .on_thread_start(move || {
+                std::mem::forget(pin_prefs_hang_guard());
+                std::mem::forget(fixture_env.install());
+            })
+            .build()
+            .expect("runtime");
         let project_root = scope.project_root.clone();
         runtime.block_on(async {
             let hub = BroadcastHub::new();
@@ -26053,7 +26076,7 @@ exit 1
         .expect("scope");
         let client_marker = temp.path().join("claim-http-client-started");
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let prefs_path = temp.path().join("issue-monitor.json");
         let prefs = crate::IssueMonitorPrefs {
             enabled: true,
@@ -27556,13 +27579,13 @@ exit 1
         let overlap_scan = temp.path().join("unexpected-overlap");
         let remote_mutation = temp.path().join("unexpected-remote-mutation");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan);
-        let _mutation = ScopedEnvVar::set("GWT_FAKE_GH_MUTATION_MARKER", &remote_mutation);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan);
+        let _mutation = ScopedEnvOverride::set("GWT_FAKE_GH_MUTATION_MARKER", &remote_mutation);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -29138,9 +29161,9 @@ exit 1
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _arm_marker = ScopedEnvVar::set("GWT_TEST_ARM_MARKER", &arm_marker);
-        let _disarm_marker = ScopedEnvVar::set("GWT_TEST_DISARM_MARKER", &disarm_marker);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _arm_marker = ScopedEnvOverride::set("GWT_TEST_ARM_MARKER", &arm_marker);
+        let _disarm_marker = ScopedEnvOverride::set("GWT_TEST_DISARM_MARKER", &disarm_marker);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -29985,7 +30008,8 @@ exit 1
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _prefs_timeout = ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "2000");
+        let _prefs_timeout =
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "2000");
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         let unrelated_failure = crate::IssueMonitorFailedIssue {
@@ -30652,11 +30676,11 @@ exit 1
         let arm_done = temp.path().join("arm-done");
         let disarm_done = temp.path().join("disarm-done");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _started = ScopedEnvVar::set("GWT_FAKE_EFFECT_STARTED", &effect_started);
-        let _release = ScopedEnvVar::set("GWT_FAKE_EFFECT_RELEASE", &effect_release);
-        let _arm_done = ScopedEnvVar::set("GWT_FAKE_ARM_DONE", &arm_done);
-        let _disarm_done = ScopedEnvVar::set("GWT_FAKE_DISARM_DONE", &disarm_done);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _started = ScopedEnvOverride::set("GWT_FAKE_EFFECT_STARTED", &effect_started);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_EFFECT_RELEASE", &effect_release);
+        let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
+        let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -30827,8 +30851,8 @@ exit 1
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "pass");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "pass");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -31176,7 +31200,7 @@ exit 1
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // This fixture requires a live fake-gh block even if an earlier scan
         // warmed the endpoint cache shared by blocking worker threads.
-        let _periodic_read_max_age = ScopedEnvVar::set(
+        let _periodic_read_max_age = ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_ISSUE_MONITOR_PERIODIC_READ_MAX_AGE_MS",
             "0",
         );
@@ -31190,12 +31214,12 @@ exit 1
         let active_scan_path = temp.path().join("active-scan");
         let overlap_scan_path = temp.path().join("overlap-scan");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
