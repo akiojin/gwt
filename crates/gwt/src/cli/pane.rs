@@ -1996,7 +1996,7 @@ fn same_pane_scope_path(left: &Path, right: &Path) -> bool {
 }
 
 fn project_root_for_pane(default: &Path) -> String {
-    std::env::var(PROJECT_ROOT_ENV)
+    gwt_core::env::var(PROJECT_ROOT_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| default.to_string_lossy().into_owned())
@@ -2362,7 +2362,7 @@ fn config_error(message: String) -> SpecOpsError {
 #[cfg(test)]
 mod tests {
     use crate::cli::TestEnv;
-    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     use super::*;
 
@@ -2422,8 +2422,8 @@ mod tests {
         let _home = ScopedGwtHome::set(temp.path());
         let project = temp.path().join("project");
         std::fs::create_dir(&project).unwrap();
-        let _root = ScopedEnvVar::set(PROJECT_ROOT_ENV, &project);
-        let _ws = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:1/internal/pane-ws");
+        let _root = ScopedEnvOverride::set(PROJECT_ROOT_ENV, &project);
+        let _ws = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:1/internal/pane-ws");
         let mut workspace = crate::persistence::empty_workspace_state();
         for i in 0..10 {
             let mut pane = window(&format!("agent-{i}"), WindowPreset::Codex, Some("codex"));
@@ -2467,7 +2467,7 @@ mod tests {
         let _home = ScopedGwtHome::set(temp.path());
         let project = temp.path().join("project");
         std::fs::create_dir(&project).unwrap();
-        let _root = ScopedEnvVar::set(PROJECT_ROOT_ENV, &project);
+        let _root = ScopedEnvOverride::set(PROJECT_ROOT_ENV, &project);
         let mut session = Session::new(&project, "work/health", AgentId::Codex);
         session.status = AgentStatus::Idle;
         let sessions = gwt_core::paths::gwt_sessions_dir();
