@@ -921,6 +921,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"{corrupt");
         fs::remove_file(path).unwrap();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            // test-hygiene: allow-wall-clock-deadline Input value, not a wait: a deadline that has already expired.
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         );
         assert!(pm_prompt_context(tmp.path(), "pm-session")
@@ -1035,8 +1036,11 @@ mod tests {
         let (entered_tx, entered_rx) = mpsc::sync_channel(1);
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
-        let deadline = Instant::now() + std::time::Duration::from_millis(100);
         let parent = std::thread::spawn(move || {
+            // The contract is a return at the deadline, so real time must pass.
+            // Start it here, next to the call, so thread startup cannot spend it.
+            // test-hygiene: allow-wall-clock-deadline The parent must return when this real deadline passes while the decoder is blocked.
+            let deadline = Instant::now() + std::time::Duration::from_secs(1);
             let result = bounded_pm_prompt_context_with(deadline, move || {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
@@ -1044,10 +1048,11 @@ mod tests {
             });
             result_tx.send(result).unwrap();
         });
-        entered_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        let early_result = result_rx.recv_timeout(std::time::Duration::from_secs(5));
+        gwt_core::test_support::recv_event(&entered_rx, "the decoder entering");
+        // The decoder stays blocked until the release below, so a parent that
+        // joins it never reports.
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the parent's report decides the verdict.
+        let early_result = result_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
         // Always release/join before asserting so a RED run leaves no worker behind.
         release_tx.send(()).unwrap();
         parent.join().unwrap();
@@ -1060,7 +1065,8 @@ mod tests {
 
     #[test]
     fn issue_3713_pm_prompt_child_inherits_deadline_and_preserves_completed_results() {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        // test-hygiene: allow-wall-clock-deadline Input value the completed results must not reach; no verdict waits on it.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         assert_eq!(
             bounded_pm_prompt_context_with(deadline, move || {
                 assert_eq!(gwt_core::operation_deadline::current(), Some(deadline));
