@@ -337,10 +337,10 @@ fn local_close_recovery_reuses_only_strictly_validated_candidate_offsets() {
         (result, decoded)
     };
     let (events, decoded) = check(&projected, path, &ledger);
-    assert_eq!(events.unwrap(), [pause.clone()]);
+    assert_eq!(events.unwrap(), std::slice::from_ref(&pause));
     assert_eq!(decoded, 2);
     let (events, decoded) = check(&projected, path, &ledger);
-    assert_eq!(events.unwrap(), [pause.clone()]);
+    assert_eq!(events.unwrap(), std::slice::from_ref(&pause));
     assert_eq!(decoded, 1);
     let (events, decoded) = check(&empty, path, &ledger);
     assert_eq!(events.unwrap(), [inline.clone(), pause.clone()]);
