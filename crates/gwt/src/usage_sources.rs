@@ -242,7 +242,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
-        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", home.path());
+        let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home.path());
         std::fs::create_dir(home.path().join("sessions")).unwrap();
         std::fs::write(
             home.path().join("auth.json"),

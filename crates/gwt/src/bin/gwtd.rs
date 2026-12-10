@@ -1179,7 +1179,7 @@ fn resolve_repo_coordinates(repo_path: &std::path::Path) -> Option<(String, Stri
     // Issue #2054: scan every remote (not just `origin`) and honour
     // `GWT_GITHUB_REPO` / `GWT_REMOTE` overrides so multi-remote repos
     // (local mirror + GitHub under a non-origin name) can still resolve.
-    if let Some(slug) = std::env::var("GWT_GITHUB_REPO")
+    if let Some(slug) = gwt_core::env::var("GWT_GITHUB_REPO")
         .ok()
         .filter(|v| !v.is_empty())
     {
@@ -1190,7 +1190,10 @@ fn resolve_repo_coordinates(repo_path: &std::path::Path) -> Option<(String, Stri
 
     let remotes = load_remote_pairs(repo_path);
 
-    if let Some(name) = std::env::var("GWT_REMOTE").ok().filter(|v| !v.is_empty()) {
+    if let Some(name) = gwt_core::env::var("GWT_REMOTE")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         if let Some((_, url)) = remotes.iter().find(|(remote_name, _)| remote_name == &name) {
             if let Some(parsed) = parse_github_remote_url(url) {
                 return Some(parsed);
@@ -1264,15 +1267,16 @@ mod tests {
     #[test]
     fn search_json_uses_local_env_without_eager_repository_cache_resolution() {
         use gwt::cli::CliEnv;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _repo = ScopedEnvVar::set("GWT_GITHUB_REPO", "fixture/local-search");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "bound-search-session");
+        let _repo = ScopedEnvOverride::set("GWT_GITHUB_REPO", "fixture/local-search");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "bound-search-session");
         let project = tempfile::tempdir().unwrap();
         let env = json_envelope_env(
             project.path().to_path_buf(),
@@ -1290,15 +1294,15 @@ mod tests {
     #[test]
     fn pm_runtime_remote_discovery_uses_explicit_project_directory() {
         use gwt::cli::CliEnv;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _repo = ScopedEnvVar::unset("GWT_GITHUB_REPO");
-        let _remote = ScopedEnvVar::unset("GWT_REMOTE");
+        let _repo = ScopedEnvOverride::unset("GWT_GITHUB_REPO");
+        let _remote = ScopedEnvOverride::unset("GWT_REMOTE");
         let project = tempfile::tempdir().unwrap();
         assert!(gwt_core::process::hidden_command("git")
             .arg("init")

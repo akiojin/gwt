@@ -1204,7 +1204,7 @@ fi
         let (plan, _compose_files) = phase85_launch_plan(temp.path(), "/workspace/runtime-pinned");
         let binding = DockerLaunchBinding::capture(runtime, plan);
         let _ambient_runtime =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_DOCKER_BIN", &ambient_runtime);
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &ambient_runtime);
         let effective_env =
             HashMap::from([("CODEX_HOME".to_string(), "relative/codex-home".to_string())]);
 
@@ -1254,7 +1254,7 @@ fi
         let (plan, _compose_files) = phase85_launch_plan(temp.path(), "/workspace/runtime-pinned");
         let binding = DockerLaunchBinding::capture(runtime, plan);
         let _ambient_runtime =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_DOCKER_BIN", &ambient_runtime);
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &ambient_runtime);
         let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .working_dir(temp.path().join("project"))
             .build();
