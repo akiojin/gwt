@@ -30,19 +30,21 @@ const OWNER_ENV_KEYS: [&str; 4] = [
     "GWT_OWNER_GITHUB_TOKEN",
 ];
 
-fn accept_loopback_with_timeout(listener: &TcpListener, timeout: Duration) -> TcpStream {
+fn accept_loopback(listener: &TcpListener) -> TcpStream {
     listener
         .set_nonblocking(true)
         .expect("nonblocking loopback listener");
-    let deadline = Instant::now() + timeout;
+    // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a client that never connects; the accepted connection decides the verdict.
+    let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
     loop {
         match listener.accept() {
             Ok((stream, _)) => return stream,
+            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
             Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
                 // test-hygiene: allow-short-duration polling interval inside the accept deadline loop; no assertion reads it
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(error) => panic!("loopback accept failed before {timeout:?}: {error}"),
+            Err(error) => panic!("loopback accept failed: {error}"),
         }
     }
 }
@@ -1255,7 +1257,7 @@ fn reqwest_owner_read_stops_within_the_absolute_deadline_when_response_stalls() 
     const STALL: Duration = Duration::from_secs(30);
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
-        let _stream = accept_loopback_with_timeout(&listener, Duration::from_secs(2));
+        let _stream = accept_loopback(&listener);
         // test-hygiene: allow-wall-clock-deadline Release a stuck fixture if the client never returns; never decides success.
         let _ = release_rx.recv_timeout(STALL);
     });
