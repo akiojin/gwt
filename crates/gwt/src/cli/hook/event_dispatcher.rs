@@ -1898,9 +1898,10 @@ mod tests {
             FileExt::lock_exclusive(&lock).unwrap();
             ready_tx.send(()).unwrap();
             // A regressed reader must fail instead of hanging with a fixed clock.
-            release_rx
-                .recv_timeout(Duration::from_secs(30))
-                .expect("prompt must finish while the Board writer lock is held");
+            gwt_core::test_support::recv_event(
+                &release_rx,
+                "prompt must finish while the Board writer lock is held",
+            );
         });
         ready_rx.recv().unwrap();
         let result = {

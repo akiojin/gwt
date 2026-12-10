@@ -12898,9 +12898,10 @@ mod tests {
                     |_| resolved_tx.send(()).expect("signal resolved target"),
                 )
             });
-            resolved_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("terminalization must resolve before waiting on the dual lock");
+            gwt_core::test_support::recv_event(
+                &resolved_rx,
+                "terminalization must resolve before waiting on the dual lock",
+            );
 
             let mut changed_session = session.clone();
             changed_session.branch = "work/reassigned-while-waiting".to_string();

@@ -675,7 +675,9 @@ mod tests {
         let holder = std::thread::spawn(move || {
             with_write_lease(&worktree_a, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                // The test thread decides when this ends: it sends the release
+                // or drops the sender when it fails.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
