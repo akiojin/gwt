@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -158,7 +158,7 @@ supersedes_issues:
 - **AC-034**: 「Active」の件数が、いまこの端末で動いているエージェント数と一致する。現行の `issueQueueColumn`（knowledge-kanban-surface.js）は、次のいずれかに当たる Issue を Active に数えている。生きた窓がある／monitor_state が launching・launched／Work 記録の active_agents が 1 以上（終了した窓の古い記録を含む）。そのため、動いている窓が 5 でも 18 と出た。 Active は、この端末で生きている窓に結びついた Issue だけにする。終了した窓の Work 記録と、別端末が担当中の Issue は、それと分かる別の表示（例:「別端末で稼働」「記録のみ」）に分ける。 Kanban・Works・Agents の 3 面で、稼働数が同じ値になる。 2026-10-25 補足: 起動失敗/queued/IDLEの古いWorkやwindow記録だけではActive・`FOCUS WINDOW`・`Shown in Agents`を表示しない。Focus/Shown/terminal faceは、backendが実childとcurrent incarnationを確認したlocal-live集合と、現在projectの実窓がwindow_id+session_idで一致する場合だけ出す。Issue #4499/#5016の古い記録19件、実paneがIssue #4777+PMのみのケースで、人数2（Issue1/PM1）・Activeカード1件と一致する。（検証方法：原典 AC-34、2026-10-24 追加）。
 - **AC-035**: Agentsは固定名簿＋Team/Past tabs・人数/容量バー・選択詳細/履歴・追加/休止、WorksはPM先頭の1agent1行＋直近3行・状態件数・当日tokens/$/着地PR・全体tokens/min・native fullscreenとする。相互リンクは選択memberとexact現作業へ到達する。構成・項目・操作は承認mockに合わせ、色/フォント/余白は既存themeへ合わせてよい。UI PRはmockと同じ面の実装画像を並べ、欠落/別形の理由と次taskを記す。無言の差分は未完了。取得不能値は欄を保ち「—」、サンプル値で埋めない。（検証方法：原典 AC-35、承認モックの一致）。
 - **AC-036**: 正規PM Sessionに結び付いた同じassigned agent_nameとPM role badgeを、PM surfaceのheader、Worksの先頭行、Agentsの先頭のPM identity行に表示する。PMという役割だけで実名を失わず、実名だけで役割を失わない。AgentsのPM identity行は実装memberの追加/予定/休止/人数/容量に含めない。名前未取得時はPM役割を保持し架空の名前を生成しない。実GUI/実headed dark/lightでPM1＋実装4を起動し、3面の同名＋PM badgeの一致、PM currenttask/provider/runtime state/実測Claude usage/model/graph/実Gitbranch、reload/restart後の継続、console/page error0を確認し3面を並置したscreenshotを残す。（検証方法：原典 AC-36、2026-10-25 追加）。
-- **AC-037**: The sidebar has no Stop all agents item or flyout. Existing individual-agent stop/restart controls and command-palette stop-all remain functional. Existing positive sidebar Stop-all structural/rail tests become absence contracts.（検証方法：原典 AC-37、2026-10-26 の user rail revisions）。
+- **AC-037**: The sidebar has no Stop all agents item or flyout. Existing individual-agent stop/restart controls and command-palette stop-all remain functional. Existing positive sidebar Stop-all structural/rail tests become absence contracts.（検証方法：原典 AC-37、2026-10-26 の user rail revisions）。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-038**: The sidebar has no List windows button, window-count badge or window-list panel. Remove the dedicated frontend rendering/open/close/list-only state/styles/models; shared window catalog and backend pane/window APIs remain where other features use them. Settings/Board remain reachable from existing sidebar items and agents through Works/Agents.（検証方法：原典 AC-38）。
 - **AC-039**: The Add Window dialog and plus button (#add-button) are removed. Logs, Index and Profile have direct sidebar entries using existing create_window/navigation routes; Issues, Board and Settings are not duplicated. When available sidebar height is insufficient, the sidebar scrolls vertically so every item remains reachable. Actual headed dark/light verifies absence, each surviving/new route, low-height scrolling and zero console/page errors.（検証方法：原典 AC-39）。
 - **AC-040**: memberはstable UUIDと保存済みprovider/model/reasoning/runtime/permissions設定を持ち、登録後も対応能力の範囲で編集できる。人物とtool永久固定という旧契約は最新の「エージェント設定も変更可」で改訂。現live Sessionの実設定と過去snapshotは別factとして保持。（検証方法：原典 AC-40、2026-10-26 PM 追補 3。旧契約「人物と tool 永久固定」は本 AC で改訂）。
@@ -334,3 +334,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v5 r1（2026-12-10、#8149）：段落単位の欠け 5 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 5 行（「Out of scope:」「Non-goals:」の段落）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-001、AC-087。文面は変えていない。
 - v7 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う AC-053・AC-054 に「置き換え」を明記した。 既存の文面は変えていない。
+- v8 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-037。文面は変えていない。
