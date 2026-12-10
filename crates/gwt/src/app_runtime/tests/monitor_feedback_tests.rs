@@ -453,7 +453,7 @@ fn monitor_scan_recovery_failure_emits_one_attention_notice() {
     let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
-    let runtime = sample_runtime(
+    let mut runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
             "tab-a",

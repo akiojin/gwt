@@ -310,6 +310,8 @@ pub struct Pane {
     /// Reconnects frequently request the same idle screen. Serialize it once
     /// until output or a successful resize changes the parser state.
     snapshot_cache: OnceLock<Vec<u8>>,
+    /// The first layout completes even when the child was spawned at that size.
+    has_completed_resize: bool,
 }
 
 /// A pane whose trusted gate helper is running but whose target is still
@@ -349,6 +351,7 @@ impl PendingPane {
             incomplete_output_tail: Vec::new(),
             query_prefix: Vec::new(),
             snapshot_cache: OnceLock::new(),
+            has_completed_resize: false,
         })
     }
 
@@ -461,6 +464,7 @@ impl Pane {
             incomplete_output_tail: Vec::new(),
             query_prefix: Vec::new(),
             snapshot_cache: OnceLock::new(),
+            has_completed_resize: false,
         })
     }
 
@@ -842,20 +846,30 @@ impl Pane {
 
     /// Resize the pane (PTY + vt100 parser).
     ///
-    /// Emits an `info` event at `target = gwt::resize::pane` capturing the
-    /// requested dimensions and total wall time so SPEC-2014 Phase C can tell
+    /// The first layout and geometry changes emit an `info` event at
+    /// `gwt::resize::pane` with dimensions and wall time so SPEC-2014 Phase C can tell
     /// PTY ConPTY stalls (logged at `gwt::resize::pty`) apart from
     /// `resize_parser_preserving_state` regressions inside the parser.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let started = std::time::Instant::now();
-        // Require a fresh child redraw after changing the observed geometry.
+        let same_layout = self.has_completed_resize && self.screen().size() == (rows, cols);
+        if !same_layout {
+            self.pty
+                .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
+        }
+        let native = self.pty.resize_and_check_unchanged(cols, rows);
+        if same_layout && matches!(native, Ok(true)) {
+            return Ok(());
+        }
+        // Errors and a released master cannot confirm the last observed grid.
         self.pty
             .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
-        self.pty.resize(cols, rows)?;
+        native?;
         self.snapshot_cache.take();
         let pty_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let parser_started = std::time::Instant::now();
         resize_parser_preserving_state(&mut self.parser, rows, cols);
+        self.has_completed_resize = true;
         let parser_elapsed_ms =
             u64::try_from(parser_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let total_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2458,12 +2472,28 @@ mod tests {
         let _pty_guard = lock_pty_test();
         let mut pane = test_pane("test-5", sleep_command("60"));
 
-        pane.resize(120, 48).expect("resize should succeed");
+        let pty = pane.shared_pty();
+        pane.snapshot_bytes();
+        pane.resize(80, 24).expect("first layout");
+        assert!(pane.snapshot_cache.get().is_none());
 
-        // vt100 parser should reflect new size
-        let screen = pane.screen();
-        assert_eq!(screen.size(), (48, 120));
+        pane.resize(120, 48).expect("changed layout");
+        assert_eq!(pane.screen().size(), (48, 120));
+        let snapshot = pane.snapshot_bytes();
+        pty.set_grok_prompt_readiness(GrokPromptReadiness::Visible);
+        pane.resize(120, 48).expect("repeat layout");
+        assert_eq!(pane.snapshot_cache.get(), Some(&snapshot));
+        assert!(pty.ensure_grok_prompt_input_ready().is_ok());
 
+        pty.resize(90, 30).expect("resize through shared master");
+        assert!(pty.ensure_grok_prompt_input_ready().is_err());
+        pane.resize(120, 48).expect("repair external resize");
+        assert!(pty.resize_and_check_unchanged(120, 48).unwrap());
+        assert!(pane.snapshot_cache.get().is_none());
+
+        pty.release_descriptors();
+        pane.resize(100, 40).expect("layout after release");
+        assert_eq!(pane.screen().size(), (40, 100));
         let _ = pane.kill();
     }
 

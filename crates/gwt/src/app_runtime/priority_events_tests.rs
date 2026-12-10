@@ -647,8 +647,108 @@ fn owner_output_backpressure_bounds_a_stream_and_preserves_other_project_and_sta
         "status/control events are never conflated"
     );
     assert!(
-        queue.pop_front().is_some(),
-        "latest A display repair remains queued"
+        matches!(
+            queue.pop_front(),
+            Some(UserEvent::ProjectOwnerEvent {
+                event: OwnerEvent::Output {
+                    seq: 101,
+                    previous_seq: Some(100),
+                    data,
+                    ..
+                },
+                ..
+            }) if data == vec![b'x'; 1024]
+        ),
+        "the latest A output still repairs the gap across the status change"
     );
     assert!(queue.pop_front().is_none());
+}
+
+#[test]
+fn owner_output_queue_preserves_contiguous_bytes_up_to_one_pty_batch() {
+    use gwt::pane_runtime::OUTPUT_BATCH_MAX_BYTES;
+    use gwt::project_runtime::events::OwnerEvent;
+
+    let output = |seq, previous_seq, data| {
+        scoped(
+            UserEvent::ProjectOwnerEvent {
+                context: ProjectContext {
+                    tab_id: "project-tab".into(),
+                    project_key: gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef")
+                        .unwrap(),
+                    generation: 1,
+                    project_root: "/project".into(),
+                },
+                connection_id: 1,
+                identity: gwt::daemon_subscriber::ProjectOwnerIdentity {
+                    pid: 42,
+                    host_started_at: 100,
+                    host_instance_id: "owner".into(),
+                },
+                event: OwnerEvent::Output {
+                    id: "pane-a".into(),
+                    incarnation: 7,
+                    data,
+                    seq,
+                    previous_seq,
+                    screen: format!("screen {seq}"),
+                    screen_ansi: format!("ansi {seq}").into_bytes(),
+                    screen_seq: seq,
+                },
+            },
+            1,
+        )
+    };
+    let mut queue = AppEventQueue::default();
+    let mut expected = vec![b'x'; OUTPUT_BATCH_MAX_BYTES - 2];
+    queue
+        .push_back(output(5, Some(2), expected.clone()))
+        .unwrap();
+    queue.push_back(output(9, Some(5), vec![b'y'])).unwrap();
+    queue.push_back(output(10, Some(9), vec![b'z'])).unwrap();
+    let Some(UserEvent::ProjectCompletion { event, .. }) = queue.pop_front() else {
+        panic!("expected the coalesced frame");
+    };
+    let UserEvent::ProjectOwnerEvent {
+        event:
+            OwnerEvent::Output {
+                data,
+                seq,
+                previous_seq,
+                screen,
+                screen_ansi,
+                screen_seq,
+                ..
+            },
+        ..
+    } = *event
+    else {
+        panic!("expected the owner output");
+    };
+    expected.extend_from_slice(b"yz");
+    assert_eq!(data, expected);
+    assert_eq!((seq, previous_seq, screen_seq), (10, Some(2), 10));
+    assert_eq!(screen, "screen 10");
+    assert_eq!(screen_ansi, b"ansi 10");
+    assert!(queue.pop_front().is_none());
+
+    for (first_len, predecessor) in [(OUTPUT_BATCH_MAX_BYTES, 5), (1, 6)] {
+        queue
+            .push_back(output(5, Some(2), vec![b'x'; first_len]))
+            .unwrap();
+        queue
+            .push_back(output(9, Some(predecessor), vec![b'y']))
+            .unwrap();
+        let Some(UserEvent::ProjectCompletion { event, .. }) = queue.pop_front() else {
+            panic!("expected one repair frame");
+        };
+        assert!(matches!(
+            *event,
+            UserEvent::ProjectOwnerEvent {
+                event: OwnerEvent::Output { data, seq: 9, previous_seq, .. },
+                ..
+            } if data == b"y" && previous_seq == Some(predecessor)
+        ));
+        assert!(queue.pop_front().is_none());
+    }
 }

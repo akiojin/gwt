@@ -643,11 +643,14 @@ impl WorkspaceProjection {
     /// window after a restart) → `Idle`, so it leaves the Active lane and reads
     /// as paused / done. Applied to a loaded projection at broadcast time, never
     /// persisted, so the displayed status always tracks the real PTY state.
+    /// A presence snapshot has no transition timestamp. Keep the last activity
+    /// time unless the caller observed the transition itself.
     pub fn reconcile_shell_status(
         &mut self,
         is_live_shell: impl Fn(&str) -> bool,
-        updated_at: UtcTimestamp,
+        transition_at: impl Into<Option<UtcTimestamp>>,
     ) {
+        let transition_at = transition_at.into();
         for agent in self.agents.iter_mut() {
             if !agent.is_shell_work() {
                 continue;
@@ -659,7 +662,9 @@ impl WorkspaceProjection {
             };
             if agent.status_category != desired {
                 agent.status_category = desired;
-                agent.updated_at = updated_at;
+                if let Some(updated_at) = transition_at {
+                    agent.updated_at = updated_at;
+                }
             }
         }
     }

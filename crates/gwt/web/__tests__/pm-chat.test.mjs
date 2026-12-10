@@ -549,6 +549,28 @@ test('Reports revisions recover gaps and fence stale requests without starving s
   assert.equal(model.readPmWindowState().windows.pm.loaded, false);
 });
 
+test('Reports deltas without a report list keep the list the window already holds', () => {
+  const model = createPmWindowModel();
+  model.bindPmWindowState('pm', 'session');
+  const reply = (request, revision, extra = {}) => ({ kind: 'pm_reports', id: 'pm', session_id: 'session',
+    request_id: request.request_id, version: { epoch: 'server', revision }, snapshot: request.version === null, ...extra });
+  const first = model.requestPmReports('pm');
+  model.applyPmWindowReceiveEvent(reply(first, 1));
+  assert.equal(model.readPmWindowState().windows.pm.loaded, false, 'a snapshot must carry the complete list');
+  assert.deepEqual(model.requestPmReports('pm'), first, 'the same snapshot request is retried');
+  model.applyPmWindowReceiveEvent(reply(first, 1, { reports: [report('kept')] }));
+  const held = model.readPmWindowState().windows.pm.reports;
+  assert.equal(held[0].id, 'kept');
+  const attention = [{ pr_number: 7, issue_numbers: [1], reason: 'Review unresolved' }];
+  model.applyPmWindowReceiveEvent(reply(model.requestPmReports('pm'), 2, { current: { facts: { review_attention: attention } } }));
+  const next = model.readPmWindowState().windows.pm;
+  assert.equal(next.reportsVersion.revision, 2);
+  assert.equal(next.reports, held, 'an omitted list is the same array, not a rebuilt copy');
+  assert.deepEqual(next.current.facts.review_attention, attention);
+  model.applyPmWindowReceiveEvent(reply(model.requestPmReports('pm'), 3, { reports: [] }));
+  assert.deepEqual(model.readPmWindowState().windows.pm.reports, [], 'a present empty list still replaces');
+});
+
 test('Reports commits the content type before any view renders it', () => {
   const model = createPmWindowModel();
   model.bindPmWindowState('pm', 'session');

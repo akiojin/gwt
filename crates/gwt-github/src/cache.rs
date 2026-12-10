@@ -166,6 +166,14 @@ impl SummaryFileStamp {
     }
 }
 
+/// The files `Cache::load_summary` reads, without reading them. An equal
+/// stamp means an equal summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueSummaryStamp {
+    meta: SummaryFileStamp,
+    body: SummaryFileStamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SummaryCacheKey {
     root: SummaryFileStamp,
@@ -651,7 +659,7 @@ impl Cache {
         fs::create_dir_all(&comments_dir)?;
 
         // Write body.md (tmp -> rename).
-        write_atomic(&dir.join("body.md"), snapshot.body.as_bytes())?;
+        write_snapshot_payload(&dir.join("body.md"), snapshot.body.as_bytes())?;
 
         // Collect the comment filenames that this snapshot asserts
         // should exist, write them, and then sweep any leftover
@@ -660,7 +668,7 @@ impl Cache {
         for comment in &snapshot.comments {
             let filename = format!("{}.md", comment.id.0);
             let path = comments_dir.join(&filename);
-            write_atomic(&path, comment.body.as_bytes())?;
+            write_snapshot_payload(&path, comment.body.as_bytes())?;
             desired_comments.insert(filename);
         }
         prune_unlisted_files(&comments_dir, &desired_comments)?;
@@ -680,7 +688,7 @@ impl Cache {
                 for (name, content) in &spec_body.sections {
                     let filename = section_filename(name);
                     let path = sections_dir.join(&filename);
-                    write_atomic(&path, content.as_bytes())?;
+                    write_snapshot_payload(&path, content.as_bytes())?;
                     desired_sections.insert(filename);
                 }
                 prune_unlisted_files(&sections_dir, &desired_sections)?;
@@ -789,6 +797,21 @@ impl Cache {
     /// Load a full cache entry by issue number. Returns `None` if the issue
     /// is not present in the cache.
     pub fn load_entry(&self, number: IssueNumber) -> Option<CacheEntry> {
+        self.load_entry_with_comment_scope(number, false)
+    }
+
+    /// Load the Issue and its parsed SPEC, retaining only comments referenced
+    /// by a modern section index. Legacy SPECs still inspect every comment.
+    /// Use `load_entry` for callers that need the complete snapshot.
+    pub fn load_entry_with_artifact_comments(&self, number: IssueNumber) -> Option<CacheEntry> {
+        self.load_entry_with_comment_scope(number, true)
+    }
+
+    fn load_entry_with_comment_scope(
+        &self,
+        number: IssueNumber,
+        artifact_comments_only: bool,
+    ) -> Option<CacheEntry> {
         let dir = self.issue_dir(number);
         if !dir.is_dir() {
             return None;
@@ -797,11 +820,36 @@ impl Cache {
         let meta_bytes = read_payload(&dir.join("meta.json")).ok()?;
         let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
 
+        // Use the same header and index parser as SpecBody. A legacy SPEC
+        // derives sections from the full comment timeline when no index exists.
+        let indexed_comments = if artifact_comments_only && crate::body::parse_header(&body).is_ok()
+        {
+            crate::body::parse_index_map(&body).ok().map(|index| {
+                index
+                    .0
+                    .into_values()
+                    .filter_map(|location| match location {
+                        crate::body::SectionLocation::Body => None,
+                        crate::body::SectionLocation::Comments(ids) => Some(ids),
+                    })
+                    .flatten()
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+        } else {
+            None
+        };
+
         // Re-hydrate comment snapshots from the comments/ directory.
         let mut comments: Vec<CommentSnapshot> = Vec::new();
         let comments_dir = dir.join("comments");
         if comments_dir.is_dir() {
             for cid in &meta.comment_ids {
+                if indexed_comments
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(cid))
+                {
+                    continue;
+                }
                 let path = comments_dir.join(format!("{cid}.md"));
                 if let Ok(body) = read_payload_string(&path) {
                     comments.push(CommentSnapshot {
@@ -897,6 +945,24 @@ impl Cache {
         Ok(out)
     }
 
+    /// Read the same Issue fields as the list view without opening comments.
+    /// `None` when `load_summary` has nothing complete to read.
+    pub fn summary_stamp(&self, number: IssueNumber) -> Option<IssueSummaryStamp> {
+        let directory = self.issue_dir(number);
+        Some(IssueSummaryStamp {
+            meta: SummaryFileStamp::read(&directory.join("meta.json")).ok()??,
+            body: SummaryFileStamp::read(&directory.join("body.md")).ok()??,
+        })
+    }
+
+    pub fn load_summary(&self, number: IssueNumber) -> Option<IssueSummary> {
+        let directory = self.issue_dir(number);
+        if !directory.is_dir() {
+            return None;
+        }
+        read_issue_summary(&directory)
+    }
+
     /// List readable Issue fields without opening comments or parsing SPECs.
     /// Unchanged roots reuse one shared, bounded cache across `Cache` instances;
     /// warm reads inspect only root and writer-stamp metadata.
@@ -928,28 +994,9 @@ impl Cache {
             {
                 continue;
             }
-            let directory = entry.path();
-            let Ok(body) = read_payload_string(&directory.join("body.md")) else {
-                continue;
-            };
-            let Ok(meta_bytes) = read_payload(&directory.join("meta.json")) else {
-                continue;
-            };
-            let Ok(meta) = serde_json::from_slice::<CacheMeta>(&meta_bytes) else {
-                continue;
-            };
-            summaries.push(IssueSummary {
-                number: meta.number,
-                title: meta.title,
-                body,
-                labels: meta.labels,
-                state: if meta.state == "closed" {
-                    IssueState::Closed
-                } else {
-                    IssueState::Open
-                },
-                updated_at: meta.updated_at,
-            });
+            if let Some(summary) = read_issue_summary(&entry.path()) {
+                summaries.push(summary);
+            }
         }
         let summaries = Arc::new(summaries);
         // A refresh overlapping the scan must not make that scan reusable.
@@ -1033,6 +1080,24 @@ fn read_payload(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(test)]
     record_payload_read(path, bytes.len());
     Ok(bytes)
+}
+
+fn read_issue_summary(directory: &Path) -> Option<IssueSummary> {
+    let body = read_payload_string(&directory.join("body.md")).ok()?;
+    let meta_bytes = read_payload(&directory.join("meta.json")).ok()?;
+    let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
+    Some(IssueSummary {
+        number: meta.number,
+        title: meta.title,
+        body,
+        labels: meta.labels,
+        state: if meta.state == "closed" {
+            IssueState::Closed
+        } else {
+            IssueState::Open
+        },
+        updated_at: meta.updated_at,
+    })
 }
 
 fn read_payload_string(path: &Path) -> std::io::Result<String> {
@@ -1154,6 +1219,27 @@ pub fn write_atomic_with_durability(
     }
 }
 
+/// Publish one body, comment or section file of a snapshot.
+///
+/// A refresh rewrites the whole Issue, and almost all of it is text GitHub
+/// has not changed: comments are append-only and a SPEC edit touches one
+/// section. A file that already holds these bytes is left alone, so a
+/// repeated refresh costs a read instead of a device flush per file
+/// (Issue #8121: 569 files were flushed on every scan).
+fn write_snapshot_payload(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if fs::read(path).is_ok_and(|current| current == bytes) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    SNAPSHOT_PAYLOAD_WRITES.with(|writes| writes.set(writes.get() + 1));
+    write_atomic(path, bytes)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static SNAPSHOT_PAYLOAD_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Remove every regular file under `dir` whose filename is not in
 /// `keep`. Subdirectories and tmp files (`.*.tmp-*`) are left alone.
 /// Errors encountered while reading the directory are propagated;
@@ -1203,6 +1289,55 @@ fn section_filename(name: &SectionName) -> String {
 }
 
 #[cfg(test)]
+mod snapshot_payload_tests {
+    use super::*;
+
+    fn snapshot(second_comment: &str) -> IssueSnapshot {
+        IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(7),
+            title: "Issue 7".into(),
+            body: "plain body".into(),
+            labels: Vec::new(),
+            state: IssueState::Open,
+            updated_at: UpdatedAt::new("t1"),
+            comments: [(1, "first comment"), (2, second_comment)]
+                .into_iter()
+                .map(|(id, body)| CommentSnapshot {
+                    id: CommentId(id),
+                    body: body.into(),
+                    updated_at: UpdatedAt::new("t1"),
+                })
+                .collect(),
+        }
+    }
+
+    /// Issue #8121: refreshing an Issue again rewrites only what changed.
+    #[test]
+    fn a_repeated_snapshot_rewrites_only_the_changed_payload() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        cache.write_snapshot(&snapshot("second comment")).unwrap();
+        let comments = root.path().join("7").join("comments");
+
+        SNAPSHOT_PAYLOAD_WRITES.with(std::cell::Cell::take);
+        cache.write_snapshot(&snapshot("second comment")).unwrap();
+        assert_eq!(SNAPSHOT_PAYLOAD_WRITES.with(std::cell::Cell::take), 0);
+
+        cache.write_snapshot(&snapshot("edited comment")).unwrap();
+        assert_eq!(SNAPSHOT_PAYLOAD_WRITES.with(std::cell::Cell::take), 1);
+        assert_eq!(
+            fs::read_to_string(comments.join("2.md")).unwrap(),
+            "edited comment"
+        );
+        assert_eq!(
+            fs::read_to_string(comments.join("1.md")).unwrap(),
+            "first comment"
+        );
+    }
+}
+
+#[cfg(test)]
 mod summary_tests {
     use super::*;
     use std::{sync::Arc, time::Instant};
@@ -1231,14 +1366,62 @@ mod summary_tests {
     }
 
     #[test]
+    fn artifact_comment_read_matches_full_spec_without_reading_discussion() {
+        let temp = TempDir::new().unwrap();
+        let body = "<!-- gwt-spec id=1 version=1 -->\n<!-- sections:\nplan=comment:1\n-->";
+        let artifact =
+            "<!-- artifact:plan BEGIN -->\nImplementation plan\n<!-- artifact:plan END -->";
+        fixture(temp.path(), 1, body, artifact);
+        let dir = temp.path().join("1");
+        let comment = "discussion only".repeat(1024);
+        fs::write(dir.join("comments/2.md"), &comment).unwrap();
+        let meta_path = dir.join("meta.json");
+        let mut meta: CacheMeta = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta.comment_ids.push(2);
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let cache = Cache::new(temp.path().to_path_buf());
+
+        let _ = take_payload_reads();
+        let full = cache.load_entry(IssueNumber(1)).unwrap();
+        assert_eq!(
+            take_payload_reads().comment_bytes,
+            artifact.len() + comment.len()
+        );
+        let projected = cache
+            .load_entry_with_artifact_comments(IssueNumber(1))
+            .unwrap();
+        assert_eq!(take_payload_reads().comment_bytes, artifact.len());
+        assert_eq!(projected.spec_body, full.spec_body);
+        assert!(projected.spec_parse_error.is_none());
+
+        // A stale on-disk comment that meta no longer lists must not make the
+        // projection look healthy.
+        meta.comment_ids.remove(0);
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let full = cache.load_entry(IssueNumber(1)).unwrap();
+        let projected = cache
+            .load_entry_with_artifact_comments(IssueNumber(1))
+            .unwrap();
+        assert!(full.spec_parse_error.is_some());
+        assert_eq!(projected.spec_parse_error, full.spec_parse_error);
+    }
+
+    #[test]
     fn summaries_share_warm_cache_without_payload_or_comment_reads() {
         let temp = TempDir::new().unwrap();
         fixture(temp.path(), 1, "summary body", "large comment");
         let cache = Cache::new(temp.path().to_path_buf());
         let _ = take_payload_reads();
+        let single = cache.load_summary(IssueNumber(1)).unwrap();
+        let single_reads = take_payload_reads();
+        assert_eq!(single_reads.comment_bytes, 0);
+        assert!(single_reads.bytes > 0);
+        assert!(cache.load_summary(IssueNumber(2)).is_none());
+
         let cold = cache.list_summaries().unwrap();
         let reads = take_payload_reads();
         assert_eq!(cold[0].body, "summary body");
+        assert_eq!(cold.as_slice(), &[single]);
         assert_eq!(reads.comment_bytes, 0);
         assert!(reads.bytes > 0);
 

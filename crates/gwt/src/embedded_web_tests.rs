@@ -1823,7 +1823,7 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
         "expected socket transport bootstrap helper in embedded html",
     );
     assert!(
-            html.contains("socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;")
+            html.contains("socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;")
                 && html.contains("setConnectionState(false);")
                 && html.contains("installSocketEventHandlers(socket, force === true);"),
             "expected socket bootstrap to create the websocket, reset connection state, and install handlers",

@@ -211,8 +211,23 @@ async fn events(
     } else {
         None
     };
+    upgrade_event_socket(websocket, &headers, receiver, presence, state.project_key)
+}
+
+fn upgrade_event_socket(
+    websocket: WebSocketUpgrade,
+    headers: &HeaderMap,
+    receiver: tokio::sync::broadcast::Receiver<OwnerEvent>,
+    presence: Option<GuiPresenceLease>,
+    project_key: String,
+) -> Response {
+    let compact_output = headers
+        .get(super::output_wire::OUTPUT_WIRE_HEADER)
+        .is_some_and(|value| value == super::output_wire::OUTPUT_WIRE_VERSION);
     websocket
-        .on_upgrade(move |socket| event_socket(socket, receiver, presence, state.project_key))
+        .on_upgrade(move |socket| {
+            event_socket(socket, receiver, presence, project_key, compact_output)
+        })
         .into_response()
 }
 async fn event_socket(
@@ -220,9 +235,11 @@ async fn event_socket(
     mut receiver: tokio::sync::broadcast::Receiver<OwnerEvent>,
     mut presence: Option<GuiPresenceLease>,
     project_key: String,
+    compact_output: bool,
 ) {
     use futures_util::{SinkExt, StreamExt};
     let (mut writer, mut reader) = socket.split();
+    let mut output = super::output_wire::OutputCodec::default();
     loop {
         tokio::select! {
             message = reader.next() => match message {
@@ -251,7 +268,12 @@ async fn event_socket(
                     },
                     Err(_) => return,
                 };
-                let send = writer.send(Message::Text(serde_json::to_string(&event).expect("private event serializes").into()));
+                let payload = if compact_output && matches!(&event, OwnerEvent::Output { .. }) {
+                    Message::Binary(output.encode(event).expect("owner output event").into())
+                } else {
+                    Message::Text(serde_json::to_string(&event).expect("private event serializes").into())
+                };
+                let send = writer.send(payload);
                 futures_util::pin_mut!(send);
                 loop {
                     tokio::select! {
@@ -270,5 +292,104 @@ async fn event_socket(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{pin_mut, StreamExt};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as ClientMessage};
+
+    #[tokio::test]
+    async fn private_output_wire_negotiates_only_for_clients_that_request_it() {
+        let home = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (sender, _) = tokio::sync::broadcast::channel(4);
+        let relay = sender.clone();
+        let router = Router::new().route(
+            "/private/project/events",
+            get(move |headers: HeaderMap, websocket: WebSocketUpgrade| {
+                let receiver = relay.subscribe();
+                async move {
+                    upgrade_event_socket(websocket, &headers, receiver, None, "fixture".into())
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        // test-hygiene: allow-wall-clock-deadline Bounds real socket setup and message delivery.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let url = format!("ws://{address}/private/project/events");
+            let (mut legacy, _) = tokio_tungstenite::connect_async(url.as_str())
+                .await
+                .unwrap();
+            let mut request = url.into_client_request().unwrap();
+            request.headers_mut().insert(
+                crate::project_runtime::output_wire::OUTPUT_WIRE_HEADER,
+                crate::project_runtime::output_wire::OUTPUT_WIRE_VERSION
+                    .parse()
+                    .unwrap(),
+            );
+            let (mut binary, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+            let scope = gwt_core::daemon::RuntimeScope::new(
+                "abcdef0123456789",
+                "feedfacecafebeef",
+                home.path().into(),
+                gwt_core::daemon::RuntimeTarget::Host,
+            )
+            .unwrap();
+            let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
+                scope,
+                std::process::id(),
+                "unused".into(),
+                "fixture".into(),
+                "test".into(),
+            );
+            endpoint.project_transport_url = Some(format!("http://{address}"));
+            let client =
+                crate::project_runtime::client::ProjectRuntimeClient::new(&endpoint).unwrap();
+            let current = client.events().await.unwrap();
+            pin_mut!(current);
+            let mut decoder = crate::project_runtime::output_wire::OutputCodec::default();
+            for seq in [21, 22] {
+                let output = OwnerEvent::Output {
+                    id: "fixture-pane".into(),
+                    incarnation: 3,
+                    data: vec![27, 10, 0, 255],
+                    seq,
+                    previous_seq: Some(seq - 1),
+                    screen: format!("fixed screen {seq}"),
+                    screen_ansi: format!("\x1b[31mfixed screen {seq}").into_bytes(),
+                    screen_seq: seq,
+                };
+                let expected = serde_json::to_value(&output).unwrap();
+                sender.send(output).unwrap();
+                let ClientMessage::Text(text) = legacy.next().await.unwrap().unwrap() else {
+                    panic!("old clients must continue to receive a JSON text frame");
+                };
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+                    expected
+                );
+                let ClientMessage::Binary(bytes) = binary.next().await.unwrap().unwrap() else {
+                    panic!("the requested output format must be a binary frame");
+                };
+                assert_eq!(
+                    serde_json::to_value(decoder.decode(&bytes).unwrap()).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    serde_json::to_value(current.next().await.unwrap().unwrap()).unwrap(),
+                    expected
+                );
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
     }
 }

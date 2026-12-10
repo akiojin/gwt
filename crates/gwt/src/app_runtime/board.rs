@@ -372,7 +372,7 @@ impl AppRuntime {
         entry: &coordination::BoardEntry,
     ) -> Vec<OutboundEvent> {
         let _ = tab_id;
-        let projection = match persist_workspace_board_milestone(project_root, entry) {
+        let projection = match persist_workspace_board_milestone(project_root, entry, false) {
             Ok((projection, _)) => projection,
             Err(error) => {
                 tracing::warn!(
@@ -1071,8 +1071,15 @@ pub(crate) fn run_board_projection_refresh(
             },
         ));
     }
-    if let (Some(root), Some(entry)) = (job.milestone_root, snapshot.board.entries.last()) {
-        match persist_workspace_board_milestone(&root, entry) {
+    if let (Some(root), Some(entry)) = (
+        job.milestone_root,
+        snapshot
+            .board
+            .entries
+            .last()
+            .filter(|entry| entry.origin_session_id.is_some()),
+    ) {
+        match persist_workspace_board_milestone(&root, entry, true) {
             Ok((projection, true)) => refreshed.milestone = Some((root, projection)),
             Ok((_, false)) => {}
             Err(error) => tracing::warn!(
@@ -1091,16 +1098,23 @@ pub(crate) fn run_board_projection_refresh(
 fn persist_workspace_board_milestone(
     project_root: &Path,
     entry: &coordination::BoardEntry,
+    from_refresh: bool,
 ) -> gwt_core::Result<(workspace_projection::WorkspaceProjection, bool)> {
     let projection = workspace_projection::load_or_default_workspace_projection(project_root)?;
     let work_items = workspace_projection::load_or_synthesize_workspace_work_items(project_root)?;
-    let work_event_root = workspace_projection::resolve_workspace_work_event_from_board_entry(
+    let event = workspace_projection::resolve_workspace_work_event_from_board_entry(
         &projection,
         &work_items,
         entry,
-    )
-    .and_then(|event| event.execution_container?.worktree_path)
-    .unwrap_or_else(|| project_root.to_path_buf());
+    );
+    // Board refresh can replay an unchanged or unrelated post. With no
+    // candidate milestone there is no Work mutation to recover and commit.
+    if from_refresh && event.is_none() {
+        return Ok((projection, false));
+    }
+    let work_event_root = event
+        .and_then(|event| event.execution_container?.worktree_path)
+        .unwrap_or_else(|| project_root.to_path_buf());
     workspace_projection::transact_workspace_state_for_work_event_root_with_preflight(
         project_root,
         &work_event_root,
@@ -1138,8 +1152,35 @@ fn persist_workspace_board_milestone(
 }
 
 #[cfg(test)]
-mod body_html_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn board_refresh_without_a_work_candidate_skips_close_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let close_ledger = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&project)
+            .with_file_name("work-events-closed.jsonl");
+        std::fs::create_dir_all(close_ledger.parent().unwrap()).unwrap();
+        std::fs::write(&close_ledger, b"{}\n").unwrap();
+        let entry = coordination::BoardEntry::new(
+            coordination::AuthorKind::Agent,
+            "test",
+            BoardEntryKind::Status,
+            "A post without an assigned Work",
+            None,
+            None,
+            vec![],
+            vec![],
+        )
+        .with_origin_session_id("unassigned-session");
+
+        let (_, changed) = persist_workspace_board_milestone(&project, &entry, true).unwrap();
+        assert!(!changed);
+        assert!(persist_workspace_board_milestone(&project, &entry, false).is_err());
+    }
 
     #[test]
     fn board_body_html_memo_reuses_versions_and_invalidates_changed_bodies() {

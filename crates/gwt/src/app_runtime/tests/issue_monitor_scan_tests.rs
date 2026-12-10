@@ -2173,7 +2173,7 @@ fn issue_monitor_capacity_overlay_preserves_newer_daemon_limit_and_accepts_next_
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    let runtime = sample_runtime(
+    let mut runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
             "tab",
@@ -2258,7 +2258,7 @@ fn issue_monitor_capacity_uses_saved_manual_authority_when_old_daemon_omits_it()
     let _home = ScopedGwtHome::set(temp.path());
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    let runtime = sample_runtime(
+    let mut runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
             "tab",

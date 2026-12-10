@@ -746,20 +746,28 @@ fn save_shell_work_projection_registers_shell_and_survives_agent_launch() {
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
 
+    let existing = sample_active_agent_session("another-owner", "other-agent");
+    save_assigned_workspace_projection_for_test(&repo, &existing).expect("existing agent");
+
     // シナリオ1: registering a Start-Work Shell makes it a Work in the projection.
-    let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
     gwt::project_runtime::workspace::save_shell_work_projection(
         &repo,
         "tab-1:shell-3",
         Some(repo.join("wt-shell")),
         Some("work/shell-x".to_string()),
-        &empty,
     )
     .expect("register shell work");
 
     let stored = gwt_core::workspace_projection::load_workspace_projection(&repo)
         .expect("load")
         .expect("projection exists");
+    assert!(
+        stored
+            .agents
+            .iter()
+            .any(|a| a.session_id == existing.session_id),
+        "a Shell registration must preserve an agent belonging to another owner"
+    );
     let shell = stored
         .agents
         .iter()

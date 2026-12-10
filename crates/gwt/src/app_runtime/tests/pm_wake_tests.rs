@@ -1890,6 +1890,43 @@ fn issue_monitor_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() 
     assert_pm_pane_is_not_in_protected_inject(&runtime, &pm_window_id);
 }
 
+/// The daemon repeats an unchanged inbox only occasionally. Its status still
+/// arrives on every tick and drives the PM wake check with the inbox held.
+#[test]
+fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
+    runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    let context = runtime.test_context();
+    let checked = |runtime: &AppRuntime| {
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .pm_wake_seen
+            .contains_key(&repo)
+    };
+    assert!(!checked(&runtime), "holding an inbox is not a wake check");
+
+    let status = gwt::IssueMonitorState::new(gwt::IssueMonitorConfig::default()).status_view();
+    runtime.issue_monitor_daemon_status_events(&repo, Box::new(status));
+
+    assert!(checked(&runtime));
+    assert_eq!(
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .issue_monitor_inbox_cache
+            .borrow()
+            .as_deref(),
+        Some(inbox.as_slice())
+    );
+}
+
 /// Issue #3702 AC-4: an idle composer still receives the tick immediately.
 #[test]
 fn periodic_wake_injects_immediately_when_the_pm_composer_is_empty() {

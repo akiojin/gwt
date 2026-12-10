@@ -949,6 +949,45 @@ fn assert_pm_status_changed_case(current_claim: bool, registered_pm: bool, shoul
         )
     });
     drop(completed);
+    if should_refresh {
+        // Issue #8121: the notification also follows every PM title-activity
+        // record. Only a PM status write Active Work has not been rebuilt for
+        // requests another build.
+        let mut rebuilds_on_notification = |runtime: &mut AppRuntime| {
+            let requested = runtime.active_work_projection_requested_generation(&root);
+            owner_fixture_block_on(async {
+                before.runtime_hook(&event).await.unwrap();
+                owner.command(OwnerCommand::Health).await.unwrap();
+            });
+            relay_approval_owner_events(runtime, &id, &mut source);
+            runtime.active_work_projection_requested_generation(&root) != requested
+        };
+        assert!(
+            !rebuilds_on_notification(&mut runtime),
+            "a notification without a PM status write does not rebuild Work"
+        );
+        let status_path = gwt_core::pm_status::status_path(&root);
+        fs::create_dir_all(status_path.parent().unwrap()).unwrap();
+        fs::write(&status_path, b"{}\n").unwrap();
+        assert!(
+            rebuilds_on_notification(&mut runtime),
+            "a PM status write still rebuilds Work"
+        );
+        let requested = runtime.active_work_projection_requested_generation(&root);
+        runtime.refresh_active_work_projection_for_pm_status_file(&root);
+        assert_eq!(
+            runtime.active_work_projection_requested_generation(&root),
+            requested,
+            "the watcher's report of the same write does not rebuild again"
+        );
+        fs::write(&status_path, b"{}\n{}\n").unwrap();
+        runtime.refresh_active_work_projection_for_pm_status_file(&root);
+        assert_ne!(
+            runtime.active_work_projection_requested_generation(&root),
+            requested,
+            "a write only the watcher reported rebuilds Work"
+        );
+    }
     close_test_owner_runtime(&mut runtime, &id);
 
     assert_eq!(status_after, status_before);

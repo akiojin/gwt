@@ -72,6 +72,8 @@ pub(super) enum SourceStamp {
     Update(Value),
     Preferences(String),
     Trees(u64),
+    #[cfg(unix)]
+    SessionRoot(u64, u64),
 }
 
 /// Shared by viewers of one Project and serialized on the blocking pool.
@@ -81,6 +83,7 @@ pub struct PmReportsReader {
     preferences: Option<(SourceStamp, SourceStamp)>,
     inputs: Option<Vec<SourceStamp>>,
     data: Option<PmReportsData>,
+    reports: Option<ReportsPart>,
     version: PmReportsVersion,
 }
 
@@ -92,6 +95,7 @@ impl Default for PmReportsReader {
             preferences: None,
             inputs: None,
             data: None,
+            reports: None,
             version: PmReportsVersion {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 revision: 0,
@@ -125,7 +129,7 @@ impl PmReportsReader {
                 ],
                 crate::issue_monitor_prefs_path_for_repo_path(repo),
             ));
-            self.trees = Some(TreeWatch::new(vec![
+            self.trees = Some(TreeWatch::new([
                 gwt_core::paths::gwt_sessions_dir(),
                 crate::issue_cache::issue_cache_root_for_repo_path_or_detached(repo),
             ]));
@@ -160,12 +164,15 @@ impl PmReportsReader {
         inputs.push(SourceStamp::Update(
             serde_json::to_value(update).unwrap_or(Value::Null),
         ));
-        self.poll_with(
+        let mut reports = self.reports.take();
+        let polled = self.poll_with(
             readable.then_some(inputs),
             version,
             gwt_core::timestamp::UtcTimestamp::now(),
-            || load(repo, update),
-        )
+            || load_with(repo, update, &mut reports),
+        );
+        self.reports = reports;
+        polled
     }
 
     pub(super) fn poll_with(
@@ -284,7 +291,7 @@ fn preferences_input(
 }
 
 struct TreeWatch {
-    roots: Vec<PathBuf>,
+    roots: [PathBuf; 2],
     stamps: Vec<SourceStamp>,
     revision: Arc<AtomicU64>,
     healthy: Arc<AtomicBool>,
@@ -292,7 +299,7 @@ struct TreeWatch {
 }
 
 impl TreeWatch {
-    fn new(roots: Vec<PathBuf>) -> Self {
+    fn new(roots: [PathBuf; 2]) -> Self {
         Self {
             roots,
             stamps: Vec::new(),
@@ -302,16 +309,35 @@ impl TreeWatch {
         }
     }
 
+    fn root_stamps(&self) -> io::Result<Vec<SourceStamp>> {
+        let [sessions, issues] = &self.roots;
+        let mut stamps = Vec::with_capacity(2);
+        // Creating a Session lock holder changes the directory mtime. Keep the
+        // watcher installed on the same directory; replacing it needs a rearm.
+        #[cfg(unix)]
+        if sessions
+            .canonicalize()
+            .is_ok_and(|actual| actual == *sessions)
+        {
+            use std::os::unix::fs::MetadataExt;
+            let directory = fs::metadata(sessions)?;
+            stamps.push(SourceStamp::SessionRoot(directory.dev(), directory.ino()));
+        } else {
+            // A symlinked root can receive events in the target's spelling.
+            // Preserve the existing metadata fallback there and on lookup errors.
+            stamp(sessions, &mut stamps)?;
+        }
+        #[cfg(not(unix))]
+        stamp(sessions, &mut stamps)?;
+        stamp(issues, &mut stamps)?;
+        Ok(stamps)
+    }
+
     fn observe(&mut self, inputs: &mut Vec<SourceStamp>) -> bool {
         use notify::Watcher;
-        let mut stamps = Vec::new();
-        if self
-            .roots
-            .iter()
-            .any(|root| stamp(root, &mut stamps).is_err())
-        {
+        let Ok(stamps) = self.root_stamps() else {
             return false;
-        }
+        };
         if self.watcher.is_none() || !self.healthy.load(Ordering::SeqCst) || self.stamps != stamps {
             self.watcher = None;
             self.healthy.store(true, Ordering::SeqCst);
@@ -355,25 +381,83 @@ impl TreeWatch {
     }
 }
 
-fn relevant_tree_change(event: &notify::Event, roots: &[PathBuf]) -> bool {
+fn relevant_tree_change(event: &notify::Event, [sessions, issues]: &[PathBuf; 2]) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
     !event.kind.is_access()
         && (event.paths.is_empty()
             || event.paths.iter().any(|path| {
-                roots
-                    .iter()
-                    .any(|root| path.starts_with(root) || root.starts_with(path))
+                if path.starts_with(issues) || issues.starts_with(path) {
+                    return true;
+                }
+                // The lock holder is bookkeeping. A paired rename or another
+                // path in the same notification can still affect the card.
+                let holder = path.parent() == Some(sessions.as_path())
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with('.') && name.ends_with(".lock.holder.json")
+                        });
+                !holder && (path.starts_with(sessions) || sessions.starts_with(path))
             }))
 }
 
 /// Decisions the PM raised through its reports are bridged into the queue
 /// first, so the snapshot never loses a decision that was already waiting.
 pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
-    if let Err(error) = gwt_core::decision_queue::sync_pm_report_decisions(repo) {
+    sync_decisions(repo);
+    decision_snapshot(repo)
+}
+
+/// Issue #8121: the bridge decodes the whole report journal, and every page
+/// asks for the decision counts each five seconds. Its outcome depends only
+/// on the report journal and the queue, so it is skipped while both files are
+/// the ones the last completed bridge left behind. The journal is stamped
+/// before the bridge reads it and the queue after the bridge wrote it: a
+/// report that lands during the bridge, or a queue write by anyone else, is
+/// bridged by the next call.
+fn sync_decisions(repo: &Path) {
+    static BRIDGED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<SourceStamp>>>,
+    > = std::sync::OnceLock::new();
+    let bridged = BRIDGED.get_or_init(Default::default);
+    let queue = gwt_core::decision_queue::queue_path(repo);
+    let mut stamps = Vec::new();
+    let stamped = stamp(&gwt_core::pm_report::reports_path(repo), &mut stamps).is_ok()
+        && stamp(&queue, &mut stamps).is_ok();
+    if stamped
+        && bridged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(repo)
+            == Some(&stamps)
+    {
+        return;
+    }
+    #[cfg(test)]
+    tests::observe_decision_bridge();
+    let result = gwt_core::decision_queue::sync_pm_report_decisions(repo);
+    if let Err(error) = &result {
         tracing::warn!(
             error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
             "PM report decisions could not be bridged into the decision queue"
         );
     }
+    stamps.truncate(1);
+    let mut bridged = bridged
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A failed bridge or an unreadable stamp is retried by the next call.
+    if stamped && result.is_ok() && stamp(&queue, &mut stamps).is_ok() {
+        bridged.insert(repo.to_owned(), stamps);
+    } else {
+        bridged.remove(repo);
+    }
+}
+
+fn decision_snapshot(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
     match gwt_core::decision_queue::snapshot(repo) {
         Ok(snapshot) => Some(snapshot),
         Err(error) => {
@@ -386,18 +470,121 @@ pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnap
     }
 }
 
+/// The saved reports, their decision queue and their Board mirror: everything
+/// [`load`] derives from the report stores alone. It is kept between loads so
+/// a Current-card refresh (a session or Issue-cache change) does not decode the
+/// report journal three times and the Board history once more.
+#[derive(Clone)]
+pub(super) struct ReportsPart {
+    stamps: Vec<SourceStamp>,
+    reports: Result<Vec<gwt_core::pm_report::PmReport>, String>,
+    deadline: Option<UtcTimestamp>,
+    decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
+    published: bool,
+}
+
+impl ReportsPart {
+    /// A failed read or Board publish is retried by the next load, exactly as
+    /// the unconditional reload retried it.
+    fn reusable(&self, stamps: Option<&[SourceStamp]>, now: UtcTimestamp) -> bool {
+        stamps == Some(self.stamps.as_slice())
+            && self.reports.is_ok()
+            && self.decisions.is_some()
+            && self.published
+            && self.deadline.is_none_or(|deadline| now < deadline)
+    }
+
+    fn load(repo: &Path) -> Self {
+        #[cfg(test)]
+        tests::observe_reports_part_load();
+        // Stamp before reading: a write that lands during the read is decoded
+        // now and once more by the next load, never missed.
+        let mut stamps = Vec::new();
+        let stamped = [
+            gwt_core::pm_report::reports_path(repo),
+            gwt_core::user_instruction::instructions_path(repo),
+            gwt_core::paths::gwt_home().join("pm-peer-messages.json"),
+        ]
+        .iter()
+        .all(|path| stamp(path, &mut stamps).is_ok());
+        let (reports, deadline) = match gwt_core::pm_report::load_reports_with_deadline(repo) {
+            Ok((reports, deadline)) => (Ok(reports), deadline),
+            Err(error) => (
+                Err(format!("PM reports could not be loaded: {error}")),
+                None,
+            ),
+        };
+        let (decisions, queue_stamped) = load_decisions_stamped(repo, &mut stamps);
+        let published = crate::pm_report_board::publish(repo)
+            .inspect_err(|error| {
+                tracing::warn!(
+                    error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
+                    "PM reports could not be recorded on the Board; the next publish retries"
+                );
+            })
+            .is_ok();
+        Self {
+            stamps,
+            reports,
+            deadline,
+            decisions,
+            // An unreadable stamp cannot prove the stores unchanged.
+            published: published && stamped && queue_stamped,
+        }
+    }
+
+    /// Stat the stores this part was read from; their paths are resolved once.
+    fn restamp(&self) -> Option<Vec<SourceStamp>> {
+        let mut stamps = Vec::new();
+        self.stamps
+            .iter()
+            .all(|saved| match saved {
+                SourceStamp::File(path, _) => stamp(path, &mut stamps).is_ok(),
+                _ => false,
+            })
+            .then_some(stamps)
+    }
+}
+
+/// [`load_decisions`], stamping the queue after the bridge wrote it and before
+/// the snapshot reads it: our own bridge write is not mistaken for a change,
+/// and a later write by anyone else still is.
+fn load_decisions_stamped(
+    repo: &Path,
+    stamps: &mut Vec<SourceStamp>,
+) -> (Option<gwt_core::decision_queue::QueueSnapshot>, bool) {
+    sync_decisions(repo);
+    let stamped = stamp(&gwt_core::decision_queue::queue_path(repo), stamps).is_ok();
+    (decision_snapshot(repo), stamped)
+}
+
+#[cfg(test)]
 fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReportsData {
+    load_with(repo, update, &mut None)
+}
+
+fn load_with(
+    repo: &Path,
+    update: Option<&gwt_core::update::UpdateState>,
+    saved: &mut Option<ReportsPart>,
+) -> PmReportsData {
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut data = PmReportsData::default();
-    match gwt_core::pm_report::load_reports_with_deadline(repo) {
-        Ok((reports, deadline)) => {
-            data.reports = reports;
-            data.refresh_at = deadline;
-        }
-        Err(error) => data.error = Some(format!("PM reports could not be loaded: {error}")),
+    if !saved
+        .as_ref()
+        .is_some_and(|part| part.reusable(part.restamp().as_deref(), now))
+    {
+        *saved = Some(ReportsPart::load(repo));
     }
-    data.decisions = load_decisions(repo);
-    crate::pm_report_board::publish_best_effort(repo);
+    let part = saved.as_ref().expect("reports part was just loaded");
+    match &part.reports {
+        Ok(reports) => {
+            data.reports = reports.clone();
+            data.refresh_at = part.deadline;
+        }
+        Err(error) => data.error = Some(error.clone()),
+    }
+    data.decisions = part.decisions.clone();
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
     data.processes = inventory
@@ -406,7 +593,8 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
         .map(|session| (session.child_pid, session.child_started_at))
         .collect();
     data.uncertain = !inventory.uncertainties.is_empty();
-    match snapshot_from_inventory(repo, update, now, &inventory) {
+    let observation = snapshot_from_inventory(repo, update, now, &inventory);
+    match observation.current {
         Ok(current) => data.current = Some(current),
         Err(error) => {
             // A broken PM explanation must not hide independently readable
@@ -426,14 +614,8 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
             data.current_error = Some(error);
         }
     }
-    let settings =
-        gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_home().join("config.toml"))
-            .unwrap_or_default();
-    let cache = gwt_git::pr_status::PrInventoryCache::load(
-        &project_dir(repo).join(gwt_git::PR_INVENTORY_CACHE_FILE),
-    );
-    let refresh = cache.fetched_at.unwrap_or(now)
-        + time::Duration::seconds(settings.pr_inventory.cache_ttl_secs.min(i64::MAX as u64) as i64);
+    let refresh = observation.pr_fetched_at.unwrap_or(now)
+        + time::Duration::seconds(observation.pr_cache_ttl_secs.min(i64::MAX as u64) as i64);
     // Retry a failed/budget-denied refresh on the existing five-second cadence.
     let refresh = refresh.max(now + time::Duration::seconds(5));
     data.refresh_at = Some(
@@ -458,6 +640,148 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
 mod tests {
     use super::*;
 
+    thread_local! {
+        static REPORTS_PART_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn observe_reports_part_load() {
+        REPORTS_PART_LOADS.with(|loads| loads.set(loads.get() + 1));
+    }
+
+    fn reports_part_loads() -> usize {
+        REPORTS_PART_LOADS.with(std::cell::Cell::get)
+    }
+
+    thread_local! {
+        static DECISION_BRIDGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn observe_decision_bridge() {
+        DECISION_BRIDGES.with(|bridges| bridges.set(bridges.get() + 1));
+    }
+
+    fn decision_bridges() -> usize {
+        DECISION_BRIDGES.with(std::cell::Cell::get)
+    }
+
+    /// Issue #8121: every page asks for the decision counts each five
+    /// seconds. With no new report and no queue write, the answer comes from
+    /// the queue alone; the report journal is not decoded again.
+    #[test]
+    fn decision_counts_poll_bridges_only_after_a_report_or_queue_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let post = |body: &str| {
+            gwt_core::pm_report::post_report(
+                &repo,
+                gwt_core::pm_report::PmReportKind::Decision,
+                body,
+                None,
+            )
+            .unwrap();
+        };
+        post("first choice");
+
+        let first = load_decisions(&repo).unwrap();
+        assert_eq!(first.waiting_count, 1);
+        let bridges = decision_bridges();
+        assert_eq!(load_decisions(&repo).unwrap(), first);
+        assert_eq!(
+            decision_bridges(),
+            bridges,
+            "unchanged stores are not bridged"
+        );
+
+        post("second choice");
+        let second = load_decisions(&repo).unwrap();
+        assert_eq!(second.waiting_count, 2, "a new report is bridged");
+        assert_eq!(decision_bridges(), bridges + 1);
+
+        gwt_core::decision_queue::defer(&repo, &second.items[0].id).unwrap();
+        let deferred = load_decisions(&repo).unwrap();
+        assert_eq!(deferred.waiting_count, 2);
+        assert_eq!(
+            decision_bridges(),
+            bridges + 2,
+            "a queue write by anyone else is bridged again"
+        );
+        assert_eq!(load_decisions(&repo).unwrap(), deferred);
+        assert_eq!(decision_bridges(), bridges + 2);
+    }
+
+    #[test]
+    fn unchanged_report_stores_are_not_decoded_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let first = gwt_core::pm_report::post_report(
+            &repo,
+            gwt_core::pm_report::PmReportKind::Progress,
+            "first",
+            None,
+        )
+        .unwrap();
+        let mut saved = None;
+
+        let data = load_with(&repo, None, &mut saved);
+        assert_eq!(data.reports, vec![first.clone()]);
+        let loads = reports_part_loads();
+        // A Current-card refresh (session or Issue-cache change) reloads the
+        // card only: the report stores are untouched.
+        let again = load_with(&repo, None, &mut saved);
+        assert_eq!(again.reports, vec![first.clone()]);
+        assert_eq!(again.decisions, data.decisions);
+        assert_eq!(reports_part_loads(), loads, "unchanged stores are reused");
+
+        let second = gwt_core::pm_report::post_report(
+            &repo,
+            gwt_core::pm_report::PmReportKind::Progress,
+            "second",
+            None,
+        )
+        .unwrap();
+        let changed = load_with(&repo, None, &mut saved);
+        assert_eq!(changed.reports, vec![first, second]);
+        assert_eq!(reports_part_loads(), loads + 1, "a new report is decoded");
+    }
+
+    #[test]
+    fn a_failed_publish_or_a_due_deadline_decodes_the_report_stores_again() {
+        let now = UtcTimestamp::now();
+        let part = ReportsPart {
+            stamps: Vec::new(),
+            reports: Ok(Vec::new()),
+            deadline: Some(now + time::Duration::seconds(5)),
+            decisions: Some(Default::default()),
+            published: true,
+        };
+        assert!(part.reusable(Some(&[]), now));
+        assert!(!part.reusable(None, now), "an unreadable stamp");
+        assert!(!part.reusable(Some(&[SourceStamp::Trees(1)]), now));
+        assert!(!part.reusable(Some(&[]), now + time::Duration::seconds(5)));
+        let unpublished = ReportsPart {
+            published: false,
+            ..part.clone()
+        };
+        assert!(
+            !unpublished.reusable(Some(&[]), now),
+            "the next poll retries"
+        );
+        let failed = ReportsPart {
+            reports: Err("unreadable".into()),
+            ..part.clone()
+        };
+        assert!(!failed.reusable(Some(&[]), now));
+        let no_queue = ReportsPart {
+            decisions: None,
+            ..part
+        };
+        assert!(!no_queue.reusable(Some(&[]), now));
+    }
+
     #[test]
     fn a_broken_current_status_does_not_hide_saved_reports() {
         // Issue #6950: saved reports must reach the view even when the PM's
@@ -475,7 +799,19 @@ mod tests {
         .unwrap();
         fs::create_dir_all(status_path(&repo).parent().unwrap()).unwrap();
         fs::write(status_path(&repo), "not json\n").unwrap();
+        let fetched_at = UtcTimestamp::now();
+        gwt_git::pr_status::PrInventoryCache {
+            fetched_at: Some(fetched_at),
+            ..Default::default()
+        }
+        .save(&project_dir(&repo).join(gwt_git::PR_INVENTORY_CACHE_FILE))
+        .unwrap();
         let data = load(&repo, None);
+        let ttl = gwt_config::Settings::default().pr_inventory.cache_ttl_secs;
+        assert_eq!(
+            data.refresh_at,
+            Some(fetched_at + time::Duration::seconds(ttl as i64))
+        );
         assert_eq!(data.reports, vec![saved]);
         assert_eq!(data.error, None);
         assert!(data.current_error.is_some());
@@ -547,16 +883,60 @@ mod tests {
     #[test]
     fn tree_notifications_ignore_our_reads_and_notice_changes_below_roots() {
         let root = PathBuf::from("sessions");
-        let roots = vec![root.clone()];
+        let roots = [root.clone(), PathBuf::from("issues")];
         let changed =
             notify::Event::new(notify::EventKind::Any).add_path(root.join("runtime/42/pane.json"));
         assert!(relevant_tree_change(&changed, &roots));
+        let bookkeeping = notify::Event::new(notify::EventKind::Any)
+            .add_path(root.join(".pane.lock.holder.json"));
+        assert!(!relevant_tree_change(&bookkeeping, &roots));
+        assert!(relevant_tree_change(
+            &bookkeeping.clone().set_flag(notify::event::Flag::Rescan),
+            &roots,
+        ));
+        let ledger_replaced = bookkeeping.clone().add_path(root.join("pane.toml"));
+        assert!(relevant_tree_change(&ledger_replaced, &roots));
+        let issue_changed = notify::Event::new(notify::EventKind::Any)
+            .add_path(roots[1].join(".pane.lock.holder.json"));
+        assert!(relevant_tree_change(&issue_changed, &roots));
         let read = notify::Event::new(notify::EventKind::Access(notify::event::AccessKind::Any))
             .add_path(root.join("pane.toml"));
         assert!(!relevant_tree_change(&read, &roots));
         let outside =
             notify::Event::new(notify::EventKind::Any).add_path(PathBuf::from("unrelated"));
         assert!(!relevant_tree_change(&outside, &roots));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_root_stamp_ignores_holder_churn_and_detects_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().canonicalize().unwrap().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let watcher = TreeWatch::new([sessions.clone(), temp.path().join("issues")]);
+        let before = watcher.root_stamps().unwrap();
+        fs::write(sessions.join(".pane.lock.holder.json"), b"holder").unwrap();
+        assert!(before == watcher.root_stamps().unwrap());
+        fs::rename(&sessions, temp.path().join("old")).unwrap();
+        assert!(before != watcher.root_stamps().unwrap());
+        fs::create_dir(&sessions).unwrap();
+        assert!(before != watcher.root_stamps().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_session_root_keeps_the_directory_metadata_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let sessions = dir.join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let alias = dir.join("alias");
+        std::os::unix::fs::symlink(sessions, &alias).unwrap();
+        let watcher = TreeWatch::new([alias, dir.join("issues")]);
+        assert!(matches!(
+            watcher.root_stamps().unwrap()[0],
+            SourceStamp::File(_, Some(_))
+        ));
     }
 
     #[cfg(unix)]

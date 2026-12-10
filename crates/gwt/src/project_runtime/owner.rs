@@ -183,6 +183,7 @@ pub(crate) struct AgentRuntimeRecord {
     pub(crate) capability_token: Option<String>,
     pub(crate) issuer: AgentCapabilityIssuer,
     pub(crate) pending_fresh: Option<super::launch_payload::PendingFreshExecutionLaunch>,
+    pending_fresh_activation_poll_at: Option<std::time::Instant>,
     pub(crate) pending_continue: Option<super::launch_payload::PendingContinueWork>,
     purpose_title: Option<String>,
     readiness_deadline: Option<ReadinessDeadline>,
@@ -603,7 +604,19 @@ fn read_shutdown_retirements(path: &Path) -> std::io::Result<Vec<OwnerShutdownRe
     }
 }
 
+struct ShellWorkRegistration {
+    worktree: Option<PathBuf>,
+    branch: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct PreparedShell {
+    initial_prompt_file: Option<Arc<tempfile::TempPath>>,
+    work: Option<ShellWorkRegistration>,
+}
+
 pub(crate) struct ShellRegistryPublication {
+    work: Option<ShellWorkRegistration>,
     id: String,
     incarnation: u64,
     cleanup: Option<super::agent_dispatch::OwnedWindowRecordCleanup>,
@@ -789,6 +802,12 @@ pub(crate) enum OwnerMessage {
     },
     AgentDispatchFinished(Box<super::agent_dispatch::AgentDispatchCompletion>),
     ShellRegistryPublished(Box<ShellRegistryPublication>),
+    ShellWorkRegistered {
+        id: String,
+        operation_id: String,
+        receipt: serde_json::Value,
+        reply: Option<oneshot::Sender<OwnerReply>>,
+    },
     ProcessLaunchFailed {
         operation_id: String,
         detail: String,
@@ -811,7 +830,7 @@ pub(crate) enum OwnerMessage {
         pane: Result<Box<Pane>, String>,
         reply: Option<oneshot::Sender<OwnerReply>>,
         operation_id: Option<String>,
-        initial_prompt_file: Option<Arc<tempfile::TempPath>>,
+        shell: PreparedShell,
     },
     Closed {
         id: String,
@@ -1617,18 +1636,20 @@ impl OwnerState {
     }
     fn run(mut self, receiver: mpsc::Receiver<OwnerMessage>) -> Vec<oneshot::Sender<()>> {
         self.resume_shutdown_reconciliation();
-        let mut continue_active = false;
+        let mut continue_active = None;
         let mut next_project_policy_check = std::time::Instant::now();
         loop {
             let now = std::time::Instant::now();
             if now >= next_project_policy_check {
                 self.reconcile_project_execution_stop();
-                continue_active = self.has_unfinished_project_continue();
+                continue_active = None;
                 next_project_policy_check = now + std::time::Duration::from_secs(1);
             }
             if !self.stopping
                 && (self.gui_presence.quit_requested()
-                    || (!continue_active && self.gui_presence.expired(std::time::Instant::now())))
+                    || (self.gui_presence.expired(now)
+                        && !*continue_active
+                            .get_or_insert_with(|| self.has_unfinished_project_continue())))
             {
                 self.begin_shutdown(None);
             }
@@ -1652,7 +1673,7 @@ impl OwnerState {
                         .then(|| self.gui_presence.deadline())
                         .flatten()
                         .map(|deadline| {
-                            if continue_active {
+                            if continue_active == Some(true) {
                                 // Queue and execution receipts can finish without a mailbox event.
                                 next_project_policy_check
                             } else {
@@ -2051,6 +2072,27 @@ impl OwnerState {
                 OwnerMessage::AgentDispatchFinished(completion) => {
                     self.agent_dispatch_finished(*completion)
                 }
+                OwnerMessage::ShellWorkRegistered {
+                    id,
+                    operation_id,
+                    receipt,
+                    reply,
+                } => {
+                    self.agent_dispatch_jobs -= 1;
+                    // The owner accepted the installed PTY before queuing this write.
+                    // A cancellation arriving during the write closes that accepted pane
+                    // after publication, using the same proof as a post-receipt cancel.
+                    let waiting_cancels = self
+                        .agent_operations
+                        .get_mut(&operation_id)
+                        .map(|operation| std::mem::take(&mut operation.cancel_replies))
+                        .unwrap_or_default();
+                    self.finish_process_launch(Some(&operation_id), reply, Ok(receipt), false);
+                    for cancel in waiting_cancels {
+                        self.cancel_pending(id.clone(), operation_id.clone(), None, cancel);
+                    }
+                    let _ = self.events.send(OwnerEvent::Invalidated);
+                }
                 OwnerMessage::ShellRegistryPublished(publication) => {
                     self.shell_registry_published(*publication)
                 }
@@ -2154,13 +2196,13 @@ impl OwnerState {
                     pane,
                     reply,
                     operation_id,
-                    initial_prompt_file,
+                    shell,
                 } => {
                     self.process_prepared(
                         id,
                         incarnation,
                         pane.map(|pane| *pane),
-                        initial_prompt_file,
+                        shell,
                         operation_id,
                         reply,
                     );
@@ -4044,7 +4086,7 @@ impl OwnerState {
                     pane: pane.map(Box::new),
                     reply: Some(reply),
                     operation_id: None,
-                    initial_prompt_file: None,
+                    shell: PreparedShell::default(),
                 }) {
                     if let OwnerMessage::Prepared {
                         id, pane: Ok(pane), ..
@@ -4345,7 +4387,7 @@ impl OwnerState {
                     .shared_registry_initialization
                     .as_ref()
                     .and_then(|result| result.as_ref().err());
-                let health = json!({"mobile_input_permit_version":super::events::MOBILE_INPUT_PERMIT_PROTOCOL_VERSION,"startup_intent":self.gui_presence.intent(),"gui_presence_count":self.gui_presence.count(),"pid":std::process::id(),"host_started_at":crate::process::host_process_start_time(std::process::id()),"host_instance_id":self.host_instance_id,"project_key":self.project_key,"panes":self.runtimes.len(),"pending_transport":self.pending_transport.len(),"draining":self.stopping,"reconciliation_retry_pending":self.reconciliation.retry_at.is_some(),"reconciliation_needs_human":self.reconciliation.needs_human,"reconciliation_required":self.retirements.values().any(Option::is_some)||self.agent_registry.is_err()||initialization_error.is_some(),"agent_registry_initialization_error":initialization_error,"reconciliation":self.retirements.iter().filter_map(|((id,incarnation),captured)| captured.as_ref().map(|_| json!({"id":id,"incarnation":incarnation}))).collect::<Vec<_>>(),"previous_shutdown_retirements":self.previous_shutdown_retirements});
+                let health = json!({"terminal_window_only_shells":true,"mobile_input_permit_version":super::events::MOBILE_INPUT_PERMIT_PROTOCOL_VERSION,"startup_intent":self.gui_presence.intent(),"gui_presence_count":self.gui_presence.count(),"pid":std::process::id(),"host_started_at":crate::process::host_process_start_time(std::process::id()),"host_instance_id":self.host_instance_id,"project_key":self.project_key,"panes":self.runtimes.len(),"pending_transport":self.pending_transport.len(),"draining":self.stopping,"reconciliation_retry_pending":self.reconciliation.retry_at.is_some(),"reconciliation_needs_human":self.reconciliation.needs_human,"reconciliation_required":self.retirements.values().any(Option::is_some)||self.agent_registry.is_err()||initialization_error.is_some(),"agent_registry_initialization_error":initialization_error,"reconciliation":self.retirements.iter().filter_map(|((id,incarnation),captured)| captured.as_ref().map(|_| json!({"id":id,"incarnation":incarnation}))).collect::<Vec<_>>(),"previous_shutdown_retirements":self.previous_shutdown_retirements});
                 #[cfg(any(test, feature = "test-gh-guard"))]
                 let health = {
                     let mut health = health;
@@ -5642,6 +5684,7 @@ impl OwnerState {
             }
         };
         let OwnerCommand::LaunchConfiguredShell {
+            terminal_window_only,
             id,
             operation_id,
             mut config,
@@ -5714,12 +5757,6 @@ impl OwnerState {
                 result: None,
             },
         );
-        let live_session_ids = self
-            .runtimes
-            .values()
-            .filter_map(|runtime| runtime.agent.as_ref())
-            .map(|agent| agent.active.session_id.clone())
-            .collect();
         let root = self.root.clone();
         let project_key = self.project_key.clone();
         let sender = self.sender.clone();
@@ -5738,9 +5775,7 @@ impl OwnerState {
                 }
                 super::installation::prepare_owner_shell_launch(
                     &root,
-                    &id,
                     &mut config,
-                    &live_session_ids,
                     &current,
                     |message| {
                         let _ = events.send(OwnerEvent::LaunchProgress {
@@ -5783,7 +5818,13 @@ impl OwnerState {
                 pane: pane.map(Box::new),
                 reply: None,
                 operation_id: Some(operation_id),
-                initial_prompt_file,
+                shell: PreparedShell {
+                    initial_prompt_file,
+                    work: (!terminal_window_only).then_some(ShellWorkRegistration {
+                        worktree: config.working_dir,
+                        branch: config.branch,
+                    }),
+                },
             }) {
                 if let OwnerMessage::Prepared {
                     id, pane: Ok(pane), ..
@@ -8160,6 +8201,7 @@ impl OwnerState {
             capability_token: success.capability_token,
             issuer: self.issuer.clone(),
             pending_fresh: success.pending_fresh_execution,
+            pending_fresh_activation_poll_at: None,
             pending_continue: success.pending_continue_work,
             purpose_title,
             readiness_deadline,
@@ -8844,10 +8886,14 @@ impl OwnerState {
         id: String,
         incarnation: u64,
         pane: Result<Pane, String>,
-        initial_prompt_file: Option<Arc<tempfile::TempPath>>,
+        shell: PreparedShell,
         operation_id: Option<String>,
         reply: Option<oneshot::Sender<OwnerReply>>,
     ) {
+        let PreparedShell {
+            initial_prompt_file,
+            work,
+        } = shell;
         let current = operation_id.as_ref().and_then(|operation_id| {
             self.agent_operations
                 .get(operation_id)
@@ -8899,7 +8945,7 @@ impl OwnerState {
                     self.close_failed_process_launch(id, runtime, operation_id, reply, error);
                     return;
                 }
-                self.publish_shell_registry(id, incarnation, receipt, reply, operation_id);
+                self.publish_shell_registry(id, incarnation, receipt, reply, operation_id, work);
             }
             Err(error) => {
                 if self
@@ -10542,6 +10588,7 @@ impl OwnerState {
         receipt: serde_json::Value,
         reply: Option<oneshot::Sender<OwnerReply>>,
         operation_id: Option<String>,
+        work: Option<ShellWorkRegistration>,
     ) {
         if !id.starts_with(&format!("{}::", self.project_key)) {
             self.finish_process_launch(operation_id.as_deref(), reply, Ok(receipt), false);
@@ -10636,6 +10683,7 @@ impl OwnerState {
             })();
             let _ = sender.send(OwnerMessage::ShellRegistryPublished(Box::new(
                 ShellRegistryPublication {
+                    work,
                     id,
                     incarnation,
                     cleanup,
@@ -10647,8 +10695,36 @@ impl OwnerState {
             )));
         });
     }
+    fn register_accepted_shell_work(
+        &mut self,
+        id: String,
+        operation_id: String,
+        work: ShellWorkRegistration,
+        receipt: serde_json::Value,
+        reply: Option<oneshot::Sender<OwnerReply>>,
+    ) {
+        let root = self.root.clone();
+        let sender = self.sender.clone();
+        self.agent_dispatch_jobs += 1;
+        spawn_owner_worker(move || {
+            if let Err(error) =
+                super::workspace::save_shell_work_projection(&root, &id, work.worktree, work.branch)
+            {
+                tracing::warn!(project_root = %root.display(), window_id = %id, %error,
+                    "shell Work projection registration skipped");
+            }
+            let _ = sender.send(OwnerMessage::ShellWorkRegistered {
+                id,
+                operation_id,
+                receipt,
+                reply,
+            });
+        });
+    }
+
     fn shell_registry_published(&mut self, publication: ShellRegistryPublication) {
         let ShellRegistryPublication {
+            work,
             id,
             incarnation,
             cleanup,
@@ -10668,7 +10744,22 @@ impl OwnerState {
             }
             match result {
                 Ok(()) if !self.stopping && runtime.current.load(Ordering::Acquire) => {
-                    self.finish_process_launch(operation_id.as_deref(), reply, Ok(receipt), false);
+                    if let (Some(work), Some(operation)) = (work, operation_id.as_ref()) {
+                        self.register_accepted_shell_work(
+                            id,
+                            operation.clone(),
+                            work,
+                            receipt,
+                            reply,
+                        );
+                    } else {
+                        self.finish_process_launch(
+                            operation_id.as_deref(),
+                            reply,
+                            Ok(receipt),
+                            false,
+                        );
+                    }
                 }
                 result => {
                     let runtime = self
@@ -12538,9 +12629,18 @@ impl OwnerState {
             return None;
         }
         self.runtimes
-            .values()
-            .filter_map(|runtime| runtime.agent.as_ref())
-            .flat_map(|agent| [agent.monitor_retry_at, agent.monitor_startup_at])
+            .iter()
+            .filter_map(|(id, runtime)| {
+                let agent = runtime.agent.as_ref()?;
+                let poll_at = (agent.pending_fresh.is_some()
+                    && agent.feedback.is_some()
+                    && !self.closing.contains_key(id)
+                    && !self.readiness_inflight(id, runtime.incarnation))
+                .then_some(agent.pending_fresh_activation_poll_at)
+                .flatten();
+                Some([agent.monitor_retry_at, agent.monitor_startup_at, poll_at])
+            })
+            .flatten()
             .flatten()
             .min()
     }
@@ -12548,15 +12648,29 @@ impl OwnerState {
     fn check_monitor_deadlines(&mut self, now: std::time::Instant) {
         let activated: Vec<_> = self
             .runtimes
-            .iter()
+            .iter_mut()
             .filter_map(|(id, runtime)| {
-                let agent = runtime.agent.as_ref()?;
+                let agent = runtime.agent.as_mut()?;
                 let pending = agent.pending_fresh.as_ref()?;
-                (agent.feedback.is_some()
-                    && !self.readiness_inflight(id, runtime.incarnation)
-                    && super::launch_finalization::pending_fresh_execution_activation_status(
-                        pending,
-                    ) == Some(true))
+                if self.stopping
+                    || agent.feedback.is_none()
+                    || self.closing.contains_key(id)
+                    || self
+                        .readiness
+                        .get(id)
+                        .is_some_and(|job| job.fence.incarnation == runtime.incarnation)
+                {
+                    return None;
+                }
+                probe_fresh_monitor_activation(
+                    &mut agent.pending_fresh_activation_poll_at,
+                    now,
+                    || {
+                        super::launch_finalization::pending_fresh_execution_activation_status(
+                            pending,
+                        )
+                    },
+                )
                 .then(|| id.clone())
             })
             .collect();
@@ -12629,6 +12743,20 @@ impl OwnerState {
             }
         }
     }
+}
+
+// Authenticated readiness signals go directly to begin_readiness. This timer
+// recovers launches already activated in durable storage, even in a silent pane.
+fn probe_fresh_monitor_activation(
+    poll_at: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    observe: impl FnOnce() -> Option<bool>,
+) -> bool {
+    if poll_at.is_some_and(|deadline| deadline > now) {
+        return false;
+    }
+    *poll_at = Some(now + std::time::Duration::from_secs(1));
+    observe() == Some(true)
 }
 
 fn repair_fresh_readiness(
@@ -15525,6 +15653,7 @@ mod tests {
             capability_token: Some(token.clone()),
             issuer: issuer.clone(),
             pending_fresh: Some(pending.clone()),
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -15587,6 +15716,41 @@ mod tests {
             !issuer.authenticates_token(&token),
             "exact rolled-back capability must be revoked"
         );
+    }
+
+    #[test]
+    fn pending_fresh_monitor_activation_poll_limits_output_rechecks() {
+        let now = std::time::Instant::now();
+        let mut poll_at = None;
+        let mut reads = 0;
+        assert!(!probe_fresh_monitor_activation(&mut poll_at, now, || {
+            reads += 1;
+            None
+        }));
+
+        let storm_at = now + std::time::Duration::from_millis(100);
+        for _ in 0..1_000 {
+            assert!(!probe_fresh_monitor_activation(
+                &mut poll_at,
+                storm_at,
+                || {
+                    reads += 1;
+                    Some(false)
+                }
+            ));
+        }
+        assert_eq!(reads, 1);
+        let wake_at = poll_at.unwrap();
+        assert_eq!(wake_at, now + std::time::Duration::from_secs(1));
+        assert!(probe_fresh_monitor_activation(
+            &mut poll_at,
+            wake_at,
+            || {
+                reads += 1;
+                Some(true)
+            }
+        ));
+        assert_eq!(reads, 2);
     }
 
     #[tokio::test]
@@ -15830,6 +15994,7 @@ mod tests {
             capability_token: None,
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -16341,6 +16506,7 @@ mod tests {
             capability_token: None,
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -16477,6 +16643,7 @@ mod tests {
             capability_token: None,
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -16650,6 +16817,7 @@ mod tests {
             capability_token: Some(issued.token),
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -17202,6 +17370,7 @@ mod tests {
             capability_token: Some(token),
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -17298,6 +17467,7 @@ mod tests {
             capability_token: Some(token),
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -17709,7 +17879,7 @@ mod drop_tests {
                 pane: Ok(Box::new(pane)),
                 reply: Some(reply),
                 operation_id: None,
-                initial_prompt_file: None,
+                shell: PreparedShell::default(),
             })
             .ok()
             .unwrap();
@@ -17853,6 +18023,7 @@ mod drop_tests {
             let receipt = owner.request(OwnerRequest {
                 project_key: project_key.clone(),
                 command: OwnerCommand::LaunchConfiguredShell {
+                    terminal_window_only: false,
                     id: id.clone(), operation_id: "logical-cursor-operation".into(),
                     config: Box::new(crate::launch_wizard::ShellLaunchConfig {
                         working_dir: Some(root.clone()), branch: None, base_branch: None,

@@ -444,3 +444,84 @@ function normalizeStreamedChunkLimit(value) {
   }
   return Math.floor(value);
 }
+
+// Issue #8121: an opted-in project socket (`projection_splice=2`) receives a
+// tracked kind either as its usual text or as a binary splice against the
+// preceding frame of the same kind. Layout (little endian), mirroring
+// project_transport/projection_splice.rs: "GWP\x01", channel u8, base seq u64,
+// seq u64, rebuilt UTF-8 length u32, then `00 offset:u32 len:u32` (copy from
+// the base) or `01 len:u32 bytes` (literal) until the end of the frame.
+const SPLICE_CHANNELS = new Map([
+  ["active_work_projection", 1],
+  ["active_work_projection_patch", 2],
+  ["agent_roster", 3],
+]);
+const SPLICE_HEADER_BYTES = 25;
+
+export function createProjectionSpliceReceiver() {
+  const bases = new Map();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+
+  function reject(reason) {
+    bases.clear();
+    throw new Error(`projection splice rejected: ${reason}`);
+  }
+
+  // Every text of a tracked kind is the next frame of its stream. Its bytes
+  // are only materialized when a splice actually refers to it.
+  function text(data) {
+    const channel = SPLICE_CHANNELS.get(extractKindHint(data));
+    if (!channel) return;
+    bases.set(channel, { seq: (bases.get(channel)?.seq ?? 0) + 1, text: data, bytes: null });
+  }
+
+  function binary(buffer) {
+    const wire = new Uint8Array(buffer);
+    if (wire.length < SPLICE_HEADER_BYTES
+      || wire[0] !== 0x47 || wire[1] !== 0x57 || wire[2] !== 0x50 || wire[3] !== 0x01) {
+      reject("header");
+    }
+    const view = new DataView(wire.buffer, wire.byteOffset, wire.byteLength);
+    const channel = wire[4];
+    const base = bases.get(channel);
+    const baseSeq = view.getBigUint64(5, true);
+    if (!base || baseSeq !== BigInt(base.seq)) reject("base sequence");
+    if (view.getBigUint64(13, true) !== baseSeq + 1n) reject("sequence");
+    base.bytes ??= encoder.encode(base.text);
+    const size = view.getUint32(21, true);
+    const next = new Uint8Array(size);
+    let at = SPLICE_HEADER_BYTES;
+    let written = 0;
+    while (at < wire.length) {
+      const op = wire[at];
+      const wide = op === 0 ? 9 : 5;
+      if (op > 1 || at + wide > wire.length) reject("instruction");
+      const length = view.getUint32(at + wide - 4, true);
+      if (written + length > size) reject("length");
+      if (op === 0) {
+        const offset = view.getUint32(at + 1, true);
+        if (offset + length > base.bytes.length) reject("copy range");
+        next.set(base.bytes.subarray(offset, offset + length), written);
+        at += wide;
+      } else {
+        if (at + wide + length > wire.length) reject("literal range");
+        next.set(wire.subarray(at + wide, at + wide + length), written);
+        at += wide + length;
+      }
+      written += length;
+    }
+    if (written !== size) reject("length");
+    let rebuilt;
+    try {
+      rebuilt = decoder.decode(next);
+    } catch {
+      reject("utf-8");
+    }
+    if (SPLICE_CHANNELS.get(extractKindHint(rebuilt)) !== channel) reject("kind");
+    bases.set(channel, { seq: base.seq + 1, text: rebuilt, bytes: next });
+    return rebuilt;
+  }
+
+  return { text, binary };
+}

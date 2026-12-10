@@ -137,19 +137,17 @@ mod launch_publication_tests {
 /// overview like an agent. Shell Works carry the window id as their identity
 /// (no agent session) and reuse the agent canonical Work id derivation via the
 /// shell's branch / worktree, so a shell groups into the same Work row as an
-/// agent on the same branch. `retain_live_agents_keep_shells` drops only dead
-/// agents (FR-429): launching the shell never prunes other live or paused
-/// shells.
+/// agent on the same branch. A completed Shell launch establishes only its
+/// own membership. Other owners can register live agents under the same
+/// project lock between this launch and its projection write.
 pub fn save_shell_work_projection(
     project_root: &Path,
     window_id: &str,
     worktree_path: Option<std::path::PathBuf>,
     branch: Option<String>,
-    live_session_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let now = UtcTimestamp::now();
     gwt_core::workspace_projection::mutate_workspace_projection(project_root, |projection| {
-        projection.retain_live_agents_keep_shells(live_session_ids.iter().map(String::as_str), now);
         let summary = gwt_core::workspace_projection::WorkspaceAgentSummary::shell_work(
             window_id.to_string(),
             worktree_path,
@@ -964,10 +962,6 @@ pub fn paused_work_record_task(
                     .or_else(|| agent.current_focus.clone())
             })
             .filter(|value| !value.trim().is_empty());
-        let board_refs = projection
-            .as_ref()
-            .map(|projection| projection.board_refs.clone())
-            .unwrap_or_default();
         let branch = agent_summary
             .and_then(|agent| agent.branch.clone())
             .or_else(|| {
@@ -1022,6 +1016,12 @@ pub fn paused_work_record_task(
                     .is_some_and(|works| works.work_items.iter().any(|item| item.id == *work_id))
             })
             .unwrap_or(fallback_work_id);
+        // Current may describe another Work in the same project.
+        let board_refs = projection
+            .as_ref()
+            .filter(|current| current.id == work_id)
+            .map(|current| current.board_refs.as_slice())
+            .unwrap_or_default();
         let own_item = works.as_ref().and_then(|works| {
             gwt_core::workspace_projection::find_work_item_for_container(
                 works,
@@ -1046,7 +1046,7 @@ pub fn paused_work_record_task(
             title.as_deref(),
             summary.as_deref(),
             owner.as_deref(),
-            &board_refs,
+            board_refs,
             execution_container,
             Some(&session_id),
             updated_at,

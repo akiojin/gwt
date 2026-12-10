@@ -1392,6 +1392,7 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     let mut projection =
         gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo);
     projection.id = "work-foreign-99999999".to_string();
+    projection.board_refs = vec!["foreign-board-entry".to_string()];
     projection.title = "gwt-manage-pr".to_string();
     projection.owner = Some("SPEC-2359".to_string());
     projection.summary = Some("foreign summary".to_string());
@@ -1440,6 +1441,10 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
         .iter()
         .find(|item| item.id == paused_work_id)
         .expect("paused session work item");
+    assert!(!paused
+        .board_refs
+        .iter()
+        .any(|id| id == "foreign-board-entry"));
     assert_eq!(
         paused.owner.as_deref(),
         Some("Issue #7"),
@@ -2579,8 +2584,12 @@ fn app_runtime_paused_history_dedupe_scales_with_session_matches() {
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    let projection =
+    let mut projection =
         gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo);
+    projection.agents.push(workspace_agent_summary_for_test(
+        "live-session-without-history",
+        Some("live-work-without-history"),
+    ));
     let works = (0..256)
         .map(|index| {
             history_work_view(
@@ -2605,10 +2614,10 @@ fn app_runtime_paused_history_dedupe_scales_with_session_matches() {
     );
     let conflict_checks = super::super::workspace_views::history_git_identity_conflict_checks();
 
-    assert_eq!(view.active_works.len(), 256);
-    assert!(
-        conflict_checks <= 256,
-        "unrelated Sessions must stay linear; observed {conflict_checks} identity checks"
+    assert_eq!(view.active_works.len(), 257);
+    assert_eq!(
+        conflict_checks, 0,
+        "unrelated Sessions must bypass Git identity checks"
     );
 }
 

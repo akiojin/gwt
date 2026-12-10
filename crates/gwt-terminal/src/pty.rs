@@ -1500,6 +1500,15 @@ impl PtyHandle {
     /// `~/.gwt/logs/` greps) can flag Windows ConPTY hangs without having to
     /// hand-correlate the elapsed-time field.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), TerminalError> {
+        self.resize_and_check_unchanged(cols, rows).map(|_| ())
+    }
+
+    /// True only when the live native master confirms the complete requested size.
+    pub(crate) fn resize_and_check_unchanged(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, TerminalError> {
         let started = Instant::now();
         let master = self.master.lock().map_err(|e| TerminalError::PtyIoError {
             details: format!("lock poisoned: {e}"),
@@ -1509,7 +1518,7 @@ impl PtyHandle {
         // would turn every routine layout pass over a finished pane into a
         // logged failure (Issue #4142).
         let Some(master) = master.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let size = PtySize {
             rows,
@@ -1520,8 +1529,10 @@ impl PtyHandle {
         // ConPTY repaints even for an unchanged grid. Query the actual master
         // so external size changes are repaired and query errors still resize.
         if master.get_size().is_ok_and(|current| current == size) {
-            return Ok(());
+            return Ok(true);
         }
+        // The shared handle can resize independently of the pane's parser.
+        self.set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
         let resize_started = Instant::now();
         let outcome = master.resize(size);
         let resize_elapsed_ms =
@@ -1553,7 +1564,7 @@ impl PtyHandle {
                         "PTY resize completed"
                     );
                 }
-                Ok(())
+                Ok(false)
             }
             Err(e) => {
                 let details = e.to_string();
