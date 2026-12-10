@@ -47,6 +47,39 @@ fn windows_cold_restart_restores_operational_binaries_after_cargo_tests() {
     );
 }
 
+/// Issue #5170: each theme of the shared machine slot check spends most of its
+/// time waiting on the Monitor's own retry, in a fixture with its own HOME and
+/// ports. The two themes therefore run side by side; the cold restart check,
+/// which measures startup itself, stays serial.
+#[test]
+fn windows_shared_slot_check_runs_both_themes_side_by_side() {
+    let document = workflow("test.yml");
+    let steps = document["jobs"]["test-windows-agent-launch-e2e"]["steps"]
+        .as_sequence()
+        .unwrap();
+    let step = |name: &str| steps.iter().find(|step| step["name"] == name).unwrap();
+    let shared = step("Verify shared machine slot return across two projects in both themes");
+    assert!(shared["if"].is_null());
+    assert!(shared["continue-on-error"].is_null());
+    assert_eq!(shared["env"]["GWT_PLAYWRIGHT_QUEUE_LAUNCH"], "1");
+    let run = shared["run"].as_str().unwrap();
+    for argument in [
+        "issue-queue-launch-live.spec.ts",
+        "--grep 'Issue #7451 shared HOME returns one machine slot'",
+        "--project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on",
+        "headed_e2e_reporter.cjs",
+        "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: \"passed\"",
+    ] {
+        assert!(run.contains(argument), "missing {argument}");
+    }
+    let cold = step("Verify Windows Works cold restart in both themes")["run"]
+        .as_str()
+        .unwrap();
+    assert!(cold.contains(
+        "--project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on"
+    ));
+}
+
 #[test]
 fn exact_head_home_guards_skip_unavailable_pre_feature_helpers() {
     for (file, jobs) in [

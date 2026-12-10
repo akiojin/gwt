@@ -10,12 +10,6 @@
 # Lexical scope: direct Instant arithmetic/comparisons, elapsed comparisons,
 # recv_timeout/timeout/timeout_at and wait_for_recorded_event(_with_timeout).
 # Aliased imports, arbitrary data flow and indirect custom helpers are not resolved.
-crates/gwt-core/src/coordination.rs|prompt_board_tail_bounds_reads_with_twelve_thousand_entries|assert!(elapsed<Duration::from_millis(200),)|1
-crates/gwt-core/src/process_console/spawn.rs|spawn_logged_blocking_stops_finite_sleep_at_scoped_deadline|assert!(started.elapsed()<FINITE_SLEEP_TERMINATION_BOUND,,started.elapsed())|1
-crates/gwt-core/src/process_console/spawn.rs|spawn_logged_inner|Some(Instant::now()+budget)|1
-crates/gwt-core/src/runtime.rs|runtime_command_obeys_ambient_operation_deadline|letstart=std::time::Instant::now()+std::time::Duration::from_secs(3600)|1
-crates/gwt-core/src/update.rs|pending_manifest_staging_waits_for_writer_while_defer_and_clear_refuse|assert!(matches!(finished_rx.recv_timeout(std::time::Duration::from_secs(1)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)))|1
-crates/gwt-core/tests/watcher_native.rs|native_watcher_delivers_fifty_files|letbatch=tokio::time::timeout(Duration::from_secs(30),handle.recv_batch()).await.expect().expect()|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_kills_descendants_when_job_is_unavailable|letdeadline=Instant::now()+Duration::from_secs(30)|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_kills_descendants_when_job_is_unavailable|whilewindows_process_alive(pid)&&Instant::now()<deadline|1
 crates/gwt-github/src/client/fake.rs|resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time|letexpires_at=Instant::now()+Duration::from_secs(10)|1

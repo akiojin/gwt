@@ -646,6 +646,7 @@ async fn spawn_logged_inner(
     let deadline = match ready_hook {
         Some((ReadyBudget::Shared(budget), ready)) => {
             ready();
+            // test-hygiene: allow-wall-clock-deadline test seam: the shared budget starts at observed readiness so fixture startup is never charged to it
             Some(Instant::now() + budget)
         }
         Some((ReadyBudget::StopAtReadiness { cleanup }, ready)) => {
@@ -2393,6 +2394,7 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a call that waits for the fixture cannot return before its 60s, and the bound sits 30s from either outcome.
             started.elapsed() < FINITE_SLEEP_TERMINATION_BOUND,
             "finite sleep outlived the scoped deadline: {:?}",
             started.elapsed()
