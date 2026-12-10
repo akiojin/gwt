@@ -2369,8 +2369,11 @@ pub fn retire_worktree_source(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // Windows grants an append-only handle no access the file lock accepts,
+    // so the handle also asks to read.
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(&path)?;
     fs2::FileExt::lock_exclusive(&file)?;
