@@ -395,13 +395,16 @@ fn collecting_one_sample_stays_far_inside_the_ui_response_budget() {
     let _gwt_home = ScopedGwtHome::set(home.path());
     let mut runtime = PerfRuntime::from_config(&PerfConfig::default()).expect("perf runtime");
 
+    // test-hygiene: allow-short-duration Recorded sample value, not a wait; nothing sleeps for it.
+    let sample = Duration::from_millis(1);
+
     // Warm the daily file open and the first allocation out of the sample.
-    runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
+    runtime.record_route(PerfRoute::PromptSend, sample);
 
     let mut costs = Vec::with_capacity(500);
     for _ in 0..500 {
         let started = Instant::now();
-        runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
+        runtime.record_route(PerfRoute::PromptSend, sample);
         costs.push(started.elapsed().as_secs_f64() * 1_000.0);
     }
 

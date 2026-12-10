@@ -2,7 +2,7 @@
 id: provider-rate-limit-reset
 title: プロバイダ側レートリミット・リセットを gwt から実行する
 area: usage
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -51,7 +51,7 @@ gwt は自分が記録している hold を消すこと（`issue.monitor.quota_h
 - **FR-005**: PM が「リセットが必要な状態」を検出して提案できる。検出条件は `provider_quota_holds` の存在と `reset_at` が遠い（閾値は設定可能）こと（元は ID なし、転記時に付番。原典 AC-6 の規範内容）。
 - **FR-006**: リセット実行後、成功時に限り gwt 側の `provider_quota_holds` が自動で解除され、PM が別途 `quota_hold.clear` を打つ必要がない（元は ID なし、転記時に付番。原典 AC-7 の規範内容）。
 - **FR-007**: リセットに失敗した場合、失敗理由が呼び出し元に返り、hold は解除されないまま残る（成功したかのように記録されない）（元は ID なし、転記時に付番。原典 AC-8 の規範内容）。
-- **FR-008**: 対象 window の実効認証ルート（CODEX_HOME）を解決して承認提示に表示し、解決できない場合は欠落情報の診断を返して実行しない。認証ルートのパスと出所（HOST / PROFILE / CALLER_ENV）を launch 時に Session へ永続する（秘密は保存しない）。helper の認証ルートが対象 window のルートと一致することを証明できない場合は実行しない（元は ID なし、転記時に付番。原典 AC-12〜AC-14 の規範内容）。
+- **FR-008**: Resolve the target window effective authentication root (CODEX_HOME), show it in the consent prompt, and refuse with a missing-information diagnostic when unresolved. Persist the authentication root path and source (HOST / PROFILE / CALLER_ENV) in Session at launch. Never persist secrets. The helper authentication root must match the target window root. Refuse when equality cannot be proven; include the proof in the audit.（元は ID なし、転記時に付番。原典 AC-12〜AC-14 の規範内容）
 - **FR-009**: 承認・実行・結果が監査可能な形で記録される。最終監査の失敗がリセット成功と hold 解除の後に起きた場合は、成功を保持し監査警告を分けて返す（元は ID なし、転記時に付番。原典 AC-9 の規範内容）。
 
 ## 受け入れ基準
@@ -89,3 +89,4 @@ gwt は自分が記録している hold を消すこと（`issue.monitor.quota_h
 
 - v1 r1（2026-12-04）：初版。Issue #4813 から転記（#8148 第12弾）。
 - 束ね記録（2026-12-04、#8148 第37弾）: Issue #4797（プロバイダ側のレートリミット・リセットを gwt から実行する SPEC 原案）を本仕様へ束ねた。根拠は #4797 のクローズコメント（2026-09-30、「#4813 として再登録した（本 Issue は重複としてクローズする）」「内容は本 Issue の本文をそのまま引き継いでいる」）で、クローズ理由は不採用ではなく重複による再登録である。#4797 は `issue.spec.create` の HTTP 500 障害のため plain Issue として登録され spec セクションを持たなかったもので、要件（AC-1〜AC-10：実機観測・経路選定・実行 operation・承認必須・PM の検出と提案・実行後の hold 自動解除・失敗時の hold 残存・監査記録・回帰テスト）は #4813 の spec へそのまま引き継がれ、以降の改訂（AC の追加、対象を無料リセットのみとする 2026-10-01 裁定など）は #4813 側の変更として本ファイルに記録済みである。
+- v2 r1（2026-12-08、#8149）：原典（Issue #4813 の本文）と箇条単位で照合した。原典 AC-12〜AC-14 をまとめた規範形で AC-14 の「include the proof in the audit」が落ちていた FR-008 を、原典 AC-12〜AC-14 の全文（英文）へ差し替えた。差し替え 1 件、追加 0 件。

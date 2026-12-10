@@ -35,6 +35,13 @@ struct SettingsWriteGuard {
 
 fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
     assert_test_path(path);
+    #[cfg(test)]
+    if matches!(
+        UPDATE_LOCK.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    ) {
+        notify_update_lock_contention();
+    }
     let process = UPDATE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -57,6 +64,22 @@ fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
         _process: process,
         _file: file,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once when this thread first finds the settings update lock held,
+    /// so a test can wait for the contention itself instead of for elapsed time.
+    static TEST_UPDATE_LOCK_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_update_lock_contention() {
+    let observer = TEST_UPDATE_LOCK_CONTENTION.with(|observer| observer.borrow_mut().take());
+    if let Some(observer) = observer {
+        observer();
+    }
 }
 
 /// Fixed workflows supported by the bounded policy writer.
@@ -954,9 +977,8 @@ gwtd_mutation_p95_ms = 350.0
     #[test]
     fn persist_embedded_port_is_serialized_with_global_updates() {
         use std::{
-            sync::mpsc::{self, RecvTimeoutError},
+            sync::mpsc::{self, TryRecvError},
             thread,
-            time::Duration,
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -977,13 +999,17 @@ gwtd_mutation_p95_ms = 350.0
         });
         loaded_rx.recv().expect("wait for old snapshot load");
 
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (start_tx, start_rx) = mpsc::channel();
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let persistence_path = path.clone();
         let worker = thread::spawn(move || {
-            ready_tx.send(()).expect("signal worker ready");
-            start_rx.recv().expect("receive worker start");
+            TEST_UPDATE_LOCK_CONTENTION.with(|observer| {
+                observer.replace(Some(Box::new(move || {
+                    contended_tx
+                        .send(())
+                        .expect("report update lock contention");
+                })));
+            });
             let result = Settings::persist_embedded_port(
                 &persistence_path,
                 NonZeroU16::new(45000).expect("non-zero fixture port"),
@@ -991,29 +1017,21 @@ gwtd_mutation_p95_ms = 350.0
             done_tx.send(result).expect("send persistence result");
         });
 
-        ready_rx.recv().expect("wait for worker readiness");
-        start_tx.send(()).expect("start persistence worker");
-        let before_release = done_rx.recv_timeout(Duration::from_millis(250));
+        contended_rx
+            .recv()
+            .expect("port persistence must find the shared settings update lock held");
+        assert!(
+            matches!(done_rx.try_recv(), Err(TryRecvError::Empty)),
+            "port persistence must wait for the shared settings update lock"
+        );
         release_tx.send(()).expect("release global updater");
         updater.join().expect("join global updater");
 
-        let (completed_while_update_locked, result) = match before_release {
-            Err(RecvTimeoutError::Timeout) => done_rx
-                .recv_timeout(Duration::from_secs(2))
-                .map(|result| (false, result))
-                .expect("persistence must finish after releasing the update lock"),
-            Ok(result) => (true, result),
-            Err(RecvTimeoutError::Disconnected) => {
-                panic!("persistence worker disconnected before returning a result")
-            }
-        };
-
-        result.expect("persist embedded port after lock release");
+        done_rx
+            .recv()
+            .expect("persistence must finish after releasing the update lock")
+            .expect("persist embedded port after lock release");
         worker.join().expect("join persistence worker");
-        assert!(
-            !completed_while_update_locked,
-            "port persistence must wait for the shared settings update lock"
-        );
 
         let settings = Settings::load_from_path(&path).expect("load merged settings");
         assert!(settings.debug, "the concurrent global update must survive");
