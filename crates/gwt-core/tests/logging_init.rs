@@ -57,17 +57,20 @@ fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
     );
 
     // Drop the handles BEFORE reading the log file. `WorkerGuard::drop`
-    // sends a shutdown signal to the non-blocking writer thread and
-    // joins it, which guarantees that every event emitted above has been
-    // flushed to disk by the time this line returns. Polling the file
-    // afterwards is redundant but kept as a short safety window in case
-    // the filesystem itself takes a moment to make the write visible.
+    // asks the non-blocking writer thread to flush, but waits for it only
+    // for a bounded time, so the flushed content itself is the event: poll
+    // the file until it appears.
     drop(handles);
 
     let log_path = current_log_file(dir.path());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = Instant::now();
     let mut content = std::fs::read_to_string(&log_path).unwrap_or_default();
-    while !content.contains("hello from test") && Instant::now() < deadline {
+    while !content.contains("hello from test") {
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the flushed log content decides the verdict.
+            started.elapsed() < gwt_core::deadline_budget::HANG_GUARD,
+            "expected hello event in log file, got: {content}"
+        );
         // test-hygiene: allow-short-duration Polling interval while the flushed log becomes visible; the content decides.
         std::thread::sleep(Duration::from_millis(20));
         content = std::fs::read_to_string(&log_path).unwrap_or_default();

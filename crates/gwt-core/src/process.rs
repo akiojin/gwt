@@ -422,6 +422,7 @@ pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     #[allow(clippy::disallowed_methods)]
     let mut command = Command::new(program.as_ref());
     configure_hidden_command(&mut command);
+    apply_scoped_env(&mut command);
     scrub_git_env(&mut command);
     if is_git_program(program.as_ref()) {
         command.env(GIT_OPTIONAL_LOCKS, "0");
@@ -433,11 +434,29 @@ pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     command
 }
 
+/// Hands the caller thread's environment overrides (SPEC #4072) to the child,
+/// which would otherwise inherit only the process environment. Applied first,
+/// so the Git scrub and the caller's explicit `env` / `env_remove` win. HOME
+/// stays with the readers that resolve it through `gwt_home()`: a child
+/// receives it only when the caller passes it explicitly.
+fn apply_scoped_env(command: &mut Command) {
+    for (key, value) in crate::env::overrides().iter() {
+        // Override keys are already upper-cased on Windows.
+        if key == "HOME" {
+            continue;
+        }
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
+
 /// Authentication must fail instead of opening a terminal or credential GUI.
 /// Keep inherited settings and append an empty helper to the highest-priority
 /// inherited configuration, including Git -c settings propagated into hooks.
 pub fn noninteractive_git_environment() -> [(String, String); 4] {
-    let mut parameters = std::env::var("GIT_CONFIG_PARAMETERS").unwrap_or_default();
+    let mut parameters = crate::env::var("GIT_CONFIG_PARAMETERS").unwrap_or_default();
     if !parameters.is_empty() {
         parameters.push(' ');
     }
@@ -1010,6 +1029,31 @@ mod tests {
         } else {
             assert_eq!(hidden_creation_flags(), 0);
         }
+    }
+
+    /// SPEC #4072: a fixture pins child-visible variables for its own thread,
+    /// so the common child-process boundary has to hand them over.
+    #[test]
+    fn hidden_command_hands_the_callers_env_overrides_to_the_child() {
+        let _pinned = crate::env::ScopedEnvOverride::set("GWT_SPEC_4072_CHILD_PROBE", "pinned");
+        let _hidden = crate::env::ScopedEnvOverride::unset("GWT_SPEC_4072_CHILD_HIDDEN");
+        let _home = crate::env::ScopedEnvOverride::set("HOME", "fixture-home");
+
+        let command = hidden_command("git");
+        let child_env = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == OsStr::new(name))
+                .map(|(_, value)| value.map(OsStr::to_os_string))
+        };
+
+        assert_eq!(
+            child_env("GWT_SPEC_4072_CHILD_PROBE"),
+            Some(Some("pinned".into()))
+        );
+        assert_eq!(child_env("GWT_SPEC_4072_CHILD_HIDDEN"), Some(None));
+        // HOME reaches a child only when the caller passes it explicitly.
+        assert_eq!(child_env("HOME"), None);
     }
 
     /// Regression test for Issue #3293: a child spawned through

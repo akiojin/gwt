@@ -7984,7 +7984,7 @@ pub(super) fn run_with_response<E: CliEnv>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     #[test]
     fn verify_transport_failure_returns_cause_and_recovery() {
@@ -8124,17 +8124,17 @@ pub(crate) mod tests {
                 let home = tempfile::tempdir().unwrap();
                 let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
                 let original_home = dirs::home_dir().unwrap();
-                let _cargo_home = ScopedEnvVar::set(
+                let _cargo_home = ScopedEnvOverride::set(
                     "CARGO_HOME",
                     std::env::var_os("CARGO_HOME")
                         .unwrap_or_else(|| original_home.join(".cargo").into_os_string()),
                 );
-                let _rustup_home = ScopedEnvVar::set(
+                let _rustup_home = ScopedEnvOverride::set(
                     "RUSTUP_HOME",
                     std::env::var_os("RUSTUP_HOME")
                         .unwrap_or_else(|| original_home.join(".rustup").into_os_string()),
                 );
-                let _home_env = ScopedEnvVar::set("HOME", home.path());
+                let _home_env = ScopedEnvOverride::set("HOME", home.path());
                 fs::create_dir_all(home.path().join(".gwt")).unwrap();
                 fs::write(
                     gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -8174,7 +8174,7 @@ pub(crate) mod tests {
                     )
                     .unwrap();
                 let target = worktree.path().join("isolated target");
-                let _target = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+                let _target = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
                 let independent = worktree.path().join("independent-target");
                 let mut env = crate::cli::TestEnv::new(worktree.path().to_path_buf());
                 let recovery = |artifacts: Option<&lease::BuildArtifactGuard>| {
@@ -9377,7 +9377,7 @@ pub(crate) mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         let command = r#"node --test "scripts/coverage-summary.test.mjs""#;
         let timeout = command_timeout(command, None).expect("known Node gate must be bounded");
         let directory = tempfile::tempdir().unwrap();
@@ -10024,7 +10024,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let dir = tempfile::tempdir_in(temporary).unwrap();
         // Cargo metadata resolves the temporary-root symlink, unlike absolute overrides.
@@ -10070,7 +10070,7 @@ mod tests {
         };
         assert_eq!(targets(&commands), vec![expected_root.join("target")]);
         let ambient = dir.path().join("ambient target");
-        let _ambient = ScopedEnvVar::set("CARGO_TARGET_DIR", &ambient);
+        let _ambient = ScopedEnvOverride::set("CARGO_TARGET_DIR", &ambient);
         assert_eq!(targets(&[
             commands[0].clone(),
             r#"RUSTFLAGS="-D warnings" cargo nextest run -p gwt --lib"#.to_string(),
@@ -10090,7 +10090,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let dir = tempfile::tempdir().unwrap();
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(&package).unwrap();
@@ -10133,7 +10133,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("isolated target");
-        let _target_dir = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+        let _target_dir = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
         let candidate = dir
             .path()
             .join("target/debug")
@@ -10247,7 +10247,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let expected_root = dunce::canonicalize(dir.path()).unwrap();
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(package.join("src")).unwrap();
         fs::write(
@@ -10317,7 +10317,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
-        let _target_dir = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+        let _target_dir = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(package.join("src/bin")).unwrap();
         fs::write(
@@ -10398,7 +10398,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let dir = tempfile::tempdir_in(temporary).unwrap();
         let expected_root = dunce::canonicalize(dir.path()).unwrap();
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let candidate = dir
             .path()
             .join("target/debug")
@@ -10905,9 +10905,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _parameters = ScopedEnvVar::unset("GIT_CONFIG_PARAMETERS");
-        let _autonomous = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _issue = ScopedEnvVar::set("GWT_AUTONOMOUS_ISSUE", "4878");
+        let _parameters = ScopedEnvOverride::unset("GIT_CONFIG_PARAMETERS");
+        let _autonomous = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _issue = ScopedEnvOverride::set("GWT_AUTONOMOUS_ISSUE", "4878");
         assert_eq!(
             child_environment_contract()
                 .iter()
@@ -11025,7 +11025,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let _askpass = ScopedEnvVar::set("GIT_ASKPASS", &askpass);
+        let _askpass = ScopedEnvOverride::set("GIT_ASKPASS", &askpass);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -11055,7 +11055,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             marker.to_string_lossy().replace('\\', "/")
         );
         // Git -c settings inherited through hooks outrank GIT_CONFIG_COUNT.
-        let _parameters = ScopedEnvVar::set(
+        let _parameters = ScopedEnvOverride::set(
             "GIT_CONFIG_PARAMETERS",
             format!(
                 "'credential.helper={}'",
@@ -11988,7 +11988,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             EvidenceStatus::FreshWithQuarantine
         );
 
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-quarantine-runner");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-quarantine-runner");
         let marker = quarantine_marker("tests::flake", 3755);
         let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
         env.prs.insert(
@@ -12740,7 +12741,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let dir = tempfile::tempdir().unwrap();
         let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
         let err = crate::cli::run_collect(
@@ -12768,8 +12769,8 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
-        let _node_options = ScopedEnvVar::unset("NODE_OPTIONS");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
+        let _node_options = ScopedEnvOverride::unset("NODE_OPTIONS");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
@@ -12903,11 +12904,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-preflight");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-preflight");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -13033,18 +13034,18 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
         let original_home = dirs::home_dir().unwrap();
         let cargo_home = std::env::var_os("CARGO_HOME")
             .unwrap_or_else(|| original_home.join(".cargo").into_os_string());
         let rustup_home = std::env::var_os("RUSTUP_HOME")
             .unwrap_or_else(|| original_home.join(".rustup").into_os_string());
-        let _cargo_home = ScopedEnvVar::set("CARGO_HOME", cargo_home);
-        let _rustup_home = ScopedEnvVar::set("RUSTUP_HOME", rustup_home);
+        let _cargo_home = ScopedEnvOverride::set("CARGO_HOME", cargo_home);
+        let _rustup_home = ScopedEnvOverride::set("RUSTUP_HOME", rustup_home);
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -13306,11 +13307,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -13795,8 +13796,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-command-progress";
@@ -13993,7 +13994,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         session_id: &str,
         command: VerifyCommand,
     ) -> Result<(i32, String), gwt_github::SpecOpsError> {
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let mut env = crate::cli::TestEnv::new(worktree.to_path_buf());
         crate::cli::run_collect(&mut env, crate::cli::CliCommand::Verify(command))
     }
@@ -14352,8 +14353,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-revoked-monitor-runtime";
@@ -14377,7 +14378,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         let path = gwt_agent::runtime_state_path_for_pid(&sessions, pid, session_id);
         runtime.save(&path).unwrap();
-        let _runtime = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
+        let _runtime = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
         assert!(snapshot_verification_caller_authority(dir.path(), session_id).is_ok());
 
         let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
@@ -14456,7 +14457,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             snapshot_verification_caller_authority(dir.path(), session_id).is_ok(),
             "a fresh OS process incarnation can resume without a full-matrix recovery"
         );
-        let _missing_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _missing_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_err(),
             "a revoked Session cannot omit runtime evidence to regain admission"
@@ -14470,8 +14471,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -14546,8 +14547,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -14702,8 +14703,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("verify.run capability race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-run-capability-race";
@@ -14759,8 +14760,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("generation-scoped verification repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -14786,8 +14787,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("generation-scoped predecessor repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         // This recovery test needs successful admission in its private HOME,
@@ -14880,8 +14881,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("legacy evidence repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_scoped_owner();
@@ -16801,7 +16802,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         )
         .unwrap();
         let trace_path = fixture.repo.join("git-trace.log");
-        let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
+        let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
 
         let mut dirty = work_event_dirty_paths(&fixture.repo).unwrap();
         dirty.sort_by(|a, b| a.path.cmp(&b.path));
@@ -16847,13 +16848,12 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ._root
                 .path()
                 .join(format!("git-trace-{}.log", scans.get()));
-            let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
+            let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
             let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now)
                 .0
                 .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
-            // The trace variable is process-wide, so parallel tests write to
-            // it too: count only Git processes opened on this repository.
+            // Count only Git processes opened on this repository.
             let git_started = fs::read_to_string(&trace_path)
                 .unwrap_or_default()
                 .lines()
@@ -18257,19 +18257,19 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_home = dirs::home_dir().unwrap();
-        let _cargo_home = ScopedEnvVar::set(
+        let _cargo_home = ScopedEnvOverride::set(
             "CARGO_HOME",
             std::env::var_os("CARGO_HOME")
                 .unwrap_or_else(|| original_home.join(".cargo").into_os_string()),
         );
-        let _rustup_home = ScopedEnvVar::set(
+        let _rustup_home = ScopedEnvOverride::set(
             "RUSTUP_HOME",
             std::env::var_os("RUSTUP_HOME")
                 .unwrap_or_else(|| original_home.join(".rustup").into_os_string()),
         );
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         fs::write(
@@ -18366,8 +18366,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("explicit plan diff repository");
         crate::cli::trusted_store::init_cargo_repo_with_origin(dir.path());
         let git = |args: &[&str]| {
