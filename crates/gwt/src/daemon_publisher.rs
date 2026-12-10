@@ -1240,6 +1240,7 @@ mod persistent_event_publish_tests {
             publisher.unavailable.insert(
                 home.path().join(format!("unused-root-{index}")),
                 CachedEndpointError {
+                    // test-hygiene: allow-wall-clock-deadline Input value, not a wait: a retry time this test never reaches.
                     retry_at: std::time::Instant::now() + Duration::from_secs(3600),
                     message: "daemon not running".to_string(),
                 },
@@ -1259,6 +1260,7 @@ mod persistent_event_publish_tests {
             .unavailable
             .get_mut(project.path())
             .unwrap()
+            // test-hygiene: allow-wall-clock-deadline Input value, not a wait: a retry time this test never reaches.
             .retry_at = std::time::Instant::now() + Duration::from_secs(3600);
         let cached = publisher.publish(project.path(), "runtime", json!(2));
         // Advance only the stored deadline; expiry must not rely on scheduling
@@ -1301,7 +1303,8 @@ mod persistent_event_publish_tests {
             runtime.block_on(async move {
                 // A hang guard, not a timing assertion: all ordering comes
                 // from completed ACKs and joining the closed first server.
-                tokio::time::timeout(Duration::from_secs(10), async move {
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; completed ACKs decide the verdict.
+                tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async move {
                     let stream = listener.accept().await.unwrap();
                     let (reader, mut writer) = stream.into_split();
                     let mut reader = BufReader::new(reader);
@@ -1808,8 +1811,9 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let server_stop = Arc::clone(&stop);
         let server = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while !server_stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            // The publisher decides when this ends: it either connects or
+            // returns, and the caller then raises the stop flag.
+            while !server_stop.load(Ordering::Acquire) {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
