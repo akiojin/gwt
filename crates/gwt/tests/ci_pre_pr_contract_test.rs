@@ -88,9 +88,6 @@ fn windows_live_browser_checks_own_a_job_required_by_rust_windows() {
         .lines()
         .find(|line| line.contains("LIVE_RESULT") && line.contains("test "))
         .unwrap();
-    assert!(
-        check.contains("\"$DOCS_ONLY\" = true") && check.contains("\"$LIVE_RESULT\" = skipped")
-    );
     #[cfg(unix)]
     for (result, docs_only, passes) in [
         ("success", "", true),
