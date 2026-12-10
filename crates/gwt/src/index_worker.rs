@@ -1581,7 +1581,7 @@ pub fn rebuild_index_target(
         "GWT_INDEX_TEST_REBUILD_FAILURE",
     ]
     .iter()
-    .any(|key| std::env::var_os(key).as_deref() == Some(OsStr::new("1")))
+    .any(|key| gwt_core::env::var_os(key).as_deref() == Some(OsStr::new("1")))
     {
         // Keep the deadline fixture away from the user's shared project-index
         // runtime. The local runner seam launches this test binary only.
@@ -2928,15 +2928,15 @@ fn run_project_index_git_probe(
     gwt_core::operation_deadline::ensure_remaining("project index git probe")?;
 
     #[cfg(test)]
-    let (program, args) = if std::env::var_os("GWT_INDEX_TEST_GIT_SPAWN_FAILURE").as_deref()
+    let (program, args) = if gwt_core::env::var_os("GWT_INDEX_TEST_GIT_SPAWN_FAILURE").as_deref()
         == Some(OsStr::new("1"))
     {
         (
             OsString::from("gwt-definitely-missing-git-fixture"),
             Vec::new(),
         )
-    } else if std::env::var_os("GWT_INDEX_TEST_GIT_HANG").as_deref() == Some(OsStr::new("1")) {
-        if let Some(delay_ms) = std::env::var("GWT_INDEX_TEST_GIT_PRESPAWN_MS")
+    } else if gwt_core::env::var_os("GWT_INDEX_TEST_GIT_HANG").as_deref() == Some(OsStr::new("1")) {
+        if let Some(delay_ms) = gwt_core::env::var("GWT_INDEX_TEST_GIT_PRESPAWN_MS")
             .ok()
             .and_then(|raw| raw.parse::<u64>().ok())
         {
@@ -3237,7 +3237,7 @@ mod tests {
 
     #[test]
     fn background_issue_runner_backstop_marks_its_owned_interruption() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3250,9 +3250,9 @@ mod tests {
             .join(repo_hash.as_str())
             .join("issues/repair.json");
         let ready = temp.path().join("ready");
-        let _hang = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
-        let _ready = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_MARKER", ready.as_os_str());
-        let _repair = ScopedEnvVar::set("GWT_INDEX_TEST_REPAIR_PATH", repair.as_os_str());
+        let _hang = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
+        let _ready = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_MARKER", ready.as_os_str());
+        let _repair = ScopedEnvOverride::set("GWT_INDEX_TEST_REPAIR_PATH", repair.as_os_str());
         let context = crate::cli::index::runtime::IndexContext {
             project_root: temp.path().to_path_buf(),
             repo_hash,
@@ -3530,7 +3530,7 @@ mod tests {
 
     #[test]
     fn no_deadline_manual_rebuild_uses_canonical_cli_runner() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3538,7 +3538,7 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo directory");
         init_git_repo_with_origin(&repo);
-        let _failure = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_FAILURE", "1");
+        let _failure = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_FAILURE", "1");
         crate::cli::index::runtime::reset_legacy_rebuild_runner_calls();
 
         let error = manual_rebuild_runner(&repo, IndexRebuildScope::Issues, None)
@@ -3554,31 +3554,6 @@ mod tests {
             error.starts_with("runner exit=") && error.contains("7") && error.contains(" detail="),
             "legacy ExitStatus formatting changed: {error}"
         );
-    }
-
-    struct FixtureEnvGuard {
-        previous: Option<String>,
-    }
-
-    impl FixtureEnvGuard {
-        fn set(path: &Path) -> Self {
-            let previous = std::env::var(GWT_INDEX_TEST_FIXTURE_ENV).ok();
-            unsafe {
-                std::env::set_var(GWT_INDEX_TEST_FIXTURE_ENV, path);
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for FixtureEnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.previous.take() {
-                    Some(value) => std::env::set_var(GWT_INDEX_TEST_FIXTURE_ENV, value),
-                    None => std::env::remove_var(GWT_INDEX_TEST_FIXTURE_ENV),
-                }
-            }
-        }
     }
 
     #[test]
@@ -3743,7 +3718,7 @@ mod tests {
         let _env_guard = GWT_INDEX_TEST_FIXTURE_ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _fixture = gwt_core::test_support::ScopedEnvVar::unset("GWT_INDEX_TEST_FIXTURE");
+        let _fixture = gwt_core::test_support::ScopedEnvOverride::unset("GWT_INDEX_TEST_FIXTURE");
         let temp = tempfile::tempdir().expect("tempdir");
         let (bare, develop) = make_bare_workspace_with_origin(&temp.path().join("ws"));
         let feature = temp.path().join("ws").join("feature");
@@ -3942,7 +3917,10 @@ mod tests {
             // Known checkout roots must use their existing git metadata rather
             // than launching Git twice for every warmed search.
             let _git_unavailable = path.join(".git").exists().then(|| {
-                gwt_core::test_support::ScopedEnvVar::set("GWT_INDEX_TEST_GIT_SPAWN_FAILURE", "1")
+                gwt_core::test_support::ScopedEnvOverride::set(
+                    "GWT_INDEX_TEST_GIT_SPAWN_FAILURE",
+                    "1",
+                )
             });
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 Instant::now() + Duration::from_secs(10),
@@ -4408,7 +4386,10 @@ mod tests {
             ProjectIndexStatusState::RepairRequired,
             "fixture-driven repair_required",
         );
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
         let view = aggregate_project_index_status_for_path(temp.path());
 
         assert_eq!(view.state, ProjectIndexStatusState::RepairRequired);
@@ -4427,7 +4408,10 @@ mod tests {
             ProjectIndexStatusState::RepairRequired,
             "fixture-driven repair_required",
         );
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
 
         let view = project_index_status_for_path(temp.path());
 
@@ -4454,7 +4438,10 @@ mod tests {
             ProjectIndexStatusState::RepairRequired,
             "fixture-driven repair_required",
         );
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
 
         let broker = RefreshBroker::open(temp.path().join("broker"), Duration::from_secs(30))
             .expect("open refresh broker");
@@ -4925,7 +4912,10 @@ mod tests {
         let fixture_path = temp.path().join("status.json");
         std::fs::write(&fixture_path, "{ this is not json }").expect("write fixture");
 
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
         let view = aggregate_project_index_status_for_path(temp.path());
 
         assert_eq!(view.state, ProjectIndexStatusState::Error);

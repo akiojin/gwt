@@ -3391,15 +3391,11 @@ mod tests {
     fn search_admission_failure_reports_the_foreign_holder_and_start_guidance() {
         use gwt_core::{
             index_coordinator::{JobAdmission, JobPriority},
-            test_support::{env_lock, ScopedEnvVar},
+            test_support::ScopedGwtHome,
         };
 
-        let _env = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = ScopedGwtHome::set(temp.path());
         let coordinator = IndexCoordinator::open_default().unwrap();
         let JobAdmission::Owner(job) = coordinator
             .request_job(
@@ -3527,27 +3523,27 @@ mod tests {
 
     #[test]
     fn search_attempt_environment_can_only_shorten_the_hard_limit() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _long = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "60000");
+        let _long = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "60000");
         assert_eq!(search_attempt_deadline_ms(), SEARCH_ATTEMPT_HARD_LIMIT_MS);
         drop(_long);
-        let _short = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "125");
+        let _short = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "125");
         assert_eq!(search_attempt_deadline_ms(), 125);
     }
 
     #[test]
     fn hanging_git_context_probe_is_bounded_and_maps_to_search_unavailable() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("tempdir");
-        let _hang = ScopedEnvVar::set("GWT_INDEX_TEST_GIT_HANG", "1");
-        let _pre_spawn = ScopedEnvVar::set("GWT_INDEX_TEST_GIT_PRESPAWN_MS", "100");
-        let _deadline = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "150");
+        let _hang = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_HANG", "1");
+        let _pre_spawn = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_PRESPAWN_MS", "100");
+        let _deadline = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "150");
 
         let started = Instant::now();
         let error = search_project_index_attempt(
@@ -3574,12 +3570,12 @@ mod tests {
 
     #[test]
     fn git_context_spawn_failure_maps_to_search_unavailable() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("tempdir");
-        let _spawn_failure = ScopedEnvVar::set("GWT_INDEX_TEST_GIT_SPAWN_FAILURE", "1");
+        let _spawn_failure = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_SPAWN_FAILURE", "1");
 
         let error = search_project_index_attempt(
             temp.path(),
@@ -3628,7 +3624,8 @@ mod tests {
         // Reject the missing root before Git probes: this fixture covers the
         // worker's failure log, even when a real context probe would be slow.
         let project_root = temp.path().join("missing-project");
-        let _git_hang = gwt_core::test_support::ScopedEnvVar::set("GWT_INDEX_TEST_GIT_HANG", "1");
+        let _git_hang =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_HANG", "1");
         let output = tempfile::NamedTempFile::new().expect("repair log");
         // Repairs run on another thread, so a thread-local subscriber cannot
         // observe this event. Other log-capture tests use scoped subscribers.
@@ -3759,7 +3756,7 @@ mod tests {
 
     #[test]
     fn repair_budget_expiry_releases_the_lease_and_allows_re_admission() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3771,7 +3768,7 @@ mod tests {
         let (result_tx, result_rx) = std::sync::mpsc::channel();
         // The search deadline is far shorter than the repair budget: only the
         // budget may end the repair process.
-        let _budget = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "600");
+        let _budget = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "600");
         let expires_at = Instant::now() + Duration::from_millis(150);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(expires_at);
 
@@ -3839,15 +3836,14 @@ mod tests {
     /// must still settle on its own finite budget (Issue #3866).
     #[test]
     fn queued_rebuild_runner_hang_settles_on_the_repair_budget_not_the_search_deadline() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("tempdir");
-        // Unlike ScopedGwtHome, process environment reaches the repair worker
-        // thread. Give this fixture its own coordinator, even within one suite.
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        // Give this fixture its own coordinator, even within one suite. The
+        // repair worker thread installs this thread's overrides.
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let expected_coordinator = temp.path().join(".gwt/runtime/index-coordinator");
         assert_eq!(
             gwt_core::index_coordinator::coordinator_root(),
@@ -3865,14 +3861,14 @@ mod tests {
         let remote = format!("https://example.com/deadline-repair-{remote_suffix}.git");
         run_git_at(&repo, &["remote", "add", "origin", remote.as_str()]);
         let marker = temp.path().join("rebuild-started.marker");
-        let _hang = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
-        let _marker = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_MARKER", &marker);
+        let _hang = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
+        let _marker = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_MARKER", marker.as_os_str());
         // Coverage instrumentation makes startup of the child test binary
         // materially slower than an idle production runner, so the budget has
         // to cover a cold start. The search deadline stays far below it: the
         // budget alone may end the rebuild.
         let repair_budget = Duration::from_secs(8);
-        let _budget = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "8000");
+        let _budget = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "8000");
         let search_expiry = Instant::now() + Duration::from_secs(1);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(search_expiry);
 
