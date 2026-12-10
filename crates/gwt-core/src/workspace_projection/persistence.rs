@@ -8841,7 +8841,8 @@ impl<'a> LocalCloseRecoveryFilter<'a> {
         self.select_hashed(works_path, events_path, (bytes, ledger_hash), cache, decode)
     }
 
-    /// [`Self::select`] for a ledger whose SHA-256 the caller already holds.
+    /// Select the recovery candidates of a ledger whose SHA-256 the caller
+    /// already holds.
     fn select_hashed(
         &self,
         works_path: &Path,

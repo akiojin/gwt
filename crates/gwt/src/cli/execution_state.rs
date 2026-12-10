@@ -32840,10 +32840,18 @@ exit 1
                 active
             );
             let first = reads();
+            // The temporary directory has two spellings only where it sits
+            // behind a symlink (macOS `/var`), so the ledger is read once or
+            // twice, never more.
+            let ledger_reads = first.1 - before.1;
             assert_eq!(
-                (first.0 - before.0, first.1 - before.1),
-                (1, 2),
-                "one diagnosis must not read the same record or strict ledger again"
+                first.0 - before.0,
+                1,
+                "one diagnosis must not read the same record again"
+            );
+            assert!(
+                (1..=2).contains(&ledger_reads),
+                "one diagnosis reads the strict ledger once per spelling of the path: {ledger_reads}"
             );
             assert_eq!(
                 diagnose_in_build(active_repo.path(), "projection-active"),
@@ -32851,7 +32859,7 @@ exit 1
             );
             assert_eq!(
                 reads(),
-                (first.0 + 1, first.1 + 2),
+                (first.0 + 1, first.1 + ledger_reads),
                 "each diagnosis reads its own worktree's record and strict ledger"
             );
             // With its pointer and flat record gone, only the authority

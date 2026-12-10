@@ -904,8 +904,9 @@ thread_local! {
     static EXECUTION_OBSERVATION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Execution observations this thread has started.
-#[cfg(test)]
+/// Execution observations this thread has started. Its only reader is the
+/// Unix-only daemon server test module.
+#[cfg(all(test, unix))]
 pub(crate) fn execution_observation_reads() -> usize {
     EXECUTION_OBSERVATION_READS.with(std::cell::Cell::get)
 }

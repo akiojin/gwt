@@ -25791,6 +25791,7 @@ exit 1
             9,
             9,
             7,
+            // test-hygiene: allow-wall-clock-deadline The operation deadline only bounds a stuck fixture; nothing asserts on elapsed time.
             Instant::now() + Duration::from_secs(30),
         ));
         assert_eq!(
