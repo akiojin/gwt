@@ -298,34 +298,102 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     config.linked_issue_number = Some(42);
     config.suppress_execution_control = true;
     config.is_ephemeral = true;
+    config.ephemeral_base_ref = Some(git_stdout(&project, &["rev-parse", "HEAD"]));
+    config.working_dir = None;
     config.branch = None;
+    config.base_branch = None;
     config
         .env_vars
         .insert("GWT_REVIEW_DISPATCH".into(), "1".into());
-    let id = owner.pane_id("review");
-    let receipt = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
-        id: id.clone(),
-        operation_id: "review-dispatch".into(),
-        tab_id: "fixture".into(),
-        config: Box::new(config),
-        metadata: Box::new(OwnerLaunchMetadata {
-            launch_feedback_context: Some(LaunchFeedbackContext {
-                client_id: "__issue_monitor__".into(),
-                title: "Issues".into(),
-                issue_monitor_issue_number: Some(42),
-                issue_monitor_delivery_id: None,
-                issue_monitor_project_root: Some(project.clone()),
-                issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: false,
-                issue_monitor_review_dispatch: true,
+    let launch_review = |id: String, operation_id: &str| {
+        owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
+            id,
+            operation_id: operation_id.into(),
+            tab_id: "fixture".into(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(OwnerLaunchMetadata {
+                launch_feedback_context: Some(LaunchFeedbackContext {
+                    client_id: "__issue_monitor__".into(),
+                    title: "Issues".into(),
+                    issue_monitor_issue_number: Some(42),
+                    issue_monitor_delivery_id: None,
+                    issue_monitor_project_root: Some(project.clone()),
+                    issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
+                    issue_monitor_autonomous_handoff: None,
+                    issue_monitor_autonomous_submit_started: false,
+                    issue_monitor_review_dispatch: true,
+                    pending_review_dispatch: None,
+                }),
+                ..Default::default()
             }),
-            ..Default::default()
-        }),
-        cols: 80,
-        rows: 24,
-    }))
+            cols: 80,
+            rows: 24,
+        }))
+    };
+
+    // The project retains its accepted worker limit while the raw machine
+    // budget becomes full between dispatch and physical spawn.
+    let machine_policy = gwt::machine_agent_settings::set(
+        None,
+        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        "2026-12-08T00:00:00Z",
+    )
     .unwrap();
+    assert_eq!(
+        machine_policy.mode,
+        gwt::issue_monitor::IssueMonitorMaxActiveMode::Auto
+    );
+    let machine = gwt_core::paths::gwt_home().join("machine-state");
+    fs::create_dir_all(&machine).unwrap();
+    let capacity = machine.join("agent-capacity.json");
+    let write_machine_budget = |budget| {
+        let now = gwt_core::timestamp::UtcTimestamp::now().timestamp();
+        fs::write(
+            &capacity,
+            serde_json::json!({
+                "observed_at": now,
+                "expires_at": now + 120,
+                "machine_budget": budget
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_machine_budget(1);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let held_id = owner.pane_id("held-review");
+    let mut owner_events = owner.subscribe();
+    let held = launch_review(held_id.clone(), "review-capacity-hold").unwrap();
+    while let Ok(event) = owner_events.try_recv() {
+        assert!(
+            !matches!(
+                event,
+                gwt::project_runtime::events::OwnerEvent::LaunchFailed { id, .. }
+                    | gwt::project_runtime::events::OwnerEvent::WindowRemoved { id, .. }
+                    if id == held_id
+            ),
+            "the exact launch receipt is the only source for review deferral"
+        );
+    }
+    let detail = held["monitor_failure_closed"]["detail"]
+        .as_str()
+        .expect("a full machine must close the exact unspawned review");
+    assert!(
+        detail.contains("Machine Agent Auto capacity hold:"),
+        "{detail}"
+    );
+    let stopped_review = gwt_agent::session_ledger::load_sessions(&sessions)
+        .unwrap()
+        .into_iter()
+        .find(|session| session.review_dispatch)
+        .expect("the unspawned review Session remains available for audit");
+    assert_eq!(stopped_review.status, gwt_agent::AgentStatus::Stopped);
+    assert!(!stopped_review.restore_window_on_startup);
+    assert!(!gwt_agent::runtime_state_path(&sessions, &stopped_review.id).exists());
+    assert!(!stopped_review.worktree_path.exists());
+    write_machine_budget(2);
+    let id = owner.pane_id("review");
+    let receipt = launch_review(id.clone(), "review-dispatch").unwrap();
     let review =
         owner_fixture_block_on(owner.probe(&id, receipt["incarnation"].as_u64().unwrap())).unwrap();
     assert!(review.session.as_ref().unwrap().review_dispatch);
@@ -2232,7 +2300,7 @@ fn continue_work_invalid_identity_cannot_overwrite_cached_outcome_or_drain_waite
     let (_projection, repo, _authority, work_id) =
         owner_continuation_seed(temp.path(), "invalid-owner-operation");
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);
     let operation_id = "immutable-operation";
     let executor = tokio::runtime::Runtime::new().unwrap();

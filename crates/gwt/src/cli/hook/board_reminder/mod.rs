@@ -1861,13 +1861,22 @@ mod tests {
 
     #[test]
     fn user_prompt_reminder_state_write_requires_settlement_budget() {
+        // Both sides derive from the production minimum. Time passing between
+        // building a deadline and reading it only shrinks what is left, so the
+        // refusal cannot flip, and the accepted case leaves an hour of slack.
         assert!(!prompt_reminder_write_has_budget(
             "UserPromptSubmit",
-            Some(Instant::now() + std::time::Duration::from_millis(50)),
+            // test-hygiene: allow-wall-clock-deadline Synthetic deadline below the minimum; elapsed time only shrinks what is left.
+            Some(Instant::now() + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET / 2),
         ));
         assert!(prompt_reminder_write_has_budget(
             "UserPromptSubmit",
-            Some(Instant::now() + std::time::Duration::from_millis(150)),
+            Some(
+                // test-hygiene: allow-wall-clock-deadline Synthetic deadline an hour past the minimum.
+                Instant::now()
+                    + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
+                    + std::time::Duration::from_secs(3600)
+            ),
         ));
         assert!(prompt_reminder_write_has_budget(
             "SessionStart",

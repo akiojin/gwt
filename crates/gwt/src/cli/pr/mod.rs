@@ -1479,7 +1479,7 @@ fn sync_workspace_pr_metadata_for_target<E: CliEnv>(
                 .and_then(|path| std::fs::canonicalize(path).ok())
                 .is_some_and(|path| path == worktree)
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -2234,8 +2234,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         let remote = temp.path().join("remote.git");
         let other = temp.path().join("other");
@@ -2267,7 +2266,10 @@ mod tests {
         let identity = initialize_pr_generation_authority(&repo, "remote-head-session");
         persist_pr_generation_session(&repo, "remote-head-session", identity.clone());
         seed_pr_generation_work(&repo, "remote-head-session");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "remote-head-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "remote-head-session",
+        );
         crate::cli::verification_record::save_plan(
             &repo,
             &crate::cli::verification_record::VerificationPlanRecord::from(
@@ -2529,14 +2531,16 @@ mod tests {
     #[test]
     fn ci_creation_escapes_blocked_execution_with_unavailable_verification_lease() {
         use gwt_core::index_coordinator::{JobAdmission, JobPriority, TargetKey};
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::ScopedGwtHome;
         use std::time::Duration;
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _legacy = ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+        );
         gwt_config::Settings::update_global(|settings| {
             settings.verification.slots = std::num::NonZeroU16::new(1);
             settings.verification.disk_budget_bytes = Some(0);
@@ -2553,7 +2557,10 @@ mod tests {
             gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
         named.agent_name = Some("ミオ".into());
         named.save(&sessions).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let (failed, _) = crate::cli::verification_record::run_verification(
             &fixture.repo,
             session_id,
@@ -2711,7 +2718,7 @@ mod tests {
 
     #[test]
     fn ci_creation_preserves_authority_permission_ui_and_head_movement_gates() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::ScopedGwtHome;
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2722,7 +2729,10 @@ mod tests {
         let identity = initialize_pr_generation_authority(&fixture.repo, session_id);
         persist_pr_generation_session(&fixture.repo, session_id, identity);
         enable_autonomous_pr_session(&fixture.repo, session_id);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let request = ci_request_for(&fixture.repo);
         let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
         let mut out = String::new();
@@ -2759,7 +2769,10 @@ mod tests {
         assert!(env.pr_create_call_log.is_empty(), "{out}");
         seed_ci_delivery(&mut env, &request);
         {
-            let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "foreign-ci-session");
+            let _foreign = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "foreign-ci-session",
+            );
             assert_eq!(
                 run(&mut env, PrCommand::CreateFromCi(request.clone()), &mut out).unwrap(),
                 2,
@@ -2789,7 +2802,7 @@ mod tests {
 
     #[test]
     fn ci_creation_allows_registered_pm_to_nominate_another_producing_head() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::ScopedGwtHome;
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2862,7 +2875,8 @@ mod tests {
             &prefs,
         )
         .unwrap();
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, pm_id);
+        let _pm =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, pm_id);
         let request = ci_request_for(&fixture.repo);
         let protected = [
             crate::cli::execution_state::state_path(&fixture.repo),
@@ -2945,10 +2959,11 @@ mod tests {
         session_id: Option<&str>,
     ) {
         let _session = match session_id {
-            Some(session_id) => {
-                gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id)
-            }
-            None => gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            Some(session_id) => gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                session_id,
+            ),
+            None => gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
         };
         let mut env = crate::cli::TestEnv::new(worktree.to_path_buf());
         env.seed_pr(7, seeded_pr());
@@ -3071,14 +3086,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("PR authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let identity = initialize_pr_generation_authority(worktree.path(), "session-current");
         persist_pr_generation_session(worktree.path(), "session-current", identity);
         seed_pr_generation_work(worktree.path(), "session-current");
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "session-current",
         );
@@ -3215,8 +3229,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("PR authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let identity = initialize_pr_generation_authority(worktree.path(), "session-current");
@@ -3226,7 +3239,7 @@ mod tests {
         named.agent_name = Some("ミオ".into());
         named.save(&sessions).unwrap();
         seed_pr_generation_work(worktree.path(), "session-current");
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "session-current",
         );
@@ -3359,8 +3372,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("no-action PR authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         assert!(gwt_core::process::hidden_command("git")
@@ -3372,7 +3384,7 @@ mod tests {
         let identity = initialize_pr_generation_authority(worktree.path(), "session-no-action");
         persist_pr_generation_session(worktree.path(), "session-no-action", identity);
         seed_pr_generation_work(worktree.path(), "session-no-action");
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "session-no-action",
         );
@@ -3408,14 +3420,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("completed PR authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let identity = initialize_pr_generation_authority(worktree.path(), "session-completed");
         persist_pr_generation_session(worktree.path(), "session-completed", identity);
         seed_pr_generation_work(worktree.path(), "session-completed");
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "session-completed",
         );
@@ -3487,14 +3498,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("completed receipt repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let identity = initialize_pr_generation_authority(worktree.path(), "session-receipt");
         persist_pr_generation_session(worktree.path(), "session-receipt", identity.clone());
         enable_autonomous_pr_session(worktree.path(), "session-receipt");
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "session-receipt",
         );
@@ -3579,15 +3589,17 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().unwrap();
         seed_non_ui_pr_repo(worktree.path());
         let session_id = "manual-active-head-4979";
         let identity = initialize_pr_generation_authority(worktree.path(), session_id);
         persist_pr_generation_session(worktree.path(), session_id, identity.clone());
         seed_pr_generation_work(worktree.path(), session_id);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         crate::cli::verification_record::save_plan(
             worktree.path(),
             &crate::cli::verification_record::VerificationPlanRecord::from(
@@ -3654,8 +3666,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("verification guard repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let identity = initialize_pr_generation_authority(worktree.path(), "session-guard");
@@ -3751,8 +3762,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Shard delivery evidence is independent of the host's free disk space.
         gwt_config::Settings::update_global(|settings| {
             settings.verification.disk_budget_bytes = Some(0);
@@ -3772,7 +3782,10 @@ mod tests {
             gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
         named.agent_name = Some("ミオ".into());
         named.save(&sessions).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let git = |args: &[&str]| {
             let output = gwt_core::process::hidden_command("git")
                 .args(args)
@@ -4147,8 +4160,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Lifecycle receipt acceptance is independent of the host's free disk space.
         gwt_config::Settings::update_global(|settings| {
             settings.verification.disk_budget_bytes = Some(0);
@@ -4164,8 +4176,10 @@ mod tests {
         persist_pr_generation_session(&fixture.repo, session_id, active_identity.clone());
         seed_pr_generation_work(&fixture.repo, session_id);
         enable_autonomous_pr_session(&fixture.repo, session_id);
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
 
         fixture.append_event("terminal-update-awaiting-delivery");
         let pending_receipt = crate::cli::verification_record::save_work_event_settlement_record(
@@ -4324,8 +4338,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Receipt independence is unrelated to the host's free disk space.
         gwt_config::Settings::update_global(|settings| {
             settings.verification.disk_budget_bytes = Some(0);
@@ -4340,8 +4353,10 @@ mod tests {
         let identity = initialize_pr_generation_authority(&fixture.repo, session_id);
         persist_pr_generation_session(&fixture.repo, session_id, identity);
         seed_pr_generation_work(&fixture.repo, session_id);
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         assert!(
             crate::cli::verification_record::load_work_event_settlement_record(&fixture.repo)
                 .expect("read absent Work receipt")
@@ -4434,13 +4449,12 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("PR authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let identity = initialize_pr_generation_authority(worktree.path(), "session-current");
         persist_pr_generation_session(worktree.path(), "session-current", identity);
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "session-current",
         );
@@ -4488,9 +4502,13 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _legacy = ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-pr");
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+        );
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "sess-pr",
+        );
         let tmp = tempfile::tempdir().expect("tempdir");
         crate::cli::execution_state::materialize_at_launch(
             tmp.path(),
@@ -4675,10 +4693,11 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-pr");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "sess-pr",
+        );
         let tmp = tempfile::tempdir().expect("tempdir");
         crate::cli::trusted_store::init_git_repo_with_origin(tmp.path());
         enable_autonomous_pr_session(tmp.path(), "sess-pr");
@@ -5641,10 +5660,14 @@ fn main() -> ExitCode {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-4237-pr");
-        let _legacy = ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "session-4237-pr",
+        );
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+        );
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).expect("create repo");
         let mut session = gwt_agent::Session::new(&repo, "develop", gwt_agent::AgentId::Codex);
@@ -5795,10 +5818,12 @@ fn main() -> ExitCode {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session_id = "legacy-ready-4326";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let tmp = tempfile::tempdir().expect("tempdir");
         crate::cli::trusted_store::init_git_repo_with_origin(tmp.path());
         assert!(gwt_core::process::hidden_command("git")
@@ -5937,10 +5962,12 @@ fn main() -> ExitCode {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session_id = "ready-headed-4326";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let repo = tempfile::tempdir().unwrap();
         let mut session =
             gwt_agent::Session::new(repo.path(), "work/issue-4326", gwt_agent::AgentId::Codex);
@@ -6102,12 +6129,14 @@ fn main() -> ExitCode {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         // AC-3: the mis-stamped Monitor launch with a test-only diff.
         let session_id = "ready-4510-monitor";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let repo = tempfile::tempdir().unwrap();
         ready_gate_worktree(
             repo.path(),
@@ -6177,7 +6206,10 @@ fn main() -> ExitCode {
 
         // Real UI still requires automated headed evidence, including attended launches.
         let manual_id = "ready-4510-manual";
-        let _manual_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, manual_id);
+        let _manual_session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            manual_id,
+        );
         let manual_repo = tempfile::tempdir().unwrap();
         ready_gate_worktree(
             manual_repo.path(),
@@ -6218,10 +6250,12 @@ fn main() -> ExitCode {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session_id = "create-4637-autonomous";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let repo = tempfile::tempdir().unwrap();
         ready_gate_worktree(
             repo.path(),
@@ -6324,7 +6358,8 @@ fn main() -> ExitCode {
         let identity = initialize_pr_generation_authority(&fixture.repo, producer);
         persist_pr_generation_session(&fixture.repo, producer, identity.clone());
         enable_autonomous_pr_session(&fixture.repo, producer);
-        let _producer = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, producer);
+        let _producer =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, producer);
         verification::save_plan(
             &fixture.repo,
             &verification::VerificationPlanRecord::from(verification::VerificationPlanData {
@@ -6373,7 +6408,8 @@ fn main() -> ExitCode {
             },
         )
         .unwrap();
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, pm_id);
+        let _pm =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, pm_id);
         let mut env = crate::cli::TestEnv::new(pm_path.clone());
         seed_prepared_completion_pr(
             &mut env,
@@ -6441,8 +6477,10 @@ fn main() -> ExitCode {
         env.completion_pr_read_hook = None;
         crate::pm_registry::save_pm_prefs(&prefs_path, &registered_prefs).unwrap();
         {
-            let _foreign =
-                ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "not-the-registered-pm");
+            let _foreign = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "not-the-registered-pm",
+            );
             let mut out = String::new();
             assert_eq!(
                 run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
@@ -6478,7 +6516,10 @@ fn main() -> ExitCode {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session_id = "ready-manual-4326";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let repo = tempfile::tempdir().unwrap();
         ready_gate_worktree(
             repo.path(),
@@ -6594,11 +6635,15 @@ fn main() -> ExitCode {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", tmp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", tmp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-4237-manual");
-        let _legacy =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "session-4237-manual",
+        );
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::set(
+            crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+            "1",
+        );
         let mut session = gwt_agent::Session::new(tmp.path(), "develop", gwt_agent::AgentId::Codex);
         session.id = "session-4237-manual".to_string();
         session.launch_route = gwt_agent::LaunchRoute::Manual;
@@ -6629,8 +6674,9 @@ fn main() -> ExitCode {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _legacy = ScopedEnvVar::unset("GWT_AUTONOMOUS_EXECUTION");
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::unset("GWT_AUTONOMOUS_EXECUTION");
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         env.seed_pr(7, seeded_pr());
@@ -6652,7 +6698,8 @@ fn main() -> ExitCode {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         let mut out = String::new();
@@ -6688,8 +6735,7 @@ fn main() -> ExitCode {
             .status()
             .expect("init git")
             .success());
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = crate::cli::TestEnv::new(home.path().join("cache"));
         env.repo_path = repo.clone();
         env.seed_current_pr(Some(gwt_git::PrStatus {
@@ -6770,7 +6816,9 @@ fn main() -> ExitCode {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _legacy = ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+        );
         let home = tempfile::tempdir().expect("home");
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repo");
@@ -6782,9 +6830,8 @@ fn main() -> ExitCode {
                 .expect("initialize current branch fixture");
             assert!(status.success());
         }
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "pr-metadata-session",
         );
@@ -7154,12 +7201,13 @@ fn main() -> ExitCode {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _legacy = ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+        let _legacy = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
+        );
         let home = tempfile::tempdir().expect("home");
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repo");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         seed_non_ui_pr_repo(&repo);
         let mut env = crate::cli::TestEnv::new(home.path().join("cache"));
         env.repo_path = repo.clone();
@@ -7619,8 +7667,6 @@ fn main() -> ExitCode {
     fn with_merged_pr_work(
         test: impl FnOnce(&mut crate::cli::TestEnv, &std::path::Path, PrStatus),
     ) {
-        use crate::cli::test_support::ScopedEnvVar;
-
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -7634,8 +7680,7 @@ fn main() -> ExitCode {
             .expect("init git")
             .success());
         crate::cli::trusted_store::init_git_repo_with_origin(&repo);
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = crate::cli::TestEnv::new(home.path().join("cache"));
         env.repo_path = repo.clone();
         let head = gwt_core::process::hidden_command("git")
@@ -7782,7 +7827,10 @@ fn main() -> ExitCode {
             let identity = initialize_pr_generation_authority(repo, session_id);
             persist_pr_generation_session(repo, session_id, identity);
             seed_pr_generation_work(repo, session_id);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                session_id,
+            );
             let session = gwt_agent::Session::load(
                 &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
             )
@@ -7817,7 +7865,10 @@ fn main() -> ExitCode {
             let identity = initialize_pr_generation_authority(repo, session_id);
             persist_pr_generation_session(repo, session_id, identity);
             seed_pr_generation_work(repo, session_id);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                session_id,
+            );
             let session = gwt_agent::Session::load(
                 &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
             )
@@ -7944,8 +7995,7 @@ fn main() -> ExitCode {
         // Match the transaction's Git-resolved root representation on Windows;
         // canonicalize alone uses a verbatim path that Git does not return.
         let repo = gwt_core::paths::resolve_current_worktree_root(&repo);
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = crate::cli::TestEnv::new(home.path().join("cache"));
         env.repo_path = repo.clone();
         env.seed_current_pr(Some(gwt_git::PrStatus {

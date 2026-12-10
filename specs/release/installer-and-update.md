@@ -2,8 +2,8 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 1
-revision: 2
+version: 4
+revision: 1
 status: current
 depends_on:
   - runtime-daemon
@@ -17,7 +17,7 @@ supersedes_issues:
 
 # インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 
-> 転記注記：出典は Issue #2041 のコメントに格納された SPEC 本体（`artifact:spec`、2026-11-27 再掲の 2 部構成が現行形）。原典は基底仕様（FR-001〜FR-017、シナリオ 1〜8）に多数の追補が同居する複合 artifact であり、各追補は節見出しに日付と根拠を明記して取り込んだ。FR-001〜FR-092 は原典 ID を保持する。受け入れ基準への対応づけ：シナリオ 1〜38 を文書順に AC-001〜AC-038 へ（**原典の番号重複**：シナリオ 14 / 15 は 2026-05-07 CTA 追補と 2026-05-06 ポーリング追補の両方に異なる内容で存在し、シナリオ 17 / 18 は欠番である。本ファイルでは文書順に一意化した）、SC-001a/b を AC-039〜AC-040 へ、SC-001c/d を AC-041〜AC-042 へ、SC-014a〜e を AC-043〜AC-047 へ、SC-015a〜e を AC-048〜AC-052 へ対応づけた。Part 2 の Issue 参照型追補（#4801 等）は、受け入れ基準が参照先 Issue 側にあるため、本ファイルでは FR 本文があるものだけを取り込み、他は参照として記録する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の tasks 節は転記対象外。コメント側の legacy fallback event 契約（2026-07-06）は設計節へ取り込んだ。
+> 転記注記：出典は Issue #2041 のコメントに格納された SPEC 本体（`artifact:spec`、2026-11-27 再掲の 2 部構成が現行形）。原典は基底仕様（FR-001〜FR-017、シナリオ 1〜8）に多数の追補が同居する複合 artifact であり、各追補は節見出しに日付と根拠を明記して取り込んだ。FR-001〜FR-092 は原典 ID を保持する。受け入れ基準への対応づけ：シナリオ 1〜38 を文書順に AC-001〜AC-038 へ（**原典の番号重複**：シナリオ 14 / 15 は 2026-05-07 CTA 追補と 2026-05-06 ポーリング追補の両方に異なる内容で存在し、シナリオ 17 / 18 は欠番である。本ファイルでは文書順に一意化した）、SC-001a/b を AC-039〜AC-040 へ、SC-001c/d を AC-041〜AC-042 へ、SC-014a〜e を AC-043〜AC-047 へ、SC-015a〜e を AC-048〜AC-052 へ対応づけた。Part 2 の Issue 参照型追補（#4801 等）は、受け入れ基準が参照先 Issue 側にあるため、本ファイルでは FR 本文があるものだけを取り込み、他は参照として記録する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の tasks 節は転記対象外。コメント側の legacy fallback event 契約（2026-07-06）は設計節へ取り込んだ。 追記（v2 r1、2026-12-08）: 原典の現行の spec コメントは 7467245315／7467245566（いずれも 2026-12-06 作成の再掲）である。原典の Part 2 の Issue 節が ID を付けて定義している受け入れ基準 11 件（AC-5351-1〜4、AC-6757-1〜3、AC-6769、AC-6914、AC-7072、AC-7247-1）を、原典の ID と文面のまま、受け入れ基準の節の末尾に原典の節名の小見出しで収録した（原典で AC-7072 は未チェック、AC-5351-1〜4 はチェック欄なし、残り 6 件はチェック済み）。また、本文が原典より短かった 11 件を原典の全文に差し替えた：FR-006・FR-015（原典の子の箇条書き〔asset 名の一覧〕が落ちていた。一覧の `gwt-macos-universal.dmg` は FR-071 で現行の契約から外れている）、FR-5351-2・FR-5510-1・FR-5510-2・FR-6757-2・FR-6769-1・FR-6769-2・FR-6914-1（「後続は原典参照」で切っていた）、FR-7249（「本文は原典参照」としていた）、AC-045（原典 SC-014c の要旨だった）。 追記（v3 r1、2026-12-09）: 原典の現行の spec コメント（7467245315／7467245566）を箇条単位で読み直した。AC-001〜AC-038 は原典の番号つきの手順を順序どおりにつないだ文で、語句の欠落は無い。原典が ID を付けていない規範の文で本ファイルに無かったものを、原典の文面のまま加えた：Part 1 の成功基準 51 項目（AC-053〜AC-103）、「FR-010 refinement」（FR-093）、Issue ごとの節の本文 29 項目（FR-094〜FR-122）と受け入れの記述 14 項目（AC-104〜AC-117）、各節の Out of Scope。これにより、上の「他は参照として記録する」とした Issue 参照型追補（Issue #4801 ほか）の本文も本ファイルに入った。Issue #8211・Issue #3019 の節は、原典の現行の版にあり、本ファイルには参照の記録も無かった。
 
 ## 目的と対象範囲
 
@@ -27,6 +27,30 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 
 - リリース手順そのもの（release-flow、#1932 の範囲）。
 - gwtd との bundle 責務分界の定義（runtime-daemon、#2077 の範囲。本仕様はその実装側契約を持つ）。
+
+原典の各節が Out of Scope として書いている項目（原文）：
+
+- 2026-07-19 追補（更新 CTA と alerts の右下共有レイアウト）
+  - SPEC #3206 の notification center history への更新 CTA 統合は Out of Scope とする
+  - Backend update protocol、download / restart state machine、更新 CTA の Project Bar / sidebar 移設は変更しない
+- Issue #5351
+  - updater/apply/resume redesign, launch-ledger changes, general daemon PID recovery, Work authority repair (#5335).
+- Issue #5343（2026-10-13 追補）
+  - 更新基盤/drain/quiescence の再設計、設定再移行、無関係 UI。
+- Issue #5510
+  - installer privileges, new release assets, drain policy redesign, version-only duplicate launch termination, recovery of unrelated corrupt executions.
+- Issue #6001
+  - update UI, installer/apply/restart logic, shared GitHub client redesign.
+- Issue #5343 Windows per-user 回帰（2026-10-31 追補）
+  - installer authoring変更、UAC代理、停止/復帰基盤の再設計。
+- Issue #6757
+  - updater architecture, restart/drain policy, privilege handling, actual installation or OS reboot.
+- Issue #6769
+  - macOS installation replacement root cause (Issue #3807), failed-attempt terminal cleanup (Issue #6757).
+- Issue #6914
+  - installer execution on the real machine, privilege fallback, updater/UI redesign and unrelated admission races.
+- Issue #7072
+  - starting ghost panes (Issue #7015), updater redesign, real installation or OS restart.
 
 ## 用語
 
@@ -91,6 +115,11 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-004**: Frontend はトースト通知を 8 秒表示（"Update available: vX → vY — click to apply"）
 - **FR-005**: クリックで確認ダイアログ表示（"Update available: vX.Y.Z\nRestart to update now? [Y/N]"）
 - **FR-006**: 承認後、プラットフォームに応じたペイロードをダウンロード・適用・再起動
+  - macOS installer: `gwt-macos-universal.dmg`
+  - macOS portable fallback: `gwt-macos-x86_64.tar.gz`, `gwt-macos-arm64.tar.gz`
+  - Windows installer: `gwt-windows-x86_64.msi`
+  - Windows portable fallback: `gwt-windows-x86_64.zip`
+  - Linux portable: `gwt-linux-x86_64.tar.gz`, `gwt-linux-aarch64.tar.gz`
 - **FR-007**: 適用は `__internal apply-update` / `run-installer` サブプロセス経由（親プロセス終了後に置換・再起動）
 - **FR-008**: `gwt update` サブコマンドで手動チェック＆適用（TTL 無視、force=true）
 - **FR-009**: 環境変数 `CI=true` の場合、更新チェックをスキップ
@@ -100,6 +129,9 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-013**: macOS の DMG / PKG 適用後は、`target_exe` が `.app` bundle 外なら `/Applications` 配下にインストールされた `.app` の実行ファイルを再起動対象として解決する
 - **FR-014**: macOS の DMG 適用は copy-then-swap で行い、copy 成功前に既存 `.app` を削除しない
 - **FR-015**: GitHub Release は installer と portable asset を stable name で同時に公開する
+  - Linux: `gwt-linux-x86_64.tar.gz`, `gwt-linux-aarch64.tar.gz`
+  - macOS: `gwt-macos-x86_64.tar.gz`, `gwt-macos-arm64.tar.gz`, `gwt-macos-universal.dmg`
+  - Windows: `gwt-windows-x86_64.zip`, `gwt-windows-x86_64.msi`
 - **FR-016**: npm postinstall と `bin/gwt.cjs` は raw binary ではなく portable archive を取得し、同じ release asset 契約を参照して `bin/gwt` / `bin/gwt.exe` を配置する
 - **FR-017**: Node package が `"type": "module"` でも postinstall / launcher は実行可能であること
 
@@ -140,6 +172,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-035**: GUI 起動 3 秒後に初回チェック → 以降 5 分間隔 (300_000 ms) で `force=true` ポーリングを継続する。`is_ci()` が true の環境ではポーリング自体を起動しない (FR-009 は維持)。FR-001 の「起動時 1 回」は本 FR で 5 分間隔ポーリングへ拡張される。
 - **FR-036**: Available 検出時、frontend は **初回検出時に限り** 既存トースト UI (FR-004) を 8 秒表示し、以後は右下フローティング「Update available」ボタン (`.update-button`) を永続表示する。トーストは 8 秒経過後にフェードアウトしてもボタンは残り、次の更新適用または再起動まで消えない。同一 latest version への重複検出ではトーストを再表示しない。
 - **FR-037**: ポーリング失敗時は指数バックオフ (5min → 10min → 20min → 60min cap) で間隔を延長する。次の成功で 5min interval にリセットする。FR-002 (起動時 3 回リトライ) は初回チェックでのみ適用、定期ポーリング中は本 FR のバックオフが優先される。
+- **FR-093**: TTL 24h キャッシュは `gwt update` CLI (FR-008 force=true) と GUI 定期ポーリング (FR-035 force=true) で実効的に bypass される。`DEFAULT_TTL = 24h` 定数は維持し、外部呼び出し側で force flag を制御する。（原典「FR-010 refinement」。独立の番号なし、転記時に付番）
 
 ### 2026-05-07 追補: GUI 更新通知 CTA 一体化
 
@@ -226,31 +259,31 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 ### Part 2: Issue 参照型追補（FR 本文を取り込むもの）
 
 - **FR-5351-1**（Issue #5351、applied-version update drain recovery）: reconcile drains whose valid semantic version is at most the running GWT version through the existing locked prefs transaction. Preserve newer drains and fail closed on malformed version/prefs data.
-- **FR-5351-2**（Issue #5351）: a project drain holds cross-project launches only when a usable, newer, non-deferred host pending update matches it. The diagnostic names the existing host-wide release.update.defer operation（後続は原典参照）。
-- **FR-5510-1**（Issue #5510、running GUI owns an explicit CLI update）: after CLI consent and payload staging, if the user-scoped tray guard is held, dispatch the requested staged version through the existing authenticated local control token to that GUI（後続は原典参照）。
-- **FR-5510-2**（Issue #5510）: preserve standalone CLI apply when no tray owner exists. A missing/corrupt token, starting GUI, refused request, or timeout must name the owner/recovery action without exposing credentials（後続は原典参照）。
+- **FR-5351-2**（Issue #5351）: a project drain holds cross-project launches only when a usable, newer, non-deferred host pending update matches it. The diagnostic names the existing host-wide release.update.defer operation, executable from any project without that project's daemon.
+- **FR-5510-1**（Issue #5510、running GUI owns an explicit CLI update）: after CLI consent and payload staging, if the user-scoped tray guard is held, dispatch the requested staged version through the existing authenticated local control token to that GUI. The GUI reuses its existing resolution, admission, resume marker, helper and graceful QuitApp coordinator. Never start a competing CLI helper when dispatch fails or the resident is incompatible.
+- **FR-5510-2**（Issue #5510）: preserve standalone CLI apply when no tray owner exists. A missing/corrupt token, starting GUI, refused request, or timeout must name the owner/recovery action without exposing credentials. Existing GUI drain blockers and explicit Apply now anyway/Stop waiting remain the UI recovery path.
 - **FR-5510-3**（Issue #5510）: bootstrap may apply pending state only after acquiring both singleton locks; a second launch cannot install an update while the old GUI owns the runtime.
 - **FR-5510-4**（Issue #5510）: retain SPEC #3393 exact Active Session restoration; no duplicate authority implementation or automatic takeover of corrupt/ambiguous sessions is added.
 - **FR-6757-1**（Issue #6757、failed update state is terminal）: normal discovery and cached candidates require a strictly newer version. Explicit Release Notes rollback remains confirmation-gated and separate.
-- **FR-6757-2**（Issue #6757）: record expected/observed versions on failure, remove the matching pending manifest and managed staged payload, and consume the resume marker so another launch cannot repeat that failed attempt（後続は原典参照）。
+- **FR-6757-2**（Issue #6757）: record expected/observed versions on failure, remove the matching pending manifest and managed staged payload, and consume the resume marker so another launch cannot repeat that failed attempt. Preserve a different staged release.
 - **FR-6757-3**（Issue #6757）: normal discovery must not reoffer the recorded failed version. An explicit release selection may start a new attempt. A newer release remains discoverable.
 - **FR-6757-4**（Issue #6757）: authoritative up-to-date state clears the old ready CTA/modal and restores the running-version header for connected clients.
-- **FR-6769-1**（Issue #6769、WebView header manual update check、FR-011 restoration）: The header Check button issues a fresh GitHub release lookup, bypassing TTL, cached outcomes and periodic scheduling, with source=manual in update logs（後続は原典参照）。
-- **FR-6769-2**（Issue #6769）: Manual check is an explicit choice under FR-6757-3 and may offer a previously failed release only when newer than the running version. Automatic checks retain failed-version suppression（後続は原典参照）。
+- **FR-6769-1**（Issue #6769、WebView header manual update check、FR-011 restoration）: The header Check button issues a fresh GitHub release lookup, bypassing TTL, cached outcomes and periodic scheduling, with source=manual in update logs. Checking, up-to-date, available and failed states are visible beside the button; failures include the reason and rate-limit retry deadline when present.
+- **FR-6769-2**（Issue #6769）: Manual check is an explicit choice under FR-6757-3 and may offer a previously failed release only when newer than the running version. Automatic checks retain failed-version suppression. Checking itself never downloads, stages or applies; existing confirmation, stage admission and drain paths handle the chosen update. Concurrent manual requests are coalesced and share the automatic lookup's serialization boundary.
 - **FR-6769-3**（Issue #6769）: A previous mismatch is shown with expected and observed versions, a retry through the normal update dialog and a manual-install release link. Never offer current or older versions.
-- **FR-6914-1**（Issue #6914、Windows MSI scope enumeration re-entry）: Complete each native MSI client enumeration through ERROR_NO_MORE_ITEMS before returning a matching registration decision, so repeated admission checks on the same thread can start at index zero（後続は原典参照）。
+- **FR-6914-1**（Issue #6914、Windows MSI scope enumeration re-entry）: Complete each native MSI client enumeration through ERROR_NO_MORE_ITEMS before returning a matching registration decision, so repeated admission checks on the same thread can start at index zero without ERROR_INVALID_PARAMETER (87).
 - **FR-6914-2**（Issue #6914）: Preserve the existing per-user, current-executable, writable-target, MSI metadata, legacy migration and fail-closed unknown-scope guards. Do not infer per-user eligibility after an enumeration error.
 - **FR-6914-3**（Issue #6914）: Preserve the existing PM/GUI diagnostic and manual-action path on refusal, and the existing failed-version/drain-release behavior; no unattended retry loop for a rejected update.
 - **FR-7250-1**（Issue #7250、自動適用の取消操作と猶予の表示）: `scheduled` 中は更新通知に残り秒数と明示的な取消ボタンを表示する。通知本文は操作を持たず、ボタンだけが既存の取消要求を送る。
 - **FR-7250-2**（Issue #7250）: 猶予開始後の経過に合わせて残り秒数を更新する。適用可否はバックエンドの状態に従い、予定の終了後は取消操作とカウントダウンを片付ける。
-- **FR-7249**（Issue #7249、更新 payload の完全性検証）：更新 payload の完全性検証に関する要件（本文は原典参照）。
+- **FR-7249**（Issue #7249、更新 payload の完全性検証）：更新 payload は対象リリースの asset digest (SHA-256) とダウンロード完了後に照合する。digest が欠けるか不一致の場合は、理由をログとエラーに残し、展開・適用・manifest 永続化へ進まない。受け入れシナリオでは、同じ asset URL が異なるバイト列を返したときに更新準備が失敗する。
 - **FR-7247-1**（Issue #7247、installer と CLI の適用結果回収）: installer と GUI なし CLI は、ヘルパー起動前に適用対象を resume marker に記録する。次回起動で実行中の版と照合し、apply-result に成否を保存する。
 - **FR-7247-2**（Issue #7247）: CLI が先に精算した場合も次回 GUI 起動時に結果を通知する。失敗通知から既存の Release Notes による明示的な再試行を案内する。
 - **FR-7247-3**（Issue #7247）: ヘルパーが稼働中は、別の CLI や GUI の起動から適用失敗を確定せず、使用中の payload を保持する。CLI の --check は精算を行わない。
 
 ### Part 2: Issue 参照型追補（参照のみ記録するもの）
 
-以下の追補は受け入れ基準・要件の正本が参照先 Issue 側にあるため、本ファイルでは参照として記録する（詳細は各 Issue を正とする）：
+以下の追補は受け入れ基準・要件の正本が参照先 Issue 側にあるため、本ファイルでは参照として記録する（詳細は各 Issue を正とする）。追記（v3 r1）：原典の spec コメントがこれらの節に書いている本文は、下の「Part 2: Issue 節の本文」に収録した（この一覧に無い Issue #8211・Issue #3019 の節を含む）：
 
 - Issue #4801（2026-09-30 / 10-01）：unattended download and observable drain（AC-1〜6）、preserve failed apply for recovery（AC-7〜10）。
 - Issue #4933（2026-10-02）：newer release replaces a staged update（AC-1〜5）。
@@ -261,6 +294,40 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - Issue #7526：waiting agents across update restart（散文）。
 - Issue #7614：更新再起動後の実装枠回復（散文）。
 - Issue #7246：ダウンロード取消の競合（FR-055 の refinement、散文）。
+
+### Part 2: Issue 節の本文（原典に ID なし。転記時に付番）
+
+原典の spec コメントが Issue ごとの節に ID なしで書いている要件の文を、原典の文面のまま書き出した（FR-094〜FR-122。節の順は原典の順）。受け入れの記述は受け入れ基準の節の AC-104〜AC-117 にある。
+
+- **FR-094**: Autonomous projects with auto-apply enabled must start the shared download/staging path on update discovery without a click (AC-1). Drain start and current blocking pane/execution identities must reach the update log (AC-2). Existing quiescence/grace/graceful apply remains the sole automatic restart path (AC-3). A bounded drain notice names blockers and explains that new Monitor launches are held and which action can clear the blockers (AC-4); running agents are never killed. release.status must expose staged version and drain state (AC-5, implementation coordinated with #4800). Requested cargo test and workspace clippy commands must pass (AC-6).（原典 Issue #4801 の節（2026-09-30）。元は ID なし、転記時に付番）
+- **FR-095**: Pending payload state must survive helper spawn and a resume version mismatch. Only confirmation that the running version is at least the pending version clears the pending manifest. An unresolved resume marker prevents bootstrap from immediately applying the same payload in a restart loop; the next running application can explicitly retry the retained payload through the existing update action. The existing refusal of unattended reapplication of a failed version remains in force. Helper installation errors must reach the update log rather than stderr alone. `release.status` must report the recorded expected/observed version mismatch and an executable recovery action; an absent payload must not be described as ready to apply. No change to administrator authorization, release generation, or the #4800 staged/drain projection is included.（原典 Issue #4801 の節（2026-10-01）。元は ID なし、転記時に付番）
+- **FR-096**: The newer public version takes precedence over a downloaded, deferred, or failed older version. Discovery must replace the old ready CTA and modal, invalidate the older pending manifest and staged payload, and prevent Restart from consuming a manifest for a different requested version. Discovery during download must remain actionable after staging finishes. Existing five-minute polling and same-version Later suppression remain unchanged. Apply failures themselves and update-drain launch policy are out of scope.（原典 Issue #4933 の節。元は ID なし、転記時に付番）
+- **FR-097**: Manifest staging, defer, cleanup and apply-start must release their kernel lock when the critical section ends, including when a concurrent fork retains an inherited descriptor before exec. Genuine concurrent writers retain the existing blocking-staging and fail-closed mutation policy. Manifest format and update UI behavior remain unchanged.（原典 Issue #5297 の節。元は ID なし、転記時に付番）
+- **FR-098**: manifest に origin (`manual_later` / `automatic`) を保存する。旧形式の不在値は manual_later。手動ダウンロード/明示 Later は手動、自動ダウンロードは自動。（原典 Issue #5343 追補（2026-10-13）の箇条 1。元は ID なし、転記時に付番）
+- **FR-099**: auto_apply_deferred は独立した明示保留として自動起動/予定適用より優先する。明示 Restart now は既存通り保留を迂回する。（原典 Issue #5343 追補（2026-10-13）の箇条 2。元は ID なし、転記時に付番）
+- **FR-100**: 新しい有効な手動 pending は全体設定によらず GUI 起動前に適用する。自動 pending は全体 Auto-apply ON かつ起動で復元する open session tab に Autonomous のプロジェクトがある場合だけ許す。recent projects/全保存プロジェクトは open の証拠にしない。不明/読取失敗は staged を保持する。（原典 Issue #5343 追補（2026-10-13）の箇条 3。原典はこの箇条に「FR-062」と付けており、基底の FR-062 の無条件 bootstrap 適用を狭める。番号が重なるため転記時に付番）
+- **FR-101**: DMG は copy-then-swap を維持し、置換先を現在ユーザーが書き換え可能なら通常権限で実行する。自動適用では helper も昇格不可とし、管理者権限が必要なら staged のまま手動 CTA と既存通知センターに理由を出す。（原典 Issue #5343 追補（2026-10-13）の箇条 4。元は ID なし、転記時に付番）
+- **FR-102**: 自動 pending は helper 起動後も保持する。同一版の resume marker または失敗結果がある場合、bootstrap の再自動適用を止め、既存 settlement と手動 CTA に到達させる。成功再起動は既存 stale-version cleanup で manifest を消す。新しい版と明示 manual_later はこの失敗保留に巻き込まない。（原典 Issue #5343 failure safety clarification。元は ID なし、転記時に付番）
+- **FR-103**: Use available GH_TOKEN, GITHUB_TOKEN, or gh credentials for the canonical GitHub release API only. Keep credentials out of logs, downloads, redirected requests and custom API origins; retain anonymous public checks when credentials are unavailable.（原典 Issue #6001 の節の箇条 1。元は ID なし、転記時に付番）
+- **FR-104**: On 403/429 classify primary/secondary rate limiting from response metadata and distinguish other forbidden responses in the update log. Preserve the server retry deadline in failure metadata; startup and periodic polling must not retry before it and should resume at that deadline instead of the ordinary failure ladder.（原典 Issue #6001 の節の箇条 2。元は ID なし、転記時に付番）
+- **FR-105**: 正式 GWT per-user MSI（ProductName/UpgradeCode、ALLUSERS 空、WordCount bit 3）と現在ユーザーの実インストール範囲、対象ディレクトリへの書込み可を確認できた場合、WindowsMsi の種類だけで昇格必須としない。（原典 Issue #5343 Windows per-user 回帰の追補（2026-10-31）の箇条 1。元は ID なし、転記時に付番）
+- **FR-106**: 自動適用は通常権限の msiexec を使用し、RunAs や legacy migration の許可を渡さない。helper でも適用前に同じ確認を行う。（原典 Issue #5343 Windows per-user 回帰の追補（2026-10-31）の箇条 2。元は ID なし、転記時に付番）
+- **FR-107**: machine/未知の範囲、書込み不可、legacy ProgramFiles 実体がある場合は staged と既存の具体的理由/手動導線を維持する。明示的手動 migration、全project再起動確認、由来/OFF/drain/checksum/resume/適用後version検証を維持する。旧machine登録を自動削除しない。（原典 Issue #5343 Windows per-user 回帰の追補（2026-10-31）の箇条 3。元は ID なし、転記時に付番）
+- **FR-108**: Windows MSI exit 3010 means installation completed but an OS restart is required. Persist that fact in the existing update-resume marker (legacy default false); when the next process still runs the old version, expose reboot-required/pending instead of ordinary failed update, retain staged state and the retry hold, and instruct the user to restart Windows. A matching running version still settles success and clears pending. Never initiate an OS reboot. This preserves the original actual-version acceptance boundary.（原典 Issue #5343 review refinement (PR #6596)。元は ID なし、転記時に付番）
+- **FR-109**: This amendment supersedes the failed-payload retention/manual retry rules from Issues #4801 and #5343 only when an apply has actually failed or resume reports a version mismatch. Permission refusal, operator defer, and a successful installation awaiting OS restart keep their existing rules.（原典 Issue #6757 の節の前書き。元は ID なし、転記時に付番）
+- **FR-110**: A stopped Session's Active execution must reach the existing exact generation reaper during update drain, independently of Monitor enablement. Retain leases, restore protection and live/unknown holder refusal; do not infer process death from a diagnostic pane alone.（原典 Issue #7072 の節の箇条 1。元は ID なし、転記時に付番）
+- **FR-111**: Retained Error/Stopped Monitor panes without a physical runtime must not consume max_active after stop. Preserve their diagnostic visibility and duplicate-pane protection; actual process census continues to reserve capacity.（原典 Issue #7072 の節の箇条 2。元は ID なし、転記時に付番）
+- **FR-112**: Long-running drain exposes all blockers and the existing Apply now anyway / Stop waiting recovery actions in the GUI.（原典 Issue #7072 の節の箇条 3。元は ID なし、転記時に付番）
+- **FR-113**: Primary execution owner: Issue #7526. Preserve the existing automatic drain decision: Running/Starting panes, pending claims, tracked Active execution generations and descendant verification leases are blockers. Idle/Waiting alone is not a blocker; CI/auto-merge waiting does not settle an Active execution. Two consecutive quiescent ticks and the existing 60-second grace precede automatic apply. The 1800-second duration only paces notices and never forces apply. Explicit Restart now is a separate user-requested apply path. Incident logs on 2026-11-17 at 05:05:28Z record restart_now_requested/apply_update_restart_now, not an automatic drain timeout.（原典 Issue #7526 の節の第 1 段落。元は ID なし、転記時に付番）
+- **FR-114**: After any update restart, saved terminal Work retains its existing fresh-Session requirement. A stopped exact runtime proof must not erase independently verified death of that proof's PID/start-time host. With no live or uncertain process, Monitor releases or requeues the obsolete launch using the existing settlement policy, regardless of provider and without an operator stop/requeue. Keep live/unknown successor protection, registration grace, manual holds and retry budgets. A restored physical pane replaces its old reservation and counts once; real duplicate processes still consume separate capacity.（原典 Issue #7526 の節の第 2 段落。元は ID なし、転記時に付番）
+- **FR-115**: host death is retained even when exact runtime classification is terminal. With no live/uncertain process and after registration grace, reaper Interrupted releases its old reservation and queues unfinished work without consuming attempts. RecoveryExhausted releases capacity without repeating the closed old-session recovery loop. Prefs remain a union; the commit path reapplies current execution evidence before publishing capacity.（原典 Issue #7526 recovery detail。元は ID なし、転記時に付番）
+- **FR-116**: 更新再起動で同じ実行 Session が新しい window ID に復元された場合、Monitor は旧予約を新しい pane と重複計上しない。復元されなかった運用中の担当が複数件ある場合、旧 holder の終了と現在の作業プロセスの不在を確認したスキャンで予約を返却し、再起動可能にする。実機でのリリース後確認は Issue #7614 の AC-4 に記録する。（原典 Issue #7614 の節。元は ID なし、転記時に付番）
+- **FR-117**: FR-055 の Cancel は、進行中のアセット転送を停止し、取消済みの完了結果から `UpdateReady` と pending manifest が生成されないようにする。完了の直後に Cancel を処理した場合も、対象の pending manifest を取り除き、次回起動時の bootstrap 適用を防ぐ。（原典 Issue #7246 の節。元は ID なし、転記時に付番）
+- **FR-118**: 保留更新、ペイロード、再起動マーカー、最終適用結果はインストールの実行ファイルの配置で分離する。（原典 Issue #8211 の節の箇条 1。元は ID なし、転記時に付番）
+- **FR-119**: 適用を始める前にペイロードの所属を検証し、不一致の理由をログに記録する。所属が不明な旧共有状態から自動適用・結果確定を行わない。（原典 Issue #8211 の節の箇条 2。元は ID なし、転記時に付番）
+- **FR-120**: 別パスまたは別 HOME のインストールによる更新で、本体の適用や失敗判定が発生しない。`from_version` は適用前の稼働バイナリの版を記録する。（原典 Issue #8211 の節の箇条 3。元は ID なし、転記時に付番）
+- **FR-121**: Windows で MSI を直接起動すると、インストールの進捗と完了が表示される。失敗した場合はエラーが表示され、旧 per-machine 版を検出した場合は FR-028 のアンインストール案内が表示される。（原典 Issue #3019 の節の箇条 1。元は ID なし、転記時に付番）
+- **FR-122**: 通常権限の自動適用は `/quiet /norestart`、昇格を許可する更新経路は `/passive` を維持し、いずれも完了ダイアログへの操作を要求しない。（原典 Issue #3019 の節の箇条 2。元は ID なし、転記時に付番）
 
 ### RC チャンネルを前提にした自動更新（オーナー指示 2026-12-05、Issue #8213）
 
@@ -274,14 +341,55 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 
 ## 受け入れ基準
 
-- **AC-001〜AC-038**: 振る舞い節のシナリオ 1〜38（文書順の一意化済み番号）に対応する。各シナリオの Given/When/Then は原典 artifact に保持される。
+振る舞い節のシナリオ 1〜38（文書順の一意化済み番号）を、原典（Issue #2041 のコメント 7467245315）の受け入れシナリオから書き出した。原典は番号つきの手順で、各行はその手順を順序どおりにつないだものである。
+
+注記（原典の中の新旧の食い違い。書き出しは原典のまま）：AC-001・AC-014・AC-016・AC-019・AC-021・AC-022 が述べる確認ダイアログ（`window.confirm`）は、後の FR-052（`window.confirm` を使わず modal にする）で置き換えられている。AC-009 の `gwt-macos-universal.dmg` は、FR-071（arch 別 DMG）で現行の契約から外れている。AC-001 のトーストの位置（右上）は、後の追補（右下）で変わっている。これらの行は、後の要件が優先する。
+
+- **AC-001**: gwt GUI を起動して 3 秒後に GitHub Releases で新バージョン (v9.2.0) が検出されると、画面右上にトースト "Update available: v9.1.0 → v9.2.0 — click to apply" が 8 秒表示される。トーストをクリックすると "Update available: v9.2.0. Restart to update now?" ダイアログが表示され、Y を選択するとダウンロード・インストーラー適用（macOS: DMG, Windows: MSI）・再起動が実行される。（原典シナリオ 1：起動時自動検出・トースト表示・承認・更新）
+- **AC-002**: gwt GUI を起動し、起動 3 秒後のチェック結果が最新バージョンである場合、トーストは表示されない。（原典シナリオ 2：起動時に最新バージョン）
+- **AC-003**: gwt GUI の起動時チェックがネットワークエラーで失敗した場合、3 秒後にリトライ（最大 3 回）し、全試行が失敗してもエラーを表示しない（サイレント）。（原典シナリオ 3：起動時チェック失敗・リトライ・サイレント失敗）
+- **AC-004**: ターミナルで `gwt update` を実行すると、TTL を無視して GitHub Releases を確認し、新バージョンを検出したら "Update available: v9.1.0 → v9.2.0. Apply? [Y/n]" を表示する。Y を選ぶとダウンロード・適用・再起動が行われる。（原典シナリオ 4：`gwt update` 手動コマンド）
+- **AC-005**: `CI=true gwt` で起動した場合、更新チェックは実行されない。（原典シナリオ 5：CI 環境でスキップ）
+- **AC-006**: 起動時に更新チェック済み（最新）の状態で 24h 以内に再起動した場合、GitHub API は呼ばれず、キャッシュ結果を使用する。（原典シナリオ 6：TTL キャッシュ）
+- **AC-007**: macOS で `.app` bundle 外の `gwt` を実行しており、release に DMG と portable tarball の両方がある場合、updater は target の親ディレクトリが書き込み可能なら portable tarball を選び、non-writable なら DMG / PKG installer にフォールバックする。DMG / PKG を適用する経路では再起動対象は `/Applications` 配下の `.app` 実行ファイルになり、DMG の app bundle 置換は既存 `.app` を事前削除せず copy 成功後に swap される。（原典シナリオ 7：macOS CLI / Homebrew install からの安全な更新）
+- **AC-008**: package.json が `"type": "module"` を維持した状態で `postinstall` が走ると、platform/arch に対応する portable archive を release から取得し、archive から `gwt` / `gwt.exe` を抽出して `bin/` に配置する。`bin/gwt.cjs` も同じ asset 契約を参照して on-demand install できる。（原典シナリオ 8：npm / bunx install が portable archive から実行バイナリを配置する）
+- **AC-009**: Release workflow の macOS jobs が実行されると、`APPLE_*` secrets から一時 keychain が作成され、universal `gwt` / `gwtd`、`GWT.app`、`gwt-macos-universal.dmg` が署名され、`gwt-macos-universal.dmg` が Apple notarization に提出されて staple される。CI が codesign / stapler / Gatekeeper / mount 検証を通過した場合のみ GitHub Release に asset を upload する。（原典シナリオ 9：macOS Release asset が署名・notarize 済みで公開される）
+- **AC-010**: Windows ユーザーが `gwt-windows-x86_64.msi` を実行すると、MSI は `%LOCALAPPDATA%\Programs\GWT` に `gwt.exe` / `gwtd.exe` を配置し、新しい terminal で `gwt --version` が PATH 経由で実行でき、Start Menu の `GWT` shortcut から GUI を起動でき、executable / shortcut / native window に GWT アイコンが表示される。アンインストールすると PATH 追加、Start Menu shortcut、install folder が削除される。（原典シナリオ 10：Windows MSI install 後に gwt がすぐ使える）
+- **AC-011**: `Program Files\GWT\gwt.exe` が存在する環境で新 MSI を実行すると、MSI は install を停止し、旧 per-machine GWT を Windows Settings からアンインストールするよう案内する。ユーザーが旧版を削除してから新 MSI を再実行すると per-user install が成功する。（原典シナリオ 11：旧 per-machine MSI がある場合は per-user install を止める）
+- **AC-012**: 旧 per-machine GWT が `Program Files\GWT\gwt.exe` に入っている状態でユーザーが `gwt update` または GUI updater を実行すると、updater は Windows MSI を選択し、`GWT_ALLOW_LEGACY_MIGRATION=1` 付きで MSI を起動する。MSI install 完了後、再起動対象は `%LOCALAPPDATA%\Programs\GWT\gwt.exe` に解決され、以後の更新は per-user MSI 系列で継続する。（原典シナリオ 12：既存 Program Files install は updater で per-user MSI に移行できる）
+- **AC-013**: `%LOCALAPPDATA%\Programs\GWT\gwt.exe` から実行しており、release に MSI と ZIP の両方がある場合、updater は install folder が writable でも ZIP ではなく MSI を選ぶ。Windows Settings の installed version、shortcut、PATH、file layout は次回更新後も MSI authoring と同期する。（原典シナリオ 13：per-user MSI install は future self-update でも MSI を使い続ける）
+- **AC-014**: gwt GUI が `update_state` available を受信すると、右下に単一の `.update-cta` が表示され、`.update-toast` と `.update-button` は作成されない。ユーザーが CTA をクリックすると確認ダイアログが表示され、承認すると `{ kind: "apply_update" }` が送信され、CTA は `Applying update...` を表示して二重クリックを防ぐ。（原典シナリオ 14〔2026-05-07 CTA 一体化追補〕：更新通知は単一 CTA として表示され、承認後に適用を開始する）
+- **AC-015**: `.update-cta` から更新適用を承認し、Backend が `update_apply_error` を返した場合、`.update-cta` は error 状態になり失敗理由を表示する。ユーザーは同じ CTA を再クリックして再試行できる。（原典シナリオ 15〔2026-05-07 CTA 一体化追補〕：更新適用開始に失敗した場合、同じ CTA で失敗が見える）
+- **AC-016**: gwt GUI を起動し（起動時は最新）、起動 3 秒後の初回チェックが UpToDate で、ユーザーが GUI を開いたまま作業を続けている間に GitHub Release に新バージョン v9.19.0 が公開されると、5 分以内のポーリングで Available を検出し、右下にトースト "Update available: v9.18.0 → v9.19.0 — click to apply" が 8 秒表示される。8 秒経過後トーストはフェードアウトするが右下フローティングボタン「Update available」が永続表示され、ユーザーがボタンをクリックすると `window.confirm("Apply update to v9.19.0 now?")` が表示され、OK で apply_update が送信されてダウンロード・適用・再起動される。（原典シナリオ 14〔2026-05-06 ポーリング更新〕：起動中の新バージョン検出と永続ボタン）
+- **AC-017**: ネットワーク障害で 5min ポーリングが失敗すると次のチェックは 10min 後になり、失敗継続で 20min → 60min と倍増して 60min で cap する。ネットワーク復帰後、最初の成功チェックで interval が 5min にリセットされ、失敗・成功に関わらず frontend は無音である（バックオフ中はエラー表示しない）。（原典シナリオ 15〔2026-05-06 ポーリング更新〕：ポーリング連続失敗時の指数バックオフ）
+- **AC-018**: `CI=true gwt` で起動した場合、初回チェックも定期ポーリングも実行されず、WebSocket `update_state` イベントは送信されない。（原典シナリオ 16〔2026-05-06 ポーリング更新〕：CI 環境でポーリング自体を起動しない）
+- **AC-019**: gwt GUI が `update_state` available を受信すると、右下の単一 `.update-cta` は `Update available: v9.23.0 - Click to update` と表示され、同じ文言が `title` と `aria-label` にも設定される。CTA をクリックすると既存どおり確認ダイアログが表示され、承認時のみ `apply_update` が送信される。（原典シナリオ 19：更新 CTA はクリック可能な更新導線として読める）
+- **AC-020**: gwt GUI が `update_state` available を受信すると、右下の単一 `.update-cta` は更新適用 button と close icon button を表示する。ユーザーが close icon button を押すと `.update-cta` は DOM から削除され、`apply_update` は送信されず確認ダイアログも表示されず、その後 `update_state` available を再受信すると `.update-cta` は再表示される。（原典シナリオ 20：更新 CTA を一時的に非表示にできる）
+- **AC-021**: ユーザーが `.update-cta` の更新適用 button を押して確認ダイアログを承認すると、`.update-cta` は `Applying update...` を表示し、close icon button は表示されない。`update_apply_error` を受信した場合は error 状態になり、retry と close icon button が表示される。（原典シナリオ 21：適用中は CTA を消せない）
+- **AC-022**: gwt GUI が `update_state` available を受信すると、右下には `button#update-cta` が 1 つだけ表示され、`.update-toast` と `.update-button` は DOM に残らない。ユーザーが `#update-cta` 自体をクリックすると確認ダイアログが表示され、承認すると `{ kind: "apply_update" }` が送信され、CTA は `Applying update...` を表示して dismiss control は表示されない。（原典シナリオ 22：更新 CTA 全体がクリック可能な単一 button として動作する）
+- **AC-023**: 何らかの stale DOM により `.update-toast` と `.update-button` が存在する状態で gwt GUI が `update_state` available を受信すると、frontend は `.update-toast` と `.update-button` を削除し、右下の更新通知は単一 `#update-cta` に統一される。（原典シナリオ 23：旧 split UI が残っていても次の update_state で正規化される）
+- **AC-024**: `.update-cta` をクリックすると `#update-modal` が開き、`downloading` 状態でタイトル `Updating gwt`、progress bar、`12.4 MB / 15.8 MB` のような byte counter、`[Cancel]` が表示され、backend からの `update_progress` イベントごとに progress bar と byte counter が更新される。download が完了すると modal は `ready` 状態に遷移し、タイトル `Update ready`、`v9.25.0 → v9.26.0` の説明、`[Later] [Restart now]` が表示される。（原典シナリオ 24：クリック後に進捗 modal が開き、ダウンロード完了で Update ready に遷移する）
+- **AC-025**: 進捗 modal の最中に backend で download error が発生し、backend が `update_apply_error { stage: "Download asset", reason: "HTTP 503", log_path: "..." }` を送信すると、`#update-modal` は `failed` 状態に遷移し、`Stage` / `Reason` / `Log path` / `[Open log] [Retry] [Close]` を表示する。`[Retry]` は download を再実行し、`[Open log]` は OS default app でログファイルを開き、`[Close]` は modal を閉じて CTA を `available` に戻す。（原典シナリオ 25：失敗は同じ modal の `failed` 状態で詳細表示される）
+- **AC-026**: `Update ready` 状態で `[Restart now]` をクリックすると、開いている全 pane / Agent session が SIGTERM → SIGKILL され、helper が pending binary を swap して新 gwt を再起動する。同じ状態で `[Later]` をクリックすると、modal が閉じ、download 済 binary は `~/.gwt/pending-update/v9.26.0/` に保持され、CTA は `Update v9.26.0 ready — Restart now` に変わって `x` (dismiss) ボタンが表示され、同 session の polling は停止する。（原典シナリオ 26：`[Restart now]` で確認なし即 restart、`[Later]` で binary 保持）
+- **AC-027**: `[Later]` を選んだ後にユーザーが gwt を手動で quit して次回 gwt を起動すると、bootstrap が `~/.gwt/pending-update/v9.26.0/manifest.json` を読み、`current_version (9.25.0) < pending_version (9.26.0)` を確認し、asset checksum が manifest と一致することを検証する。その後 `replace_bundle_executables` で binary を swap して pending dir を cleanup し、同 args で `exec` し、ユーザーには新バージョンが起動したように見える。（原典シナリオ 27：次回起動時に pending binary が透明適用される）
+- **AC-028**: update download が完了して `#update-modal[data-state="ready"]` が表示されると、panel は内容量に対して過大ではなく、background scrim により terminal content より modal が優先され、body text は `gwt vX.Y.Z is ready to install.` と表示される。`View release notes` は subdued link-style action として表示されて `Later` / `Restart now` と同じ button group には混ざらず、`Later` と `Restart now` は同じ高さ・typography・focus-visible contract を持つ。（原典シナリオ 28：Update ready modal が compact な operational dialog として見える）
+- **AC-029**: Release workflow の macOS DMG job が実行されると、arm64 target から `GWT.app` が作成され、`gwt` / `gwtd` の `lipo -archs` が `arm64` のみであることを CI が確認し、`gwt-macos-arm64.dmg` が署名・notarize・staple・mount 検証後に upload される。Apple Silicon ユーザーがこの DMG から起動しても Intel app support warning が表示されない。（原典シナリオ 29：Apple Silicon には arm64-only DMG が配布される）
+- **AC-030**: Release workflow の macOS DMG job が x86_64 target から `GWT.app` を作成すると、`gwt` / `gwtd` の `lipo -archs` が `x86_64` のみであることを CI が確認し、`gwt-macos-x86_64.dmg` が署名・notarize・staple・mount 検証後に upload される。Intel Mac ユーザーは従来どおり DMG installer から GUI を起動できる。（原典シナリオ 30：Intel Mac には x86_64-only DMG が配布される）
+- **AC-031**: GitHub Release に `gwt-macos-arm64.dmg`、`gwt-macos-x86_64.dmg`、portable tarball がある状態で Apple Silicon の `.app` bundle から update check が走ると、updater は `gwt-macos-arm64.dmg` を選び、`gwt-macos-x86_64.dmg` や legacy universal DMG を選ばない。Intel Mac では `gwt-macos-x86_64.dmg` を選ぶ。（原典シナリオ 31：updater は host arch の macOS DMG を選ぶ）
+- **AC-032**: helper 搭載済みの署名・notarize 済み `GWT.app` を `/Applications` から起動し、更新 modal で `Restart now` を選ぶと macOS の認証ダイアログが表示され、ダイアログ上の要求元は `osascript` ではなく GWT または `GWT Update Helper` と識別できる。更新処理は helper primary path で copy-then-swap を完了し、新しい GWT が起動する。（原典シナリオ 32：macOS update の認証ダイアログが GWT と識別できる）
+- **AC-033**: helper の登録または実行をテストで失敗させると、backend は `legacy_fallback_available=true` の `UpdateApplyError` を返し、frontend は GWT modal で、旧方式 fallback では macOS prompt が `osascript` と表示される可能性を説明する。ユーザーが確認しない場合 `osascript` は実行されず更新は failed state のまま維持され、ユーザーが fallback を確認した場合だけ legacy `osascript` path が実行される。（原典シナリオ 33：helper 失敗時は明示確認なしに osascript fallback しない）
+- **AC-034**: macOS release workflow が arch 別 DMG を作成すると、`GWT.app` 内に `GWT Update Helper` が含まれ、CI は helper の存在、architecture、codesign、notarization / staple、Gatekeeper 検証を upload 前に確認する。helper が missing / unsigned / wrong arch の場合、release job は失敗する。（原典シナリオ 34：release artifact は signed helper を必ず含む）
+- **AC-035**: helper 非搭載の旧 GWT から helper 搭載版へ更新する初回更新では既存 updater が `osascript` prompt を表示しうるため、release note または update UI はこの 1 回限りの制約と、手動 DMG install の回避策を説明する。helper 搭載版への更新後、次回以降の更新は helper primary path で GWT と識別できる認証表示になる。（原典シナリオ 35：helper 搭載前バージョンからの移行制約が説明される）
+- **AC-036**: gwt GUI が update available state を受信して右下に button#update-cta を表示し、同時に sticky error alert を transient alerts lane に表示すると、Alert stack は更新 CTA の上に配置され、両者の bounding box の交差面積は 0 になる。Alert の本文と action を確認・操作でき、更新 CTA 全体と dismiss control を既存どおり操作できる。（原典シナリオ 36：更新 CTA と sticky alert が同時に見え、操作できる）
+- **AC-037**: 更新 CTA が表示されている状態で複数の alerts を追加すると、Alerts は CTA を覆わず CTA の上方向へ stack し、Alert の activation、deduplication、dismiss、自動消去後も CTA は右下の persistent lane に残る。CTA を dismiss した場合、alerts lane の挙動と live-region semantics は変化しない。（原典シナリオ 37：alerts stack の増減を shared host が吸収する）
+- **AC-038**: 更新 CTA を available から applying、ready、error へ遷移させると、Applying 中の非 dismiss、ready / error の modal 再表示を含む既存 state machine が維持され、更新 CTA は alerts の live region に含まれず、CTA 更新による alerts の重複読み上げが発生しない。狭幅 viewport でも CTA と alerts が水平 overflow せず、keyboard focus を視認できる。（原典シナリオ 38：CTA の状態機械とアクセシビリティ境界を維持する）
 - **AC-039**: updater 適用後に `gwt` と `gwtd` の version skew を steady-state に残さない（原典 SC-001a）。
 - **AC-040**: release asset / installer / portable archive / npm / bunx / Docker が同じ bundle contract を参照する（原典 SC-001b）。
 - **AC-041**: `gwt-core` と Node downloader が同じ machine-readable release asset contract を参照する（原典 SC-001c）。
 - **AC-042**: release workflow / installer / downloader の asset drift は contract-based regression test で検出される（原典 SC-001d）。
 - **AC-043**: クリック後に進捗 / 成功 / 失敗 / 確認 / 完了がすべて UI に surface される silent failure 経路が構造的に消える（原典 SC-014a）。
 - **AC-044**: `apply_update_state_and_exit` が撤去され、`std::process::exit(0)` は `commit_update_restart_now` のみで呼ばれる（原典 SC-014b）。
-- **AC-045**: `~/.gwt/pending-update/<version>/` の persistence + bootstrap swap で、Later 選択後に gwt を手動 quit → 再起動した場合に pending binary が透明適用される（原典 SC-014c、要旨）。
+- **AC-045**: `~/.gwt/pending-update/<version>/` の persistence + bootstrap swap で、Later 選択後に gwt を手動 quit → 再起動した場合、新バージョンが透明に起動する（原典 SC-014c）。
 - **AC-046**: Gate 3 manual smoke が tasks.md の最終 task に必須化され、CI green のみで PR を merge しない仕組みが成立する（原典 SC-014d）。
 - **AC-047**: download / persist / replace / spawn の各 stage が `~/.gwt/logs/update-<YYYY-MM-DD>.log` に append され、`[Open log]` ボタンで開ける（原典 SC-014e、要旨）。
 - **AC-048**: `crates/gwt-core/src/update.rs` の macOS primary update path は `osascript` を実行しないことを unit test が固定する（原典 SC-015a）。
@@ -289,9 +397,116 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-050**: frontend unit / contract test が fallback warning copy と `apply_update_legacy_fallback_confirmed` event を検証する（原典 SC-015c）。
 - **AC-051**: release contract test が `GWT Update Helper` の bundle / sign / notarize / arch validation drift を検出する（原典 SC-015d）。
 - **AC-052**: macOS 実機 screenshot gate で、primary auth prompt が GWT / GWT Update Helper と分かることを確認する（原典 SC-015e）。
-- **AC-RC1**: 自動更新が、RC チャンネルの最新のリリースを更新の候補として検出する。（検証方法：RC を出した後の更新確認の結果）（Issue #8213）
-- **AC-RC2**: 実行中の作業またはセッションがある間は、更新の適用による再起動が始まらない。（検証方法：セッションを実行したままでの更新の挙動の確認）（Issue #8213）
-- **AC-RC3**: 保留中の更新がある状態で、実行ファイルを明示して起動すると、その実行ファイルがそのまま起動し、保留中の更新に置き換わらない。（検証方法：保留中の更新を置いた状態での起動の確認）（Issue #8213）
+
+原典の Part 1 の成功基準のうち ID を持たない 51 項目（基底の「成功基準」と、各追補の「追加成功基準」）を、原典の文面のまま書き出した（AC-053〜AC-103）。原典では、「2026-05-07 追補: GUI 更新通知 CTA 一体化」の節に「追加成功基準」が 2 つあり、2 つ目の 3 項目は内容が Windows updater migration のものである。
+
+- **AC-053**: 起動後 3 秒で自動チェック（失敗時は 3 回リトライ、全失敗でサイレント）（原典 基底の成功基準 1。元は ID なし、転記時に付番）
+- **AC-054**: macOS は DMG、Windows は MSI でインストーラー適用（原典 基底の成功基準 2。元は ID なし、転記時に付番）
+- **AC-055**: 手動 `gwt update` コマンドが正常動作（原典 基底の成功基準 3。元は ID なし、転記時に付番）
+- **AC-056**: CI 環境でスキップ確認済み（原典 基底の成功基準 4。元は ID なし、転記時に付番）
+- **AC-057**: 全 5 プラットフォーム対応（原典 基底の成功基準 5。元は ID なし、転記時に付番）
+- **AC-058**: 旧実装 (`c84ead1b`) のコアロジックが gwt-core に復元されている（原典 基底の成功基準 6。元は ID なし、転記時に付番）
+- **AC-059**: macOS CLI / Homebrew install では、書き込み可能なら portable update を優先し、 in-place 置換できない場合は installer にフォールバックする（原典 基底の成功基準 7。元は ID なし、転記時に付番）
+- **AC-060**: macOS の DMG / PKG 適用後は、新しい `.app` から再起動する（原典 基底の成功基準 8。元は ID なし、転記時に付番）
+- **AC-061**: macOS DMG install は copy-then-swap で行い、copy 失敗時に既存 `.app` を失わない（原典 基底の成功基準 9。元は ID なし、転記時に付番）
+- **AC-062**: GitHub Release が portable archive と installer asset を stable name で公開する（原典 基底の成功基準 10。元は ID なし、転記時に付番）
+- **AC-063**: npm / bunx downloader と Rust updater fallback が同じ release asset 契約を参照する（原典 基底の成功基準 11。元は ID なし、転記時に付番）
+- **AC-064**: `gwt-macos-universal.dmg` は signed/notarized/stapled asset として公開される（原典「2026-04-21 更新: macOS signed/notarized DMG 契約」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-065**: macOS portable archive 内の `gwt` / `gwtd` も署名済みである（原典「2026-04-21 更新: macOS signed/notarized DMG 契約」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-066**: Release workflow の contract test が signing / notarization / staple / validation step の欠落を検知する（原典「2026-04-21 更新: macOS signed/notarized DMG 契約」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-067**: Windows MSI は per-user install、user PATH 登録、Start Menu shortcut、GWT アイコンを含む（原典「2026-04-21 更新: Windows per-user MSI usability 契約」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-068**: `node scripts/test_release_assets.cjs` が Windows MSI 契約の欠落を検知する（原典「2026-04-21 更新: Windows per-user MSI usability 契約」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-069**: `wix build -arch x64 ... wix/main.wxs ...` が Windows ローカルで成功する（原典「2026-04-21 更新: Windows per-user MSI usability 契約」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-070**: 更新通知 UI は右下に 1 つだけ表示され、toast/button の二重表示が発生しない（原典「2026-05-07 追補: GUI 更新通知 CTA 一体化」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-071**: CTA クリックは実 DOM interaction test で `apply_update` 送信まで検証される（原典「2026-05-07 追補: GUI 更新通知 CTA 一体化」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-072**: 失敗時に alert だけへ依存せず、画面上に失敗状態が残る（原典「2026-05-07 追補: GUI 更新通知 CTA 一体化」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-073**: 手動 MSI 実行では旧 per-machine install の side-by-side を block しつつ、updater 経由の migration は成功する（原典「2026-05-07 追補: GUI 更新通知 CTA 一体化」の追加成功基準（2 つ目の節） 1。元は ID なし、転記時に付番）
+- **AC-074**: per-user MSI install は future self-update でも Windows MSI update channel に残る（原典「2026-05-07 追補: GUI 更新通知 CTA 一体化」の追加成功基準（2 つ目の節） 2。元は ID なし、転記時に付番）
+- **AC-075**: migration 後の再起動は新しい `%LOCALAPPDATA%\Programs\GWT\gwt.exe` を優先する（原典「2026-05-07 追補: GUI 更新通知 CTA 一体化」の追加成功基準（2 つ目の節） 3。元は ID なし、転記時に付番）
+- **AC-076**: 起動 3 秒後 + 5min interval で Available を検出、初回トースト → 永続ボタンの状態遷移が動作する（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-077**: 永続ボタンは更新適用または gwt 再起動まで消えない（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-078**: 指数バックオフ (5/10/20/60min cap) が連続失敗で動作し、成功でリセットされる（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-079**: `is_ci()` true ではポーリング自体が起動しない（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 4。元は ID なし、転記時に付番）
+- **AC-080**: `gwt update` CLI (FR-008) は従来通り 1 回限りの手動更新として動作する (本 FR の影響を受けない)（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 5。元は ID なし、転記時に付番）
+- **AC-081**: frontend unit test が永続ボタンの render persistence を検証する（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 6。元は ID なし、転記時に付番）
+- **AC-082**: backend unit test が exponential backoff の interval 推移を検証する（原典「2026-05-06 更新: GUI 自動更新フロー — 5min ポーリング + 永続ボタン」の追加成功基準 7。元は ID なし、転記時に付番）
+- **AC-083**: available CTA が操作可能な更新導線として読める（原典「2026-05-07 追補: GUI 更新 CTA 文言明確化」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-084**: 単一 CTA 設計、confirm cancel、confirm approve、error retry の既存挙動は維持される（原典「2026-05-07 追補: GUI 更新 CTA 文言明確化」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-085**: available/error 状態の CTA はユーザー操作で一時的に消せる（原典「2026-05-08 追補: GUI 更新 CTA 一時非表示」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-086**: dismiss 操作は更新適用処理を起動しない（原典「2026-05-08 追補: GUI 更新 CTA 一時非表示」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-087**: applying 状態の進行表示は隠せない（原典「2026-05-08 追補: GUI 更新 CTA 一時非表示」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-088**: 単一 CTA 設計、confirm cancel、confirm approve、error retry の既存挙動は維持される（原典「2026-05-08 追補: GUI 更新 CTA 一時非表示」の追加成功基準 4。元は ID なし、転記時に付番）
+- **AC-089**: 更新通知は DOM 上も視覚上も単一の主 CTA button として表示される（原典「2026-05-09 追補: GUI 更新 CTA interaction hardening」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-090**: CTA の主クリック領域全体から更新適用 confirmation に進める（原典「2026-05-09 追補: GUI 更新 CTA interaction hardening」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-091**: legacy split UI が残っても次の update_state で除去される（原典「2026-05-09 追補: GUI 更新 CTA interaction hardening」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-092**: mutable WebView assets は stale cache を避ける header contract で配信される（原典「2026-05-09 追補: GUI 更新 CTA interaction hardening」の追加成功基準 4。元は ID なし、転記時に付番）
+- **AC-093**: frontend unit / contract test が ready modal copy、release notes action hierarchy、CSS density contract を検証する（原典「2026-05-28 追補: Update ready modal visual polish」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-094**: 既存の Phase 19 update modal state machine tests はすべて GREEN のまま維持される（原典「2026-05-28 追補: Update ready modal visual polish」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-095**: visual smoke で dark theme の ready modal が compact かつ過度に高彩度でないことを確認する（原典「2026-05-28 追補: Update ready modal visual polish」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-096**: GitHub Release に macOS GUI installer として `gwt-macos-arm64.dmg` と `gwt-macos-x86_64.dmg` が公開され、`gwt-macos-universal.dmg` は current contract から除外される（原典「2026-06-16 追補: macOS arch別 DMG 契約」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-097**: macOS arm64 DMG の app bundle は x86_64 slice を含まない（原典「2026-06-16 追補: macOS arch別 DMG 契約」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-098**: macOS x86_64 DMG の app bundle は arm64 slice を含まない（原典「2026-06-16 追補: macOS arch別 DMG 契約」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-099**: updater / release helper / README は同じ arch 別 installer contract を参照する（原典「2026-06-16 追補: macOS arch別 DMG 契約」の追加成功基準 4。元は ID なし、転記時に付番）
+- **AC-100**: 実ブラウザの cross-surface regression test が CTA と sticky alert の同時表示で bounding box 交差面積 0 を検証する（原典「2026-07-19 追補: 更新 CTA と alerts の右下共有レイアウト」の追加成功基準 1。元は ID なし、転記時に付番）
+- **AC-101**: Frontend contract test が shared host の単一 corner ownership、alerts / CTA の sibling lane、live-region 境界、Operator token 使用を固定する（原典「2026-07-19 追補: 更新 CTA と alerts の右下共有レイアウト」の追加成功基準 2。元は ID なし、転記時に付番）
+- **AC-102**: 既存 update CTA、toast host、update modal の unit / Playwright tests はすべて GREEN を維持する（原典「2026-07-19 追補: 更新 CTA と alerts の右下共有レイアウト」の追加成功基準 3。元は ID なし、転記時に付番）
+- **AC-103**: Fresh checkout の browser verification で通常幅と狭幅の双方について、alerts と CTA が同時に読めて操作できることを確認する（原典「2026-07-19 追補: 更新 CTA と alerts の右下共有レイアウト」の追加成功基準 4。元は ID なし、転記時に付番）
+
+### Issue #5351: applied-version update drain recovery
+
+- **AC-5351-1**: equal/older drains are durably removed on the next open-project drain scan and cannot deny another project's launch.
+- **AC-5351-2**: a future drain without a matching host pending update does not deny cross-project admission; a matching pending update still holds admission and its release operation works without a project daemon.
+- **AC-5351-3**: two-project runtime regression verifies admission and persisted stale-drain removal; existing genuine pending-update holds remain covered.
+- **AC-5351-4**: spec, plan and tasks record this change and its verification evidence.
+
+### Issue #6757: failed update state is terminal
+
+- **AC-6757-1**: older/equal normal candidates are excluded; explicit confirmed rollback remains available.
+- **AC-6757-2**: failed/mismatched attempts clear their pending state and cannot reappear as Restart now after reconnect/restart.
+- **AC-6757-3**: scoped Rust regressions plus real headed Chromium dark/light checks pass without console/page errors.
+
+### Issue #6769: WebView header manual update check (FR-011 restoration)
+
+- **AC-6769**: Issue #6769 AC-1 through AC-6 verified and source delivered to develop.
+
+### Issue #6914: Windows MSI scope enumeration re-entry
+
+- **AC-6914**: Issue #6914 regression verified and source delivered to develop.
+
+### Issue #7072: stopped execution drain and retained diagnostics
+
+- **AC-7072**: Issue #7072 AC-1 through AC-3 verified and source delivered to main.
+
+### Issue #7247: installer と CLI の適用結果回収
+
+- **AC-7247-1**: installer と CLI の marker 生成、版一致と不一致の精算、失敗通知を回帰テストで確認する。
+
+### Issue 節の受け入れの記述（原典に ID なし。転記時に付番）
+
+原典の Issue ごとの節が ID なしで書いている Acceptance・受け入れシナリオの文を、原典の文面のまま書き出した（AC-104〜AC-117）。
+
+- **AC-104**: a fake apply helper followed by an old-version bootstrap retains its manifest and records failure without spawning another helper; a matching-version bootstrap clears the manifest; an explicit retry can use the retained payload. These are deterministic filesystem/executor tests with no real application restart. See Issue #4801 AC-7 through AC-10.（原典 Issue #4801 の節（2026-10-01）の Acceptance。元は ID なし、転記時に付番）
+- **AC-105**: Acceptance is Issue #4933 AC-1 through AC-5: newer presentation after ready, old payload/manifest cleanup, continued discovery after failure/deferral, observable two-release fake in headed Chromium in both themes, and no repeated CTA for the same deferred release.（原典 Issue #4933 の節の Acceptance。元は ID なし、転記時に付番）
+- **AC-106**: a Linux duplicated descriptor reproduces the inherited open-file-description case deterministically; the pending manifest tests pass under parallel llvm-cov and develop Lint/coverage recovers.（原典 Issue #5297 の節の Acceptance。元は ID なし、転記時に付番）
+- **AC-107**: after GWT restarts on the drained version or a newer version, every open project's stale drain is cleared at startup or its next scan, including projects without a running daemon. Launch ledgers and monitor settings remain intact.（原典 Issue #5351 の節の User scenario。元は ID なし、転記時に付番）
+- **AC-108**: #5343 AC-1..9。由来×設定4通り、Autonomous 不在、legacy、明示保留優先、再起動 disk reload、writable/non-writable の昇格有無と自動拒否を scoped HOME/temp だけで検証する（原典 Issue #5343 追補（2026-10-13）の Acceptance。元は ID なし、転記時に付番）
+- **AC-109**: Issue #5510 AC-1..4. Prove CLI dispatch cannot spawn its own helper, refusal fails closed, no-resident standalone still works, authenticated control requests only use an existing matching staged manifest, normal authority restoration stays valid, and Windows eight-pane update handoff has regression evidence. Use isolated headed Chromium dark/light for the UI and no production process or installer mutation.（原典 Issue #5510 の節の Acceptance。元は ID なし、転記時に付番）
+- **AC-110**: Issue #6001 AC-1 through AC-3. Deterministic local response fixtures verify authentication selection, forbidden classification and server retry scheduling. Existing update behavior remains covered.（原典 Issue #6001 の節の Acceptance。元は ID なし、転記時に付番）
+- **AC-111**: AC-10〜12。隔離MSI DB・install scope・executor fixtureで許可/拒否/通常権限実行と手動migrationの既存契約を確認する。実HOME・実インストール先・実registryを書き換えない（原典 Issue #5343 Windows per-user 回帰の追補（2026-10-31）の Acceptance。元は ID なし、転記時に付番）
+- **AC-112**: click Check with a fresh cache or future periodic deadline and observe a fresh manual lookup; retry a failed newer release through the existing confirmation dialog; equal/older releases yield Up to date; network/rate-limit errors remain visible; repeated clicks do not duplicate work; prior mismatch shows both versions and manual installation. Rust regressions cover forced lookup, version filtering and single-flight admission; headed Chromium covers dark/light and zero console/page errors.（原典 Issue #6769 の節の Acceptance scenarios。元は ID なし、転記時に付番）
+- **AC-113**: repeated completed scans succeed; a matching registration cannot short-circuit consumption; native scan errors remain refusals; the existing managed/machine/unrelated-target and failed-update regressions pass. Delivery requires canonical verification and a merged PR with source in origin/develop.（原典 Issue #6914 の節の Acceptance。元は ID なし、転記時に付番）
+- **AC-114**: stopped holder plus retained error pane clears drain after canonical recovery and consecutive quiet observations; stopped delivered launch no longer reserves capacity without a process; genuine live/unknown holders and process census remain protected; headed Chromium dark/light validates blocker details and recovery controls with zero console/page errors.（原典 Issue #7072 の節の Acceptance scenarios。元は ID なし、転記時に付番）
+- **AC-115**: Acceptance is Issue #7526's four criteria and its requested restored-pane duplicate-capacity regression. Verify Codex/Claude CI-wait recovery, exact dead-host versus live-host contrasts, restored binding with exact runtime census, persistence/rebase and the existing drain decisions. Parent SPEC acceptance outside this slice remains unchanged.（原典 Issue #7526 の節の Acceptance。元は ID なし、転記時に付番）
+- **AC-116**: 自動適用予定を受信すると取消ボタンと残り秒数が表示される。時間を進めると表示が減り、通知本文を押しても要求は送られない。取消ボタンを操作すると既存の取消要求が送られ、取消応答後は手動再起動の通知に戻る（原典 Issue #7250 の節の受け入れシナリオ。元は ID なし、転記時に付番）
+- **AC-117**: 受け入れ確認は標準 WiX ダイアログの組み込みとビルド契約、更新引数の回帰テスト、Windows の MSI 実行証跡で行う。develop 反映後の配布確認は Release が担当する（原典 Issue #3019 の節の箇条 3。元は ID なし、転記時に付番）
+
+### RC チャンネルを前提にした自動更新（オーナー指示 2026-12-05、Issue #8213）
+
+受け入れ基準の文面は、決定から起こした起草時の案である。
+
+- **AC-118**: 自動更新が、RC チャンネルの最新のリリースを更新の候補として検出する。（検証方法：RC を出した後の更新確認の結果）（Issue #8213、FR-RC1）
+- **AC-119**: 実行中の作業またはセッションがある間は、更新の適用による再起動が始まらない。（検証方法：セッションを実行したままでの更新の挙動の確認）（Issue #8213、FR-RC2）
+- **AC-120**: 保留中の更新がある状態で、実行ファイルを明示して起動すると、その実行ファイルがそのまま起動し、保留中の更新に置き換わらない。（検証方法：保留中の更新を置いた状態での起動の確認）（Issue #8213、FR-RC3）
 
 ## 非機能要件
 
@@ -317,4 +532,7 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 
 - v1（2026-12-04、#8148）：Issue #2041 から転記。基底仕様（FR-001〜017）に、bundle update 契約（2026-04-20）、macOS 署名 DMG（2026-04-21）、Windows per-user MSI（2026-04-21）、asset contract single source 化（2026-04-21）、Windows updater migration（2026-04-21）、CTA 一体化（2026-05-07）、5min ポーリング（2026-05-06）、CTA 文言（2026-05-07）、CTA dismiss（2026-05-08）、CTA hardening（2026-05-09）、Phase 14 post-click modal（2026-05-10）、modal polish（2026-05-28）、arch 別 DMG（2026-06-16）、authorization helper（2026-07-06）、共有レイアウト（2026-07-19）の各追補と、Part 2 の Issue 参照型追補群（#4801〜#7247）を帰属つきで取り込んだ。原典のシナリオ番号重複（14 / 15）と欠番（17 / 18）を転記注記に記録した。
 - 束ね記録（2026-12-04、#8148 第18弾）: Issue #1338（起動時アプリ更新チェックの取りこぼし防止（遅延 + 再試行））を本仕様へ束ねた。照合結果: #1338 の FR-700（起動時更新チェックをアプリ起動から 3 秒遅延して開始する）は、本仕様 FR-001（起動後 3 秒に GitHub Releases API で最新バージョンを確認）と FR-035（GUI 起動 3 秒後に初回チェック）に引き継がれている。FR-701（起動時チェックが失敗した場合は 3 秒間隔で最大 3 回再試行する）は、本仕様 FR-002（失敗した場合、3 秒間隔で最大 3 回リトライ）に引き継がれており、FR-037 も「FR-002（起動時 3 回リトライ）は初回チェックでのみ適用」と存続を明言している。FR-702（再試行中に available を取得した場合は更新通知トーストを 1 回だけ表示する）は、FR-004（新バージョン検出時のトースト通知）と FR-036（初回検出時に限りトーストを表示し、同一 latest version への重複検出では再表示しない）に引き継がれている。FR-703（全試行が失敗した場合はユーザー向け失敗トーストを表示しない）は、FR-002（全失敗時はサイレント（エラー非表示））と基底シナリオ 3（起動時チェック失敗・リトライ・サイレント失敗）に引き継がれている。NFR-700（UI 初期表示をブロックしない非同期実行）は FR-035 のポーリング設計に、NFR-701（全 OS 共通）は本仕様の更新フロー全体がプラットフォーム共通の契約として記述されている前提に含まれている。FR-704（起動時チェック失敗時にフロントエンドとバックエンドのログへ失敗情報を記録する）は、本仕様の本文に同形の明記を確認できないため引き継がない。FR-705（手動更新チェックコマンド `check_app_update` / `apply_app_update` の公開インターフェースを変更しない）の具体的な Tauri コマンド名は現行の gwtd／WebSocket 方式へ置き換わったため引き継がない（手動更新チェックの導線自体は基底シナリオ 4（`gwt update` 手動コマンド）と更新 CTA の導線に引き継がれている）。#1338 は 2026-03-09 に「Superseded by Unity migration #1553」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
-- v1 r2（2026-12-08、#8149）：オーナー指示（2026-12-05、Issue #8213）を反映し、RC チャンネルを前提にした自動更新の定め（FR-RC1〜FR-RC3、AC-RC1〜AC-RC3）を追加した。実施は再設計・再構築の後。適用のタイミングの条件、透明適用との関係、通知の頻度は未整理（本文に記録）。FR-RC3 と受け入れ基準の文面は起草時の案。変更要求ドラフトであり、決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了。
+- v1 r2（2026-12-08、#8149）：受け入れ基準のまとめ書き（AC-001〜AC-038）を、原典（Issue #2041）の受け入れシナリオから書き出した。意味の変更はない。
+- v2 r1（2026-12-08、#8149）：原典（Issue #2041 の spec コメント 7467245315／7467245566）と照合し、(1) 原典に ID つきの定義行があり本ファイルに無かった受け入れ基準 11 件（AC-5351-1〜4、AC-6757-1〜3、AC-6769、AC-6914、AC-7072、AC-7247-1）を原典の ID と文面のまま追加し、(2) 本文が原典の切り詰め・要約だった 11 件（FR-006、FR-015、FR-5351-2、FR-5510-1、FR-5510-2、FR-6757-2、FR-6769-1、FR-6769-2、FR-6914-1、FR-7249、AC-045）を原典の全文に差し替えた。ほかの行は変えていない。（追加 11 件、差し替え 11 件）
+- v3 r1（2026-12-09、#8149）：原典（Issue #2041 の spec コメント 7467245315／7467245566）と箇条単位で照合した。原典に同じ ID の無い行（AC-001〜AC-038 ほか）に語句の欠落は無く、差し替えは 0 件。原典が ID を付けていない規範の文で本ファイルに無かった 95 件を原文で追加した：Part 1 の成功基準 51 件（AC-053〜AC-103）、FR-010 refinement（FR-093）、Issue ごとの節の本文 29 件（FR-094〜FR-122）、Issue ごとの節の受け入れの記述 14 件（AC-104〜AC-117）。対象外に原典の Out of Scope 11 項目を原文で追記した。（差し替え 0 件、追加 95 件）
+- v4 r1（2026-12-10、#8149）：意味変更。オーナー指示（2026-12-05、Issue #8213）を反映し、RC チャンネルを前提にした自動更新の定め（FR-RC1〜FR-RC3、AC-118〜AC-120）を追加した（起草 2026-12-08）。実施は再設計・再構築の後。FR-RC1・FR-RC2 は Issue #8213 のオーナー指示の文面どおり。FR-RC3 と受け入れ基準の文面は、Issue #8213 の背景から起こした起草時の案である。適用のタイミングの条件、透明適用との関係、通知の頻度、正式チャンネルの選択は未整理（本文に記録）。2026-12-10 のオーナー裁定の要点 12 点と突き合わせ、食い違いは無い（12 点にリリース方式を扱う項は無い）。決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了で、Issue #8213 が引く文面までを確かめた。

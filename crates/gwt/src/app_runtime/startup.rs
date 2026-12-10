@@ -705,7 +705,7 @@ pub(super) fn ensure_codex_recommended_config_at_startup(config_path: &Path) {
 }
 
 pub(super) fn codex_config_path_for_startup() -> PathBuf {
-    codex_home_for_startup(std::env::var_os("CODEX_HOME")).join("config.toml")
+    codex_home_for_startup(gwt_core::env::var_os("CODEX_HOME")).join("config.toml")
 }
 
 /// Issue #4229: the `features` schema of the `codex` on `PATH`, which is not

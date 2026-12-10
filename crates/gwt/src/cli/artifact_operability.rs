@@ -145,7 +145,7 @@ pub fn record_write_best_effort(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedGwtHome;
 
     fn receipt(bytes: usize, parts: usize) -> gwt_github::WriteReceipt {
         gwt_github::WriteReceipt {
@@ -163,12 +163,12 @@ mod tests {
     // section, replacing the section entry on rewrite.
     #[test]
     fn record_write_accumulates_per_owner_ledger() {
+        // Fixture Git commands must not race tests that still override PATH.
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 

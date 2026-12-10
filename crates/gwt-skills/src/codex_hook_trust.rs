@@ -1309,13 +1309,33 @@ pub(crate) fn with_codex_config_lock<T>(
                     ),
                 ));
             }
-            Err(_) => std::thread::sleep(CODEX_CONFIG_LOCK_POLL_INTERVAL),
+            Err(_) => {
+                #[cfg(test)]
+                notify_config_lock_contention();
+                std::thread::sleep(CODEX_CONFIG_LOCK_POLL_INTERVAL);
+            }
         }
     }
 
     let result = body(config_path);
     let _ = FileExt::unlock(&lock);
     result
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once when this thread first finds the config lock held, so a
+    /// test can wait for the contention itself instead of for elapsed time.
+    static TEST_CONFIG_LOCK_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_config_lock_contention() {
+    let observer = TEST_CONFIG_LOCK_CONTENTION.with(|observer| observer.borrow_mut().take());
+    if let Some(observer) = observer {
+        observer();
+    }
 }
 
 /// Resolve only the sharing link created for a gwt-managed Codex account.
@@ -1599,10 +1619,10 @@ mod tests {
         fs::{self, OpenOptions},
         sync::mpsc,
         thread,
-        time::Duration,
     };
 
     use fs2::FileExt;
+    use gwt_core::test_support::recv_event;
     use serde_json::{json, Value};
 
     use super::*;
@@ -1610,6 +1630,31 @@ mod tests {
         generate_codex_hooks, generate_codex_hooks_for_mode,
         settings_local::codex_event_hook_commands_with_bin, CodexHookDiscoveryMode,
     };
+
+    /// Report on `contended` when the calling thread first finds the Codex
+    /// config lock held by someone else.
+    fn report_config_lock_contention(contended: mpsc::Sender<()>) {
+        TEST_CONFIG_LOCK_CONTENTION.with(|observer| {
+            observer.replace(Some(Box::new(move || contended.send(()).unwrap())));
+        });
+    }
+
+    /// Wait until `waiters` threads have found the config lock held.
+    #[track_caller]
+    fn wait_for_config_lock_contention(contended: &mpsc::Receiver<()>, waiters: usize) {
+        for _ in 0..waiters {
+            recv_event(contended, "a writer to find the config lock held");
+        }
+    }
+
+    /// A writer waiting on the held config lock has not produced a result.
+    #[track_caller]
+    fn assert_no_result_while_locked<T>(result: &mpsc::Receiver<T>) {
+        assert!(
+            matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "no writer may finish while the config lock is held"
+        );
+    }
 
     #[test]
     fn command_hook_hash_matches_codex_for_known_post_tool_use_fixture() {
@@ -2432,10 +2477,13 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (project_tx, project_rx) = mpsc::channel();
         let project_worktree = worktree.clone();
         let project_config = config_path.clone();
+        let project_contended = contended_tx.clone();
         let project_thread = thread::spawn(move || {
+            report_config_lock_contention(project_contended);
             project_tx
                 .send(register_codex_managed_project_trust(
                     &project_worktree,
@@ -2447,6 +2495,7 @@ mod tests {
         let hook_worktree = worktree.clone();
         let hook_config = config_path.clone();
         let hook_thread = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             hook_tx
                 .send(register_codex_managed_hook_trust(
                     &hook_worktree,
@@ -2455,24 +2504,13 @@ mod tests {
                 .unwrap();
         });
 
-        assert!(matches!(
-            project_rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        assert!(matches!(
-            hook_rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 2);
+        assert_no_result_while_locked(&project_rx);
+        assert_no_result_while_locked(&hook_rx);
         drop(lock);
 
-        project_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("project registration should resume after unlock")
-            .unwrap();
-        hook_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("hook registration should resume after unlock")
-            .unwrap();
+        recv_event(&project_rx, "project registration after unlock").unwrap();
+        recv_event(&hook_rx, "hook registration after unlock").unwrap();
         project_thread.join().unwrap();
         hook_thread.join().unwrap();
 
@@ -2513,13 +2551,16 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let mut threads = Vec::new();
         for worktree in [&first_worktree, &second_worktree] {
             let tx = tx.clone();
+            let contended_tx = contended_tx.clone();
             let worktree = worktree.clone();
             let config_path = config_path.clone();
             threads.push(thread::spawn(move || {
+                report_config_lock_contention(contended_tx);
                 tx.send(register_codex_managed_project_trust(
                     &worktree,
                     &config_path,
@@ -2529,16 +2570,12 @@ mod tests {
         }
         drop(tx);
 
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 2);
+        assert_no_result_while_locked(&rx);
         drop(lock);
 
         for _ in 0..2 {
-            rx.recv_timeout(Duration::from_secs(2))
-                .expect("project registration should resume after unlock")
-                .unwrap();
+            recv_event(&rx, "project registration after unlock").unwrap();
         }
         for thread in threads {
             thread.join().unwrap();
@@ -3002,10 +3039,12 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let revoke_worktree = worktree.clone();
         let revoke_config = config_path.clone();
         let revoke_thread = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             tx.send(revoke_codex_managed_project_trust(
                 &revoke_worktree,
                 &revoke_config,
@@ -3013,14 +3052,10 @@ mod tests {
             .unwrap();
         });
 
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 1);
+        assert_no_result_while_locked(&rx);
         drop(lock);
-        rx.recv_timeout(Duration::from_secs(2))
-            .expect("revocation should resume after shared lock release")
-            .unwrap();
+        recv_event(&rx, "revocation after shared lock release").unwrap();
         revoke_thread.join().unwrap();
 
         let config: toml::Value =
@@ -3081,11 +3116,14 @@ mod tests {
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let revoke_tx = tx.clone();
         let revoke_path = revoked_worktree.clone();
         let revoke_config = config_path.clone();
+        let revoke_contended = contended_tx.clone();
         let revoke_thread = thread::spawn(move || {
+            report_config_lock_contention(revoke_contended);
             revoke_tx
                 .send(
                     revoke_codex_managed_project_trust(&revoke_path, &revoke_config)
@@ -3096,7 +3134,9 @@ mod tests {
         let register_tx = tx.clone();
         let register_path = registered_worktree.clone();
         let register_config = config_path.clone();
+        let register_contended = contended_tx.clone();
         let register_thread = thread::spawn(move || {
+            report_config_lock_contention(register_contended);
             register_tx
                 .send(
                     register_codex_managed_project_trust(&register_path, &register_config)
@@ -3108,6 +3148,7 @@ mod tests {
         let hook_path = hook_worktree.clone();
         let hook_config = config_path.clone();
         let hook_thread = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             hook_tx
                 .send(
                     register_codex_managed_hook_trust_for_mode(
@@ -3121,15 +3162,11 @@ mod tests {
         });
         drop(tx);
 
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 3);
+        assert_no_result_while_locked(&rx);
         drop(lock);
         for _ in 0..3 {
-            rx.recv_timeout(Duration::from_secs(3))
-                .expect("all config operations should resume after shared lock release")
-                .unwrap();
+            recv_event(&rx, "a config operation after shared lock release").unwrap();
         }
         revoke_thread.join().unwrap();
         register_thread.join().unwrap();
@@ -3175,14 +3212,17 @@ mod tests {
                 },
             )
         });
-        removed_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("cleanup must remove the worktree while holding the config lock");
+        recv_event(
+            &removed_rx,
+            "cleanup to remove the worktree while holding the config lock",
+        );
 
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (registered_tx, registered_rx) = mpsc::channel();
         let register_worktree = worktree.clone();
         let register_config = config_path.clone();
         let registration = thread::spawn(move || {
+            report_config_lock_contention(contended_tx);
             registered_tx
                 .send(register_codex_managed_project_trust(
                     &register_worktree,
@@ -3191,16 +3231,15 @@ mod tests {
                 .unwrap();
         });
 
-        assert!(matches!(
-            registered_rx.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        wait_for_config_lock_contention(&contended_rx, 1);
+        assert_no_result_while_locked(&registered_rx);
         release_tx.send(()).unwrap();
         cleanup.join().unwrap().expect("cleanup transaction");
-        let registration_error = registered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("registration must finish after cleanup releases the lock")
-            .expect_err("deleted worktree must not be trusted again");
+        let registration_error = recv_event(
+            &registered_rx,
+            "registration after cleanup releases the lock",
+        )
+        .expect_err("deleted worktree must not be trusted again");
         registration.join().unwrap();
         assert_eq!(registration_error.kind(), io::ErrorKind::NotFound);
 

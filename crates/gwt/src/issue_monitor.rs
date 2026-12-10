@@ -1992,7 +1992,7 @@ pub(crate) const MONITOR_DELIVERY_CLAIM_REFUSAL: &str =
 pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
     message.starts_with("Issues max_active reached (")
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
-        || message.starts_with(crate::machine_agent_admission::AUTO_CAPACITY_HOLD_PREFIX)
+        || crate::machine_agent_admission::is_auto_capacity_hold(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
 }
 
@@ -5452,8 +5452,8 @@ fn codex_auth_state_from_body(body: &str) -> ProviderAuthState {
 pub fn provider_auth_state_from_env(agent_id: &str) -> ProviderAuthState {
     let codex_home = gwt_core::usage::codex::codex_home();
     let claude_home = gwt_core::usage::claude::claude_home();
-    let openai_api_key = std::env::var("OPENAI_API_KEY").ok();
-    let anthropic_api_key = std::env::var("ANTHROPIC_API_KEY").ok();
+    let openai_api_key = gwt_core::env::var("OPENAI_API_KEY").ok();
+    let anthropic_api_key = gwt_core::env::var("ANTHROPIC_API_KEY").ok();
     provider_auth_state(
         agent_id,
         &ProviderAuthProbe {
@@ -8491,7 +8491,7 @@ pub fn clear_issue_monitor_authority_fence(
         fs::remove_file(&path)?;
         #[cfg(test)]
         if let Some(fail_once) =
-            std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE")
+            gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE")
         {
             let fail_once = std::path::PathBuf::from(fail_once);
             if fail_once.exists() {

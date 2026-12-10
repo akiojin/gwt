@@ -2,7 +2,7 @@
 id: terminal-input-freeze-fix
 title: 数分の利用後にターミナルの文字入力・貼り付けが停止する不具合の修復
 area: terminal
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -53,6 +53,7 @@ supersedes_issues:
 - **AC-002**: 原因に関係する tab／resize／reconnect の最小遷移で入力が復帰・継続し、切断中入力の明示破棄／非自動再送、readonly preview、stale owner/incarnation 拒否の既存契約を保つ（検証方法：headed 検証の resize／reconnect assert と既存契約の回帰）。
 - **AC-003**: 同じ修復 HEAD で既存入力／IME／WebSocket／スクロールの関連回帰検証と実機 headed 確認を通し、実測した継続時間／OS／正常対照、dark／light および console／page errors の結果と未計測範囲を明記する（検証方法：canonical verify.run と実 Chromium headed dark 12／light 12。未計測範囲として元 session の正確な trigger、provider TUI、他 OS、実測時間を超える継続、物理 OS IME／clipboard が原典に明記されている）。
 - **AC-004**: 本 owner の spec／plan／tasks に再現・修復・検証結果を整合させ、入力修復・#6730 のスクロール修復・実行中 build への配信をそれぞれ区別して記録する（検証方法：spec／plan／tasks の readback と PR ハンドオフの記録）。
+- **AC-005**: 修復前に破綻点を示す再現または決定的な回帰検証を残し、同じ条件・修復HEADで直接入力/IME/pasteの受理と応答がGREENになる。実際の観測時間、OS、pane、接続状態、buildを記録し、未計測の長時間・OS条件を合格扱いしない。実機headedで修復条件を確認し、dark/lightの画面・console/page errorsを確認する（検証方法：原典の成功基準。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -70,3 +71,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #6806（コメント格納型 SPEC）から転記。原典 FR-001〜FR-004 と AC-1〜AC-4 をそのまま対応づけた。
+- v2 r1（2026-12-08、#8149）：原典（Issue #6806 のコメント 6709611649）と箇条単位で照合し、仕様に無かった成功基準 1 件を AC-005 として原文で足した。差し替え 0 件。

@@ -2,7 +2,7 @@
 id: server-url-surface
 title: Server URL Surface — GUI ステータスバー表示・ブラウザ起動・コピー・headless 出力契約
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -73,18 +73,23 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
   - `GWT_BROWSER_URL_FILE` 環境変数が non-empty の場合、指定ファイルに URL を書き込む (既存 `write_browser_url_handoff_file` 経路)。
 - **FR-007**: URL セルおよびコピーアイコンは `aria-label`、`role="button"`、`tabindex="0"`、Enter/Space キーボード操作対応 (既存 `app-version` パターンと整合)。（原典 FR-G）
 - **FR-008**: tray menu に `Copy URL` を置き、`Open in browser` と同じ root browser URL (`browser_url`) を OS clipboard に書き込む。成功時は追加 UI を出さず、失敗時は tray process を止めず `gwt_tray` warning log のみを残す。（2026-06-09 Amendment で付番）
-- **FR-009**: tray menu の `Copy URL` 項目は、コピーするのと同じ root browser URL をラベルに表示しなければならない。ラベルは `Copy URL (<browser_url>)`（例: `Copy URL (http://127.0.0.1:54321/)`）とし、click 前にアクティブなポートが見えるようにする。clipboard payload、`Copy URL` の menu id、menu 順序、`Open in browser`、`gwt open`、stderr 出力、`GWT_BROWSER_URL_FILE` は変更しない。（2026-06-20 Amendment で付番）
+- **FR-009**: The tray menu `Copy URL` item must display the same root browser URL that it copies to the OS clipboard. The menu label is `Copy URL (<browser_url>)`, for example `Copy URL (http://127.0.0.1:54321/)`, so the active port is visible before the user clicks. This amendment does not change the clipboard payload, the `Copy URL` menu id, menu ordering, `Open in browser`, `gwt open`, stderr `gwt browser URL: ...`, or `GWT_BROWSER_URL_FILE`. The root `browser_url` remains the existing runtime source of truth.（2026-06-20 Amendment で付番）
+- **FR-010**: 下部 `op-status-strip` から `URL` セル、完全 URL value、Copy URL ボタンを削除する。（2026-06-01 Amendment。元は ID なし、転記時に付番）
+- **FR-011**: frontend は下部 strip から `open_server_url` を送信しない。（2026-06-01 Amendment。元は ID なし、転記時に付番）
+- **FR-012**: backend の既存 `open_server_url` 受信・検証経路は互換 cleanup まで残してよいが、新しい下部 UI からは到達不能にする。（2026-06-01 Amendment。元は ID なし、転記時に付番）
+- **FR-013**: 左端の `LIVE` 表示は WebSocket bridge の接続状態を示していたため、意味が伝わるよう接続中 `ONLINE`、切断中 `OFFLINE` に改名する。（2026-06-01 Amendment。元は ID なし、転記時に付番）
+- **FR-014**: 旧 `op-status-strip` の URL cell / Copy URL button は retired のままとし、browser UI 下部には復活させない。（2026-06-09 Amendment。元は ID なし、転記時に付番）
 
 ## 受け入れ基準
 
-- **AC-001**: US-1 シナリオ 1（URL セル click で OS デフォルトブラウザが開く）を満たす。
-- **AC-002**: US-1 シナリオ 2（コピーアイコン click で clipboard へ完全 URL が書き込まれ `Copied` インジケーターが表示される）を満たす。
-- **AC-003**: US-1 シナリオ 3（tooltip 表示）を満たす。
-- **AC-004**: US-1 シナリオ 4（origin 不一致の `open_server_url` は open されず trace ログのみ）を満たす。
-- **AC-005**: US-1 シナリオ 5（クリップボード権限拒否時に notification surface へエラー表示され clipboard は変更されない）を満たす。
-- **AC-006**: US-2 シナリオ 1（stderr に `gwt browser URL: ...` 行が出力される）を満たす。
-- **AC-007**: US-2 シナリオ 2（stderr に `gwt serve: press Ctrl-C to stop` 行が出力される）を満たす。
-- **AC-008**: US-2 シナリオ 3（`GWT_BROWSER_URL_FILE` 指定ファイルへ URL が書き込まれる）を満たす。
+- **AC-001**: Given GUI シェル起動済み、When ユーザーが URL セルを click、Then OS デフォルトブラウザで `http://127.0.0.1:<port>/` が開く（原典 US-1 シナリオ 1）。
+- **AC-002**: Given GUI シェル起動済み、When ユーザーがコピーアイコンを click、Then clipboard に完全 URL が書き込まれ短時間 `Copied` インジケーターが表示される（原典 US-1 シナリオ 2）。
+- **AC-003**: Given URL セルに hover、Then tooltip で `Open in browser` を示し、コピーアイコンには `Copy URL` を示す（原典 US-1 シナリオ 3）。
+- **AC-004**: Given backend が WebSocket で `open_server_url` イベントを受信し含まれる URL が server bound URL と一致しない、Then backend は open を実行せず trace ログのみ残す (オープンリダイレクト対策)（原典 US-1 シナリオ 4）。
+- **AC-005**: Given クリップボード API 権限拒否、Then エラーが既存 notification surface (SPEC-1924) に表示され clipboard は変更されない（原典 US-1 シナリオ 5）。
+- **AC-006**: Given `gwt serve` で起動、When stderr を観測、Then `gwt browser URL: http://127.0.0.1:<port>/` 行が出力される（原典 US-2 シナリオ 1）。
+- **AC-007**: Given `gwt serve` で起動、When stderr を観測、Then `gwt serve: press Ctrl-C to stop` 行も出力される（原典 US-2 シナリオ 2）。
+- **AC-008**: Given `GWT_BROWSER_URL_FILE=<path>` 環境変数指定で起動、Then 指定ファイルに URL が書き込まれる（原典 US-2 シナリオ 3）。
 - **AC-009**: 起動後 1 秒以内に URL セルが完全 URL を表示する（原典 SC-1）。
 - **AC-010**: URL セル click から OS ブラウザ起動まで 1 秒以内（原典 SC-2）。
 - **AC-011**: コピーアイコン click から clipboard 書き込みまで 1 秒以内（原典 SC-3）。
@@ -107,3 +112,4 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2785 から転記。文字 ID（FR-A〜FR-G／NFR／SC）を連番へ対応づけ、Amendment の新規要件 2 件へ FR-008・FR-009 を付番した。status strip の URL セルが Amendment 群で廃止・移行された現行状態を差異注記に記録した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #2785 の本文）と箇条単位で照合した。受け入れシナリオの要約になっていた AC-001〜AC-008 を原典のシナリオ全文へ、末尾の 1 文が落ちた翻訳になっていた FR-009 を原典の英文へ差し替え、原典の 2026-06-01 Amendment の 4 項目と 2026-06-09 Amendment の retired 維持の定めを FR-010〜FR-014 として原文のまま追加した。差し替え 9 件、追加 5 件。

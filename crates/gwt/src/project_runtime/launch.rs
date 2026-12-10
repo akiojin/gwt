@@ -1851,7 +1851,7 @@ pub fn register_codex_managed_project_trust_for_resolved_launch(
         managed_worktree,
         config,
         docker_binding,
-        std::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
         gwt_core::paths::home_dir().as_deref(),
     )
 }
