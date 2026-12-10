@@ -448,7 +448,7 @@ fn reader_only_parses_appended_complete_records() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
-    let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
     let dir = home.path().join("projects/project");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("conversation.jsonl");
@@ -497,7 +497,7 @@ fn reader_resets_for_truncation_replacement_and_same_length_rewrite() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
-    let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
     let dir = home.path().join("projects/project");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("conversation.jsonl");
@@ -536,7 +536,7 @@ fn reader_resets_for_replacement_with_identical_length_and_timestamps() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
-    let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
     let dir = home.path().join("projects/project");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("conversation.jsonl");
@@ -568,7 +568,7 @@ fn reader_does_not_reuse_another_identity_home_or_source() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
-    let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
     let dir = home.path().join("projects/project");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("conversation.jsonl");
@@ -613,7 +613,7 @@ fn reader_does_not_reuse_another_identity_home_or_source() {
     );
     let other_home = tempfile::tempdir().unwrap();
     let _other_home =
-        gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", other_home.path());
+        gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", other_home.path());
     let other_dir = other_home.path().join("projects/project");
     std::fs::create_dir_all(&other_dir).unwrap();
     std::fs::write(
@@ -648,7 +648,7 @@ fn home_reads_older_pages_by_message_id_without_reparsing_the_transcript() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
-    let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
     let dir = home.path().join("projects/project");
     std::fs::create_dir_all(&dir).unwrap();
     let records: Vec<_> = (0..251)

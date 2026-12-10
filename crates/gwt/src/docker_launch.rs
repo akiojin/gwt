@@ -899,7 +899,7 @@ pub fn resolve_docker_launch_plan(
 }
 
 pub fn docker_binary_for_launch() -> String {
-    std::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
+    gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
 
 pub fn docker_compose_files_for_launch(
