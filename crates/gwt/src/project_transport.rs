@@ -4068,7 +4068,8 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; receipt of the frontend-ready event decides the verdict.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, received.recv())
                 .await
                 .unwrap(),
             Some(TransportEvent::AgentFrontend {
@@ -6469,11 +6470,10 @@ mod tests {
             })]);
         });
 
-        let dispatch_paused = dispatch_paused_rx.recv_timeout(Duration::from_secs(5));
-        if dispatch_paused.is_err() {
-            let _ = release_dispatch_tx.send(());
-        }
-        dispatch_paused.expect("dispatch should pause after releasing the client registry lock");
+        gwt_core::test_support::recv_event(
+            &dispatch_paused_rx,
+            "dispatch pausing after it released the client registry lock",
+        );
 
         let register_hub = hub.clone();
         let (register_done_tx, register_done_rx) = std::sync::mpsc::sync_channel(1);
@@ -6484,10 +6484,13 @@ mod tests {
                 .expect("report concurrent registration");
         });
 
-        let registered = register_done_rx.recv_timeout(Duration::from_secs(5));
+        // Dispatch is still paused here: a registration that needs the lock it
+        // holds never reports, and the hang guard ends the test.
+        let _intruder_rx = gwt_core::test_support::recv_event(
+            &register_done_rx,
+            "registration completing while dispatch enqueue work is paused",
+        );
         let _ = release_dispatch_tx.send(());
-        let _intruder_rx =
-            registered.expect("register must complete while dispatch enqueue work is paused");
         register_handle.join().expect("register thread joins");
         dispatch_handle.join().expect("dispatch thread joins");
     }
