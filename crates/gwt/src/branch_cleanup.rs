@@ -482,6 +482,18 @@ mod tests {
         }
     }
 
+    /// A child `git` does not receive the pinned HOME, so keep it away from the
+    /// developer's global and system configuration explicitly.
+    fn isolated_git_config() -> [gwt_core::test_support::ScopedEnvOverride; 2] {
+        [
+            gwt_core::test_support::ScopedEnvOverride::set(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            ),
+            gwt_core::test_support::ScopedEnvOverride::set("GIT_CONFIG_NOSYSTEM", "1"),
+        ]
+    }
+
     fn init_cleanup_repo(repo: &Path) {
         fs::create_dir_all(repo).expect("create repository");
         for args in [
@@ -644,6 +656,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _git_config = isolated_git_config();
         let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
             "CODEX_HOME",
             temp.path().join(".codex"),
@@ -735,6 +748,7 @@ trusted_hash = "sha256:user-owned"
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _git_config = isolated_git_config();
         let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
             "CODEX_HOME",
             temp.path().join(".codex"),
@@ -775,6 +789,7 @@ trusted_hash = "sha256:user-owned"
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _git_config = isolated_git_config();
         let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
             "CODEX_HOME",
             temp.path().join(".codex"),
