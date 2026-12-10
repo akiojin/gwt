@@ -1136,7 +1136,6 @@ mod tests {
     };
     use futures_util::{Sink, SinkExt, StreamExt};
     use gwt::{BackendEvent, FrontendEvent, RuntimeHookEvent, RuntimeHookEventKind};
-    use gwt_core::test_support::ScopedEnvVar;
     use reqwest::StatusCode as HttpStatusCode;
     use tokio::runtime::Runtime;
     use tokio_tungstenite::{
@@ -1154,6 +1153,18 @@ mod tests {
         AgentFrontendRequest, AgentSelfCloseDirectAcceptance, ClientHub, EmbeddedServer,
         HookForwardTarget, ServerState,
     };
+
+    /// A runtime whose worker and blocking threads see the calling thread's
+    /// environment pins: the server handles requests away from the test thread,
+    /// where a thread-local pin would otherwise not apply (SPEC #4072).
+    fn fixture_runtime() -> Runtime {
+        let fixture_env = gwt_core::env::overrides();
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .on_thread_start(move || std::mem::forget(fixture_env.install()))
+            .build()
+            .expect("tokio runtime")
+    }
 
     struct FailingMessageSink;
 
@@ -2846,9 +2857,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        );
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -2907,8 +2919,11 @@ mod tests {
         };
         session.set_execution_binding(Some(before.clone())).unwrap();
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let runtime = Runtime::new().unwrap();
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let runtime = fixture_runtime();
         let (proxy, _) = AppEventProxy::stub();
         let mut server = EmbeddedServer::start(
             &runtime,
@@ -2921,8 +2936,14 @@ mod tests {
         let target = issuer
             .issue_bound(&repo, &session.id, before.clone())
             .unwrap();
-        let _bridge_url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &target.url);
-        let _bridge_token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, &target.token);
+        let _bridge_url = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            &target.url,
+        );
+        let _bridge_token = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            &target.token,
+        );
         let mut env = gwt::cli::TestEnv::new(repo.clone());
         let code = gwt::cli::run(
             &mut env,
@@ -3010,9 +3031,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        );
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -3084,8 +3106,11 @@ mod tests {
         assert!(owners.is_dir(), "fixture never wrote an owner ledger");
         std::fs::remove_dir_all(&owners).unwrap();
 
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let runtime = Runtime::new().unwrap();
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let runtime = fixture_runtime();
         let (proxy, _) = AppEventProxy::stub();
         let mut server = EmbeddedServer::start(
             &runtime,
@@ -3221,8 +3246,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = tempfile::tempdir().expect("fixture root");
         let repo = fixture.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repository fixture");
@@ -3354,7 +3378,7 @@ mod tests {
         )
         .expect("save materialized Work");
 
-        let runtime = Runtime::new().expect("tokio runtime");
+        let runtime = fixture_runtime();
         let (proxy_a, events_a) = AppEventProxy::stub();
         let mut server_a = EmbeddedServer::start(
             &runtime,
@@ -3858,8 +3882,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repository");
         for args in [
@@ -4012,7 +4035,7 @@ mod tests {
         )
         .expect("save active build lifecycle");
 
-        let runtime = Runtime::new().expect("tokio runtime");
+        let runtime = fixture_runtime();
         let (proxy, events) = AppEventProxy::stub();
         let mut server = EmbeddedServer::start(
             &runtime,
