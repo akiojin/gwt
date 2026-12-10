@@ -469,8 +469,15 @@ fn workspace_watcher_rejects_superseded_and_closed_pane_patches() {
     let mut projection =
         apply_title_sync_sample_projection(&repo, &window_id, Some("Old watcher title"), None);
     runtime.handle_workspace_projection_changed_events(&repo, &projection);
+    projection.agents[0].title_summary = Some("Intermediate watcher title".into());
+    runtime.handle_workspace_projection_changed_events(&repo, &projection);
     projection.agents[0].title_summary = Some("Latest watcher title".into());
     runtime.handle_workspace_projection_changed_events(&repo, &projection);
+    assert_eq!(
+        tasks.lock().unwrap().len(),
+        1,
+        "only the running snapshot has a worker"
+    );
     let run_next = || tasks.lock().unwrap().remove(0)();
     let take_prepared = || match into_recorded_project_payload(recorded.lock().unwrap().remove(0)) {
         UserEvent::WorkspaceProjectionPatchPrepared(prepared) => *prepared,

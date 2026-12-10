@@ -160,22 +160,66 @@ impl ClaudeTranscript {
     }
 }
 
+/// The original ordering selects the newest matching transcript if a session has copies.
+struct TranscriptPaths {
+    ordered: Vec<PathBuf>,
+    by_session: HashMap<String, usize>,
+}
+
+impl TranscriptPaths {
+    fn list(home: &Path, provider: UsageProvider) -> Self {
+        let ordered = match provider {
+            UsageProvider::Codex => codex::recent_rollouts(home, usize::MAX),
+            UsageProvider::ClaudeCode => {
+                claude::transcripts_modified_since(home, SystemTime::UNIX_EPOCH, usize::MAX)
+            }
+            _ => Vec::new(),
+        };
+        let mut by_session = HashMap::new();
+        for (i, path) in ordered.iter().enumerate() {
+            let id = match provider {
+                UsageProvider::Codex => codex::rollout_session_id(path),
+                _ => path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_suffix(".jsonl")),
+            };
+            if let Some(id) = id {
+                by_session.entry(id.to_owned()).or_insert(i);
+            }
+        }
+        Self {
+            ordered,
+            by_session,
+        }
+    }
+
+    fn for_session(&self, provider: UsageProvider, id: &str) -> Option<&PathBuf> {
+        // Older and user-supplied Codex ids can have an arbitrary suffix length.
+        if provider == UsageProvider::Codex && id.len() != 36 {
+            return self
+                .ordered
+                .iter()
+                .find(|path| codex::rollout_matches_session(path, id));
+        }
+        self.by_session.get(id).map(|&index| &self.ordered[index])
+    }
+}
+
 /// A single poller's summaries, shared by account, session and consumption reads.
 /// Directory indexes are rebuilt once per poll so newly created files are visible.
 #[derive(Default)]
 pub struct UsageCache {
     codex: JsonlCache<CodexTranscript>,
     claude: JsonlCache<ClaudeTranscript>,
-    codex_paths: HashMap<PathBuf, Vec<PathBuf>>,
-    claude_paths: HashMap<PathBuf, Vec<PathBuf>>,
+    transcript_paths: HashMap<UsageProvider, HashMap<PathBuf, TranscriptPaths>>,
     active_paths: HashSet<PathBuf>,
     consumption_paths: HashMap<UsageProvider, HashSet<PathBuf>>,
 }
 
 impl UsageCache {
     pub fn begin_poll(&mut self) {
-        self.codex_paths.clear();
-        self.claude_paths.clear();
+        self.transcript_paths.clear();
         self.active_paths.clear();
     }
 
@@ -190,27 +234,18 @@ impl UsageCache {
         self.claude.retain(|path| keep.contains(path));
     }
 
-    fn paths(&mut self, home: &Path, provider: UsageProvider) -> &[PathBuf] {
-        match provider {
-            UsageProvider::Codex => self
-                .codex_paths
-                .entry(home.to_owned())
-                .or_insert_with(|| codex::recent_rollouts(home, usize::MAX)),
-            UsageProvider::ClaudeCode => {
-                self.claude_paths.entry(home.to_owned()).or_insert_with(|| {
-                    claude::transcripts_modified_since(home, SystemTime::UNIX_EPOCH, usize::MAX)
-                })
-            }
-            // No local transcripts are read for the other providers.
-            _ => &[],
-        }
+    fn paths(&mut self, home: &Path, provider: UsageProvider) -> &TranscriptPaths {
+        self.transcript_paths
+            .entry(provider)
+            .or_default()
+            .entry(home.to_owned())
+            .or_insert_with(|| TranscriptPaths::list(home, provider))
     }
 
     pub fn codex_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
         let path = self
             .paths(home, UsageProvider::Codex)
-            .iter()
-            .find(|path| codex::rollout_matches_session(path, session_id))?
+            .for_session(UsageProvider::Codex, session_id)?
             .clone();
         self.active_paths.insert(path.clone());
         let mut usage = self
@@ -245,14 +280,9 @@ impl UsageCache {
     }
 
     pub fn claude_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
-        let filename = format!("{session_id}.jsonl");
         let path = self
             .paths(home, UsageProvider::ClaudeCode)
-            .iter()
-            .find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name == filename.as_str())
-            })?
+            .for_session(UsageProvider::ClaudeCode, session_id)?
             .clone();
         self.active_paths.insert(path.clone());
         let mut usage = self
@@ -288,15 +318,13 @@ impl UsageCache {
         let Some(session_id) = usage.provider_session_id.as_deref() else {
             return;
         };
+        let path = self
+            .transcript_paths
+            .get(&usage.provider)
+            .and_then(|homes| homes.get(home))
+            .and_then(|paths| paths.for_session(usage.provider, session_id));
         usage.telemetry = match usage.provider {
-            UsageProvider::Codex => self
-                .codex_paths
-                .get(home)
-                .and_then(|paths| {
-                    paths
-                        .iter()
-                        .find(|path| codex::rollout_matches_session(path, session_id))
-                })
+            UsageProvider::Codex => path
                 .and_then(|path| self.codex.cached(path))
                 .filter(|summary| usage.state == UsageState::Ok || !summary.events.is_empty())
                 .map(|summary| {
@@ -308,28 +336,18 @@ impl UsageCache {
                         now,
                     )
                 }),
-            UsageProvider::ClaudeCode => {
-                let filename = format!("{session_id}.jsonl");
-                self.claude_paths
-                    .get(home)
-                    .and_then(|paths| {
-                        paths.iter().find(|path| {
-                            path.file_name()
-                                .is_some_and(|name| name == filename.as_str())
-                        })
-                    })
-                    .and_then(|path| self.claude.cached(path))
-                    .filter(|_| usage.state == UsageState::Ok)
-                    .map(|summary| {
-                        consumption::session_telemetry(
-                            usage.provider,
-                            &summary.events,
-                            summary.observed_at,
-                            summary.incomplete,
-                            now,
-                        )
-                    })
-            }
+            UsageProvider::ClaudeCode => path
+                .and_then(|path| self.claude.cached(path))
+                .filter(|_| usage.state == UsageState::Ok)
+                .map(|summary| {
+                    consumption::session_telemetry(
+                        usage.provider,
+                        &summary.events,
+                        summary.observed_at,
+                        summary.incomplete,
+                        now,
+                    )
+                }),
             _ => None,
         };
     }
@@ -356,6 +374,7 @@ impl UsageCache {
         codex::read_codex_account_with(home, now, authenticated_at, || {
             let paths: Vec<_> = self
                 .paths(home, UsageProvider::Codex)
+                .ordered
                 .iter()
                 .filter(|path| include(path))
                 .take(8)
@@ -406,6 +425,7 @@ impl UsageCache {
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let paths: Vec<_> = self
             .paths(home, provider)
+            .ordered
             .iter()
             .filter(|path| {
                 path.metadata()
@@ -532,6 +552,23 @@ mod tests {
             .iter()
             .all(|bucket| bucket.tokens.is_none()));
         assert_eq!(usage.cache_read_tokens, None);
+    }
+
+    #[test]
+    fn session_index_selects_the_first_rollout_in_poll_order() {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        for prefix in ["rollout-first", "rollout-second"] {
+            fs::write(sessions.join(format!("{prefix}-{id}.jsonl")), "").unwrap();
+        }
+        let paths = TranscriptPaths::list(home.path(), UsageProvider::Codex);
+        assert_eq!(paths.ordered.len(), 2);
+        assert_eq!(
+            paths.for_session(UsageProvider::Codex, id),
+            paths.ordered.first()
+        );
     }
 
     #[test]

@@ -925,6 +925,14 @@ signal で停止できます。
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
   `update.settings.status` で状態を読み取れます。
   この設定は Issues の設定から除外されています。
+  更新の確認は、起動している版のチャンネルに従います。RC 版
+  （`vX.Y.Z-rc.N`）には次の RC と、そこから昇格した正式版が候補に出ます。
+  正式版には正式版だけが候補に出ます。チャンネルを自分で選ぶには、
+  `~/.gwt/config.toml` の先頭に `update_channel = "rc"` または
+  `update_channel = "stable"` を書きます。
+  ダウンロード済みの更新が起動時に適用されるのは、その更新をダウンロードした
+  実行ファイルから gwt を起動した場合だけです。別の gwt の実行ファイルを
+  起動すると、その実行ファイルがそのまま起動します。
   `Restart now` では稼働中 agent の件数、pending claim、verification lease、
   関連 Issue を確認してから適用します。作業中は `Apply after all agents finish`
   が既定の選択肢となり、新規起動を保留して既存作業の終了まで待ちます。
@@ -3043,6 +3051,16 @@ source 内訳には、継続ページも含めて `issue-cache.refresh` や
 キュー一覧と明示的な更新は、引き続きリモートから取得します。
 
 ### リリース手順
+
+配布物が変わる `develop` への push ごとに、RC（リリース候補）が公開されます。
+**Release** ワークフローがそのコミットに `vX.Y.Z-rc.N` のタグを付け、正式
+リリースと同じ資産を GitHub のプレリリースへ上げます。`X.Y.Z` は次の正式
+リリースの版番号、`N` はその版番号の RC の連番です。仕様ファイルだけを変える
+push では RC を出しません。
+
+正式リリースは、最新の RC の昇格として作ります。Prepare Release は、その RC が
+公開済みで `develop` を覆っているときだけ始まります。拒否された場合は、最新の
+`develop` push の Release 実行が終わるのを待って、もう一度起動します。
 
 リリースは GitHub Actions の **Prepare Release** ワークフロー（Actions →
 `Prepare Release` → `Run workflow`）で起動します。CI が `develop` を対象に

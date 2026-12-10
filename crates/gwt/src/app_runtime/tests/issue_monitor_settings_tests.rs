@@ -383,6 +383,7 @@ fn issue_5646_explicit_wait_uses_the_existing_manual_drain_without_restarting() 
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: true,
+        target_exe: None,
     })
     .unwrap();
     let tab = sample_project_tab_with_window_at(
@@ -428,6 +429,7 @@ fn issue_5646_failed_wait_keeps_apply_deferred_and_reports_the_failure() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let tab = sample_project_tab_with_window_at(

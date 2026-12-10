@@ -337,7 +337,10 @@ def feedback_release_range(tag: str, runner: CommandRunner = run_command) -> str
                 raise ValueError("release pagination is unverified")
             seen.add(identity)
             name = release.get("tag_name") or ""
+            # A release candidate is published on the same history but is
+            # not the previous release (Issue #8213).
             if (release.get("draft") is False and release.get("published_at")
+                    and not release.get("prerelease")
                     and name != tag and FEEDBACK_TAG_RE.fullmatch(name)):
                 published.add(name)
         if len(batch) < 100:

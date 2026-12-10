@@ -117,6 +117,57 @@ struct GitHubRelease {
     body: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
+    /// Only the release list carries drafts (to an authenticated caller).
+    #[serde(default)]
+    draft: bool,
+}
+
+/// Which releases the update check may offer (Issue #8213, FR-RC1).
+///
+/// `Stable` asks GitHub for the latest release, which never is a prerelease.
+/// `Rc` reads the release list and offers the newest published version,
+/// prerelease or not, so an RC build moves to the next RC and to the formal
+/// release promoted from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Rc,
+}
+
+impl UpdateChannel {
+    /// `update_channel` in `config.toml` wins. Without it a build follows the
+    /// channel it came from: a prerelease build stays on RC, a formal build
+    /// stays on formal releases. An unknown value is ignored rather than
+    /// moving the installation to a channel the operator did not name.
+    pub fn resolve(configured: Option<&str>, current: &Version) -> Self {
+        match configured.map(str::trim) {
+            Some("rc") => Self::Rc,
+            Some("stable") => Self::Stable,
+            _ if current.pre.is_empty() => Self::Stable,
+            _ => Self::Rc,
+        }
+    }
+}
+
+fn configured_update_channel() -> Option<String> {
+    let path = crate::paths::gwt_config_path();
+    if !path.try_exists().unwrap_or(false) {
+        return None;
+    }
+    gwt_config::Settings::load_from_path(&path)
+        .ok()?
+        .update_channel
+}
+
+/// The newest published version in a release list. Drafts and tags that are
+/// not versions are skipped.
+fn newest_published_release(releases: Vec<GitHubRelease>) -> Option<GitHubRelease> {
+    releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| parse_tag_version(&release.tag_name).map(|v| (v, release)))
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, release)| release)
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -175,9 +226,35 @@ pub struct PendingUpdateManifest {
     /// their existing automatic-apply behavior.
     #[serde(default)]
     pub auto_apply_deferred: bool,
+    /// Executable that staged this payload and that applying it replaces
+    /// (Issue #8213, FR-RC3). A launch of any other executable neither
+    /// applies nor discards the payload. Manifests written before the field
+    /// existed carry no target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_exe: Option<PathBuf>,
+}
+
+/// How a staged payload relates to the executable that is starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingUpdateTarget {
+    /// Staged for this executable.
+    ThisExecutable,
+    /// Staged for another executable; this launch leaves it alone.
+    AnotherExecutable,
+    /// Written before targets were recorded; never applied at startup.
+    Unrecorded,
 }
 
 impl PendingUpdateManifest {
+    pub fn target_for(&self, exe: &Path) -> PendingUpdateTarget {
+        let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        match self.target_exe.as_deref() {
+            None => PendingUpdateTarget::Unrecorded,
+            Some(target) if resolve(target) == resolve(exe) => PendingUpdateTarget::ThisExecutable,
+            Some(_) => PendingUpdateTarget::AnotherExecutable,
+        }
+    }
+
     /// Explicit operator defer wins over either staging origin. Only automatic
     /// payloads depend on current Auto-apply/Autonomous and elevation policy.
     pub fn permits_startup_apply(&self, automatic_enabled: bool, requires_elevation: bool) -> bool {
@@ -1146,6 +1223,7 @@ fn docker_linux_bundle_asset_name(arch: &str) -> Result<String, String> {
 #[derive(Debug, Clone)]
 pub struct UpdateManager {
     current_version: Version,
+    channel: UpdateChannel,
     owner: String,
     repo: String,
     ttl: Duration,
@@ -1314,8 +1392,12 @@ impl UpdateManager {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
 
+        let channel =
+            UpdateChannel::resolve(configured_update_channel().as_deref(), &current_version);
+
         Self {
             current_version,
+            channel,
             owner: DEFAULT_OWNER.to_string(),
             repo: DEFAULT_REPO.to_string(),
             ttl: DEFAULT_TTL,
@@ -1330,6 +1412,12 @@ impl UpdateManager {
     #[cfg(test)]
     fn with_api_base_url(mut self, api_base_url: impl Into<String>) -> Self {
         self.api_base_url = api_base_url.into();
+        self
+    }
+
+    #[cfg(test)]
+    fn with_channel(mut self, channel: UpdateChannel) -> Self {
+        self.channel = channel;
         self
     }
 
@@ -1881,8 +1969,14 @@ impl UpdateManager {
     }
 
     fn fetch_latest_release(&self) -> Result<GitHubRelease, ReleaseFetchError> {
+        // The list is newest-first by creation; one page covers every RC
+        // of the cycle in progress and the formal release before it.
+        let endpoint = match self.channel {
+            UpdateChannel::Stable => "releases/latest",
+            UpdateChannel::Rc => "releases?per_page=30",
+        };
         let url = format!(
-            "{}/repos/{}/{}/releases/latest",
+            "{}/repos/{}/{}/{endpoint}",
             self.api_base_url.trim_end_matches('/'),
             self.owner,
             self.repo
@@ -1898,7 +1992,18 @@ impl UpdateManager {
             .or_default()
             .clone();
         let result = flight
-            .get_or_init(|| self.fetch_release(&url, "latest release"))
+            .get_or_init(|| match self.channel {
+                UpdateChannel::Stable => self.fetch_release(&url, "latest release"),
+                UpdateChannel::Rc => self
+                    .fetch_release_json::<Vec<GitHubRelease>>(&url, "release list")
+                    .and_then(|releases| {
+                        newest_published_release(releases).ok_or_else(|| {
+                            "Failed to fetch release list: no published release"
+                                .to_string()
+                                .into()
+                        })
+                    }),
+            })
             .clone();
         let mut flights = flights
             .lock()
@@ -1983,6 +2088,14 @@ impl UpdateManager {
     }
 
     fn fetch_release(&self, url: &str, label: &str) -> Result<GitHubRelease, ReleaseFetchError> {
+        self.fetch_release_json(url, label)
+    }
+
+    fn fetch_release_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        label: &str,
+    ) -> Result<T, ReleaseFetchError> {
         let res = self
             .release_request(url, release_token)
             .send()
@@ -2007,7 +2120,7 @@ impl UpdateManager {
                 retry_at,
             });
         }
-        res.json::<GitHubRelease>()
+        res.json::<T>()
             .map_err(|e| format!("Failed to parse GitHub release JSON: {e}").into())
     }
 
@@ -3490,6 +3603,148 @@ mod tests {
             stream.write_all(&body).expect("write body");
         });
         format!("http://{addr}/{path}")
+    }
+
+    /// Like [`serve_once`], but the base URL carries no path and the request
+    /// target the manager asked for is reported back.
+    fn serve_once_recording(body: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buffer = [0u8; 2048];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let target = request.split_whitespace().nth(1).unwrap_or_default();
+            let _ = sender.send(target.to_string());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+            stream.write_all(&body).expect("write body");
+        });
+        (format!("http://{addr}"), receiver)
+    }
+
+    fn release_json(tag: &str, extra: &str) -> String {
+        format!(
+            r#"{{"tag_name":"{tag}","html_url":"https://github.com/akiojin/gwt/releases/tag/{tag}","assets":[]{extra}}}"#
+        )
+    }
+
+    /// Issue #8213 AC-3 (FR-RC1 / AC-118): the RC channel offers the newest
+    /// published release of the list, which `/releases/latest` never returns.
+    #[test]
+    fn issue_8213_rc_channel_offers_the_newest_prerelease() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = format!(
+            "[{},{},{},{}]",
+            release_json("v100.0.0", r#","draft":true"#),
+            release_json("v99.1.0-rc.1", r#","prerelease":true"#),
+            release_json("v99.1.0-rc.2", r#","prerelease":true"#),
+            release_json("v99.0.0", ""),
+        );
+        let (base_url, requested) = serve_once_recording(list.into_bytes());
+        let mgr = UpdateManager::new()
+            .with_channel(UpdateChannel::Rc)
+            .with_api_base_url(base_url)
+            .with_cache_path(temp.path().join("update-check.json"))
+            .with_updates_dir(temp.path().join("updates"));
+
+        match mgr.check(true) {
+            UpdateState::Available { latest, .. } => assert_eq!(latest, "99.1.0-rc.2"),
+            other => panic!("expected the newest RC, got {other:?}"),
+        }
+        assert_eq!(
+            requested.recv().unwrap(),
+            "/repos/akiojin/gwt/releases?per_page=30"
+        );
+    }
+
+    /// Issue #8213 (release-flow AC-017): the formal channel keeps asking for
+    /// the latest release, so a prerelease is never its candidate.
+    #[test]
+    fn issue_8213_stable_channel_asks_only_for_the_latest_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let (base_url, requested) = serve_once_recording(release_json("v99.0.0", "").into_bytes());
+        let mgr = UpdateManager::new()
+            .with_channel(UpdateChannel::Stable)
+            .with_api_base_url(base_url)
+            .with_cache_path(temp.path().join("update-check.json"))
+            .with_updates_dir(temp.path().join("updates"));
+
+        match mgr.check(true) {
+            UpdateState::Available { latest, .. } => assert_eq!(latest, "99.0.0"),
+            other => panic!("expected the formal release, got {other:?}"),
+        }
+        assert_eq!(
+            requested.recv().unwrap(),
+            "/repos/akiojin/gwt/releases/latest"
+        );
+    }
+
+    /// Issue #8213 AC-5 (FR-RC3): only the executable a payload was staged
+    /// for may apply it at startup.
+    #[test]
+    fn issue_8213_pending_payload_names_the_executable_it_was_staged_for() {
+        let temp = tempfile::tempdir().unwrap();
+        let installed = temp.path().join("installed-gwt");
+        let checkout = temp.path().join("checkout-gwt");
+        fs::write(&installed, "installed").unwrap();
+        fs::write(&checkout, "checkout").unwrap();
+        let mut manifest = PendingUpdateManifest {
+            version: "9.187.0".to_string(),
+            asset_url: "https://example.invalid/update".to_string(),
+            payload: PreparedPayload::PortableBinary {
+                path: temp.path().join("payload"),
+            },
+            downloaded_at: "2026-12-10T00:00:00Z".to_string(),
+            origin: PendingUpdateOrigin::ManualLater,
+            auto_apply_deferred: false,
+            target_exe: Some(installed.clone()),
+        };
+        assert_eq!(
+            manifest.target_for(&installed),
+            PendingUpdateTarget::ThisExecutable
+        );
+        assert_eq!(
+            manifest.target_for(&checkout),
+            PendingUpdateTarget::AnotherExecutable
+        );
+
+        // A manifest written before targets were recorded keeps loading.
+        manifest.target_exe = None;
+        let legacy = serde_json::to_string(&manifest).unwrap();
+        assert!(!legacy.contains("target_exe"));
+        let legacy: PendingUpdateManifest = serde_json::from_str(&legacy).unwrap();
+        assert_eq!(
+            legacy.target_for(&installed),
+            PendingUpdateTarget::Unrecorded
+        );
+    }
+
+    #[test]
+    fn issue_8213_update_channel_follows_the_setting_then_the_running_build() {
+        let formal = Version::parse("9.187.0").unwrap();
+        let rc = Version::parse("9.187.0-rc.3").unwrap();
+        assert_eq!(UpdateChannel::resolve(None, &formal), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::resolve(None, &rc), UpdateChannel::Rc);
+        assert_eq!(
+            UpdateChannel::resolve(Some("rc"), &formal),
+            UpdateChannel::Rc
+        );
+        assert_eq!(
+            UpdateChannel::resolve(Some("stable"), &rc),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            UpdateChannel::resolve(Some("nightly"), &formal),
+            UpdateChannel::Stable
+        );
     }
 
     fn zip_body(file_name: &str, contents: &[u8]) -> Vec<u8> {
@@ -6182,6 +6437,7 @@ mod tests {
             downloaded_at: "2026-05-10T13:00:00Z".to_string(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
 
         // Persist + load returns the same manifest.
@@ -6209,6 +6465,7 @@ mod tests {
             downloaded_at: "2026-10-16T00:00:00Z".into(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: true,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &manifest).unwrap();
         assert!(resume_pending_update_in(dir.path(), "other-version").is_err());
@@ -6240,6 +6497,7 @@ mod tests {
             downloaded_at: "2026-10-01T00:00:00Z".into(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &manifest).unwrap();
         let before = fs::read(dir.path().join("manifest.json")).unwrap();
@@ -6315,6 +6573,7 @@ mod tests {
             downloaded_at: "2026-10-01T00:00:00Z".into(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &stale).unwrap();
         let snapshot = load_pending_update_manifest_in(dir.path()).unwrap();
@@ -6343,6 +6602,7 @@ mod tests {
             downloaded_at: "2026-05-10T13:00:00Z".to_string(),
             origin: PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest_in(dir.path(), &manifest).expect("persist");
         // Stale manifest (payload not on disk) is treated as absent so the
@@ -6770,6 +7030,7 @@ mod tests {
             downloaded_at: UtcTimestamp::now().to_rfc3339(),
             origin: PendingUpdateOrigin::Automatic,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         persist_pending_update_manifest(&manifest).unwrap();
         let marker = UpdateResumeMarker {

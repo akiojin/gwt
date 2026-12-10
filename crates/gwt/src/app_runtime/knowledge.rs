@@ -788,8 +788,9 @@ mod monitor_snapshot_cache_tests {
 use super::{
     knowledge_kind_for_preset, load_knowledge_bridge, normalize_branch_name,
     resume_branch_refs_snapshot, work_session_index, workspace_resume_owner_issue_number,
-    workspace_work_item_view_from_item, AppRuntime, BackendEvent, IssueBranchLinkStore,
-    OutboundEvent, ResumeBranchIndex, UserEvent, WindowPreset,
+    workspace_views::{workspace_work_agent_view_from_ref, workspace_work_status_category},
+    AppRuntime, BackendEvent, IssueBranchLinkStore, OutboundEvent, ResumeBranchIndex, UserEvent,
+    WindowPreset,
 };
 
 pub struct KnowledgeSearchRequest<'a> {
@@ -1097,7 +1098,7 @@ fn augment_knowledge_bridge_related_works(
         if !relevant_numbers.contains(&issue_number) {
             continue;
         }
-        let work_view = workspace_work_item_view_from_item(item, &session_index, resume_branches);
+        let work_view = knowledge_related_work_from_item(item, &session_index, resume_branches);
         represented_sessions_by_number
             .entry(issue_number)
             .or_default()
@@ -1110,7 +1111,7 @@ fn augment_knowledge_bridge_related_works(
         related_by_number
             .entry(issue_number)
             .or_default()
-            .push(knowledge_related_work_from_workspace_history(work_view));
+            .push(work_view);
     }
 
     for session in sessions {
@@ -1259,8 +1260,10 @@ pub(crate) fn load_issue_branch_links(
         .unwrap_or_default()
 }
 
-fn knowledge_related_work_from_workspace_history(
-    work: gwt::WorkspaceHistoryView,
+fn knowledge_related_work_from_item(
+    work: &gwt_core::workspace_projection::WorkItem,
+    session_index: &HashMap<&str, &gwt_agent::Session>,
+    resume_branches: ResumeBranchIndex<'_>,
 ) -> gwt::KnowledgeRelatedWorkView {
     let branch = work
         .execution_containers
@@ -1269,18 +1272,25 @@ fn knowledge_related_work_from_workspace_history(
     let worktree_path = work
         .execution_containers
         .iter()
-        .find_map(|container| container.worktree_path.clone());
+        .find_map(|container| container.worktree_path.as_deref())
+        .map(|path| path.display().to_string());
     gwt::KnowledgeRelatedWorkView {
-        id: work.id,
-        title: work.title,
-        status_category: work.status_category,
+        id: work.id.clone(),
+        title: work.title.clone(),
+        status_category: workspace_work_status_category(work).into(),
         branch,
         worktree_path,
-        updated_at: work.updated_at,
+        updated_at: work.updated_at.to_rfc3339_seconds(),
         agents: work
             .agents
-            .into_iter()
-            .map(knowledge_related_agent_from_workspace_history)
+            .iter()
+            .map(|agent| {
+                knowledge_related_agent_from_workspace_history(workspace_work_agent_view_from_ref(
+                    agent,
+                    session_index,
+                    resume_branches,
+                ))
+            })
             .collect(),
     }
 }

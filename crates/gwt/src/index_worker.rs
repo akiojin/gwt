@@ -5198,6 +5198,41 @@ mod tests {
         assert!(events[1].detail.contains("synthetic failure"));
     }
 
+    /// Issue #8121: every Issues-window reload chains this refresh. While the
+    /// marker is inside its TTL no sync runs, so the corpus must not be scanned.
+    #[test]
+    fn fresh_knowledge_refresh_reads_only_the_marker() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        let repo_hash = detect_repo_hash(&repo).expect("repo hash");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
+        std::fs::create_dir_all(cache_root.join("7")).unwrap();
+        std::fs::write(
+            cache_root.join("refresh-meta.json"),
+            serde_json::json!({
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(), "ttl_minutes": 15,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        crate::issue_cache::take_issue_source_fingerprint_scans();
+        let refreshed = crate::knowledge_bridge::refresh_knowledge_bridge_cache(&repo, false)
+            .expect("fresh refresh");
+        assert!(!refreshed, "a fresh marker runs no sync");
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            0,
+            "a fresh marker requires no complete Issue payload scan"
+        );
+    }
+
     #[test]
     fn fresh_issue_claim_uses_canonical_revision_without_full_payload_scans() {
         let _lock = crate::env_test_lock()

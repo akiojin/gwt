@@ -1562,6 +1562,15 @@ fn dedupe_launch_profile_pool(
         .collect()
 }
 
+/// Lazily built [`IssueMonitorState::prefs`] shared by the rows of one pass.
+pub(crate) type SharedPrefs = std::cell::OnceCell<IssueMonitorPrefs>;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread built [`IssueMonitorState::prefs`].
+    static PREFS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl IssueMonitorPrefs {
     pub(crate) fn saved_switch_resume(&self, number: u64) -> Option<&AgentSwitchIntent> {
         saved_switch_resume(&self.agent_switch_intents, number)
@@ -3139,6 +3148,70 @@ struct IssueMonitorDependencyFacts {
     source_hash: String,
 }
 
+impl IssueMonitorDependencyFacts {
+    fn read(issue: &IssueMonitorIssue) -> Self {
+        Self {
+            declarations: parse_issue_monitor_dependencies(
+                issue.body.as_deref().unwrap_or(""),
+                issue.number,
+            ),
+            is_spec: has_gwt_spec_label(&issue.labels),
+            state: issue.state,
+            updated_at: issue.updated_at.clone(),
+            source_hash: IssueMonitorDependencyObservation::new(issue, None).source_hash,
+        }
+    }
+}
+
+/// Every input the dependency facts of one Issue are derived from, as the last
+/// bulk observation read them, kept beside the facts they produced.
+#[derive(Debug)]
+struct IssueMonitorDependencySource {
+    state: IssueMonitorIssueState,
+    body: Option<String>,
+    labels: Vec<String>,
+    readiness: IssueMonitorReadiness,
+    updated_at: Option<String>,
+    facts: IssueMonitorDependencyFacts,
+}
+
+impl IssueMonitorDependencySource {
+    fn read(issue: &IssueMonitorIssue) -> Self {
+        Self {
+            state: issue.state,
+            body: issue.body.clone(),
+            labels: issue.labels.clone(),
+            readiness: issue.readiness,
+            updated_at: issue.updated_at.clone(),
+            facts: IssueMonitorDependencyFacts::read(issue),
+        }
+    }
+
+    /// Whether `issue` carries exactly the inputs these facts were derived from.
+    fn matches(&self, issue: &IssueMonitorIssue) -> bool {
+        self.state == issue.state
+            && self.readiness == issue.readiness
+            && self.updated_at == issue.updated_at
+            && self.labels == issue.labels
+            && self.body == issue.body
+    }
+}
+
+/// The sources of the last bulk observation. They only spare an identical
+/// input its re-derivation, so two states never differ by them.
+#[derive(Debug, Clone, Default)]
+struct IssueMonitorDependencySources(
+    std::sync::Arc<BTreeMap<u64, std::sync::Arc<IssueMonitorDependencySource>>>,
+);
+
+impl PartialEq for IssueMonitorDependencySources {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for IssueMonitorDependencySources {}
+
 /// An observation is bound to the source the probe actually read. A pending
 /// delivery may retain it without turning an inconclusive answer into Done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3146,6 +3219,11 @@ pub struct IssueMonitorDependencyObservation {
     pub issue_number: u64,
     pub source_hash: String,
     pub completed: Option<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static DEPENDENCY_SOURCE_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl IssueMonitorDependencyObservation {
@@ -3157,6 +3235,8 @@ impl IssueMonitorDependencyObservation {
             .collect::<Vec<_>>();
         labels.sort();
         labels.dedup();
+        #[cfg(test)]
+        DEPENDENCY_SOURCE_HASHES.with(|count| count.set(count.get() + 1));
         // URL is live-only; title is presentation. The remaining inputs are
         // shared by live/cache dependency and completion classification.
         let source = serde_json::json!([
@@ -5798,6 +5878,12 @@ pub struct IssueMonitorState {
     dependency_facts: BTreeMap<u64, IssueMonitorDependencyFacts>,
     #[serde(skip)]
     dependency_completions: BTreeMap<u64, IssueMonitorDependencyObservation>,
+    /// Issues whose current facts are exactly what this scan's bulk observation
+    /// read from its candidate list; any later single observation removes them.
+    #[serde(skip)]
+    scan_observed_dependency_facts: BTreeSet<u64>,
+    #[serde(skip)]
+    dependency_sources: IssueMonitorDependencySources,
     legacy_git_launch_failure_migration_version: u32,
     /// Exact failure fingerprints removed by an in-memory migration that has
     /// not necessarily committed yet. An older concurrent snapshot may merge
@@ -7585,6 +7671,12 @@ fn load_issue_monitor_prefs_unlocked(path: &Path) -> io::Result<IssueMonitorPref
     finish_issue_monitor_prefs_load(path, prefs)
 }
 
+/// What a write transaction would load, when it would do nothing else before
+/// its mutation. See `agent_registry::read_settled_project`.
+pub(crate) fn load_settled_issue_monitor_prefs(path: &Path) -> Option<IssueMonitorPrefs> {
+    finish_issue_monitor_prefs_load(path, crate::agent_registry::read_settled_project(path)?).ok()
+}
+
 fn finish_issue_monitor_prefs_load(
     path: &Path,
     mut prefs: IssueMonitorPrefs,
@@ -8575,7 +8667,11 @@ pub fn load_issue_monitor_prefs(path: &Path) -> io::Result<IssueMonitorPrefs> {
 /// Recheck under the prefs writer lock so a concurrently staged newer drain survives.
 /// Ordinary prefs readers and the monitor's explicit hold primitive stay unchanged.
 pub fn load_issue_monitor_prefs_for_running_version(path: &Path) -> io::Result<IssueMonitorPrefs> {
-    if machine_managed_monitor_prefs(path) {
+    // Validate the project before a first migration writes machine state. An
+    // existing policy only needs the normal generation-fenced project read.
+    if machine_managed_monitor_prefs(path)
+        && !matches!(crate::machine_agent_settings::load(), Ok(Some(_)))
+    {
         load_issue_monitor_prefs_unlocked(path)?;
         crate::machine_agent_settings::ensure_migrated()?;
     }
@@ -9333,6 +9429,8 @@ impl IssueMonitorState {
             inbox: Vec::new(),
             dependency_facts: BTreeMap::new(),
             dependency_completions: BTreeMap::new(),
+            scan_observed_dependency_facts: BTreeSet::new(),
+            dependency_sources: IssueMonitorDependencySources::default(),
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
             legacy_git_launch_failure_migration_tombstones: BTreeMap::new(),
@@ -9635,6 +9733,8 @@ impl IssueMonitorState {
     }
 
     pub fn prefs(&self) -> IssueMonitorPrefs {
+        #[cfg(test)]
+        PREFS_BUILDS.set(PREFS_BUILDS.get() + 1);
         let mut prefs = IssueMonitorPrefs {
             agent_registry_revision: self.agent_registry_revision,
             agent_registry_project_key: self.agent_registry_project_key.clone(),
@@ -9791,6 +9891,12 @@ impl IssueMonitorState {
         // Issue #7550: a holder of a retired entry must not publish it again.
         prefs.enforce_retention();
         prefs
+    }
+
+    /// The saved-configuration snapshot for one read-only pass. Building it
+    /// clones every ledger, so rows of the same pass share the first one.
+    fn shared_prefs<'a>(&self, shared: &'a SharedPrefs) -> &'a IssueMonitorPrefs {
+        shared.get_or_init(|| self.prefs())
     }
 
     /// Finalize a numerical cap change inside its existing prefs transaction.
@@ -10985,6 +11091,15 @@ impl IssueMonitorState {
     /// own, so a gate reading the bare floor would keep the Issue out for
     /// good after another candidate was released.
     pub(crate) fn retry_ready_for_saved_profile(&self, issue_number: u64, now: &str) -> bool {
+        self.retry_ready_for_saved_profile_in(&SharedPrefs::new(), issue_number, now)
+    }
+
+    fn retry_ready_for_saved_profile_in(
+        &self,
+        prefs: &SharedPrefs,
+        issue_number: u64,
+        now: &str,
+    ) -> bool {
         // Issue #6689: retry window creation one at a time. An already reserved
         // delivery must not veto itself (or another restored reservation).
         // Once a window exists, its implementation no longer holds this lane.
@@ -11023,7 +11138,7 @@ impl IssueMonitorState {
                     })
                 });
             if self
-                .prefs()
+                .shared_prefs(prefs)
                 .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
                     select_launch_profile(pool, &holds, &[], None, now)
                 })
@@ -11033,7 +11148,7 @@ impl IssueMonitorState {
             }
         } else if !self.launch_profiles.is_empty() {
             let pool = self
-                .prefs()
+                .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(issue_number);
             if select_launch_profile(&pool, &self.provider_quota_holds, &[], None, now)
                 .selected
@@ -15729,27 +15844,45 @@ impl IssueMonitorState {
     /// never inherits positive or inconclusive completion observations.
     pub fn observe_dependency_candidates(&mut self, issues: &[IssueMonitorIssue]) {
         self.dependency_facts.clear();
+        self.scan_observed_dependency_facts.clear();
         self.dependency_completions.clear();
+        // An Issue whose inputs equal the ones read last time has the same
+        // facts; only a changed or new Issue is parsed and hashed again.
+        let previous = std::mem::take(&mut self.dependency_sources).0;
+        let mut sources = BTreeMap::new();
+        let mut repeated = BTreeSet::new();
         for issue in issues {
-            self.observe_dependency_candidate(issue);
+            if !self.scan_observed_dependency_facts.insert(issue.number) {
+                repeated.insert(issue.number);
+            }
+            let source = previous
+                .get(&issue.number)
+                .filter(|source| source.matches(issue))
+                .cloned()
+                .unwrap_or_else(|| std::sync::Arc::new(IssueMonitorDependencySource::read(issue)));
+            self.set_dependency_facts(issue.number, source.facts.clone());
+            sources.insert(issue.number, source);
         }
+        // A number listed twice keeps the facts of its last entry only.
+        self.scan_observed_dependency_facts
+            .retain(|number| !repeated.contains(number));
+        self.dependency_sources = IssueMonitorDependencySources(std::sync::Arc::new(sources));
     }
 
     fn observe_dependency_candidate(&mut self, issue: &IssueMonitorIssue) {
-        let facts = IssueMonitorDependencyFacts {
-            declarations: parse_issue_monitor_dependencies(
-                issue.body.as_deref().unwrap_or(""),
-                issue.number,
-            ),
-            is_spec: has_gwt_spec_label(&issue.labels),
-            state: issue.state,
-            updated_at: issue.updated_at.clone(),
-            source_hash: IssueMonitorDependencyObservation::new(issue, None).source_hash,
-        };
-        if self.dependency_facts.get(&issue.number) != Some(&facts) {
-            self.dependency_completions.remove(&issue.number);
+        self.scan_observed_dependency_facts.remove(&issue.number);
+        self.observe_dependency_facts(issue);
+    }
+
+    fn observe_dependency_facts(&mut self, issue: &IssueMonitorIssue) {
+        self.set_dependency_facts(issue.number, IssueMonitorDependencyFacts::read(issue));
+    }
+
+    fn set_dependency_facts(&mut self, number: u64, facts: IssueMonitorDependencyFacts) {
+        if self.dependency_facts.get(&number) != Some(&facts) {
+            self.dependency_completions.remove(&number);
         }
-        self.dependency_facts.insert(issue.number, facts);
+        self.dependency_facts.insert(number, facts);
     }
 
     /// These answers apply only to the current facts. `None` disables the
@@ -16432,6 +16565,10 @@ impl IssueMonitorState {
     /// planned at `now`, from the same predicates the claim planner and the
     /// runtime's profile/auth gates consult.
     pub fn stall_reason_at(&self, now: &str) -> Option<IssueMonitorStallReason> {
+        self.stall_reason_in(&SharedPrefs::new(), now)
+    }
+
+    fn stall_reason_in(&self, prefs: &SharedPrefs, now: &str) -> Option<IssueMonitorStallReason> {
         use IssueMonitorStallReason as Reason;
         if !self.config.enabled {
             return Some(Reason::Disabled);
@@ -16448,7 +16585,8 @@ impl IssueMonitorState {
         if let Some(hold) = self.launch_admission_hold_at(now) {
             return Some(hold);
         }
-        let (available, candidates) = self.claim_probe_plan(self.effective_max_active_agents());
+        let (available, candidates) =
+            self.claim_probe_plan_in(prefs, self.effective_max_active_agents());
         if available == 0 {
             return Some(Reason::MaxActiveSaturated);
         }
@@ -16468,7 +16606,7 @@ impl IssueMonitorState {
         }
         if !candidates
             .iter()
-            .any(|issue_number| self.retry_ready_for_saved_profile(*issue_number, now))
+            .any(|issue_number| self.retry_ready_for_saved_profile_in(prefs, *issue_number, now))
         {
             return Some(Reason::RetryBackoff);
         }
@@ -17155,12 +17293,19 @@ impl IssueMonitorState {
     }
 
     fn agent_status_without_scan_at(&self, now: &str) -> IssueMonitorAgentStatus {
+        // Row diagnostics read several Project stores; resolve the repository
+        // identity behind their paths once per projection, not once per read.
+        gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
+    }
+
+    fn agent_status_projection_at(&self, now: &str) -> IssueMonitorAgentStatus {
+        let prefs = SharedPrefs::new();
         let failure_surge = self.failure_surge();
         let needs_human = self.needs_human_issue_numbers(failure_surge.as_ref());
         let needs_human_count = self.needs_human_count(&needs_human);
         let status = self.status_view_with_needs_human_count(now, needs_human_count);
         let launch_failures = self.launch_failures_at(now);
-        let stall_reason = self.stall_reason_at(now);
+        let stall_reason = self.stall_reason_in(&prefs, now);
         IssueMonitorAgentStatus {
             verification_capacity: None,
             max_active_agents_scope: machine_max_active_scope(),
@@ -17249,13 +17394,18 @@ impl IssueMonitorState {
                         exclusion_reason: if item.state == MonitorInboxState::Queued {
                             let mut reasons =
                                 item.exclusion_reason.iter().cloned().collect::<Vec<_>>();
-                            reasons.extend(self.claim_candidate_exclusions(item.issue.number));
+                            reasons.extend(
+                                self.claim_candidate_exclusions_in(&prefs, item.issue.number),
+                            );
                             reasons.extend(self.claim_project_policy_hold(item.issue.number));
                             reasons.extend(self.orphaned_delivery_reason(item.issue.number));
                             // Issue #7266 AC-2 / AC-3: only the Issue whose own
                             // floor holds it reads `retry_backoff`, with when it lifts.
-                            if !self.retry_ready_for_saved_profile(item.issue.number, now)
-                                && !self.retry_ready(item.issue.number, now)
+                            if !self.retry_ready_for_saved_profile_in(
+                                &prefs,
+                                item.issue.number,
+                                now,
+                            ) && !self.retry_ready(item.issue.number, now)
                             {
                                 if let Some(floor) = self
                                     .autonomous_records
@@ -18432,27 +18582,45 @@ impl IssueMonitorState {
             {
                 continue;
             }
-            let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
-                item.issue.body.as_deref().unwrap_or(""),
-            );
-            let (state, reason) = match self
+            let (state, reason, verification_ids) = match self
                 .merged_issue_settlements
                 .get(&item.issue.number)
                 .map(|settlement| &settlement.action)
             {
-                Some(MergedIssueSettlementAction::AwaitMeasurement { .. })
-                    if criteria.only_measurement_remaining() => (
-                        MonitorInboxState::AwaitingMeasurement,
-                        "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
-                    ),
-                Some(MergedIssueSettlementAction::AwaitVerification { unmet })
-                    if criteria.unchecked == *unmet
-                        && criteria.only_external_verification_remaining() => (
-                        MonitorInboxState::AwaitingVerification,
-                        "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
-                    ),
+                Some(MergedIssueSettlementAction::AwaitMeasurement { .. }) => (
+                    MonitorInboxState::AwaitingMeasurement,
+                    "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
+                    None,
+                ),
+                Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
+                    MonitorInboxState::AwaitingVerification,
+                    "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
+                    Some(unmet),
+                ),
                 _ => continue,
             };
+            // Recording each candidate and rebasing preferences both revisit
+            // the inbox. Classification can only park this row; if all four
+            // effects already hold, either classification leaves it unchanged.
+            if item.state == state
+                && item.error_message.is_none()
+                && item.exclusion_reason.as_deref() == Some(reason)
+                && !self.queue.contains(&item.issue.number)
+            {
+                continue;
+            }
+            let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
+                item.issue.body.as_deref().unwrap_or(""),
+            );
+            let should_wait = match verification_ids {
+                Some(unmet) => {
+                    criteria.unchecked == *unmet && criteria.only_external_verification_remaining()
+                }
+                None => criteria.only_measurement_remaining(),
+            };
+            if !should_wait {
+                continue;
+            }
             item.state = state;
             item.error_message = None;
             item.exclusion_reason = Some(reason.into());
@@ -20832,6 +21000,19 @@ impl IssueMonitorState {
 
     pub fn record_candidate(&mut self, issue: IssueMonitorIssue) {
         self.observe_dependency_candidate(&issue);
+        self.record_observed_candidate(issue);
+    }
+
+    /// Record an entry of the list this scan's bulk observation just read. Its
+    /// facts are reused unless something observed the Issue again since then.
+    fn record_scanned_candidate(&mut self, issue: IssueMonitorIssue) {
+        if !self.scan_observed_dependency_facts.contains(&issue.number) {
+            self.observe_dependency_candidate(&issue);
+        }
+        self.record_observed_candidate(issue);
+    }
+
+    fn record_observed_candidate(&mut self, issue: IssueMonitorIssue) {
         let issue_number = issue.number;
         let allowed = self.allows_issue_labels(&issue);
         if !allowed {
@@ -22223,7 +22404,12 @@ impl IssueMonitorState {
     /// Shared by the claim planner and its row diagnostics. Delivery
     /// annotations deliberately do not appear here: they are not holds.
     fn claim_candidate_exclusions(&self, issue_number: u64) -> Vec<String> {
-        let mut reasons = self.claim_candidate_exclusions_without_dependencies(issue_number);
+        self.claim_candidate_exclusions_in(&SharedPrefs::new(), issue_number)
+    }
+
+    fn claim_candidate_exclusions_in(&self, prefs: &SharedPrefs, issue_number: u64) -> Vec<String> {
+        let mut reasons =
+            self.claim_candidate_exclusions_without_dependencies_in(prefs, issue_number);
         if let Some(reason) = self.scan_dependency_exclusion(issue_number) {
             reasons.push(reason);
         }
@@ -22231,6 +22417,14 @@ impl IssueMonitorState {
     }
 
     fn claim_candidate_exclusions_without_dependencies(&self, issue_number: u64) -> Vec<String> {
+        self.claim_candidate_exclusions_without_dependencies_in(&SharedPrefs::new(), issue_number)
+    }
+
+    fn claim_candidate_exclusions_without_dependencies_in(
+        &self,
+        prefs: &SharedPrefs,
+        issue_number: u64,
+    ) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.delivered_verification_launch_held(issue_number) {
             reasons.push(DELIVERED_VERIFICATION_HOLD_REASON.into());
@@ -22242,7 +22436,7 @@ impl IssueMonitorState {
                 "merged source is awaiting a passing independent evidence review".to_string(),
             );
         }
-        if let Some(reason) = self.agent_schedule_launch_exclusion(issue_number) {
+        if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, issue_number) {
             reasons.push(reason);
         }
         if let Some(reason) = self.launch_source_exclusion(issue_number) {
@@ -22324,7 +22518,11 @@ impl IssueMonitorState {
     /// commit anything. The planner below only ever walks this list, so a scan
     /// only ever needs to probe this list.
     pub fn claim_probe_plan(&self, active_cap: usize) -> (usize, Vec<u64>) {
-        let (available, candidates) = self.claim_candidate_refresh_plan(active_cap);
+        self.claim_probe_plan_in(&SharedPrefs::new(), active_cap)
+    }
+
+    fn claim_probe_plan_in(&self, prefs: &SharedPrefs, active_cap: usize) -> (usize, Vec<u64>) {
+        let (available, candidates) = self.claim_candidate_refresh_plan_in(prefs, active_cap);
         (
             available,
             candidates
@@ -22337,6 +22535,14 @@ impl IssueMonitorState {
     /// Refresh blocked candidates before completion observation too, so a
     /// cache-fallback pass can confirm a candidate unblocked later in the pass.
     pub fn claim_candidate_refresh_plan(&self, active_cap: usize) -> (usize, Vec<u64>) {
+        self.claim_candidate_refresh_plan_in(&SharedPrefs::new(), active_cap)
+    }
+
+    fn claim_candidate_refresh_plan_in(
+        &self,
+        prefs: &SharedPrefs,
+        active_cap: usize,
+    ) -> (usize, Vec<u64>) {
         let max_active = self.effective_max_active_agents().min(active_cap);
         if !self.config.enabled || max_active == 0 {
             return (0, Vec::new());
@@ -22352,7 +22558,7 @@ impl IssueMonitorState {
             .iter()
             .copied()
             .filter(|issue_number| {
-                self.claim_candidate_exclusions_without_dependencies(*issue_number)
+                self.claim_candidate_exclusions_without_dependencies_in(prefs, *issue_number)
                     .is_empty()
             })
             .collect();
@@ -29724,7 +29930,7 @@ pub fn scan_issue_monitor_candidates(
             // this shared scan loop.
             monitor.closure_held.insert(issue.number);
             if has_queue_label(issue) {
-                monitor.record_candidate(issue.clone());
+                monitor.record_scanned_candidate(issue.clone());
                 if let Some(item) = monitor
                     .inbox
                     .iter_mut()
@@ -29757,7 +29963,7 @@ pub fn scan_issue_monitor_candidates(
             summary.skipped += 1;
             continue;
         }
-        monitor.record_candidate(issue.clone());
+        monitor.record_scanned_candidate(issue.clone());
         if monitor.inbox_item(issue.number).is_some_and(|item| {
             matches!(
                 item.state,
@@ -31090,6 +31296,82 @@ mod tests {
             readiness: IssueMonitorReadiness::NotApplicable,
             updated_at: Some("2026-08-01T00:00:00Z".to_string()),
         }
+    }
+
+    #[test]
+    fn one_scan_hashes_each_candidate_once() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        let candidates = [41, 42, 43].map(|number| {
+            let mut candidate = issue(number);
+            candidate.labels = vec![gwt_github::issue_auto_claim::QUEUED_LABEL.into()];
+            candidate
+        });
+        DEPENDENCY_SOURCE_HASHES.with(|count| count.set(0));
+        scan_issue_monitor_candidates(&mut monitor, &candidates, IDLE_NOW);
+        for candidate in &candidates {
+            assert!(monitor.inbox_item(candidate.number).is_some());
+        }
+        assert_eq!(
+            DEPENDENCY_SOURCE_HASHES.with(std::cell::Cell::get),
+            candidates.len()
+        );
+    }
+
+    #[test]
+    fn a_later_scan_rehashes_only_the_candidates_whose_inputs_changed() {
+        let hashes = || DEPENDENCY_SOURCE_HASHES.with(|count| count.replace(0));
+        let mut candidates = [41, 42, 43, 44, 45, 46].map(issue);
+        candidates[0].body = Some("Blocked-by: #46".into());
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), candidates.len());
+
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), 0);
+
+        // Each input the facts are derived from, changed on its own Issue.
+        candidates[0].body = Some("Blocked-by: #45".into());
+        candidates[1].labels = vec!["gwt-spec".into()];
+        candidates[2].state = IssueMonitorIssueState::Closed;
+        candidates[3].readiness = IssueMonitorReadiness::Ready;
+        candidates[4].updated_at = Some("2026-08-02T00:00:00Z".into());
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), 5);
+
+        // Reused or not, the facts are the ones a first observation derives.
+        let mut fresh = test_monitor(IssueMonitorConfig::default());
+        fresh.observe_dependency_candidates(&candidates);
+        assert_eq!(monitor.dependency_facts, fresh.dependency_facts);
+
+        // An Issue that left the list and returns unchanged is read again.
+        monitor.observe_dependency_candidates(&candidates[1..]);
+        hashes();
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), 1);
+    }
+
+    #[test]
+    fn a_scanned_candidate_observed_again_since_the_scan_read_it_is_rehashed() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        let current = issue(42);
+        let mut stale = current.clone();
+        stale.body = Some("Blocked-by: #7".into());
+        let fact = |monitor: &IssueMonitorState| monitor.dependency_observation(42, None);
+
+        monitor.observe_dependency_candidates(std::slice::from_ref(&current));
+        let observed = fact(&monitor);
+        monitor.record_candidate(stale);
+        assert_ne!(fact(&monitor), observed);
+        monitor.record_scanned_candidate(current.clone());
+        assert_eq!(fact(&monitor), observed);
+
+        // The same number listed twice keeps only its last entry's facts.
+        let mut newer = current.clone();
+        newer.body = Some("Blocked-by: #8".into());
+        monitor.observe_dependency_candidates(&[current.clone(), newer]);
+        assert_ne!(fact(&monitor), observed);
+        monitor.record_scanned_candidate(current);
+        assert_eq!(fact(&monitor), observed);
     }
 
     #[test]
@@ -37553,6 +37835,44 @@ mod tests {
     /// Issue #4918 AC-4: `stall_reason: retry_backoff` answers the same for a
     /// paced retry and for a fleet whose every launch is aborting.
     ///
+    /// Issue #8121: the status projection runs every capacity tick. Each
+    /// queued row used to clone every ledger again just to read the launch
+    /// profiles, so the tick cost grew with the queue.
+    #[test]
+    fn status_projection_builds_the_prefs_snapshot_once_for_all_queued_rows() {
+        let now = "2026-11-14T04:00:00Z";
+        let builds_for = |numbers: &[u64]| {
+            let mut monitor = test_monitor_with_prefs(
+                IssueMonitorConfig {
+                    enabled: true,
+                    max_active: 8,
+                    ..IssueMonitorConfig::default()
+                },
+                IssueMonitorPrefs {
+                    enabled: true,
+                    max_active_agents: 8,
+                    max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+                    launch_profile: Some(test_launch_profile("codex")),
+                    ..IssueMonitorPrefs::default()
+                },
+            );
+            monitor.set_gui_connected(true);
+            let issues = numbers.iter().copied().map(issue).collect::<Vec<_>>();
+            scan_queued_candidates(&mut monitor, &issues, now);
+            let before = PREFS_BUILDS.get();
+            let status = monitor.agent_status_at(now);
+            assert_eq!(status.inbox.len(), numbers.len());
+            PREFS_BUILDS.get() - before
+        };
+        let two_rows = builds_for(&[41, 42]);
+        let six_rows = builds_for(&[41, 42, 43, 44, 45, 46]);
+        assert!(two_rows > 0, "the fixture must consult the saved profiles");
+        assert_eq!(
+            six_rows, two_rows,
+            "the snapshot is built per projection, not per queued row"
+        );
+    }
+
     /// Four rows held by one byte-identical host fault took four operations to
     /// diagnose, and only `pane.read` named the cause. One read answers it now.
     #[test]
@@ -56992,6 +57312,7 @@ mod tests {
                 downloaded_at: now.into(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: true,
+                target_exe: None,
             },
         )
         .unwrap();

@@ -10,8 +10,9 @@ pub(crate) use gwt::agent_capability::{
 #[cfg(test)]
 use gwt::project_transport::send_agent_self_close_acceptance_for_test as send_agent_self_close_acceptance;
 use gwt::project_transport::{
-    access_log_middleware, agent_bridge_bind_ip, agent_router, client_session, AccessLogPolicy,
-    AccessLogSink, TransportEvent, TransportState,
+    access_log_middleware, agent_bridge_bind_ip, agent_router,
+    client_session_with_projection_splices, AccessLogPolicy, AccessLogSink,
+    ProjectionSpliceVersion, TransportEvent, TransportState,
 };
 #[cfg(test)]
 pub(crate) use gwt::project_transport::{
@@ -970,6 +971,7 @@ async fn open_project_through_runtime(
 #[derive(Default, Deserialize)]
 struct WebsocketQuery {
     repo_hash: Option<String>,
+    projection_splice: Option<String>,
 }
 
 impl WebsocketQuery {
@@ -992,11 +994,17 @@ async fn websocket_handler(
     if !websocket_origin_authorized(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let projection_splice = query
+        .projection_splice
+        .as_deref()
+        .and_then(ProjectionSpliceVersion::from_query);
     let scope = match query.scope() {
         Ok(scope) => scope,
         Err(status) => return status.into_response(),
     };
-    ws.on_upgrade(move |socket| client_session(socket, state.transport(), scope))
+    ws.on_upgrade(move |socket| {
+        client_session_with_projection_splices(socket, state.transport(), scope, projection_splice)
+    })
 }
 
 fn handle_frontend_message(
@@ -4333,7 +4341,8 @@ mod tests {
         );
         assert_eq!(
             super::WebsocketQuery {
-                repo_hash: Some(project_a().to_string())
+                repo_hash: Some(project_a().to_string()),
+                ..Default::default()
             }
             .scope()
             .unwrap(),
@@ -4342,7 +4351,8 @@ mod tests {
         for hash in ["", "../project", "0123456789ABCDEF", "0123456789abcde"] {
             assert_eq!(
                 super::WebsocketQuery {
-                    repo_hash: Some(hash.into())
+                    repo_hash: Some(hash.into()),
+                    ..Default::default()
                 }
                 .scope()
                 .unwrap_err(),
@@ -5571,6 +5581,7 @@ mod tests {
                 downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
+                target_exe: None,
             },
         )
         .unwrap();

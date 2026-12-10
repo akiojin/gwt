@@ -25,24 +25,12 @@ use std::{
 
 pub(crate) fn prepare_owner_shell_launch(
     project_root: &Path,
-    window_id: &str,
     config: &mut crate::launch_wizard::ShellLaunchConfig,
-    live_session_ids: &HashSet<String>,
     current: &AtomicBool,
     mut progress: impl FnMut(&str),
 ) -> Result<ProcessLaunch, String> {
     if !current.load(Ordering::Acquire) {
         return Err("shell launch cancelled before preparation".into());
-    }
-    if let Err(error) = super::workspace::save_shell_work_projection(
-        project_root,
-        window_id,
-        config.working_dir.clone(),
-        config.branch.clone(),
-        live_session_ids,
-    ) {
-        tracing::warn!(project_root = %project_root.display(), window_id, %error,
-            "shell Work projection registration skipped");
     }
     progress("Preparing worktree...");
     crate::launch_runtime::resolve_shell_launch_worktree(project_root, config)?;
@@ -4913,7 +4901,31 @@ pub fn issue_monitor_delivery_marker_result(
                 )
             })
         })?;
-    let committed = prefs.pending_launch_deliveries.iter().any(|delivery| {
+    let committed = issue_monitor_delivery_marker_matches(
+        &prefs,
+        issue_number,
+        delivery_id,
+        materializer_id,
+        window_id,
+        workspace_durable,
+    );
+    // Only exact committed ownership resolves an ambiguous response. Keep
+    // an unproven outcome unknown so the ACK handler cannot close the pane.
+    match (committed, unknown) {
+        (false, Some(error)) => Err(error),
+        _ => Ok(committed),
+    }
+}
+
+pub(super) fn issue_monitor_delivery_marker_matches(
+    prefs: &crate::IssueMonitorPrefs,
+    issue_number: u64,
+    delivery_id: &str,
+    materializer_id: &str,
+    window_id: &str,
+    workspace_durable: bool,
+) -> bool {
+    prefs.pending_launch_deliveries.iter().any(|delivery| {
         let marker = if workspace_durable {
             delivery.workspace_durable_window_id.as_deref()
         } else {
@@ -4926,13 +4938,7 @@ pub fn issue_monitor_delivery_marker_result(
             && delivery.materializer_window_id.as_deref() == Some(window_id)
             && delivery.materialized_window_id.as_deref() == Some(window_id)
             && marker == Some(window_id)
-    });
-    // Only exact committed ownership resolves an ambiguous response. Keep
-    // an unproven outcome unknown so the ACK handler cannot close the pane.
-    match (committed, unknown) {
-        (false, Some(error)) => Err(error),
-        _ => Ok(committed),
-    }
+    })
 }
 
 #[cfg(test)]

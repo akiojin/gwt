@@ -130,6 +130,31 @@ struct LocalAgentActivityRefresh {
     running: bool,
     pending: Option<LocalAgentActivityRequest>,
     latest: Option<gwt::LocalAgentActivityView>,
+    /// Signalled when the observer has no request left (#8121).
+    settled: Arc<std::sync::Condvar>,
+}
+
+// A census takes tens of milliseconds. Past this bound the build proceeds with
+// the census it has; its completion still rejects a superseded one.
+const LOCAL_AGENT_ACTIVITY_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Issue #8121: the census a Work build embeds. Every refresh requests a
+/// census and then a build; a build that read the latest census immediately
+/// embedded the previous one, was rejected as superseded when the requested
+/// census differed, and ran a second time. Waiting for the observer keeps it
+/// the only writer of `latest`.
+fn settled_local_agent_activity(
+    refresh: &Mutex<LocalAgentActivityRefresh>,
+    timeout: Duration,
+) -> Option<gwt::LocalAgentActivityView> {
+    let state = lock_recover(refresh);
+    let settled = Arc::clone(&state.settled);
+    let (state, _) = settled
+        .wait_timeout_while(state, timeout, |state| {
+            state.running || state.pending.is_some()
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.latest.clone()
 }
 
 /// Called only by the blocking projection workers. The inventory supplies
@@ -265,7 +290,7 @@ struct ActiveWorkProjectionPrepareInput {
     tab_id: String,
     tab: ProjectTabRuntime,
     sessions: Vec<ActiveAgentSession>,
-    window_pty_statuses: HashMap<String, WindowProcessStatus>,
+    running_windows: HashSet<String>,
     local_agent_candidates: Vec<LocalAgentActivityCandidate>,
     local_agent_owner: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
@@ -284,6 +309,28 @@ struct ActiveWorkProjectionPrepareInput {
     local_worktree_branches: Option<HashSet<String>>,
     profile_context: Option<RuntimeHookProjectionProfileContext>,
     memo: Option<Arc<ActiveWorkProjectionMemo>>,
+    /// The dependency manifest the previous capture left behind (#8121).
+    /// Shared with the project's refresh state so it survives across
+    /// prepares; a capture replaces it with the manifest it produced.
+    dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    /// The project's newest requested generation, shared with its refresh
+    /// state, and the generation this input runs as (#8121). `None` outside
+    /// the refresh broker.
+    latest_generation: Arc<std::sync::atomic::AtomicU64>,
+    run_generation: Option<u64>,
+}
+
+impl ActiveWorkProjectionPrepareInput {
+    /// Issue #8121: a newer request arrived after this run started. The
+    /// broker discards whatever such a run produces, so the run stops at its
+    /// next phase boundary instead of building a result nobody receives.
+    fn overtaken(&self) -> bool {
+        self.run_generation.is_some_and(|generation| {
+            self.latest_generation
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != generation
+        })
+    }
 }
 
 // Diagnosis also observes live processes/Git and health has time-based expiry.
@@ -294,13 +341,105 @@ const ACTIVE_WORK_PROJECTION_MEMO_MAX_AGE: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 struct ActiveWorkProjectionMemo {
     fingerprint: ActiveWorkProjectionFingerprint,
+    diagnosis_dependencies: gwt::cli::execution_state::ProjectionDiagnosisDependencies,
     computed_at: Instant,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct ActiveWorkProjectionFingerprint {
     runtime: serde_json::Value,
-    files: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
+    files: Vec<ProjectionDependencyStamp>,
+}
+
+type ProjectionDependencyStamp = (PathBuf, Option<(SystemTime, u64)>);
+
+/// One enumerated dependency tree from a fingerprint capture: the files it
+/// contributed and the pre-enumeration stamp of every directory it visited.
+#[derive(Debug, Clone)]
+struct ProjectionDependencyScanUnit {
+    files: Vec<PathBuf>,
+    directories: Vec<ProjectionDependencyStamp>,
+}
+
+type ProjectionDependencyScanUnits = HashMap<usize, HashMap<PathBuf, ProjectionDependencyScanUnit>>;
+
+/// The dependency manifest a capture leaves behind (#8121). The next
+/// capture re-enumerates only the trees whose directory stamps moved;
+/// every other tree's file list is reused verbatim. Verification is the
+/// same (mtime, len) stamp comparison [`projection_dependencies_unchanged`]
+/// already trusts after a build, so reuse never weakens the freshness
+/// check: a reused tree is one whose directories provably did not change
+/// since the enumeration that produced it, and every file in it is still
+/// re-stamped for the fingerprint itself.
+#[derive(Debug)]
+struct ActiveWorkProjectionDependencyManifest {
+    sessions_dir: PathBuf,
+    runtime_state_dir: PathBuf,
+    issue_link_cache_dir: PathBuf,
+    hook_revision: usize,
+    /// Roots with their resolved scopes, sorted by root.
+    roots: Vec<(PathBuf, gwt_core::paths::ProjectScope)>,
+    units: ProjectionDependencyScanUnits,
+}
+
+/// Enumerates projection dependency trees, reusing the units of a previous
+/// manifest whose directories are unchanged.
+struct ProjectionDependencyScan<'a> {
+    previous: Option<&'a ProjectionDependencyScanUnits>,
+    built: ProjectionDependencyScanUnits,
+}
+
+impl<'a> ProjectionDependencyScan<'a> {
+    fn new(previous: Option<&'a ActiveWorkProjectionDependencyManifest>, reusable: bool) -> Self {
+        Self {
+            previous: if reusable {
+                previous.map(|manifest| &manifest.units)
+            } else {
+                None
+            },
+            built: HashMap::new(),
+        }
+    }
+
+    fn scan(
+        &mut self,
+        path: &Path,
+        depth: usize,
+    ) -> std::io::Result<(Vec<PathBuf>, Vec<ProjectionDependencyStamp>)> {
+        let built = self.built.entry(depth).or_default();
+        if let Some(unit) = built.get(path) {
+            return Ok((unit.files.clone(), unit.directories.clone()));
+        }
+        if let Some(unit) = self
+            .previous
+            .and_then(|units| units.get(&depth))
+            .and_then(|units| units.get(path))
+        {
+            if projection_dependencies_unchanged(&unit.directories) {
+                built.insert(path.to_path_buf(), unit.clone());
+                return Ok((unit.files.clone(), unit.directories.clone()));
+            }
+        }
+        #[cfg(test)]
+        PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(count.get() + 1));
+        let mut files = Vec::new();
+        let mut directories = Vec::new();
+        projection_dependency_files(path, depth, &mut files, &mut directories)?;
+        built.insert(
+            path.to_path_buf(),
+            ProjectionDependencyScanUnit {
+                files: files.clone(),
+                directories: directories.clone(),
+            },
+        );
+        Ok((files, directories))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROJECTION_DEPENDENCY_ENUMERATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 impl ActiveWorkProjectionFingerprint {
@@ -308,7 +447,21 @@ impl ActiveWorkProjectionFingerprint {
         input: &ActiveWorkProjectionPrepareInput,
         items: &gwt_core::workspace_projection::WorkItemsProjection,
         local_activity: Option<&gwt::LocalAgentActivityView>,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Vec<ProjectionDependencyStamp>)> {
+        Self::capture_with_manifest(input, items, local_activity, None)
+            .map(|(fingerprint, directories, _)| (fingerprint, directories))
+    }
+
+    fn capture_with_manifest(
+        input: &ActiveWorkProjectionPrepareInput,
+        items: &gwt_core::workspace_projection::WorkItemsProjection,
+        local_activity: Option<&gwt::LocalAgentActivityView>,
+        previous: Option<&ActiveWorkProjectionDependencyManifest>,
+    ) -> Option<(
+        Self,
+        Vec<ProjectionDependencyStamp>,
+        Arc<ActiveWorkProjectionDependencyManifest>,
+    )> {
         fn sorted(values: &Option<HashSet<String>>) -> Option<std::collections::BTreeSet<&str>> {
             values
                 .as_ref()
@@ -326,8 +479,7 @@ impl ActiveWorkProjectionFingerprint {
                 &s.display_name, &s.worktree_path, &s.agent_project_root,
                 &s.runtime_target, &s.tab_id,
             )).collect::<Vec<_>>(),
-            "pty": input.window_pty_statuses.iter().map(|(id, status)|
-                (id, format!("{status:?}"))).collect::<std::collections::BTreeMap<_, _>>(),
+            "running_windows": input.running_windows.iter().collect::<std::collections::BTreeSet<_>>(),
             "refs": sorted(&input.work_known_branch_refs),
             "merged": input.work_merged_branches,
             "dirty": sorted(&input.work_dirty_branches),
@@ -338,41 +490,21 @@ impl ActiveWorkProjectionFingerprint {
             "summaries": input.work_ai_summaries,
             "local": sorted(&input.local_worktree_branches),
         });
-        // Issue #8121: resolve each path's repository identity at most once
-        // per capture. The store paths, the hook-health discussion log, and
-        // the trusted directory all derive from that one resolution. The memo
-        // is local: every capture resolves afresh.
-        let mut scopes: HashMap<&Path, gwt_core::paths::ProjectScope> = HashMap::new();
-        let project_hash = scopes
-            .entry(input.project_root.as_path())
-            .or_insert_with(|| gwt_core::paths::resolve_project_scope(&input.project_root))
-            .hash
-            .clone();
-        let works = gwt_core::paths::gwt_workspace_work_items_path(&project_hash);
+        let project_scope = gwt_core::paths::resolve_project_scope(&input.project_root);
+        let project_hash = &project_scope.hash;
+        let works = gwt_core::paths::gwt_workspace_work_items_path(project_hash);
         let mut paths = vec![
             works.with_extension("detachments.json"),
             works,
-            gwt_core::paths::gwt_workspace_projection_path(&project_hash),
-            gwt_core::paths::gwt_workspace_journal_path(&project_hash),
+            gwt_core::paths::gwt_workspace_projection_path(project_hash),
+            gwt_core::paths::gwt_workspace_journal_path(project_hash),
         ];
         // Enumerate only projection dependencies, never the whole HOME. Missing
         // directories are inputs too; any other I/O error disables memoization.
-        projection_dependency_files(&input.sessions_dir, 0, &mut paths).ok()?;
-        projection_dependency_files(
-            &gwt_agent::session::runtime_state_dir_for_pid(&input.sessions_dir, std::process::id()),
-            0,
-            &mut paths,
-        )
-        .ok()?;
-        projection_dependency_files(
-            &input.issue_link_cache_dir.join("issue-links"),
-            0,
-            &mut paths,
-        )
-        .ok()?;
-        projection_dependency_files(&gwt_core::paths::gwt_error_ledger_dir(), 0, &mut paths)
-            .ok()?;
-        let roots = std::iter::once(input.project_root.as_path())
+        let runtime_state_dir =
+            gwt_agent::session::runtime_state_dir_for_pid(&input.sessions_dir, std::process::id());
+        let hook_revision = gwt::cli::hook::health::managed_hook_health_dependency_revision();
+        let root_paths = std::iter::once(input.project_root.as_path())
             .chain(input.sessions.iter().map(|s| s.worktree_path.as_path()))
             .chain(
                 items
@@ -382,11 +514,71 @@ impl ActiveWorkProjectionFingerprint {
                     .filter_map(|container| container.worktree_path.as_deref()),
             )
             .collect::<HashSet<_>>();
-        for root in roots {
-            projection_dependency_files(&root.join(".gwt/skill-state"), 2, &mut paths).ok()?;
-            let scope = scopes
-                .entry(root)
-                .or_insert_with(|| gwt_core::paths::resolve_project_scope(root));
+        // A root that does not exist has no repository to resolve and every
+        // path under it is absent, so its own stamp stands for all of them.
+        // The stamp moves when the root appears, and that capture resolves
+        // and stamps the root path by path again.
+        let mut absent_roots = HashSet::new();
+        let mut roots = Vec::with_capacity(root_paths.len());
+        for root in root_paths {
+            let absent = projection_dependency_stamp(root).ok()?.is_none();
+            let scope = if root == input.project_root {
+                project_scope.clone()
+            } else if absent {
+                gwt_core::paths::ProjectScope {
+                    hash: gwt_core::repo_hash::compute_path_hash(root),
+                    source: gwt_core::paths::ProjectScopeSource::PathFallback,
+                }
+            } else {
+                gwt_core::paths::resolve_project_scope(root)
+            };
+            if absent {
+                absent_roots.insert(root);
+            }
+            roots.push((root.to_path_buf(), scope));
+        }
+        roots.sort_by(|left, right| left.0.cmp(&right.0));
+        // The previous manifest is reusable only when everything that
+        // decides the enumeration structure is unchanged: the fixed scan
+        // roots, the root set with its resolved scopes, and the hook
+        // dependency revision. A hook audit that discovered new dependency
+        // paths bumps the revision, so those paths are re-enumerated in
+        // full, exactly as before this differencing.
+        let reusable = previous.is_some_and(|manifest| {
+            manifest.sessions_dir == input.sessions_dir
+                && manifest.runtime_state_dir == runtime_state_dir
+                && manifest.issue_link_cache_dir == input.issue_link_cache_dir
+                && manifest.hook_revision == hook_revision
+                && manifest.roots == roots
+        });
+        let mut scan = ProjectionDependencyScan::new(previous, reusable);
+        let mut directories = Vec::new();
+        for (directory, depth) in [
+            (input.sessions_dir.clone(), 0),
+            (runtime_state_dir.clone(), 0),
+            (input.issue_link_cache_dir.join("issue-links"), 0),
+            (gwt_core::paths::gwt_error_ledger_dir(), 0),
+        ] {
+            let (files, stamps) = scan.scan(&directory, depth).ok()?;
+            paths.extend(files);
+            directories.extend(stamps);
+        }
+        for (root, scope) in &roots {
+            if absent_roots.contains(root.as_path()) {
+                directories.push((root.clone(), None));
+                paths.push(root.clone());
+                // Hook health also reads outside the worktree: the user
+                // home, the scope's work notes, an ancestor checkout.
+                paths.extend(
+                    gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash)
+                        .into_iter()
+                        .filter(|path| !path.starts_with(root)),
+                );
+                continue;
+            }
+            let (files, stamps) = scan.scan(&root.join(".gwt/skill-state"), 2).ok()?;
+            paths.extend(files);
+            directories.extend(stamps);
             paths.extend(
                 gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash),
             );
@@ -403,7 +595,9 @@ impl ActiveWorkProjectionFingerprint {
                     root,
                     &scope.hash,
                 );
-                projection_dependency_files(&trusted, 2, &mut paths).ok()?;
+                let (files, stamps) = scan.scan(&trusted, 2).ok()?;
+                paths.extend(files);
+                directories.extend(stamps);
             }
         }
         paths.sort();
@@ -416,7 +610,15 @@ impl ActiveWorkProjectionFingerprint {
             })
             .collect::<std::io::Result<Vec<_>>>()
             .ok()?;
-        Some(Self { runtime, files })
+        let manifest = Arc::new(ActiveWorkProjectionDependencyManifest {
+            sessions_dir: input.sessions_dir.clone(),
+            runtime_state_dir,
+            issue_link_cache_dir: input.issue_link_cache_dir.clone(),
+            hook_revision,
+            roots,
+            units: scan.built,
+        });
+        Some((Self { runtime, files }, directories, manifest))
     }
 }
 
@@ -426,6 +628,12 @@ fn projection_dependency_stamp(path: &Path) -> std::io::Result<Option<(SystemTim
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn projection_dependencies_unchanged(stamps: &[ProjectionDependencyStamp]) -> bool {
+    stamps
+        .iter()
+        .all(|(path, before)| projection_dependency_stamp(path).is_ok_and(|after| after == *before))
 }
 
 fn projection_work_items_stamp(project_root: &Path) -> Option<[Option<(SystemTime, u64)>; 2]> {
@@ -440,7 +648,11 @@ fn projection_dependency_files(
     path: &Path,
     depth: usize,
     files: &mut Vec<PathBuf>,
+    directories: &mut Vec<ProjectionDependencyStamp>,
 ) -> std::io::Result<()> {
+    // A directory stamp from before enumeration detects additions and
+    // removals without enumerating the directory again after the build.
+    directories.push((path.to_path_buf(), projection_dependency_stamp(path)?));
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -454,7 +666,7 @@ fn projection_dependency_files(
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() && depth > 0 {
-            projection_dependency_files(&path, depth - 1, files)?;
+            projection_dependency_files(&path, depth - 1, files, directories)?;
         } else if kind.is_file()
             && matches!(
                 path.extension().and_then(|ext| ext.to_str()),
@@ -475,7 +687,16 @@ struct ActiveWorkProjectionProjectRefresh {
     memo: Option<Arc<ActiveWorkProjectionMemo>>,
     close_cache_current: bool,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
+    dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    /// Mirrors `latest_generation` for the worker that is running (#8121).
+    latest_generation_signal: Arc<std::sync::atomic::AtomicU64>,
+    /// The PM status file state the last PM-driven rebuild was requested for
+    /// (#8121). `None` until the first PM notification of this project.
+    pm_status_stamp: Option<PmStatusFileStamp>,
 }
+
+/// Length and modification time of `pm-status.jsonl`; `None` while absent.
+type PmStatusFileStamp = Option<(u64, Option<std::time::SystemTime>)>;
 
 #[derive(Default)]
 pub(crate) struct ActiveWorkProjectionRefreshBroker {
@@ -517,6 +738,17 @@ fn workspace_status_category_wire(
         WorkspaceStatusCategory::Blocked => "blocked",
         WorkspaceStatusCategory::Done => "done",
         WorkspaceStatusCategory::Unknown => "unknown",
+    }
+}
+
+pub(super) fn workspace_work_status_category(
+    item: &gwt_core::workspace_projection::WorkItem,
+) -> &'static str {
+    // SPEC-2359 W-12 FR-352: discarded is a terminal state distinct from Done.
+    if item.discarded {
+        "discarded"
+    } else {
+        workspace_status_category_wire(item.status_category)
     }
 }
 
@@ -1031,7 +1263,7 @@ fn workspace_agent_summary_work_id(
 fn active_work_agent_work_id(
     project_root: &Path,
     agent: &gwt::ActiveWorkAgentView,
-    works: &[gwt::WorkspaceHistoryView],
+    history_by_id: &HashMap<&str, &gwt::WorkspaceHistoryView>,
     legacy_fallback: Option<&str>,
 ) -> Option<String> {
     if let Some(workspace_id) = agent
@@ -1039,7 +1271,7 @@ fn active_work_agent_work_id(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .filter(|workspace_id| works.iter().any(|work| work.id == *workspace_id))
+        .filter(|workspace_id| history_by_id.contains_key(workspace_id))
     {
         return Some(workspace_id.to_string());
     }
@@ -1062,24 +1294,6 @@ fn active_work_agent_work_id(
             .map(str::to_string)
     })
     .or_else(|| legacy_fallback.map(str::to_string))
-}
-
-fn projection_matches_active_work(
-    projection: &gwt_core::workspace_projection::WorkspaceProjection,
-    work_id: &str,
-) -> bool {
-    projection
-        .git_details
-        .as_ref()
-        .and_then(|details| {
-            gwt_core::workspace_projection::canonical_work_id(
-                &projection.project_root,
-                details.branch.as_deref(),
-                details.worktree_path.as_deref(),
-            )
-        })
-        .as_deref()
-        == Some(work_id)
 }
 
 /// SPEC-2359 Phase W-12 Slice 2 (FR-348): with `agent_session_id` as the
@@ -1168,26 +1382,6 @@ pub(super) fn reset_history_git_identity_conflict_checks() {
 #[cfg(test)]
 pub(super) fn history_git_identity_conflict_checks() -> usize {
     HISTORY_GIT_IDENTITY_CONFLICT_CHECKS.with(std::cell::Cell::get)
-}
-
-fn find_active_work_history<'a>(
-    work_id: &str,
-    session_id: Option<&str>,
-    branch: Option<&str>,
-    worktree: Option<&str>,
-    works: &'a [gwt::WorkspaceHistoryView],
-) -> Option<&'a gwt::WorkspaceHistoryView> {
-    works.iter().find(|item| item.id == work_id).or_else(|| {
-        let session_id = session_id?.trim();
-        works.iter().find(|item| {
-            if session_id.is_empty() || history_git_identity_conflicts(branch, worktree, item) {
-                return false;
-            }
-            item.agents
-                .iter()
-                .any(|history_agent| history_agent.session_id == session_id)
-        })
-    })
 }
 
 /// SPEC-3075: title shapes that are identifiers, not a declared work purpose.
@@ -1447,24 +1641,51 @@ fn active_work_items_from_projection(
     works: &[gwt::WorkspaceHistoryView],
     journal_title_by_session: &std::collections::HashMap<String, String>,
 ) -> Vec<gwt::ActiveWorkItemView> {
-    let mut grouped: Vec<(String, Vec<gwt::ActiveWorkAgentView>)> = Vec::new();
-    for agent in agents {
-        let work_id =
-            active_work_agent_work_id(&projection.project_root, agent, works, Some(&projection.id))
-                .unwrap_or_else(|| projection.id.clone());
-        if let Some((_, group_agents)) = grouped.iter_mut().find(|(id, _)| id == &work_id) {
-            group_agents.push(agent.clone());
-        } else {
-            grouped.push((work_id, vec![agent.clone()]));
+    let mut history_by_id = HashMap::with_capacity(works.len());
+    let mut history_by_session: HashMap<&str, Vec<_>> = HashMap::new();
+    for work in works {
+        history_by_id.entry(work.id.as_str()).or_insert(work);
+        for agent in &work.agents {
+            if !agent.session_id.is_empty() {
+                history_by_session
+                    .entry(agent.session_id.as_str())
+                    .or_default()
+                    .push(work);
+            }
         }
     }
+    let mut grouped: Vec<(String, Vec<gwt::ActiveWorkAgentView>)> = Vec::new();
+    let mut group_positions = HashMap::with_capacity(agents.len());
+    for agent in agents {
+        let work_id = active_work_agent_work_id(
+            &projection.project_root,
+            agent,
+            &history_by_id,
+            Some(&projection.id),
+        )
+        .unwrap_or_else(|| projection.id.clone());
+        // Preserve the first agent's row position and the priority order within each Work.
+        let position = *group_positions.entry(work_id).or_insert_with_key(|id| {
+            grouped.push((id.clone(), Vec::new()));
+            grouped.len() - 1
+        });
+        grouped[position].1.push(agent.clone());
+    }
 
+    let projection_work_id = projection.git_details.as_ref().and_then(|details| {
+        gwt_core::workspace_projection::canonical_work_id(
+            &projection.project_root,
+            details.branch.as_deref(),
+            details.worktree_path.as_deref(),
+        )
+    });
+    let fallback_status = std::cell::OnceCell::new();
     let mut active_works = grouped
         .into_iter()
         .map(|(work_id, agents)| {
             let first_agent = agents.first();
             let is_current_projection = work_id == projection.id
-                || projection_matches_active_work(projection, &work_id)
+                || projection_work_id.as_deref() == Some(work_id.as_str())
                 || first_agent
                     .is_some_and(|agent| agent_matches_projection_git_details(projection, agent));
             // Effective live identity is the Agent value plus current
@@ -1497,13 +1718,19 @@ fn active_work_items_from_projection(
                         None
                     }
                 });
-            let history = find_active_work_history(
-                &work_id,
-                first_agent.map(|agent| agent.session_id.as_str()),
-                live_branch_value.as_deref(),
-                live_worktree_value.as_deref(),
-                works,
-            );
+            let history = history_by_id.get(work_id.as_str()).copied().or_else(|| {
+                history_by_session
+                    .get(first_agent?.session_id.trim())?
+                    .iter()
+                    .copied()
+                    .find(|item| {
+                        !history_git_identity_conflicts(
+                            live_branch_value.as_deref(),
+                            live_worktree_value.as_deref(),
+                            item,
+                        )
+                    })
+            });
             let container = history.and_then(|item| item.execution_containers.first());
             let active_agents = agents
                 .iter()
@@ -1526,7 +1753,11 @@ fn active_work_items_from_projection(
             } else if let Some(history) = history {
                 history.status_category.clone()
             } else {
-                workspace_status_category_wire(projection.effective_status_category()).to_string()
+                fallback_status
+                    .get_or_init(|| {
+                        workspace_status_category_wire(projection.effective_status_category())
+                    })
+                    .to_string()
             };
             let status_text = if is_current_projection {
                 projection.status_text.clone()
@@ -1726,21 +1957,7 @@ fn append_paused_work_items(
         let branch = container.and_then(|value| value.branch.clone());
         let worktree_path = container.and_then(|value| value.worktree_path.clone());
         if terminal
-            && active_works.iter().any(|row| {
-                row.branch
-                    .as_deref()
-                    .zip(branch.as_deref())
-                    .is_some_and(|(left, right)| {
-                        normalize_branch_name(left) == normalize_branch_name(right)
-                    })
-                    || row
-                        .worktree_path
-                        .as_deref()
-                        .zip(worktree_path.as_deref())
-                        .is_some_and(|(left, right)| {
-                            projection_worktree_paths_match(Path::new(left), Path::new(right))
-                        })
-            })
+            && presence.contains_materialization(branch.as_deref(), worktree_path.as_deref())
         {
             continue;
         }
@@ -1848,12 +2065,8 @@ fn append_paused_work_items(
             row.owner = None;
             row.linked_issue_numbers.clear();
         }
+        presence.register(&row);
         active_works.push(row);
-        presence.register(
-            active_works
-                .last()
-                .expect("a paused Work was appended immediately before indexing"),
-        );
     }
 }
 
@@ -1876,6 +2089,8 @@ struct ActiveWorkGitIdentity {
 struct ActiveWorkPresenceIndex {
     ids: HashSet<String>,
     git_identities_by_session: HashMap<String, Vec<ActiveWorkGitIdentity>>,
+    branches: HashSet<String>,
+    worktree_paths: HashSet<PathBuf>,
 }
 
 impl ActiveWorkPresenceIndex {
@@ -1889,6 +2104,13 @@ impl ActiveWorkPresenceIndex {
 
     fn register(&mut self, work: &gwt::ActiveWorkItemView) {
         self.ids.insert(work.id.clone());
+        if let Some(branch) = work.branch.as_deref() {
+            self.branches.insert(normalize_branch_name(branch));
+        }
+        if let Some(path) = work.worktree_path.as_deref() {
+            self.worktree_paths
+                .insert(projection_worktree_path_key(Path::new(path)));
+        }
         let identity = ActiveWorkGitIdentity {
             branch: work.branch.clone(),
             worktree_path: work.worktree_path.clone(),
@@ -1904,6 +2126,14 @@ impl ActiveWorkPresenceIndex {
                 .or_default()
                 .push(identity.clone());
         }
+    }
+
+    fn contains_materialization(&self, branch: Option<&str>, worktree: Option<&str>) -> bool {
+        branch.is_some_and(|branch| self.branches.contains(&normalize_branch_name(branch)))
+            || worktree.is_some_and(|path| {
+                self.worktree_paths
+                    .contains(&projection_worktree_path_key(Path::new(path)))
+            })
     }
 
     fn contains_history(&self, work: &gwt::WorkspaceHistoryView) -> bool {
@@ -2002,14 +2232,7 @@ fn workspace_work_item_view_from_item_with_owner_ledgers(
         intent: item.intent.clone(),
         summary: item.summary.clone(),
         progress_summary: item.progress_summary.clone(),
-        // SPEC-2359 Phase W-12 Slice 4 (FR-352): a discarded Work surfaces as the
-        // dedicated `"discarded"` status so the Work surface and the Paused
-        // exclusion treat it as a terminal close distinct from Done.
-        status_category: if item.discarded {
-            "discarded".to_string()
-        } else {
-            workspace_status_category_wire(item.status_category).to_string()
-        },
+        status_category: workspace_work_status_category(item).into(),
         owner: item.owner.clone(),
         created_at: item.created_at.to_rfc3339_seconds(),
         updated_at: item.updated_at.to_rfc3339_seconds(),
@@ -2911,6 +3134,9 @@ fn assign_and_merge_workspace_groups_impl(
     session_index: Option<&std::collections::HashMap<&str, &gwt_agent::Session>>,
     owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
 ) {
+    // A large shell history can share one worktree. Resolve each distinct
+    // spelling once in this projection, including the fallback for missing paths.
+    let mut group_keys = HashMap::new();
     for work in active_works.iter_mut() {
         if work.works.is_empty() {
             let child = active_workspace_child_work(work, session_index, owner_ledgers);
@@ -2921,37 +3147,45 @@ fn assign_and_merge_workspace_groups_impl(
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let worktree = work.worktree_path.as_deref().map(std::path::Path::new);
-        let key = gwt_core::workspace_projection::canonical_work_id(project_root, branch, None)
-            .or_else(|| {
-                gwt_core::workspace_projection::canonical_work_id(project_root, None, worktree)
+        let worktree = if branch.is_some() {
+            None
+        } else {
+            work.worktree_path.as_deref()
+        };
+        let key = group_keys
+            .entry((branch, worktree))
+            .or_insert_with(|| {
+                gwt_core::workspace_projection::canonical_work_id(
+                    project_root,
+                    branch,
+                    worktree.map(Path::new),
+                )
             })
+            .clone()
             .unwrap_or_else(|| work.id.clone());
         work.workspace_key = Some(key);
     }
 
-    let mut merged: Vec<gwt::ActiveWorkItemView> = Vec::with_capacity(active_works.len());
+    let mut merged: Vec<(gwt::ActiveWorkItemView, bool)> = Vec::with_capacity(active_works.len());
     let mut index_by_key: HashMap<String, usize> = HashMap::new();
-    for work in active_works.drain(..) {
+    for mut work in active_works.drain(..) {
         let key = work
             .workspace_key
             .clone()
             .unwrap_or_else(|| work.id.clone());
         match index_by_key.get(&key) {
             Some(&slot) => {
-                let target = &mut merged[slot];
+                let (target, has_merged_children) = &mut merged[slot];
+                *has_merged_children = true;
                 let mut linked_issue_numbers = target.linked_issue_numbers.clone();
                 linked_issue_numbers.extend(&work.linked_issue_numbers);
                 linked_issue_numbers.sort_unstable();
                 linked_issue_numbers.dedup();
                 let newer = updated_at_is_newer(&work.updated_at, &target.updated_at);
                 let mut agents = std::mem::take(&mut target.agents);
-                agents.extend(work.agents.iter().cloned());
+                agents.append(&mut work.agents);
                 let mut child_works = std::mem::take(&mut target.works);
-                child_works.extend(work.works.iter().cloned());
-                child_works.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-                let mut seen_work_ids = HashSet::new();
-                child_works.retain(|child| seen_work_ids.insert(child.id.clone()));
+                child_works.append(&mut work.works);
                 let active_agents = target.active_agents + work.active_agents;
                 let blocked_agents = target.blocked_agents + work.blocked_agents;
                 let session_agent_total = target.session_agent_total + work.session_agent_total;
@@ -3000,18 +3234,28 @@ fn assign_and_merge_workspace_groups_impl(
                 target.pr_number = pr_number;
                 target.pr_url = pr_url;
                 target.pr_state = pr_state;
-                if target.branch.is_none() {
-                    // keep any branch the group knows about
-                    target.branch = merged_branch_fallback(&target.agents);
-                }
             }
             None => {
                 index_by_key.insert(key, merged.len());
-                merged.push(work);
+                merged.push((work, false));
             }
         }
     }
-    *active_works = merged;
+    active_works.extend(merged.into_iter().map(|(mut work, has_merged_children)| {
+        if has_merged_children {
+            // Membership order is stable across appends. Look for a fallback
+            // once, after the newest representative and all members are known.
+            if work.branch.is_none() {
+                work.branch = merged_branch_fallback(&work.agents);
+            }
+            work.works
+                .sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+            let mut seen_work_ids = HashSet::new();
+            work.works
+                .retain(|child| seen_work_ids.insert(child.id.clone()));
+        }
+        work
+    }));
 }
 
 fn active_workspace_child_work(
@@ -3310,6 +3554,19 @@ fn prepare_active_work_projection(
     input: ActiveWorkProjectionPrepareInput,
     local_activity: Option<gwt::LocalAgentActivityView>,
 ) -> gwt_core::error::Result<Option<PreparedActiveWorkProjection>> {
+    gwt_core::repo_hash::with_repo_identity_memo(|repo_identities| {
+        prepare_active_work_projection_with_identities(input, local_activity, repo_identities)
+    })
+}
+
+fn prepare_active_work_projection_with_identities(
+    input: ActiveWorkProjectionPrepareInput,
+    local_activity: Option<gwt::LocalAgentActivityView>,
+    repo_identities: &gwt_core::repo_hash::RepoIdentityMemo,
+) -> gwt_core::error::Result<Option<PreparedActiveWorkProjection>> {
+    if input.overtaken() {
+        return Ok(None);
+    }
     let sessions = input.sessions.iter().collect::<Vec<_>>();
     // The stability window includes the load, including synthesized empty
     // Work state whose Arc identity can legitimately change on every read.
@@ -3328,14 +3585,31 @@ fn prepare_active_work_projection(
         .lock_wait_micros
         .saturating_add(cache_lock_wait_micros);
     drop(work_items_cache);
-    let fingerprint =
-        ActiveWorkProjectionFingerprint::capture(&input, &work_items, local_activity.as_ref());
+    let hook_dependencies = gwt::cli::hook::health::managed_hook_health_dependency_revision();
+    let previous_manifest = lock_recover(&input.dependency_manifest).clone();
+    let captured = ActiveWorkProjectionFingerprint::capture_with_manifest(
+        &input,
+        &work_items,
+        local_activity.as_ref(),
+        previous_manifest.as_deref(),
+    );
+    if let Some((_, _, manifest)) = &captured {
+        *lock_recover(&input.dependency_manifest) = Some(Arc::clone(manifest));
+    }
+    let dependencies = captured.map(|(fingerprint, directories, _)| (fingerprint, directories));
     if input.memo.as_ref().is_some_and(|memo| {
         memo.computed_at.elapsed() < ACTIVE_WORK_PROJECTION_MEMO_MAX_AGE
             && work_items_stamp.is_some()
             && work_items_stamp == projection_work_items_stamp(&input.project_root)
-            && fingerprint.as_ref() == Some(&memo.fingerprint)
+            && dependencies
+                .as_ref()
+                .is_some_and(|(fingerprint, _)| fingerprint == &memo.fingerprint)
+            && memo.diagnosis_dependencies.unchanged()
+            && repo_identities.dependencies_unchanged()
     }) {
+        return Ok(None);
+    }
+    if input.overtaken() {
         return Ok(None);
     }
     #[cfg(test)]
@@ -3369,6 +3643,9 @@ fn prepare_active_work_projection(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .load_shared(&input.sessions_dir);
+    let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::for_project_layout(
+        &input.project_root,
+    );
     let mut view = if let Some(mut projection) = loaded_projection {
         let had_saved_agents = !projection.agents.is_empty();
         let cleanup_candidate = workspace_cleanup_candidate_for_projection(&projection, &sessions);
@@ -3379,15 +3656,7 @@ fn prepare_active_work_projection(
         );
         let updated_at = gwt_core::timestamp::UtcTimestamp::now();
         retain_live_workspace_agents(&mut projection, &sessions, updated_at);
-        projection.reconcile_shell_status(
-            |window_id| {
-                matches!(
-                    input.window_pty_statuses.get(window_id),
-                    Some(WindowProcessStatus::Running)
-                )
-            },
-            updated_at,
-        );
+        projection.reconcile_shell_status(|id| input.running_windows.contains(id), None);
         if had_saved_agents && !projection.has_current_agents() {
             projection.reset_idle_identity(&input.tab.title, updated_at);
         }
@@ -3403,21 +3672,25 @@ fn prepare_active_work_projection(
             .collect::<Vec<_>>();
         let session_index = work_session_index(agent_sessions.iter().map(Arc::as_ref));
         let resume_branches = ResumeBranchIndex::scanned(input.work_known_branch_refs.as_ref());
-        // Issue #8121: one decode of the owner ledger store for every row
-        // diagnosed by this build. Dropped with the build, never reused.
-        let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::default();
-        let workspaces = work_items
+        // The per-Work views are the longest phase of a build; an overtaken
+        // run leaves it at the next Work.
+        let Some(workspaces) = work_items
             .work_items
             .iter()
             .map(|item| {
-                workspace_work_item_view_from_item_with_owner_ledgers(
-                    item,
-                    &session_index,
-                    resume_branches,
-                    Some(&owner_ledgers),
-                )
+                (!input.overtaken()).then(|| {
+                    workspace_work_item_view_from_item_with_owner_ledgers(
+                        item,
+                        &session_index,
+                        resume_branches,
+                        Some(&owner_ledgers),
+                    )
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
         let mut view = active_work_projection_from_saved_with_journal(
             projection,
             journal_entries,
@@ -3521,16 +3794,17 @@ fn prepare_active_work_projection(
     attach_agent_names(&mut view, &agent_names_for_tab(&input.tab));
     view.local_agent_activity = local_activity.clone();
     let projection_ms = projection_started.elapsed().as_millis() as u64;
-    let clone_started = Instant::now();
     let event = BackendEvent::ActiveWorkProjection {
-        projection: Box::new(view.clone()),
+        projection: Box::new(view),
     };
-    let clone_ms = clone_started.elapsed().as_millis() as u64;
     let (payload, serialization_ms) =
         serialize_active_work_projection_event_with(&event, |event| {
             serde_json::to_string(event).map_err(|error| error.to_string())
         })
         .map_err(gwt_core::error::GwtError::Other)?;
+    let BackendEvent::ActiveWorkProjection { projection } = event else {
+        unreachable!("serialized an Active Work projection");
+    };
     let context = input
         .profile_context
         .unwrap_or(RuntimeHookProjectionProfileContext {
@@ -3540,25 +3814,33 @@ fn prepare_active_work_projection(
     Ok(Some(PreparedActiveWorkProjection {
         // A concurrent writer may have changed a dependency while we built.
         // Keep the normal refresh behavior, but never memoize that mixed read.
-        memo: fingerprint
-            .filter(|before| {
+        memo: dependencies
+            .filter(|(fingerprint, directories)| {
                 work_items_stamp.is_some()
                     && work_items_stamp == projection_work_items_stamp(&input.project_root)
-                    && ActiveWorkProjectionFingerprint::capture(
-                        &input,
-                        &work_items,
-                        local_activity.as_ref(),
-                    )
-                    .as_ref()
-                        == Some(before)
+                    && projection_dependencies_unchanged(directories)
+                    && projection_dependencies_unchanged(&fingerprint.files)
+                    && repo_identities.dependencies_unchanged()
+                    && owner_ledgers.dependencies_unchanged()
+                    // A hook audit can discover paths outside the original
+                    // manifest. Re-enumerate only when that list may have changed.
+                    && (hook_dependencies
+                        == gwt::cli::hook::health::managed_hook_health_dependency_revision()
+                        || ActiveWorkProjectionFingerprint::capture(
+                            &input,
+                            &work_items,
+                            local_activity.as_ref(),
+                        )
+                        .is_some_and(|(after, _)| after == *fingerprint))
             })
-            .map(|fingerprint| {
-                Arc::new(ActiveWorkProjectionMemo {
+            .and_then(|(fingerprint, _)| {
+                Some(Arc::new(ActiveWorkProjectionMemo {
                     fingerprint,
+                    diagnosis_dependencies: owner_ledgers.diagnosis_dependencies()?,
                     computed_at: Instant::now(),
-                })
+                }))
             }),
-        projection: view,
+        projection: *projection,
         dispatch: PreparedActiveWorkDispatch {
             context: input.context.clone(),
             payload,
@@ -3568,7 +3850,7 @@ fn prepare_active_work_projection(
                 cache_hit: load_profile.cache_hit,
                 lock_wait_ms: load_profile.lock_wait_micros / 1_000,
                 parse_ms: load_profile.parse_micros / 1_000,
-                clone_ms,
+                clone_ms: 0,
                 serialization_ms,
                 projection_ms,
             },
@@ -4029,7 +4311,7 @@ fn merge_fresh_cached_root(
 fn merge_workspace_projection_membership_cache_only(
     cached: &mut gwt::ActiveWorkProjectionView,
     project_root: &Path,
-    fresh: &gwt_core::workspace_projection::WorkspaceProjection,
+    fresh: gwt_core::workspace_projection::WorkspaceProjection,
 ) {
     let previous_authoritative_session_ids = cached
         .agents
@@ -4078,12 +4360,8 @@ fn merge_workspace_projection_membership_cache_only(
         }
     }
 
-    // `WorkspaceProjection` is the current-state record (metadata plus
-    // `WorkspaceAgentSummary` membership); it has no Work/journal/Session
-    // history fields. This clone is therefore proportional only to fresh
-    // visible membership.
     let mut fresh_view =
-        active_work_projection_from_saved_with_journal(fresh.clone(), Vec::new(), Vec::new(), None);
+        active_work_projection_from_saved_with_journal(fresh, Vec::new(), Vec::new(), None);
     assign_and_merge_workspace_groups_cache_only(&mut fresh_view.active_works, project_root);
     move_cached_agents_into_fresh(&mut fresh_view.agents, &mut top_level_agents);
     move_cached_agents_into_fresh(&mut fresh_view.unassigned_agents, &mut top_level_agents);
@@ -4247,6 +4525,78 @@ fn agent_roster_assignment_view(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static ROSTER_BOARD_HISTORY_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length and modification time of every file the Board history is read
+/// from: the segment manifest, the legacy single log and each segment.
+/// `None` when a store cannot be listed, so nothing is reused on its account.
+fn roster_board_history_stamp(project_root: &Path) -> Option<RosterBoardHistoryStamp> {
+    let file = |path: PathBuf| match std::fs::metadata(&path) {
+        Ok(metadata) => Some((path, Some((metadata.len(), metadata.modified().ok())))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+        Err(_) => None,
+    };
+    let mut stamp = vec![
+        file(gwt_core::coordination::coordination_events_manifest_path(
+            project_root,
+        ))?,
+        file(gwt_core::coordination::coordination_events_path(
+            project_root,
+        ))?,
+    ];
+    match std::fs::read_dir(gwt_core::coordination::coordination_events_segments_dir(
+        project_root,
+    )) {
+        Ok(segments) => {
+            let mut segments = segments
+                .map(|segment| file(segment.ok()?.path()))
+                .collect::<Option<Vec<_>>>()?;
+            segments.sort();
+            stamp.extend(segments);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(stamp)
+}
+
+type RosterBoardHistoryStamp = Vec<(PathBuf, Option<(u64, Option<std::time::SystemTime>)>)>;
+type RosterBoardHistory = Arc<Vec<gwt_core::coordination::BoardEntry>>;
+
+/// The whole Board history the roster attributes posts from.
+///
+/// Issue #8121: every roster refresh decoded the complete Board event log.
+/// The decoded history is kept per project and reused while the files it was
+/// read from are unchanged. They are stamped before the read: a post that
+/// lands during it is decoded by this call and once more by the next.
+fn roster_board_entries(project_root: &Path) -> gwt_core::error::Result<RosterBoardHistory> {
+    static HISTORIES: std::sync::OnceLock<
+        Mutex<HashMap<PathBuf, (RosterBoardHistoryStamp, RosterBoardHistory)>>,
+    > = std::sync::OnceLock::new();
+    let histories = HISTORIES.get_or_init(Default::default);
+    let stamp = roster_board_history_stamp(project_root);
+    if let Some(stamp) = &stamp {
+        if let Some((held, history)) = lock_recover(histories).get(project_root) {
+            if held == stamp {
+                return Ok(Arc::clone(history));
+            }
+        }
+    }
+    #[cfg(test)]
+    ROSTER_BOARD_HISTORY_LOADS.with(|loads| loads.set(loads.get() + 1));
+    let history = Arc::new(gwt_core::coordination::load_entries_since(
+        project_root,
+        gwt_core::timestamp::UtcTimestamp::MIN,
+    )?);
+    if let Some(stamp) = stamp {
+        lock_recover(histories).insert(project_root.to_owned(), (stamp, Arc::clone(&history)));
+    }
+    Ok(history)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn agent_roster_view_from_snapshot(
     context: &ProjectContext,
@@ -4300,11 +4650,30 @@ fn agent_roster_view_from_snapshot(
             Ok((session.id.clone(), resolved))
         })
         .collect::<std::io::Result<_>>()?;
+    let sessions_by_id: HashMap<_, _> = sessions
+        .iter()
+        .map(|&session| (session.id.as_str(), session))
+        .collect();
+    let mut posts_by_session: HashMap<_, Vec<_>> = HashMap::new();
+    for entry in entries {
+        if let Some(session_id) = entry.origin_session_id.as_deref() {
+            posts_by_session.entry(session_id).or_default().push(entry);
+        }
+    }
     let posts_for = |session_id: &str| {
-        entries
-            .iter()
-            .filter(|entry| entry.origin_session_id.as_deref() == Some(session_id))
-            .collect::<Vec<_>>()
+        posts_by_session
+            .get(session_id)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let registered_pm = gwt::pm_registry::load_pm_prefs(
+        &gwt::pm_registry::pm_prefs_path_for_repo_path(&context.project_root),
+    )
+    .ok()
+    .and_then(|prefs| prefs.registration)
+    .map(|registration| registration.session_id);
+    let is_pm = |session_id: &str, worktree: Option<&Path>| {
+        worktree.is_some_and(gwt::pm_registry::is_canonical_pm_worktree)
+            || (!session_id.is_empty() && registered_pm.as_deref() == Some(session_id))
     };
     // Issue #7649: history names the execution environment a row's tool runs
     // on. Unreadable definitions leave it unknown without failing the roster.
@@ -4425,11 +4794,10 @@ fn agent_roster_view_from_snapshot(
         else {
             continue;
         };
-        let session = sessions.iter().find(|session| session.id == *session_id);
-        if gwt::pm_registry::pane_is_pm(
-            &context.project_root,
+        let session = sessions_by_id.get(session_id.as_str()).copied();
+        if is_pm(
+            session_id,
             session.map(|session| session.worktree_path.as_path()),
-            Some(session_id),
         ) {
             continue;
         }
@@ -4492,11 +4860,7 @@ fn agent_roster_view_from_snapshot(
         let Some(name) = session.agent_name.as_ref() else {
             continue;
         };
-        if gwt::pm_registry::pane_is_pm(
-            &context.project_root,
-            Some(&session.worktree_path),
-            Some(&session.id),
-        ) {
+        if is_pm(&session.id, Some(&session.worktree_path)) {
             continue;
         }
         let key = member_ids
@@ -4530,10 +4894,7 @@ fn agent_roster_view_from_snapshot(
     let inventory = gwt::session_inventory::observe_sessions(&context.project_root, sessions_dir);
     let mut by_session = BTreeMap::new();
     for observed in inventory.sessions {
-        let Some(session) = sessions
-            .iter()
-            .find(|session| session.id == observed.session_id)
-        else {
+        let Some(session) = sessions_by_id.get(observed.session_id.as_str()) else {
             continue;
         };
         let posts = posts_for(&session.id);
@@ -4676,10 +5037,7 @@ impl AppRuntime {
                 let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()?;
                 let prefs = snapshot.project_snapshot(&context_owned.project_key)?;
                 let sessions = gwt_agent::session_ledger::load_sessions_shared(&sessions_dir)?;
-                let entries = gwt_core::coordination::load_entries_since(
-                    &context_owned.project_root,
-                    gwt_core::timestamp::UtcTimestamp::MIN,
-                );
+                let entries = roster_board_entries(&context_owned.project_root);
                 let complete = entries.is_ok();
                 agent_roster_view_from_snapshot(
                     &context_owned,
@@ -4870,10 +5228,7 @@ impl AppRuntime {
             let event = if let Some(prefs) = prefs {
                 match gwt_agent::session_ledger::load_sessions_shared(&sessions_dir) {
                     Ok(sessions) => {
-                        let entries = gwt_core::coordination::load_entries_since(
-                            &context_owned.project_root,
-                            gwt_core::timestamp::UtcTimestamp::MIN,
-                        );
+                        let entries = roster_board_entries(&context_owned.project_root);
                         let complete = entries.is_ok();
                         let view = if tuning {
                             agent_roster_view_from_snapshot(
@@ -5269,20 +5624,38 @@ impl AppRuntime {
         true
     }
 
+    fn running_projection_windows(&self) -> HashSet<String> {
+        let mut running = HashSet::new();
+        for (id, status) in &self.window_pty_statuses {
+            if *status == WindowProcessStatus::Running {
+                running.insert(id.clone());
+                // Shell Works carry the owner's pane ID. A GUI tab can attach
+                // that pane under a different local window ID.
+                if let Some(runtime) = self.runtimes.get(id) {
+                    if !runtime.owner_pane_id.is_empty() {
+                        running.insert(runtime.owner_pane_id.clone());
+                    }
+                }
+            }
+        }
+        running
+    }
+
     fn active_work_projection_prepare_input(
         &self,
         tab: &ProjectTabRuntime,
         profile_context: Option<RuntimeHookProjectionProfileContext>,
     ) -> ActiveWorkProjectionPrepareInput {
         let project_root = tab.project_root.clone();
-        let local_activity_refresh = self
-            .active_work_projection_refresh
-            .borrow_mut()
-            .projects
-            .entry(project_root.clone())
-            .or_default()
-            .local_activity_refresh
-            .clone();
+        let (local_activity_refresh, dependency_manifest, latest_generation) = {
+            let mut broker = self.active_work_projection_refresh.borrow_mut();
+            let project = broker.projects.entry(project_root.clone()).or_default();
+            (
+                project.local_activity_refresh.clone(),
+                project.dependency_manifest.clone(),
+                project.latest_generation_signal.clone(),
+            )
+        };
         ActiveWorkProjectionPrepareInput {
             context: self.project_context(&tab.id).expect("open project context"),
             project_root: project_root.clone(),
@@ -5294,10 +5667,13 @@ impl AppRuntime {
                 .filter(|session| session.tab_id == tab.id)
                 .cloned()
                 .collect(),
-            window_pty_statuses: self.window_pty_statuses.clone(),
+            running_windows: self.running_projection_windows(),
             local_agent_candidates: self.local_agent_activity_candidates(&tab.id),
             local_agent_owner: self.local_agent_activity_owner(&tab.id),
             local_activity_refresh,
+            dependency_manifest,
+            latest_generation,
+            run_generation: None,
             sessions_dir: self.sessions_dir.clone(),
             issue_link_cache_dir: self.issue_link_cache_dir.clone(),
             session_ledger_cache: self.active_work_session_ledger_cache.clone(),
@@ -5361,6 +5737,7 @@ impl AppRuntime {
                 let mut state = lock_recover(&worker_refresh);
                 let Some(request) = state.pending.take() else {
                     state.running = false;
+                    state.settled.notify_all();
                     return;
                 };
                 request
@@ -5381,7 +5758,10 @@ impl AppRuntime {
                 });
             }
         }) {
-            lock_recover(&refresh).running = false;
+            let mut state = lock_recover(&refresh);
+            state.running = false;
+            state.settled.notify_all();
+            drop(state);
             tracing::warn!(%error, "local agent activity observer could not be scheduled");
         }
     }
@@ -5389,8 +5769,10 @@ impl AppRuntime {
     fn spawn_active_work_projection_prepare(
         &self,
         generation: u64,
-        input: ActiveWorkProjectionPrepareInput,
+        mut input: ActiveWorkProjectionPrepareInput,
     ) {
+        input.run_generation = Some(generation);
+        let latest_generation = Arc::clone(&input.latest_generation);
         let project_root = input.project_root.clone();
         let tab_id = input.tab_id.clone();
         let proxy = self.proxy.clone();
@@ -5408,7 +5790,10 @@ impl AppRuntime {
             })
             .unwrap_or_default();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            let local_activity = lock_recover(&input.local_activity_refresh).latest.clone();
+            let local_activity = settled_local_agent_activity(
+                &input.local_activity_refresh,
+                LOCAL_AGENT_ACTIVITY_SETTLE_TIMEOUT,
+            );
             let mut load_error = None;
             let result =
                 prepare_active_work_projection(input, local_activity.clone()).map_err(|error| {
@@ -5422,7 +5807,10 @@ impl AppRuntime {
             complete_active_work_projection_playwright_rendezvous(&task_project_root);
             let profile = result.as_ref().ok().and_then(Option::as_ref).map_or_else(
                 || ActiveWorkProjectionProfile {
-                    cache_hit: matches!(result, Ok(None)),
+                    // A run that stopped because it was overtaken reused nothing.
+                    cache_hit: matches!(result, Ok(None))
+                        && latest_generation.load(std::sync::atomic::Ordering::Relaxed)
+                            == generation,
                     ..fallback_profile
                 },
                 |prepared| prepared.dispatch.profile,
@@ -5490,6 +5878,9 @@ impl AppRuntime {
                     .and_then(|(_, pending)| pending.profile_context);
             }
             project.latest_generation = generation;
+            project
+                .latest_generation_signal
+                .store(generation, std::sync::atomic::Ordering::Relaxed);
             project.pending = Some((generation, input));
             if project.running_generation.is_some() {
                 None
@@ -5501,6 +5892,52 @@ impl AppRuntime {
         };
         if let Some((generation, input)) = next {
             self.spawn_active_work_projection_prepare(generation, input);
+        }
+    }
+
+    /// Issue #8121: whether the PM status file holds a write no PM-driven
+    /// rebuild was requested for yet, recording it as requested.
+    ///
+    /// A PM notification carries no payload. It follows both a PM status write
+    /// and every PM title-activity record, but Active Work shows only the
+    /// status file's current task; the title activity reaches the window list
+    /// through the owner census. The status watcher reports the same write a
+    /// second time. Only the first report of a write rebuilds the projection.
+    pub(crate) fn pm_status_write_needs_active_work_refresh(&self, project_root: &Path) -> bool {
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| projection_worktree_paths_match(&tab.project_root, project_root))
+        else {
+            return false;
+        };
+        let stamp: PmStatusFileStamp =
+            std::fs::metadata(gwt::pm_current::status_path(&tab.project_root))
+                .ok()
+                .map(|metadata| (metadata.len(), metadata.modified().ok()));
+        let mut broker = self.active_work_projection_refresh.borrow_mut();
+        let project = broker.projects.entry(tab.project_root.clone()).or_default();
+        if project.pm_status_stamp == Some(stamp) {
+            return false;
+        }
+        project.pm_status_stamp = Some(stamp);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_work_projection_requested_generation(&self, project_root: &Path) -> u64 {
+        self.active_work_projection_refresh
+            .borrow()
+            .projects
+            .get(project_root)
+            .map_or(0, |project| project.latest_generation)
+    }
+
+    /// The PM status watcher's entry point: rebuild unless the PM's own
+    /// notification already requested this write.
+    pub(crate) fn refresh_active_work_projection_for_pm_status_file(&self, project_root: &Path) {
+        if self.pm_status_write_needs_active_work_refresh(project_root) {
+            self.schedule_active_work_projection_refresh(project_root, None);
         }
     }
 
@@ -5550,6 +5987,17 @@ impl AppRuntime {
                             &prepared.project_root,
                         )
                 });
+            // Issue #8121: a run a newer request overtook is thrown away
+            // whole, whatever it built. Count those and what they cost
+            // before deciding whether to stop such a run early.
+            tracing::info!(
+                target: "gwt.frontend.timing",
+                superseded = project.latest_generation != prepared.generation,
+                built = matches!(prepared.result, Ok(Some(_))),
+                projection_ms = prepared.profile.projection_ms,
+                serialization_ms = prepared.profile.serialization_ms,
+                "Active Work projection run finished"
+            );
             project.running_generation = None;
             let next = project.pending.take();
             project.running_generation = next.as_ref().map(|(generation, _)| *generation);
@@ -5891,7 +6339,11 @@ impl AppRuntime {
             .borrow_mut();
         self.invalidate_workspace_projection_patch(&tab_id);
         if let Some(projection) = cache.get_mut(&tab_id) {
-            merge_workspace_projection_membership_cache_only(projection, project_root, fresh);
+            merge_workspace_projection_membership_cache_only(
+                projection,
+                project_root,
+                fresh.clone(),
+            );
         } else {
             // A watcher can win the race with the first full background
             // materialization. Seed the cache from its authoritative current-state
@@ -6188,12 +6640,7 @@ impl AppRuntime {
                 .collect(),
             local_agent_candidates: self.local_agent_activity_candidates(tab_id),
             local_agent_owner: self.local_agent_activity_owner(tab_id),
-            running_windows: self
-                .window_pty_statuses
-                .iter()
-                .filter(|(_, status)| **status == crate::WindowProcessStatus::Running)
-                .map(|(window_id, _)| window_id.clone())
-                .collect(),
+            running_windows: self.running_projection_windows(),
             sessions_dir: self.sessions_dir.clone(),
             issue_link_cache_dir: self.issue_link_cache_dir.clone(),
             known_branch_refs: self.work_known_branch_refs.get(&tab.project_root).cloned(),
@@ -6253,26 +6700,74 @@ impl AppRuntime {
         state
             .workspace_projection_requested_revision
             .set(state.workspace_projection_revision.get());
+        if state.workspace_patch_running.get().is_some() {
+            // The disk watcher supplies complete current membership. Only the
+            // newest waiting snapshot can pass this project's revision fence.
+            state.workspace_patch_pending.replace(Some(projection));
+            return;
+        }
+        self.spawn_workspace_projection_patch(context, state, projection);
+    }
+
+    pub(crate) fn finish_workspace_projection_patch(
+        &self,
+        context: &ProjectContext,
+        revision: u64,
+    ) {
+        let Some(state) = self.project_state(context) else {
+            return;
+        };
+        if state.workspace_patch_running.get() != Some(revision) {
+            return;
+        }
+        state.workspace_patch_running.set(None);
+        let Some(pending) = state.workspace_patch_pending.take() else {
+            return;
+        };
+        if state.workspace_projection_requested_revision.get()
+            == state.workspace_projection_revision.get()
+        {
+            self.spawn_workspace_projection_patch(context.clone(), state, pending);
+        } else {
+            // A close or another accepted update superseded even the newest
+            // queued membership. Re-read canonical state as the stale fence does.
+            crate::spawn_workspace_projection_reload(
+                &self.blocking_tasks,
+                self.proxy.clone(),
+                context.clone(),
+            );
+        }
+    }
+
+    fn spawn_workspace_projection_patch(
+        &self,
+        context: ProjectContext,
+        state: &super::ProjectRuntimeState,
+        projection: Box<gwt_core::workspace_projection::WorkspaceProjection>,
+    ) {
+        let revision = state.workspace_projection_revision.get();
+        state.workspace_patch_running.set(Some(revision));
         let mut cached = state
             .active_work_projection_cache
             .borrow()
             .get(&context.tab_id)
             // The incoming projection replaces the root Board refs.
-            .map(|cached| bounded_active_work_projection_snapshot(cached, Vec::new()));
+            .map(watcher::WatcherCachedProjection::capture);
         if let Some(cached) = cached.as_mut() {
-            cached.local_agent_activity = self.retain_current_local_agent_activity(
+            cached.projection.local_agent_activity = self.retain_current_local_agent_activity(
                 &context.tab_id,
-                cached.local_agent_activity.take(),
+                cached.projection.local_agent_activity.take(),
             );
         }
         let windows = self.workspace_projection_title_windows();
         let input = watcher::WorkspaceProjectionPatchInput {
-            revision: state.workspace_projection_revision.get(),
+            revision,
             context: context.clone(),
             cached,
             fresh: projection,
             sessions: self.active_agent_sessions.values().cloned().collect(),
             windows,
+            running_windows: self.running_projection_windows(),
             agent_names: self
                 .tab(&context.tab_id)
                 .map(agent_names_for_tab)
@@ -6283,13 +6778,20 @@ impl AppRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };
-        let proxy = self.proxy.clone().for_project(context);
+        let proxy = self.proxy.clone().for_project(context.clone());
         self.blocking_tasks.spawn(move || {
-            match watcher::prepare_workspace_projection_patch(input) {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                watcher::prepare_workspace_projection_patch(input)
+            }))
+            .unwrap_or_else(|_| Err("workspace watcher preparation panicked".into()));
+            match result {
                 Ok(prepared) => proxy.send(UserEvent::WorkspaceProjectionPatchPrepared(Box::new(
                     prepared,
                 ))),
-                Err(error) => tracing::warn!(%error, "workspace watcher patch preparation failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "workspace watcher patch preparation failed");
+                    proxy.send(UserEvent::WorkspaceProjectionPatchFailed { context, revision });
+                }
             }
         });
     }
@@ -6320,6 +6822,7 @@ impl AppRuntime {
         if !self.project_context_is_current(&prepared.context) {
             return None;
         }
+        self.finish_workspace_projection_patch(&prepared.context, prepared.revision);
         let state = self.project_state(&prepared.context)?;
         if state.workspace_projection_revision.get() != prepared.revision {
             // Another accepted producer owns the current cache. Reload from the
@@ -6527,10 +7030,8 @@ fn build_active_work_projection(
         // SPEC-2359 US-80 (FR-428): derive each Shell Work's status from its
         // live PTY — running → Active, otherwise (exited or post-restart) →
         // Idle — so the rail never shows a dead shell as Active.
-        projection.reconcile_shell_status(
-            |window_id| job.running_windows.contains(window_id),
-            updated_at,
-        );
+        projection
+            .reconcile_shell_status(|window_id| job.running_windows.contains(window_id), None);
         if had_saved_agents && !projection.has_current_agents() {
             projection.reset_idle_identity(&job.tab_title, updated_at);
         }
@@ -7359,6 +7860,46 @@ mod bounded_cache_merge_tests {
     }
 
     #[test]
+    fn a_work_build_embeds_the_census_requested_with_it() {
+        fn activity(observed_at: &str) -> gwt::LocalAgentActivityView {
+            gwt::LocalAgentActivityView {
+                project_key: "project".into(),
+                host_id: "1:1".into(),
+                observed_at: observed_at.into(),
+                agents: Some(Vec::new()),
+            }
+        }
+        let refresh = Arc::new(Mutex::new(LocalAgentActivityRefresh {
+            running: true,
+            latest: Some(activity("previous")),
+            ..LocalAgentActivityRefresh::default()
+        }));
+        // The observer still owns a request: a bounded wait keeps the census
+        // the build already has.
+        assert_eq!(
+            settled_local_agent_activity(&refresh, Duration::from_millis(100)),
+            Some(activity("previous"))
+        );
+        let (reading, build_is_reading) = std::sync::mpsc::channel::<()>();
+        let observer = {
+            let refresh = Arc::clone(&refresh);
+            std::thread::spawn(move || {
+                let _ = build_is_reading.recv();
+                let mut state = lock_recover(&refresh);
+                state.latest = Some(activity("requested"));
+                state.running = false;
+                state.settled.notify_all();
+            })
+        };
+        let build = std::thread::spawn(move || {
+            let _ = reading.send(());
+            settled_local_agent_activity(&refresh, Duration::from_secs(120))
+        });
+        observer.join().unwrap();
+        assert_eq!(build.join().unwrap(), Some(activity("requested")));
+    }
+
+    #[test]
     fn local_agent_activity_late_prepared_completion_cannot_revive_a_retired_window() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -7442,7 +7983,7 @@ mod bounded_cache_merge_tests {
             watcher::prepare_workspace_projection_patch(watcher::WorkspaceProjectionPatchInput {
                 context: context.clone(),
                 revision,
-                cached: Some(view),
+                cached: Some(watcher::WatcherCachedProjection::capture(&view)),
                 fresh: Box::new(
                     gwt_core::workspace_projection::WorkspaceProjection::default_for_project(
                         &context.project_root,
@@ -7450,6 +7991,7 @@ mod bounded_cache_merge_tests {
                 ),
                 sessions: Vec::new(),
                 windows: HashMap::new(),
+                running_windows: HashSet::new(),
                 agent_names: HashMap::new(),
                 window_generations: HashMap::new(),
             })
@@ -8182,7 +8724,7 @@ mod bounded_cache_merge_tests {
         );
 
         reset_history_git_identity_conflict_checks();
-        merge_workspace_projection_membership_cache_only(&mut cached, root, &fresh);
+        merge_workspace_projection_membership_cache_only(&mut cached, root, fresh.clone());
 
         let session_ids = all_agents(&cached)
             .map(|agent| agent.session_id.as_str())
@@ -8217,5 +8759,268 @@ mod bounded_cache_merge_tests {
                     .any(|agent| agent.session_id == "session-add")));
         assert_eq!(cached.works, history_before);
         assert_eq!(history_git_identity_conflict_checks(), 0);
+    }
+}
+
+#[cfg(test)]
+mod projection_fingerprint_manifest_tests {
+    use super::*;
+
+    fn prepare_input(temp: &Path) -> ActiveWorkProjectionPrepareInput {
+        let project_root = temp.join("project");
+        std::fs::create_dir_all(&project_root).unwrap();
+        let sessions_dir = temp.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        ActiveWorkProjectionPrepareInput {
+            context: ProjectContext {
+                tab_id: "tab-1".into(),
+                project_key: gwt_core::paths::project_scope_hash(&project_root),
+                generation: 1,
+                project_root: project_root.clone(),
+            },
+            project_root: project_root.clone(),
+            tab_id: "tab-1".into(),
+            tab: ProjectTabRuntime {
+                id: "tab-1".into(),
+                title: "Repo".into(),
+                project_root,
+                kind: gwt::ProjectKind::Git,
+                workspace: gwt::WindowRegistry::from_persisted(gwt::empty_workspace_state()),
+                migration_pending: false,
+                main_worktree_root_cache: Arc::new(std::sync::OnceLock::new()),
+            },
+            sessions: Vec::new(),
+            running_windows: HashSet::new(),
+            local_agent_candidates: Vec::new(),
+            local_agent_owner: None,
+            local_activity_refresh: Arc::new(Mutex::new(LocalAgentActivityRefresh::default())),
+            sessions_dir,
+            issue_link_cache_dir: temp.join("issue-cache"),
+            session_ledger_cache: Arc::new(Mutex::new(
+                crate::session_ledger_cache::SessionLedgerCache::new(),
+            )),
+            work_items_cache: Arc::new(Mutex::new(
+                gwt_core::workspace_projection::WorkItemsCache::default(),
+            )),
+            work_known_branch_refs: None,
+            work_merged_branches: None,
+            work_dirty_branches: None,
+            work_live_process_branches: None,
+            work_cleanup_ready_branches: None,
+            work_tip_subjects: None,
+            work_pr_titles: None,
+            work_ai_summaries: None,
+            local_worktree_branches: None,
+            profile_context: None,
+            memo: None,
+            dependency_manifest: Arc::new(Mutex::new(None)),
+            latest_generation: Arc::default(),
+            run_generation: None,
+        }
+    }
+
+    fn enumerations() -> usize {
+        PROJECTION_DEPENDENCY_ENUMERATIONS.with(std::cell::Cell::get)
+    }
+
+    fn reset_enumerations() {
+        PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(0));
+    }
+
+    /// Issue #8121: a capture leaves a dependency manifest behind; the next
+    /// capture reuses every tree whose directory stamps stand, and a new
+    /// dependency file re-enumerates only the tree that holds it.
+    #[test]
+    fn dependency_manifest_reuse_skips_enumeration_until_a_dependency_appears() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        std::fs::write(input.sessions_dir.join("one.json"), "{}").unwrap();
+        let items = gwt_core::workspace_projection::WorkItemsProjection {
+            updated_at: gwt_core::timestamp::UtcTimestamp::now(),
+            work_items: Vec::new(),
+        };
+
+        reset_enumerations();
+        let (first, _, manifest) =
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .expect("first capture");
+        assert!(enumerations() > 0, "the first capture enumerates");
+
+        // Another test's hook audit may bump the global dependency revision
+        // and legitimately force a full re-enumeration; the strict counts
+        // below only hold while the revision stands.
+        let revision_stable = gwt::cli::hook::health::managed_hook_health_dependency_revision()
+            == manifest.hook_revision;
+        reset_enumerations();
+        let (second, _, _) = ActiveWorkProjectionFingerprint::capture_with_manifest(
+            &input,
+            &items,
+            None,
+            Some(&manifest),
+        )
+        .expect("second capture");
+        assert_eq!(second, first, "reuse must not change the fingerprint");
+        if revision_stable {
+            assert_eq!(
+                enumerations(),
+                0,
+                "unchanged trees must be reused, not re-enumerated"
+            );
+        }
+
+        std::fs::write(input.sessions_dir.join("two.json"), "{}").unwrap();
+        let revision_stable = gwt::cli::hook::health::managed_hook_health_dependency_revision()
+            == manifest.hook_revision;
+        reset_enumerations();
+        let (third, _, _) = ActiveWorkProjectionFingerprint::capture_with_manifest(
+            &input,
+            &items,
+            None,
+            Some(&manifest),
+        )
+        .expect("third capture");
+        assert_ne!(
+            third, first,
+            "a new dependency file changes the fingerprint"
+        );
+        if revision_stable {
+            assert_eq!(enumerations(), 1, "only the sessions tree changed");
+        }
+    }
+    /// Issue #8121: a worktree that no longer exists is one dependency, the
+    /// root itself, plus whatever it depends on outside the root. Creating
+    /// the worktree brings its own paths back.
+    #[test]
+    fn an_absent_worktree_root_is_stamped_once_until_it_appears() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        let gone = temp.path().join("gone-worktree");
+        let items: gwt_core::workspace_projection::WorkItemsProjection =
+            serde_json::from_value(serde_json::json!({
+                "updated_at": "2026-11-11T01:58:19.711197Z",
+                "work_items": [{
+                    "id": "work-1",
+                    "title": "Gone",
+                    "status_category": "done",
+                    "created_at": "2026-11-11T01:58:19.711197Z",
+                    "updated_at": "2026-11-11T01:58:19.711197Z",
+                    "execution_containers": [{
+                        "branch": "work/gone",
+                        "worktree_path": gone,
+                    }],
+                }],
+            }))
+            .expect("work items fixture");
+        let under_gone = |fingerprint: &ActiveWorkProjectionFingerprint| {
+            fingerprint
+                .files
+                .iter()
+                .filter(|(path, _)| path.starts_with(&gone))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let (absent, directories, manifest) =
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .expect("capture with an absent root");
+        assert_eq!(under_gone(&absent), vec![(gone.clone(), None)]);
+        assert!(directories.contains(&(gone.clone(), None)));
+        let scope_hash = gwt_core::repo_hash::compute_path_hash(&gone);
+        for outside in
+            gwt::cli::hook::health::managed_hook_health_dependency_paths(&gone, &scope_hash)
+                .into_iter()
+                .filter(|path| !path.starts_with(&gone))
+        {
+            assert!(
+                absent.files.iter().any(|(path, _)| *path == outside),
+                "a dependency outside the absent root stays stamped: {}",
+                outside.display()
+            );
+        }
+        assert_eq!(
+            manifest
+                .roots
+                .iter()
+                .find(|(root, _)| *root == gone)
+                .map(|(_, scope)| scope),
+            Some(&gwt_core::paths::resolve_project_scope(&gone)),
+            "the absent root keeps the scope a full resolution gives it"
+        );
+
+        std::fs::create_dir_all(gone.join(".claude")).unwrap();
+        let (present, _, _) = ActiveWorkProjectionFingerprint::capture_with_manifest(
+            &input,
+            &items,
+            None,
+            Some(&manifest),
+        )
+        .expect("capture once the root exists");
+        assert_ne!(
+            present, absent,
+            "the worktree appearing changes the fingerprint"
+        );
+        assert!(
+            under_gone(&present)
+                .iter()
+                .any(|(path, stamp)| *path == gone.join(".claude") && stamp.is_some()),
+            "an existing root is stamped path by path"
+        );
+    }
+}
+
+#[cfg(test)]
+mod roster_board_history_tests {
+    use super::*;
+    use gwt_core::coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind};
+
+    fn loads() -> usize {
+        ROSTER_BOARD_HISTORY_LOADS.with(std::cell::Cell::get)
+    }
+
+    /// Issue #8121: a roster refresh attributes posts from the whole Board
+    /// history. The history is decoded again only after the Board changed.
+    #[test]
+    fn roster_decodes_the_board_history_only_after_a_post() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let post = |body: &str| {
+            post_entry(
+                &repo,
+                BoardEntry::new(
+                    AuthorKind::Agent,
+                    "agent",
+                    BoardEntryKind::Status,
+                    body,
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            )
+            .unwrap();
+        };
+        post("first");
+
+        let first = roster_board_entries(&repo).unwrap();
+        assert_eq!(first.len(), 1);
+        let before = loads();
+        let again = roster_board_entries(&repo).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(loads(), before, "an unchanged Board is not decoded again");
+
+        post("second");
+        let changed = roster_board_entries(&repo).unwrap();
+        assert_eq!(
+            changed
+                .iter()
+                .map(|entry| entry.body.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"],
+        );
+        assert_eq!(loads(), before + 1, "a new post is decoded");
     }
 }

@@ -634,6 +634,7 @@ impl WorkItemsProjection {
     /// after the batch. Deferring only derived-summary synthesis and stable
     /// collection sorting keeps the state transition semantics identical
     /// while avoiding a full growing-history rescan for every event.
+    #[cfg(test)]
     pub(crate) fn apply_event_for_batch(&mut self, event: WorkEvent) -> WorkEventApplyOutcome {
         self.apply_event_inner(event, true)
     }
@@ -647,6 +648,20 @@ impl WorkItemsProjection {
             .work_items
             .iter()
             .position(|item| item.id == event.work_item_id);
+        self.apply_event_at(event, existing_index, defer_derived_and_sort)
+    }
+
+    /// Apply at the first row with this Work ID, or append when it is absent.
+    /// A bulk fold can reuse that position until it finalizes the batch.
+    pub(crate) fn apply_event_at(
+        &mut self,
+        event: WorkEvent,
+        existing_index: Option<usize>,
+        defer_derived_and_sort: bool,
+    ) -> WorkEventApplyOutcome {
+        debug_assert!(
+            existing_index.is_none_or(|index| self.work_items[index].id == event.work_item_id)
+        );
 
         // Issue #3216: FR-348 gives "1 agent session : 1 Work". When an event
         // would attach a session that another Work already owns AND the two
@@ -858,16 +873,16 @@ impl WorkItemsProjection {
     }
 
     pub(crate) fn would_reject_session_attach(&self, event: &WorkEvent) -> bool {
-        let existing_index = self
-            .work_items
-            .iter()
-            .position(|item| item.id == event.work_item_id);
         event
             .agent_session_id
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .is_some_and(|session_id| {
+                let existing_index = self
+                    .work_items
+                    .iter()
+                    .position(|item| item.id == event.work_item_id);
                 work_session_attach_conflicts(
                     &self.work_items,
                     existing_index,

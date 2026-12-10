@@ -219,11 +219,173 @@ fn external_commit_syncs_receipt_before_committed_markers_and_fold() {
     );
 }
 
+#[test]
+fn external_commit_rechecks_receipt_after_callback_before_publishing() {
+    let _guard = lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = ScopedHome::set(temp.path());
+    let events = temp.path().join("events.jsonl");
+    let (mut transaction, _) = marker_path_contract_transaction(temp.path(), 3, events.clone());
+    let current = &transaction.current_path;
+    let works = &transaction.work_items_path;
+    let operation = "receipt-recheck";
+    transaction.external_commit = Some(ExternalWorkspaceCommit {
+        operation_id: operation.into(),
+        phase: ExternalWorkspaceCommitPhase::Prepared,
+        reconciliation_work_items_path: None,
+    });
+    write_workspace_state_transaction_markers(&transaction, true).unwrap();
+
+    let receipt_path = external_workspace_commit_receipt_path(current, works, operation);
+    let mut good_receipt = Vec::new();
+    let error = resolve_workspace_state_external_commit_at_locked_with_commit_hook(
+        current,
+        works,
+        operation,
+        ExternalWorkspaceCommitDecision::Commit,
+        &[],
+        None,
+        |_| {
+            good_receipt = fs::read(&receipt_path)?;
+            let mut tampered: ExternalWorkspaceCommitReceipt =
+                serde_json::from_slice(&good_receipt).unwrap();
+            tampered.transaction_payload_hash = "different payload".into();
+            fs::write(&receipt_path, serde_json::to_vec(&tampered).unwrap())?;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("receipt changed before publication"));
+    assert!(workspace_state_transaction_is_pending_at(current, works).unwrap());
+    assert!(!events.exists());
+
+    fs::write(&receipt_path, good_receipt).unwrap();
+    assert_eq!(
+        resolve_workspace_state_external_commit_at(
+            current,
+            works,
+            operation,
+            ExternalWorkspaceCommitDecision::Commit,
+        )
+        .unwrap(),
+        ExternalWorkspaceCommitResolution::Committed
+    );
+    assert!(!workspace_state_transaction_is_pending_at(current, works).unwrap());
+    assert!(events.exists());
+}
+
+#[test]
+fn jsonl_tail_probe_reads_only_the_last_byte_of_a_complete_log() {
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+
+    struct Counted {
+        input: Cursor<Vec<u8>>,
+        read: usize,
+    }
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.input.read(buf)?;
+            self.read += count;
+            Ok(count)
+        }
+    }
+    impl Seek for Counted {
+        fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+            self.input.seek(from)
+        }
+    }
+    let mut file = Counted {
+        input: Cursor::new(b"{}\n".repeat(20_000)),
+        read: 0,
+    };
+    assert_eq!(unterminated_jsonl_tail(&mut file).unwrap(), None);
+    assert_eq!(file.read, 1);
+    file.input.get_mut().extend([b'x'; 10_000]);
+    let (offset, tail) = unterminated_jsonl_tail(&mut file).unwrap().unwrap();
+    assert_eq!(offset, 60_000);
+    assert_eq!(tail, vec![b'x'; 10_000]);
+    assert!(file.read < 60_000, "the complete prefix need not be read");
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("events.jsonl");
+    fs::write(&path, b"{}\n{}").unwrap();
+    repair_jsonl_tail(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{}\n{}\n");
+}
+
+#[test]
+fn local_close_recovery_reuses_only_strictly_validated_candidate_offsets() {
+    let at = UtcTimestamp::UNIX_EPOCH;
+    let inline = WorkEvent::new(WorkEventKind::Start, "work", at);
+    let pause = WorkEvent::new(WorkEventKind::Pause, "work", at);
+    let encoded = serialized_workspace_work_event_bytes(&inline).unwrap();
+    let mut ledger = encoded.clone();
+    ledger.extend(serialized_workspace_work_event_bytes(&pause).unwrap());
+    let empty = WorkItemsProjection::empty(at);
+    let mut projected = empty.clone();
+    projected.apply_event(inline.clone());
+    let path = Path::new("work-events-closed.jsonl");
+    let cache = Mutex::new(None);
+    let check = |projection: &WorkItemsProjection, path: &Path, bytes: &[u8]| {
+        let mut decoded = 0;
+        let selection = LocalCloseRecoveryFilter::new(projection).unwrap();
+        let result = selection.select(Path::new("works.json"), path, bytes, &cache, |line| {
+            decoded += 1;
+            decode_machine_local_close_event(line)
+        });
+        (result, decoded)
+    };
+    let (events, decoded) = check(&projected, path, &ledger);
+    assert_eq!(events.unwrap(), std::slice::from_ref(&pause));
+    assert_eq!(decoded, 2);
+    let (events, decoded) = check(&projected, path, &ledger);
+    assert_eq!(events.unwrap(), std::slice::from_ref(&pause));
+    assert_eq!(decoded, 1);
+    let (events, decoded) = check(&empty, path, &ledger);
+    assert_eq!(events.unwrap(), [inline.clone(), pause.clone()]);
+    assert_eq!(decoded, 2);
+    check(&projected, path, &ledger).0.unwrap();
+    assert_eq!(check(&projected, Path::new("other.jsonl"), &ledger).1, 2);
+    check(&projected, path, &ledger).0.unwrap();
+    let mut bad = ledger.clone();
+    let kind = bad
+        .windows(7)
+        .position(|bytes| bytes == b"\"start\"")
+        .unwrap();
+    bad[kind + 1..kind + 6].copy_from_slice(b"later");
+    assert!(
+        check(&projected, path, &bad).0.is_err(),
+        "same-size unknown kind"
+    );
+    ledger.extend(encoded);
+    assert_eq!(check(&projected, path, &ledger).1, 3);
+    ledger.extend(b"not json\n");
+    assert!(check(&projected, path, &ledger).0.is_err());
+    let temp = tempfile::tempdir().unwrap();
+    let works = temp.path().join("works.json");
+    let path = temp.path().join("work-events-closed.jsonl");
+    fs::write(
+        &path,
+        serialized_workspace_work_event_bytes(&pause).unwrap(),
+    )
+    .unwrap();
+    let original = projected.clone();
+    recover_unprojected_workspace_work_events_locked(&mut projected, &works, &path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let mut restored = original.clone();
+    assert!(
+        !recover_unprojected_workspace_work_events_locked(&mut restored, &works, &path).unwrap()
+    );
+    assert_eq!(restored, original);
+}
+
 /// Compaction removes inline IDs without making their durable events unprojected.
 #[test]
 fn issue_5313_recovery_does_not_replay_compacted_local_history() {
     for first_kind in [
         WorkEventKind::Update,
+        WorkEventKind::Pause,
         WorkEventKind::Done,
         WorkEventKind::Discard,
     ] {
@@ -263,7 +425,7 @@ fn issue_5313_recovery_does_not_replay_compacted_local_history() {
             compacted, before,
             "recovery must preserve the compacted state"
         );
-        if first_kind == WorkEventKind::Update {
+        if matches!(first_kind, WorkEventKind::Update | WorkEventKind::Pause) {
             // A pending lifecycle event can predate the compacted boundary.
             let pause = WorkEvent::new(WorkEventKind::Pause, "compacted-work", at);
             append_workspace_work_event_to_path(&ledger, &pause).unwrap();
@@ -277,6 +439,12 @@ fn issue_5313_recovery_does_not_replay_compacted_local_history() {
                 .events
                 .iter()
                 .any(|event| event.id == pause.id));
+            if first_kind == WorkEventKind::Pause {
+                assert!(compacted.work_items[0]
+                    .events
+                    .iter()
+                    .any(|event| event.id == "local-update-0"));
+            }
         }
     }
 }
@@ -824,7 +992,8 @@ fn assert_launch_preserves_foreign_authority(recovering: bool) {
             .push(assigned_agent("live-session", "codex", "live"));
         save_workspace_projection_to_path_unlocked(&current_path, &current).unwrap();
     }
-    apply_workspace_state_transaction_locked(&current_path, &transaction, recovering).unwrap();
+    apply_workspace_state_transaction_locked(&current_path, &transaction, recovering, None)
+        .unwrap();
     let saved = load_workspace_work_items_from_path(&works_path)
         .unwrap()
         .unwrap();
@@ -10604,6 +10773,90 @@ fn rejected_pause_rejects_the_entire_board_reference_batch() {
     );
 }
 
+/// Issue #8121: a Pause used to rewrite every Board ref the Work ever had, so
+/// the close log grew by the whole list on each stop.
+#[test]
+fn pause_records_only_board_refs_the_work_does_not_hold_yet() {
+    use super::work_items::MAX_WORK_BOARD_REFS;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_items_path = temp.path().join("local/works.json");
+    let close_events_path = temp.path().join("local/work-events-closed.jsonl");
+    let at = |hour: u8| {
+        format!("2026-12-07T{hour:02}:00:00Z")
+            .parse::<UtcTimestamp>()
+            .unwrap()
+    };
+    let refs = (0..MAX_WORK_BOARD_REFS + 10)
+        .map(|index| format!("board-{index:03}"))
+        .collect::<Vec<_>>();
+    let pause = |board_refs: &[String], updated_at| {
+        record_workspace_work_paused_event_paths(
+            &work_items_path,
+            &close_events_path,
+            "work-paused",
+            Some("Paused"),
+            None,
+            None,
+            board_refs,
+            None,
+            Some("session-paused"),
+            updated_at,
+        )
+        .expect("record paused event");
+    };
+    let recorded = || {
+        let events =
+            read_machine_local_workspace_work_events_from_path_read_only(&close_events_path)
+                .expect("close log");
+        let pauses = events
+            .iter()
+            .filter(|event| event.kind == WorkEventKind::Pause)
+            .count();
+        let refs = events
+            .into_iter()
+            .filter_map(|event| event.board_entry_id)
+            .collect::<Vec<_>>();
+        (pauses, refs)
+    };
+
+    pause(&refs, at(1));
+    assert_eq!(
+        recorded(),
+        (1, refs[10..].to_vec()),
+        "only the window a Work retains is recorded"
+    );
+
+    pause(&refs, at(2));
+    assert_eq!(
+        recorded(),
+        (2, refs[10..].to_vec()),
+        "an unchanged list adds the Pause alone"
+    );
+
+    let mut grown = refs.clone();
+    grown.push("board-new".to_string());
+    pause(&grown, at(3));
+    let (pauses, rows) = recorded();
+    assert_eq!(pauses, 3);
+    assert_eq!(rows.len(), MAX_WORK_BOARD_REFS + 1);
+    assert_eq!(rows.last().map(String::as_str), Some("board-new"));
+
+    let projection = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load work items")
+        .expect("work items present");
+    let item = projection
+        .work_items
+        .iter()
+        .find(|item| item.id == "work-paused")
+        .expect("paused work item");
+    assert_eq!(
+        item.board_refs.last().map(String::as_str),
+        Some("board-new")
+    );
+    assert!(item.board_refs.iter().any(|value| value == "board-059"));
+}
+
 #[test]
 fn auto_done_emit_helper_appends_once_after_explicit_reopen() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -18439,4 +18692,135 @@ fn issue_8111_event_identity_equal_to_the_binding_key_stays_confirmable() {
     }
 
     issue_8111_confirm(&works, &closes).expect("every accepted close stays confirmable");
+}
+
+#[test]
+fn watcher_admission_reuses_only_valid_work_bytes_and_checks_detachments() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("works.json");
+    let valid = br#"{"updated_at":"2026-11-30T00:00:00Z","work_items":[]}"#;
+    fs::write(&path, valid).unwrap();
+    let accepted = Mutex::new(None);
+    validate_watcher_work_items_from_path(&path, &accepted).unwrap();
+    {
+        let _observer = ScopedWorkItemsDecodeObserver::set(|| panic!("unchanged Works re-decoded"));
+        validate_watcher_work_items_from_path(&path, &accepted).unwrap();
+        fs::write(container_detachments_path(&path), "{").unwrap();
+        assert!(validate_watcher_work_items_from_path(&path, &accepted).is_err());
+    }
+    fs::remove_file(container_detachments_path(&path)).unwrap();
+    let mut corrupt = valid.to_vec();
+    corrupt[0] = b'?';
+    fs::write(&path, corrupt).unwrap();
+    assert!(validate_watcher_work_items_from_path(&path, &accepted).is_err());
+}
+
+/// Issue #8121: the hash-only proof check must answer exactly as the full
+/// lookup does wherever that lookup can decode the proof.
+#[test]
+fn hash_only_close_proof_check_agrees_with_the_full_lookup() {
+    let works = b"{\"works\":1}".as_slice();
+    let hash = close_projection_hash(works);
+    let snapshot = |hash: &str| {
+        serde_json::json!({
+            "projection_hash": hash,
+            "events": { "work-1": { "event-1": "digest" } },
+        })
+    };
+    let proofs = |version: u32, hashes: &[&str]| {
+        serde_json::to_vec(&serde_json::json!({
+            "version": version,
+            "snapshots": hashes.iter().map(|hash| snapshot(hash)).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    };
+    for (label, bytes) in [
+        ("current", proofs(1, &[&hash])),
+        ("current and previous", proofs(1, &["other", &hash])),
+        ("stale", proofs(1, &["other"])),
+        ("empty", proofs(1, &[])),
+        ("ambiguous", proofs(1, &[&hash, &hash])),
+        ("too many", proofs(1, &["a", "b", &hash])),
+        ("unsupported version", proofs(2, &[&hash])),
+        ("malformed", b"{broken".to_vec()),
+        (
+            "unknown field",
+            br#"{"version":1,"snapshots":[],"extra":0}"#.to_vec(),
+        ),
+    ] {
+        let full = matching_close_projection_snapshot(Some(works), Some(&bytes))
+            .ok()
+            .flatten()
+            .is_some();
+        assert_eq!(
+            has_matching_close_projection_snapshot(Some(works), Some(&bytes)),
+            full,
+            "{label}"
+        );
+    }
+    assert!(has_matching_close_projection_snapshot(
+        Some(works),
+        Some(&proofs(1, &[&hash]))
+    ));
+    assert!(!has_matching_close_projection_snapshot(
+        None,
+        Some(&proofs(1, &[&hash]))
+    ));
+    assert!(!has_matching_close_projection_snapshot(Some(works), None));
+}
+
+/// Issue #8121 on top of #8111: a lifecycle event older than the compaction
+/// boundary stays a recovery candidate forever. Once its identity moves from
+/// the root proof into the Work's base store, recovery must still find it
+/// proven instead of folding the local history again on every save.
+#[test]
+fn close_recovery_trusts_identities_promoted_to_the_base_store() {
+    let _guard = lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let works = temp.path().join("project-state/works.json");
+    let ledger = temp.path().join("project-state/work-events-closed.jsonl");
+    let at = "2026-10-12T00:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let mut projection = WorkItemsProjection::empty(at);
+    let mut local = Vec::new();
+    for index in 0..(MAX_INLINE_WORK_EVENTS as i64 * 2) {
+        let mut event = WorkEvent::new(
+            match index % 10 {
+                0 => WorkEventKind::Pause,
+                1 => WorkEventKind::Resume,
+                _ => WorkEventKind::Update,
+            },
+            "compacted-work",
+            at + time::Duration::seconds(index),
+        );
+        event.id = format!("local-{index}");
+        projection.apply_event(event.clone());
+        local.push(event);
+    }
+    save_workspace_work_items_projection_to_path(&works, &projection).unwrap();
+    append_workspace_work_events_to_path(&ledger, &local).unwrap();
+    let refolds = || {
+        let mut loaded = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        assert!(loaded.work_items[0].events_compacted_through().is_some());
+        recover_unprojected_workspace_work_events_locked(&mut loaded, &works, &ledger).unwrap()
+    };
+    assert!(!refolds(), "the first publication proves the folded pauses");
+    for round in 0..3 {
+        let loaded = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        save_workspace_work_items_projection_to_path(&works, &loaded).unwrap();
+        assert!(!refolds(), "publication {round} keeps them proven");
+    }
+    let base = workspace_close_proof_base_path(&works, "compacted-work");
+    assert!(
+        fs::metadata(&base).is_ok_and(|metadata| metadata.len() > 0),
+        "the folded identities moved into the base store"
+    );
+    let root = fs::read_to_string(workspace_close_projection_proofs_path(&works)).unwrap();
+    assert!(
+        !root.contains("local-0"),
+        "the root proof no longer lists a promoted identity"
+    );
 }

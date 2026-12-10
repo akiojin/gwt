@@ -182,6 +182,35 @@ fn agent_workspace_identity_missing(
     worktree_root: &Path,
     session: &Session,
 ) -> Result<bool, HookError> {
+    let projection_root = if session.worktree_path.exists() {
+        session.worktree_path.as_path()
+    } else {
+        worktree_root
+    };
+    let read_missing = || {
+        load_workspace_projection(projection_root).map(|projection| {
+            projection.as_ref().is_some_and(|projection| {
+                projection
+                    .latest_agent_for_session(&session.id)
+                    .is_some_and(|agent| {
+                        !agent.is_unassigned()
+                            && (agent
+                                .title_summary
+                                .as_deref()
+                                .is_none_or(|title| title.trim().is_empty())
+                                || agent
+                                    .current_focus
+                                    .as_deref()
+                                    .is_none_or(|focus| focus.trim().is_empty()))
+                    })
+            })
+        })
+    };
+    // A complete identity needs no gate. Only missing or unreadable
+    // identities require checking authority against the full Work history.
+    if matches!(read_missing(), Ok(false)) {
+        return Ok(false);
+    }
     // The title requirement is meaningful only for the same Session/container
     // that workspace.update itself can mutate. A stale ambient Session must
     // not brick an unrelated cwd, repository, or branch before the user can
@@ -191,11 +220,6 @@ fn agent_workspace_identity_missing(
     {
         return Ok(false);
     }
-    let projection_root = if session.worktree_path.exists() {
-        session.worktree_path.as_path()
-    } else {
-        worktree_root
-    };
     // Issue #5078 (AC-4): a restored window of a Completed execution has no
     // work left to label, and the Host refuses its `workspace.update`. Holding
     // the gate there only loops; the window must reach settlement and close.
@@ -203,28 +227,7 @@ fn agent_workspace_identity_missing(
     if crate::cli::execution_state::is_completed(projection_root) {
         return Ok(false);
     }
-    let Some(projection) = load_workspace_projection(projection_root)? else {
-        return Ok(false);
-    };
-    let Some(agent) = projection.latest_agent_for_session(&session.id) else {
-        return Ok(false);
-    };
-    if agent.is_unassigned() {
-        return Ok(false);
-    }
-    let title_summary_missing = agent
-        .title_summary
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none();
-    let current_focus_missing = agent
-        .current_focus
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none();
-    Ok(title_summary_missing || current_focus_missing)
+    read_missing().map_err(Into::into)
 }
 
 fn evaluate_title_summary_guard(

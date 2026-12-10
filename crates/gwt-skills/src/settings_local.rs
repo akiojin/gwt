@@ -172,7 +172,26 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
         )),
     );
 
-    write_settings_atomically(settings_path, &Value::Object(root))
+    let root = Value::Object(root);
+    // Every linked worktree watches the workspace-home copy of the Codex
+    // hooks, so replacing it with identical bytes still moves its mtime and
+    // voids the cached hook surface audit of every worktree (Issue #8121).
+    if hook_config_is_current(settings_path, &root)? {
+        return Ok(());
+    }
+    write_settings_atomically(settings_path, &root)
+}
+
+/// Whether `path` already holds exactly what [`write_settings_atomically`]
+/// would publish for `value`.
+fn hook_config_is_current(path: &Path, value: &Value) -> io::Result<bool> {
+    // A destination the writer would refuse must keep failing.
+    crate::asset_io::ensure_safe_mutation(path, crate::asset_io::AssetRoute::Write)?;
+    let Ok(mut expected) = serde_json::to_string_pretty(value) else {
+        return Ok(false);
+    };
+    expected.push('\n');
+    Ok(fs::read_to_string(path).is_ok_and(|current| current == expected))
 }
 
 pub fn codex_hooks_paths_for_codex_discovery(
@@ -1095,6 +1114,31 @@ mod tests {
         assert_eq!(
             sanitize_hook_bin_for_config_path(&worktree_config, &bin.to_string_lossy()),
             CANONICAL_HOOK_BIN
+        );
+    }
+
+    /// Every linked worktree watches the workspace-home `.codex/hooks.json`.
+    /// Rewriting identical bytes moves its mtime and voids each worktree's
+    /// cached hook surface audit (Issue #8121).
+    #[test]
+    fn regenerating_unchanged_codex_hooks_leaves_the_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_codex_hooks(dir.path()).unwrap();
+        let hooks = dir.path().join(".codex/hooks.json");
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&hooks)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+
+        generate_codex_hooks(dir.path()).unwrap();
+
+        assert_eq!(
+            fs::metadata(&hooks).unwrap().modified().unwrap(),
+            stamp,
+            "identical content must not be rewritten"
         );
     }
 

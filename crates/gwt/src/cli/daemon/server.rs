@@ -2668,13 +2668,7 @@ fn spawn_issue_monitor_worker(
                     in_flight_scan = None;
                     match scan_result {
                         Ok(Ok(scanned_monitor)) => {
-                            let accepted = {
-                                let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
-                                crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
-                                    &mut monitor,
-                                    &scope.project_root,
-                                );
-                                accept_completed_issue_monitor_scan(
+                            let accepted = accept_completed_full_issue_monitor_scan(
                                     &scope.project_root,
                                     &prefs_path,
                                     &mut monitor,
@@ -2683,8 +2677,7 @@ fn spawn_issue_monitor_worker(
                                     revision,
                                     captured_authority_epoch,
                                     captured_deadline,
-                                )
-                            };
+                            );
                             if accepted {
                                 let Some(next_revision) = revision.checked_add(1) else {
                                     tracing::error!("Issues revision exhausted; stopping worker");
@@ -8259,8 +8252,34 @@ fn commit_issue_monitor_scan_if_current(
     project_root: &Path,
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
+    scanned: crate::IssueMonitorState,
+    captured_authority_epoch: u64,
+) -> bool {
+    commit_issue_monitor_scan_observed(
+        project_root,
+        prefs_path,
+        monitor,
+        scanned,
+        captured_authority_epoch,
+        None,
+    )
+}
+
+/// Execution observations and the moment they were read.
+type ObservedExecutions = (
+    std::collections::BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation>,
+    String,
+);
+
+/// `observed` stands in for the commit's own read when it answers for every
+/// owner the commit asks about.
+fn commit_issue_monitor_scan_observed(
+    project_root: &Path,
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
     mut scanned: crate::IssueMonitorState,
     captured_authority_epoch: u64,
+    observed: Option<ObservedExecutions>,
 ) -> bool {
     let _timing = crate::issue_monitor_worker::IssueMonitorScanTiming::start("durable-commit");
     if monitor.effect_authority_epoch() != captured_authority_epoch {
@@ -8290,9 +8309,21 @@ fn commit_issue_monitor_scan_if_current(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let execution_observations =
-        crate::issue_monitor_worker::read_execution_observations(project_root, &execution_owners);
-    let execution_observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let (execution_observations, execution_observed_at) = observed
+        .filter(|(observations, _)| {
+            execution_owners
+                .iter()
+                .all(|owner| observations.contains_key(owner))
+        })
+        .unwrap_or_else(|| {
+            (
+                crate::issue_monitor_worker::read_execution_observations(
+                    project_root,
+                    &execution_owners,
+                ),
+                gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            )
+        });
     // Session and execution-ledger reads belong to the scan observation budget,
     // not the short prefs writer budget. The observation/ACK ordering fence is
     // still applied after the latest disk state is adopted under the lock.
@@ -8383,6 +8414,70 @@ fn commit_issue_monitor_scan_if_current(
     }
 }
 
+/// Accept a completed full scan against the live monitor.
+#[allow(clippy::too_many_arguments)]
+fn accept_completed_full_issue_monitor_scan(
+    project_root: &Path,
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    scanned: crate::IssueMonitorState,
+    captured_revision: u64,
+    current_revision: u64,
+    captured_authority_epoch: u64,
+    captured_deadline: Instant,
+) -> bool {
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
+    // The live refresh and the commit read the same evidence moments apart:
+    // observe every owner either of them asks about once, for both.
+    let live = monitor.execution_settlement_issue_numbers();
+    let owners = live
+        .iter()
+        .copied()
+        .chain(scanned.execution_settlement_issue_numbers())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let observations =
+        crate::issue_monitor_worker::read_execution_observations(project_root, &owners);
+    let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let live_observations = observations
+        .iter()
+        .filter(|(owner, _)| live.contains(owner))
+        .map(|(owner, observation)| (*owner, observation.clone()))
+        .collect();
+    crate::issue_monitor_worker::apply_process_holds(monitor, &live_observations);
+    let expired = gwt_core::operation_deadline::now() >= captured_deadline;
+    if expired || captured_revision != current_revision {
+        return reject_completed_issue_monitor_scan(
+            project_root,
+            captured_revision,
+            current_revision,
+            expired,
+        );
+    }
+    commit_issue_monitor_scan_observed(
+        project_root,
+        prefs_path,
+        monitor,
+        scanned,
+        captured_authority_epoch,
+        Some((observations, observed_at)),
+    )
+}
+
+fn reject_completed_issue_monitor_scan(
+    project_root: &Path,
+    captured_revision: u64,
+    current_revision: u64,
+    expired: bool,
+) -> bool {
+    tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
+        captured_revision, current_revision,
+        reason = if expired { "deadline-expired" } else { "revision-changed" },
+        "Issues scan proposal rejected");
+    false
+}
+
 // Keep the captured scan fences explicit alongside the canonical commit paths.
 #[allow(clippy::too_many_arguments)]
 fn accept_completed_issue_monitor_scan(
@@ -8403,11 +8498,12 @@ fn accept_completed_issue_monitor_scan(
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
     let expired = gwt_core::operation_deadline::now() >= captured_deadline;
     if expired || captured_revision != current_revision {
-        tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
-            captured_revision, current_revision,
-            reason = if expired { "deadline-expired" } else { "revision-changed" },
-            "Issues scan proposal rejected");
-        return false;
+        return reject_completed_issue_monitor_scan(
+            project_root,
+            captured_revision,
+            current_revision,
+            expired,
+        );
     }
     commit_issue_monitor_scan_if_current(
         project_root,
@@ -10021,6 +10117,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // recovery. Both are no-ops unless autonomous mode is on (default OFF keeps
     // the SPEC #3165 human-gated flow unchanged).
     timing.next("autonomous-eligibility");
+    let default_base_branch = crate::issue_monitor_worker::ScanDefaultBaseBranch::new();
     if loaded.authorizes_remote_effects() {
         for degradation in crate::issue_monitor_worker::try_apply_autonomous_eligibility(
             &mut monitor,
@@ -10028,6 +10125,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
             &format!("{owner}/{repo}"),
             &scope.project_root,
             &now,
+            &default_base_branch,
         )? {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
         }
@@ -10102,6 +10200,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
                 daemon_run_secret(),
                 &now,
                 open_pr_inventory.as_ref(),
+                &default_base_branch,
             )?
         {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
@@ -10362,6 +10461,9 @@ fn publish_issue_monitor_daemon_payloads(
         .issue_monitor_status()
         .and_then(|status| status.get("verification_capacity").cloned());
     for mut payload in payloads {
+        if payload.event == "inbox" && !hub.issue_monitor_inbox_is_due(&payload.payload) {
+            continue;
+        }
         if payload.event == "status" {
             if let Some(capacity) = &verification_capacity {
                 payload.payload["verification_capacity"] = capacity.clone();
@@ -14276,6 +14378,35 @@ exit 0
         .await
         .ok()
         .flatten()
+    }
+
+    /// A monitor at rest produces the same inbox on every tick; it is
+    /// published once and again for a receiver that subscribed afterwards.
+    #[tokio::test]
+    async fn an_unchanged_inbox_is_published_once_until_a_receiver_subscribes() {
+        let project = TempDir::new().expect("project tempdir");
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
+            .expect("worker scope");
+        let project_store =
+            crate::runtime_daemon_events::ProjectStoreIdentity::from_runtime_scope(&scope);
+        let hub = BroadcastHub::new();
+        let mut first = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        let mut monitor = test_monitor(crate::IssueMonitorConfig::default());
+        let events = |receiver: &mut tokio::sync::broadcast::Receiver<DaemonFrame>| {
+            let mut events = Vec::new();
+            while let Ok(DaemonFrame::Event { payload, .. }) = receiver.try_recv() {
+                events.push(payload["event"].as_str().unwrap_or_default().to_owned());
+            }
+            events
+        };
+
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        assert_eq!(events(&mut first), ["status", "inbox", "status"]);
+
+        let mut late = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        assert_eq!(events(&mut late), ["status", "inbox"]);
     }
 
     /// Issue #3921: the retry barrier publishes faster than a waiting test
@@ -25630,6 +25761,68 @@ exit 1
             Some("2026-07-27T00:00:01Z")
         );
         assert_eq!(canonical.status_view().last_error, None);
+    }
+
+    /// The live refresh and the commit need the same evidence moments apart.
+    #[test]
+    fn accepting_a_full_scan_observes_executions_once() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let initial = crate::IssueMonitorPrefs {
+            enabled: true,
+            effect_authority_epoch: 7,
+            ..crate::IssueMonitorPrefs::default()
+        };
+        let initial = scheduled_issue_monitor_prefs(initial, &[42]);
+        crate::save_issue_monitor_prefs(&prefs_path, &initial).expect("seed prefs");
+        let mut canonical = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
+        canonical.record_window_snapshot(crate::issue_monitor::IssueMonitorWindowSnapshot {
+            project_tab_id: "tab-1".into(),
+            observed_at: "2026-07-28T00:00:00Z".into(),
+            windows: vec![crate::issue_monitor::IssueMonitorWindowObservation {
+                monitor_owned: true,
+                window_id: "window-42".into(),
+                issue_number: Some(42),
+                status: crate::WindowState::Idle,
+                review_dispatch: true,
+                hold_reason: None,
+                last_output_at: None,
+                session_id: None,
+            }],
+        });
+        assert_eq!(canonical.execution_settlement_issue_numbers(), vec![42]);
+        let scanned = canonical.clone();
+        let mut refreshed = canonical.clone();
+        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
+            &mut refreshed,
+            temp.path(),
+        );
+        let reads = crate::issue_monitor_worker::execution_observation_reads();
+
+        assert!(super::accept_completed_full_issue_monitor_scan(
+            temp.path(),
+            &prefs_path,
+            &mut canonical,
+            scanned,
+            9,
+            9,
+            7,
+            // test-hygiene: allow-wall-clock-deadline The operation deadline only bounds a stuck fixture; nothing asserts on elapsed time.
+            Instant::now() + Duration::from_secs(30),
+        ));
+        assert_eq!(
+            crate::issue_monitor_worker::execution_observation_reads() - reads,
+            1
+        );
+        assert_eq!(
+            canonical.process_held_issues(),
+            refreshed.process_held_issues()
+        );
+        assert_eq!(
+            canonical.process_hold_unproven_issues(),
+            refreshed.process_hold_unproven_issues()
+        );
     }
 
     #[test]

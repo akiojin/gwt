@@ -12,15 +12,18 @@
 //! metadata to avoid payload I/O on the 30-second unchanged poll; metadata
 //! changes force revalidation. A shard directory whose own mtime is unchanged
 //! is not listed again: its previous scan is reused from a process-wide memo
-//! (#8121). The cache is kept per source group — one per
-//! worktree, one per origin ref — so a group whose snapshot (worktree
-//! metadata digest, ref commit) is unchanged is neither re-derived nor
-//! rewritten (#4397).
+//! or a per-worktree bucket snapshot on disk (#8121). The intake cache is
+//! kept per source group — one per worktree, one per origin ref — so a group
+//! whose snapshot (worktree metadata digest, ref commit) is unchanged is
+//! neither re-derived nor rewritten (#4397).
 //!
 //! Git blob contents are OID-deduplicated and read in one `cat-file --batch`;
 //! tree enumeration is checkout-free and unique-commit deduplicated. Callers
 //! run this off the UI thread.
 
+mod local_payloads;
+
+use local_payloads::{FileIdentities, LocalPayloadBuilder, LocalPayloads};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -29,8 +32,8 @@ use std::{
 
 use gwt_core::work_events_intake::{
     content_fingerprint, ingest_work_event_sources_with_local_path,
-    rebuild_work_events_with_shared_loader, work_events_intake_group_of, SharedWorkEventsSource,
-    WorkEventsIntakeStore,
+    rebuild_work_events_with_publication_retries, work_events_intake_group_of,
+    SharedWorkEventsSource, WorkEventsIntakeStore,
 };
 
 #[cfg(test)]
@@ -96,12 +99,75 @@ pub struct WorkEventsIngestSummary {
     pub state_bytes: u64,
     /// Bytes this pass wrote to the intake state.
     pub state_bytes_written: u64,
+    /// Why this pass demanded a full rebuild, whether or not it then ran.
+    pub rebuild_trigger: Option<WorkEventsRebuildTrigger>,
+    /// A rebuild published its loaded sources onto Works state that a
+    /// concurrent writer produced while they loaded.
+    pub republished_after_conflict: bool,
 }
 
 impl WorkEventsIngestSummary {
     pub fn changed(&self) -> bool {
         self.events_applied > 0 || self.projection_rebuilt
     }
+
+    /// Keep the first condition: later ones are found while already rebuilding.
+    fn note_rebuild_trigger(&mut self, cause: WorkEventsRebuildCause, group: Option<&str>) {
+        if self.rebuild_trigger.is_some() {
+            return;
+        }
+        tracing::info!(
+            cause = cause.as_str(),
+            group = group.unwrap_or(""),
+            "work events ingest: full rebuild required"
+        );
+        self.rebuild_trigger = Some(WorkEventsRebuildTrigger {
+            cause,
+            group: group.map(str::to_owned),
+        });
+    }
+}
+
+/// The condition that turned an incremental ingest into a full rebuild.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkEventsRebuildCause {
+    ExplicitRepair,
+    ProjectionMissing,
+    ProjectionUnreadable,
+    CloseProofMismatch,
+    ProjectionVersion,
+    /// A held source of a present worktree changed or disappeared.
+    WorktreeSourceChanged,
+    /// A worktree that held sources is gone.
+    WorktreeVanished,
+    /// An origin ref that held sources is gone.
+    RefVanished,
+    /// A held source of a present origin ref changed or disappeared.
+    RefSourceChanged,
+}
+
+impl WorkEventsRebuildCause {
+    /// Stable name used in the log line and the perf metric target.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExplicitRepair => "explicit_repair",
+            Self::ProjectionMissing => "projection_missing",
+            Self::ProjectionUnreadable => "projection_unreadable",
+            Self::CloseProofMismatch => "close_proof_mismatch",
+            Self::ProjectionVersion => "projection_version",
+            Self::WorktreeSourceChanged => "worktree_source_changed",
+            Self::WorktreeVanished => "worktree_vanished",
+            Self::RefVanished => "ref_vanished",
+            Self::RefSourceChanged => "ref_source_changed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEventsRebuildTrigger {
+    pub cause: WorkEventsRebuildCause,
+    /// The worktree or ref source group that changed, when one did.
+    pub group: Option<String>,
 }
 
 #[derive(Debug)]
@@ -110,7 +176,16 @@ struct PendingWorkEventsSource {
     fingerprint: [u8; 32],
     content: Arc<str>,
     container: Option<Arc<WorkspaceExecutionContainerRef>>,
-    reload_from_worktree: bool,
+    reload: ReloadProof,
+}
+
+/// Local metadata is the ordinary incremental key. During normal rebuilds
+/// the same fixed-size slot can hold the identity of the file we actually read.
+#[derive(Debug, Clone, Copy)]
+enum ReloadProof {
+    Git,
+    SourceMetadata,
+    FileIdentity,
 }
 
 /// The same event shard appears in many worktree/ref groups. Keep the exact
@@ -178,51 +253,80 @@ type ReloadedWorkEventsSources = (Vec<SharedWorkEventsSource>, SourceFingerprint
 
 #[cfg(test)]
 thread_local! {
+    static AFTER_REBUILD_SOURCES_LOADED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static REBUILD_PUBLICATION_RETRIES_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// Issue #5208: every payload read of a work event source on this thread,
     /// so a test can prove a rebuild does not re-read unchanged sources.
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static MATERIALIZED_LOCAL_SOURCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORK_EVENT_BUCKET_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORK_EVENT_SHARD_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORK_EVENT_SHARD_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn read_work_event_source(path: &Path, kind: WorkEventsSourceKind) -> gwt_core::Result<Arc<str>> {
-    #[cfg(test)]
-    WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
-    let content = std::fs::read(path)?;
-    work_event_source_content(path, kind, &content)
+#[derive(Default)]
+struct LocalSourceContents {
+    by_digest: HashMap<String, Arc<str>>,
+    // A shard name hashes its event id. Two worktrees may have different
+    // payloads for that id, so a hit always requires exact byte equality.
+    by_shard: HashMap<String, Arc<str>>,
 }
 
+#[cfg(test)]
 fn read_shared_work_event_source(
     path: &Path,
     kind: WorkEventsSourceKind,
-    cache: &mut HashMap<String, Arc<str>>,
+    cache: &mut LocalSourceContents,
 ) -> gwt_core::Result<Arc<str>> {
-    // Validate every path before sharing: a shard filename hashes its event id,
-    // not its payload, and identical ids may carry different historical bytes.
-    let content = read_work_event_source(path, kind)?;
-    let digest = content_fingerprint(&content);
-    if let Some(previous) = cache.get(&digest).filter(|previous| **previous == content) {
-        return Ok(Arc::clone(previous));
-    }
-    cache.insert(digest, Arc::clone(&content));
-    Ok(content)
+    read_local_work_event_source(path, kind, cache, None).map(|(content, _)| content)
 }
 
-fn work_event_source_content(
+fn read_local_work_event_source(
     path: &Path,
     kind: WorkEventsSourceKind,
-    content: &[u8],
-) -> gwt_core::Result<Arc<str>> {
-    if matches!(kind, WorkEventsSourceKind::Shard) {
-        validate_work_event_shard(path, content)?;
+    cache: &mut LocalSourceContents,
+    observation: Option<local_payloads::IdentityObservation>,
+) -> gwt_core::Result<(Arc<str>, Option<[u8; 32]>)> {
+    #[cfg(test)]
+    WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
+    let (bytes, identity) = local_payloads::read_bytes(path, observation)?;
+    let shard = match kind {
+        WorkEventsSourceKind::Legacy => None,
+        WorkEventsSourceKind::Shard => {
+            let hash = work_event_shard_path_hash(path)?;
+            if let Some(previous) = cache.by_shard.get(hash) {
+                if previous.as_bytes() == bytes {
+                    return Ok((Arc::clone(previous), identity));
+                }
+            }
+            validate_work_event_shard_payload(path, hash, &bytes)?;
+            Some(hash)
+        }
+    };
+    let content = std::str::from_utf8(&bytes).map_err(|error| {
+        gwt_core::GwtError::Other(format!(
+            "work event source {} is not UTF-8: {error}",
+            path.display()
+        ))
+    })?;
+    let entry = cache.by_digest.entry(content_fingerprint(content));
+    let content = match entry {
+        std::collections::hash_map::Entry::Occupied(entry) if entry.get().as_ref() == content => {
+            Arc::clone(entry.get())
+        }
+        entry => {
+            let owned: Arc<str> = Arc::from(content);
+            entry.insert_entry(Arc::clone(&owned));
+            owned
+        }
+    };
+    if let Some(hash) = shard {
+        cache.by_shard.insert(hash.to_owned(), Arc::clone(&content));
     }
-    std::str::from_utf8(content)
-        .map(Arc::<str>::from)
-        .map_err(|error| {
-            gwt_core::GwtError::Other(format!(
-                "work event source {} is not UTF-8: {error}",
-                path.display()
-            ))
-        })
+    Ok((content, identity))
 }
 
 fn shared_ref_source_content<F>(
@@ -255,7 +359,39 @@ where
     result.map_err(gwt_core::GwtError::Other)
 }
 
+fn pending_ref_source(
+    scan: &RefScan,
+    blob: &gwt_git::blob::WorkEventBlob,
+    kind: WorkEventsSourceKind,
+    key: &str,
+    by_oid_path: &mut HashMap<(String, String), Result<Arc<str>, String>>,
+    parts: &mut HashSet<Arc<str>>,
+) -> gwt_core::Result<PendingWorkEventsSource> {
+    let bytes = blob.content.as_deref().ok_or_else(|| {
+        gwt_core::GwtError::Other(format!("missing selected Work event blob {}", blob.oid))
+    })?;
+    let content = shared_ref_source_content(
+        by_oid_path,
+        &blob.oid,
+        &blob.path,
+        kind,
+        bytes,
+        validate_work_event_shard,
+    )?;
+    Ok(PendingWorkEventsSource {
+        key: SourceKey::capture(key, parts),
+        fingerprint: compact_source_fingerprint_in_context(&blob.oid, &scan.context),
+        content,
+        container: scan.container.clone(),
+        reload: ReloadProof::Git,
+    })
+}
+
 fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()> {
+    validate_work_event_shard_payload(path, work_event_shard_path_hash(path)?, content)
+}
+
+fn work_event_shard_path_hash(path: &Path) -> gwt_core::Result<&str> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -278,43 +414,6 @@ fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()
     {
         return Err(gwt_core::GwtError::Other(format!(
             "work event shard has an invalid filename: {}",
-            path.display()
-        )));
-    }
-    if content.last() != Some(&b'\n') || content.iter().filter(|byte| **byte == b'\n').count() != 1
-    {
-        return Err(gwt_core::GwtError::Other(format!(
-            "work event shard must contain exactly one newline-terminated event: {}",
-            path.display()
-        )));
-    }
-    let payload = &content[..content.len() - 1];
-    gwt_core::workspace_projection::decode_workspace_work_event_line(payload).map_err(|error| {
-        gwt_core::GwtError::Other(format!(
-            "work event shard has an incompatible event schema {}: {error}",
-            path.display()
-        ))
-    })?;
-    let event: serde_json::Value = serde_json::from_slice(payload).map_err(|error| {
-        gwt_core::GwtError::Other(format!(
-            "work event shard contains invalid JSON {}: {error}",
-            path.display()
-        ))
-    })?;
-    let id = event
-        .as_object()
-        .and_then(|object| object.get("id"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            gwt_core::GwtError::Other(format!(
-                "work event shard payload has no string id: {}",
-                path.display()
-            ))
-        })?;
-    let expected = format!("{:x}", Sha256::digest(id.as_bytes()));
-    if hash != expected {
-        return Err(gwt_core::GwtError::Other(format!(
-            "work event shard filename does not match payload id: {}",
             path.display()
         )));
     }
@@ -343,6 +442,59 @@ fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()
                 path.display()
             )))
         }
+    }
+    Ok(hash)
+}
+
+fn validate_work_event_shard_payload(
+    path: &Path,
+    hash: &str,
+    content: &[u8],
+) -> gwt_core::Result<()> {
+    if content.last() != Some(&b'\n') || content.iter().filter(|byte| **byte == b'\n').count() != 1
+    {
+        return Err(gwt_core::GwtError::Other(format!(
+            "work event shard must contain exactly one newline-terminated event: {}",
+            path.display()
+        )));
+    }
+    let payload = &content[..content.len() - 1];
+    use gwt_core::workspace_projection::{
+        decode_workspace_work_event_line, DecodedWorkspaceWorkEvent,
+    };
+    #[cfg(test)]
+    WORK_EVENT_SHARD_DECODES.with(|count| count.set(count.get() + 1));
+    let decoded = decode_workspace_work_event_line(payload).map_err(|error| {
+        gwt_core::GwtError::Other(format!(
+            "work event shard has an incompatible event schema {}: {error}",
+            path.display()
+        ))
+    })?;
+    let id = match decoded {
+        DecodedWorkspaceWorkEvent::Known(event) => event.id,
+        DecodedWorkspaceWorkEvent::Opaque => {
+            // The compatible decoder validated the id but preserves no fields
+            // for unknown kinds. Keep accepting these records for later readers.
+            let event: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| gwt_core::GwtError::Other(error.to_string()))?;
+            event
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    gwt_core::GwtError::Other(format!(
+                        "work event shard payload has no string id: {}",
+                        path.display()
+                    ))
+                })?
+                .to_owned()
+        }
+    };
+    let expected = format!("{:x}", Sha256::digest(id.as_bytes()));
+    if hash != expected {
+        return Err(gwt_core::GwtError::Other(format!(
+            "work event shard filename does not match payload id: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -373,22 +525,48 @@ fn work_event_source_kind_for_ref_path(path: &str) -> gwt_core::Result<WorkEvent
     Ok(WorkEventsSourceKind::Shard)
 }
 
+/// The local side of one rebuild's post-capture scan.
+struct LocalRebuildFold<'a> {
+    /// The snapshot the intake store holds per group. A group is replayed only
+    /// while the store, the payload file and the live directory stamps agree
+    /// on it.
+    stored_snapshots: &'a HashMap<String, String>,
+    /// The snapshot of every worktree group the scan folded.
+    snapshots: BTreeMap<String, String>,
+    /// Groups folded from their stored payloads, with their source counts.
+    /// Their stored fingerprints already describe what was folded.
+    replayed: BTreeMap<String, usize>,
+}
+
 fn load_pending_sources_for_rebuild(
     pending_sources: Vec<PendingWorkEventsSource>,
     worktree_entries: &[crate::worktree_inventory::WorktreeEntry],
+    shard_snapshots_dir: Option<&Path>,
     source_key_parts: &mut HashSet<Arc<str>>,
+    corpus: Option<&LocalPayloads>,
+    mut new_corpus: Option<&mut LocalPayloadBuilder>,
+    local: &mut LocalRebuildFold<'_>,
 ) -> gwt_core::Result<ReloadedWorkEventsSources> {
     let mut contents = Vec::with_capacity(pending_sources.len());
     let mut fingerprints = Vec::with_capacity(pending_sources.len());
     let mut prelock_reads = HashMap::new();
-    let mut shared_content = HashMap::new();
+    let mut shared_content = LocalSourceContents::default();
+    let mut seeded_allocations = HashSet::new();
     for source in pending_sources {
-        // Reserve by distinct payloads, not the many source aliases in a fleet.
-        shared_content
-            .entry(content_fingerprint(&source.content))
-            .or_insert_with(|| Arc::clone(&source.content));
-        if source.reload_from_worktree {
-            prelock_reads.insert(source.key, (source.fingerprint, source.content));
+        // Discovery already shares validated Git blobs across refs. Hash each
+        // existing allocation once; distinct allocations still use the digest
+        // and the reload path still compares bytes before sharing.
+        if seeded_allocations.insert(Arc::as_ptr(&source.content).cast::<u8>()) {
+            shared_content
+                .by_digest
+                .entry(content_fingerprint(&source.content))
+                .or_insert_with(|| Arc::clone(&source.content));
+        }
+        if !matches!(source.reload, ReloadProof::Git) {
+            prelock_reads.insert(
+                source.key,
+                (source.reload, source.fingerprint, source.content),
+            );
             continue;
         }
         contents.push(SharedWorkEventsSource::with_shared_container(
@@ -406,33 +584,142 @@ fn load_pending_sources_for_rebuild(
     // snapshot is captured. This catches an immutable shard published between
     // the initial source scan and intake without paying for a second
     // `git worktree list` process.
-    for group in worktree_group_scans(worktree_entries) {
-        for (source, _) in group?.sources {
-            // The scan took metadata before this content read: a write racing
-            // the read leaves the older fingerprint behind, so the next pass
-            // reads the source again.
-            let fingerprint = compact_source_fingerprint(&source_fingerprint(
-                &source.metadata,
-                source.container.as_deref(),
-            ));
-            let key = SourceKey::capture(&source.key(), source_key_parts);
+    //
+    // Finding 60 option 2 (#8121): one changed or vanished group used to make
+    // this scan list and stat every shard of every other worktree (6 million
+    // on a fleet checkout, minutes of the rebuild). A group nobody touched is
+    // now folded from its stored payloads on the evidence an incremental pass
+    // already accepts to skip it: the store, the payload file and the sidecar
+    // record name one snapshot, and every directory stamp behind that record
+    // stands still. Its file-identity digest is carried over unchanged, so the
+    // next scan that does list the group still authenticates every file.
+    let replayable = corpus.filter(|_| new_corpus.is_some()).map(|corpus| {
+        local
+            .stored_snapshots
+            .iter()
+            .filter(|(name, snapshot)| corpus.recorded(name, snapshot).is_some())
+            .map(|(name, snapshot)| (name.clone(), snapshot.clone()))
+            .collect::<HashMap<_, _>>()
+    });
+    let replay_lookup = std::cell::Cell::new(replayable.as_ref().map(VerifiedGroupLookup::Intake));
+    for entry in worktree_entries {
+        let Some(group) =
+            scan_worktree_entry(entry, shard_snapshots_dir, Some(&replay_lookup))?.into_group()
+        else {
+            continue;
+        };
+        if group.verified_snapshot {
+            let replay = corpus.and_then(|corpus| corpus.recorded(&group.name, &group.snapshot));
+            let (Some((identity, payloads)), Some(builder)) = (replay, new_corpus.as_deref_mut())
+            else {
+                return Err(gwt_core::GwtError::Other(format!(
+                    "work event group replay lost its stored payloads: {}",
+                    group.name
+                )));
+            };
+            let container = worktree_container(entry);
+            let mut ordinals = Some(Vec::with_capacity(group.source_count));
+            let before = contents.len();
+            for content in payloads {
+                if let Some(ids) = ordinals.as_mut() {
+                    match builder.ordinal(&content) {
+                        Some(id) => ids.push(id),
+                        None => ordinals = None,
+                    }
+                }
+                contents.push(SharedWorkEventsSource::with_shared_container(
+                    content,
+                    container.clone(),
+                ));
+            }
+            if contents.len() - before != group.source_count {
+                return Err(gwt_core::GwtError::Other(format!(
+                    "work event group replay does not match its recorded source count: {}",
+                    group.name
+                )));
+            }
+            if let Some(ordinals) = ordinals {
+                builder.record(
+                    group.name.clone(),
+                    group.snapshot.clone(),
+                    *identity,
+                    ordinals,
+                );
+            }
+            local.snapshots.insert(group.name.clone(), group.snapshot);
+            local.replayed.insert(group.name, group.source_count);
+            continue;
+        }
+        let identities = new_corpus
+            .as_ref()
+            .and_then(|_| FileIdentities::capture(&group));
+        let mut witnessed = identities
+            .as_ref()
+            .and_then(|ids| corpus?.matching(&group, &ids.digest));
+        let mut ordinals = identities
+            .as_ref()
+            .map(|_| Vec::with_capacity(group.sources.len()));
+        for (index, (source, source_key)) in group.sources.into_iter().enumerate() {
+            let identity = identities.as_ref().map(|ids| ids.files[index]);
+            let saved = witnessed.as_mut().and_then(Iterator::next);
+            let fingerprint =
+                compact_source_fingerprint_in_context(&source.metadata, &group.context);
+            let key = SourceKey::capture(&source_key, source_key_parts);
             let cached = prelock_reads
                 .remove(&key)
-                .filter(|(previous, _)| previous == &fingerprint)
-                .map(|(_, content)| content);
-            let content = match cached {
+                .and_then(|(proof, previous, content)| match proof {
+                    ReloadProof::FileIdentity if Some(previous) == identity => Some(content),
+                    // This is the existing recovery/migration path. An identity-free
+                    // discovery read can never seed or authenticate a durable payload.
+                    ReloadProof::SourceMetadata
+                        if new_corpus.is_none() && previous == fingerprint =>
+                    {
+                        Some(content)
+                    }
+                    _ => None,
+                });
+            let content = match saved.or(cached) {
                 Some(content) => content,
-                None => read_shared_work_event_source(
-                    &source.events_path,
-                    source.kind,
-                    &mut shared_content,
-                )?,
+                None => {
+                    let (content, actual) = read_local_work_event_source(
+                        &source.events_path,
+                        source.kind,
+                        &mut shared_content,
+                        identity.map(|_| local_payloads::IdentityObservation::AfterRead),
+                    )?;
+                    if actual != identity {
+                        return Err(gwt_core::GwtError::Other(format!(
+                            "work event source changed during the rebuild: {}",
+                            source.events_path.display()
+                        )));
+                    }
+                    content
+                }
             };
+            if let (Some(builder), Some(ids)) = (new_corpus.as_deref_mut(), ordinals.as_mut()) {
+                if let Some(id) = builder.ordinal(&content) {
+                    ids.push(id);
+                } else {
+                    // The packed format cannot represent this many distinct
+                    // allocations. Intake itself remains authoritative.
+                    ordinals = None;
+                }
+            }
             fingerprints.push((key, fingerprint));
             contents.push(SharedWorkEventsSource::with_shared_container(
                 content,
                 source.container,
             ));
+        }
+        // Only a complete second scan reaches this point. Its snapshot
+        // describes precisely the local sources returned for publication.
+        local
+            .snapshots
+            .insert(group.name.clone(), group.snapshot.clone());
+        if let (Some(builder), Some(ordinals), Some(identities)) =
+            (new_corpus.as_deref_mut(), ordinals, identities)
+        {
+            builder.record(group.name, group.snapshot, identities.digest, ordinals);
         }
     }
     Ok((contents, fingerprints))
@@ -460,6 +747,14 @@ fn recorded_close_prefix_matches(store: &WorkEventsIntakeStore, key: &str, path:
     false
 }
 
+fn rebuild_publication_retries() -> usize {
+    #[cfg(test)]
+    if let Some(retries) = REBUILD_PUBLICATION_RETRIES_OVERRIDE.with(std::cell::Cell::get) {
+        return retries;
+    }
+    gwt_core::work_events_intake::REBUILD_PUBLICATION_RETRIES
+}
+
 /// Paths-injected ingest (#3022): all writes go to `work_items_path` /
 /// `state_path`. Source discovery/read failures are logged and skipped during
 /// incremental intake. An authoritative rebuild is deferred unless every
@@ -482,7 +777,7 @@ pub fn ingest_project_work_events_paths_with_inventory(
     inventory: Option<&[crate::worktree_inventory::WorktreeEntry]>,
 ) -> WorkEventsIngestSummary {
     let started = std::time::Instant::now();
-    let summary = ingest_project_work_events_paths_inner(
+    let mut summary = ingest_project_work_events_paths_inner(
         project_root,
         work_items_path,
         state_path,
@@ -491,6 +786,36 @@ pub fn ingest_project_work_events_paths_with_inventory(
         |_| {},
         None,
     );
+    if summary.republished_after_conflict {
+        // The republished sources were read before the winning writer. An
+        // event it stored after its source was read is absent from Works now,
+        // and nothing schedules another pass, so read what was added here. The
+        // rebuild recorded exactly the snapshots it folded, which makes this
+        // pass incremental. A fresh listing covers a worktree created meanwhile.
+        let follow_up = ingest_project_work_events_paths_inner(
+            project_root,
+            work_items_path,
+            state_path,
+            None,
+            || {},
+            |_| {},
+            None,
+        );
+        summary = WorkEventsIngestSummary {
+            load_error: follow_up.load_error,
+            sources_ingested: summary.sources_ingested + follow_up.sources_ingested,
+            sources_skipped: summary.sources_skipped + follow_up.sources_skipped,
+            events_applied: summary.events_applied + follow_up.events_applied,
+            projection_rebuilt: true,
+            sources_rederived: summary.sources_rederived + follow_up.sources_rederived,
+            state_sources: follow_up.state_sources,
+            state_bytes: follow_up.state_bytes,
+            state_bytes_written: summary.state_bytes_written + follow_up.state_bytes_written,
+            // The condition that demanded the rebuild, not the follow-up's.
+            rebuild_trigger: summary.rebuild_trigger.clone(),
+            republished_after_conflict: true,
+        };
+    }
     record_ingest_perf(&summary, started.elapsed());
     summary
 }
@@ -569,6 +894,14 @@ fn record_ingest_perf(summary: &WorkEventsIngestSummary, elapsed: std::time::Dur
     ] {
         global::record_route_metric(PerfRoute::WorkEventsIngest, metric, value, unit);
     }
+    if let Some(trigger) = summary.rebuild_trigger.as_ref() {
+        global::record_route_metric(
+            PerfRoute::WorkEventsIngest,
+            &format!("rebuild_trigger.{}", trigger.cause.as_str()),
+            1.0,
+            PerfUnit::Count,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -641,9 +974,13 @@ where
         return summary;
     }
     let mut store = WorkEventsIntakeStore::open(state_path);
+    let mut retired = RetiredSources::load(state_path);
     summary.state_sources = store.source_count();
     summary.state_bytes = store.stored_bytes();
     phases.mark("state_load");
+    if repair.is_some() {
+        summary.note_rebuild_trigger(WorkEventsRebuildCause::ExplicitRepair, None);
+    }
     let projection_requires_rebuild =
         match gwt_core::workspace_projection::load_workspace_work_items_from_path(work_items_path) {
             Ok(Some(_)) => {
@@ -661,6 +998,8 @@ where
                                 "close projection proof requires a complete Work event rebuild"
                                     .into(),
                         });
+                        summary
+                            .note_rebuild_trigger(WorkEventsRebuildCause::CloseProofMismatch, None);
                         true
                     }
                     Err(error) => {
@@ -669,7 +1008,10 @@ where
                     }
                 }
             }
-            Ok(None) => true,
+            Ok(None) => {
+                summary.note_rebuild_trigger(WorkEventsRebuildCause::ProjectionMissing, None);
+                true
+            }
             Err(error) => {
                 let error = workspace_state_load_error(project_root, error);
                 let recoverable = error.kind == gwt_core::WorkspaceStateLoadErrorKind::Malformed;
@@ -678,15 +1020,35 @@ where
                 if !recoverable {
                     return summary;
                 }
+                summary.note_rebuild_trigger(WorkEventsRebuildCause::ProjectionUnreadable, None);
                 true
             }
         };
-    let mut rebuild_required = repair.is_some()
-        || projection_requires_rebuild
-        || !store.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    let projection_is_current = store.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    if !projection_is_current {
+        summary.note_rebuild_trigger(WorkEventsRebuildCause::ProjectionVersion, None);
+    }
+    let mut rebuild_required =
+        repair.is_some() || projection_requires_rebuild || !projection_is_current;
+    // A healthy, up-to-date projection may replace groups incrementally using
+    // previously validated local inputs. Missing/corrupt projections, version
+    // rebuilds and explicit proof repair always demand the full live sources.
+    let may_reuse_local_payloads = !rebuild_required;
+    let local_payload_file = state_path.with_extension("").join("local-payloads-v1");
+    let local_payloads = std::cell::OnceCell::<Option<LocalPayloads>>::new();
+    let corpus = || {
+        may_reuse_local_payloads
+            .then(|| {
+                local_payloads
+                    .get_or_init(|| LocalPayloads::load(&local_payload_file))
+                    .as_ref()
+            })
+            .flatten()
+    };
     let mut pending_sources = Vec::new();
     let mut source_key_parts = HashSet::new();
     let mut source_discovery_failed = false;
+    let mut deferred_local_groups = false;
     // Issue #4397: the state is kept per source group (one per worktree, one
     // per origin ref). A group whose snapshot matches the stored one is
     // skipped whole; only the others are derived source by source.
@@ -713,10 +1075,29 @@ where
         }
     };
     phases.mark("worktree_list");
-    let mut shared_local_content = HashMap::new();
+    let shard_snapshots_dir = state_path.with_extension("").join("shard-scans");
+    let mut shared_local_content = LocalSourceContents::default();
+    // A matching group stamp can skip discovery. Rebuilds still enumerate
+    // every live source after capture and check file identities before replay.
+    let stored_group_snapshots = store
+        .group_names()
+        .filter_map(|name| {
+            store
+                .group(name)
+                .and_then(|stored| stored.snapshot.clone())
+                .map(|snapshot| (name.to_owned(), snapshot))
+        })
+        .collect::<HashMap<_, _>>();
+    let verified_lookup = std::cell::Cell::new(
+        (!rebuild_required).then_some(VerifiedGroupLookup::Intake(&stored_group_snapshots)),
+    );
     // Keep only one worktree's descriptors alive. A fleet checkout can expose
     // the same thousands of shards through hundreds of worktrees.
-    for group in worktree_group_scans(worktree_entries) {
+    for group in worktree_group_scans(
+        worktree_entries,
+        Some(&shard_snapshots_dir),
+        Some(&verified_lookup),
+    ) {
         let group = match group {
             Ok(group) => group,
             Err(error) => {
@@ -726,6 +1107,14 @@ where
             }
         };
         discovered_groups.insert(group.name.clone(), (group.snapshot.clone(), true));
+        if group.verified_snapshot {
+            if rebuild_required {
+                deferred_local_groups = true;
+            } else {
+                summary.sources_skipped += group.source_count;
+            }
+            continue;
+        }
         let verified = store
             .group(&group.name)
             .and_then(|stored| stored.snapshot.as_deref())
@@ -734,68 +1123,96 @@ where
             summary.sources_skipped += group.sources.len();
             continue;
         }
-        let discovered = group
-            .sources
-            .iter()
-            .map(|(source, key)| {
-                (
-                    key.clone(),
-                    source_fingerprint_in_context(&source.metadata, &group.context),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        summary.sources_rederived += discovered.len();
+        // Revalidate previous payloads against live file identities after the
+        // authoritative snapshot. They are never discovery reads.
+        if rebuild_required && corpus().is_some_and(|corpus| corpus.has_group(&group)) {
+            deferred_local_groups = true;
+            continue;
+        }
+        // The final scan records the folded local sources and snapshot on a
+        // rebuild. Discovery still reads the original bytes, but needs a
+        // comparison map only while an incremental update remains possible.
+        let mut discovered = BTreeMap::new();
+        summary.sources_rederived += group.sources.len();
         let mut new_local_keys = HashSet::new();
         if !rebuild_required {
-            match group_additions(&mut store, &group.name, &discovered) {
+            discovered = group
+                .sources
+                .iter()
+                .map(|(source, key)| {
+                    (
+                        key.clone(),
+                        source_fingerprint_in_context(&source.metadata, &group.context),
+                    )
+                })
+                .collect();
+            match group_additions(&mut store, &group.name, &discovered, Some(&mut retired)) {
                 Some(keys) => {
                     summary.sources_skipped += discovered.len() - keys.len();
                     new_local_keys.extend(keys.into_iter().map(str::to_owned));
                 }
-                None => rebuild_required = true,
+                None => {
+                    rebuild_required = true;
+                    summary.note_rebuild_trigger(
+                        WorkEventsRebuildCause::WorktreeSourceChanged,
+                        Some(&group.name),
+                    );
+                    verified_lookup.set(corpus().map(VerifiedGroupLookup::Payloads));
+                }
             }
+        }
+        let prove_identity = rebuild_required && repair.is_none() && summary.load_error.is_none();
+        // Without native change identity, read these sources once after capture.
+        if prove_identity && !cfg!(unix) {
+            deferred_local_groups = true;
+            continue;
         }
         for (source, key) in &group.sources {
             if !rebuild_required && !new_local_keys.contains(key) {
                 continue;
             }
-            let fingerprint = discovered.get(key).map_or_else(
-                || {
-                    compact_source_fingerprint(&source_fingerprint_in_context(
-                        &source.metadata,
-                        &group.context,
-                    ))
-                },
-                |fingerprint| compact_source_fingerprint(fingerprint),
-            );
             before_source_read(&source.events_path);
-            let content = match read_shared_work_event_source(
+            let (content, identity) = match read_local_work_event_source(
                 &source.events_path,
                 source.kind,
                 &mut shared_local_content,
+                prove_identity.then_some(local_payloads::IdentityObservation::BeforeRead),
             ) {
-                Ok(content) => content,
+                Ok(read) => read,
                 Err(error) => {
-                    tracing::warn!(%error, path = %source.events_path.display(), "work events ingest: worktree shard read failed");
+                    tracing::warn!(%error, path=%source.events_path.display(), "work events ingest: worktree shard read failed");
                     source_discovery_failed = true;
                     continue;
                 }
+            };
+            let (reload, fingerprint) = if let Some(identity) = identity {
+                (ReloadProof::FileIdentity, identity)
+            } else {
+                (
+                    ReloadProof::SourceMetadata,
+                    discovered.get(key).map_or_else(
+                        || compact_source_fingerprint_in_context(&source.metadata, &group.context),
+                        |fingerprint| compact_source_fingerprint(fingerprint),
+                    ),
+                )
             };
             pending_sources.push(PendingWorkEventsSource {
                 key: SourceKey::capture(key, &mut source_key_parts),
                 fingerprint,
                 content,
                 container: source.container.clone(),
-                reload_from_worktree: true,
+                reload,
             });
         }
-        scanned_groups.insert(
-            group.name,
-            ScannedGroup {
-                snapshot: group.snapshot,
-                discovered: SourceSetFingerprint::capture(&discovered),
-            },
-        );
+        if !rebuild_required {
+            scanned_groups.insert(
+                group.name,
+                ScannedGroup {
+                    snapshot: group.snapshot,
+                    discovered: SourceSetFingerprint::capture(&discovered),
+                },
+            );
+        }
     }
     let vanished_local = store
         .group_names()
@@ -803,7 +1220,13 @@ where
         .map(str::to_owned)
         .collect::<Vec<_>>();
     for name in vanished_local {
-        rebuild_required |= store.group(&name).is_some_and(|group| group.sources > 0);
+        if !source_discovery_failed {
+            let _ = std::fs::remove_file(shard_snapshot_path(&shard_snapshots_dir, &name));
+        }
+        if store.group(&name).is_some_and(|group| group.sources > 0) {
+            rebuild_required = true;
+            summary.note_rebuild_trigger(WorkEventsRebuildCause::WorktreeVanished, Some(&name));
+        }
         vanished_groups.push(name);
     }
     drop(shared_local_content);
@@ -814,7 +1237,8 @@ where
     //    filtering inside the intake keeps foreign close state out (FR-384)
     //    and lenient parsing guards against contaminated logs (#3023). A ref
     //    whose commit is unchanged is not read at all.
-    match gwt_git::refs::list_origin_refs_with_commit(project_root) {
+    let origin_refs = gwt_git::refs::list_origin_refs_with_commit(project_root);
+    match &origin_refs {
         Ok(refs) => {
             let ref_scans = refs
                 .iter()
@@ -835,7 +1259,29 @@ where
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             for name in vanished_refs {
-                rebuild_required |= store.group(&name).is_some_and(|group| group.sources > 0);
+                if store.group(&name).is_some_and(|group| group.sources > 0) {
+                    let state = if rebuild_required {
+                        VanishedRef::Gone
+                    } else {
+                        vanished_ref_state(project_root, &mut store, &name, &ref_scans)
+                    };
+                    match state {
+                        VanishedRef::Redundant => {}
+                        // Issue #8121: a landed branch vanishes while its
+                        // newest sources survive in the ref that merged it.
+                        // Its group stays in the ledger, still folded, until
+                        // two folded refs hold every source or a rebuild
+                        // required for another reason drops it.
+                        VanishedRef::Awaited => continue,
+                        VanishedRef::Gone => {
+                            rebuild_required = true;
+                            summary.note_rebuild_trigger(
+                                WorkEventsRebuildCause::RefVanished,
+                                Some(&name),
+                            );
+                        }
+                    }
+                }
                 vanished_groups.push(name);
             }
 
@@ -854,6 +1300,10 @@ where
             if let Some(Ok(read)) = &result {
                 if read.requires_rebuild {
                     rebuild_required = true;
+                    summary.note_rebuild_trigger(
+                        WorkEventsRebuildCause::RefSourceChanged,
+                        read.rebuild_group.as_deref(),
+                    );
                     if batch.len() < ref_scans.len() {
                         // The unchanged refs' payloads are needed as well.
                         drop(result.take());
@@ -904,37 +1354,26 @@ where
                                 }
                             };
                             let key = format!("{SOURCE_REF}{}:{}", scan.refname, blob.path);
-                            let fingerprint =
-                                source_fingerprint_in_context(&blob.oid, &scan.context);
-                            let bytes = match blob.content {
-                                Some(bytes) if rebuild_required || new_keys.contains(&key) => bytes,
-                                _ => {
-                                    summary.sources_skipped += 1;
-                                    continue;
-                                }
-                            };
-                            let content = match shared_ref_source_content(
-                                &mut shared_content_by_oid_path,
-                                &blob.oid,
-                                &blob.path,
+                            if blob.content.is_none()
+                                || (!rebuild_required && !new_keys.contains(&key))
+                            {
+                                summary.sources_skipped += 1;
+                                continue;
+                            }
+                            match pending_ref_source(
+                                scan,
+                                &blob,
                                 kind,
-                                &bytes,
-                                validate_work_event_shard,
+                                &key,
+                                &mut shared_content_by_oid_path,
+                                &mut source_key_parts,
                             ) {
-                                Ok(content) => content,
+                                Ok(source) => pending_sources.push(source),
                                 Err(error) => {
                                     tracing::warn!(%error, source = %key, "work events ingest: ref source validation failed");
                                     source_discovery_failed = true;
-                                    continue;
                                 }
-                            };
-                            pending_sources.push(PendingWorkEventsSource {
-                                key: SourceKey::capture(&key, &mut source_key_parts),
-                                fingerprint: compact_source_fingerprint(&fingerprint),
-                                content,
-                                container: scan.container.clone(),
-                                reload_from_worktree: false,
-                            });
+                            }
                         }
                         scanned_groups.insert(
                             scan.group.clone(),
@@ -961,16 +1400,26 @@ where
     let close_path = work_items_path
         .parent()
         .map(|parent| parent.join("work-events-closed.jsonl"));
-    let mut pending_local_lifecycle = match close_path.as_ref().map(std::fs::read_to_string) {
-        Some(Ok(content)) if !content.is_empty() => {
+    // Explicit repair and a full rebuild verify the log itself; every other
+    // pass may reuse the fingerprint recorded for its unchanged length and
+    // modification time instead of reading it (Issue #8121).
+    let verify_close_log = repair.is_some() || rebuild_required;
+    let close_fingerprint = close_path.as_ref().map(|path| {
+        if verify_close_log {
+            gwt_core::workspace_projection::verified_close_log_fingerprint(path)
+        } else {
+            gwt_core::workspace_projection::close_log_fingerprint(path)
+        }
+    });
+    let mut pending_local_lifecycle = match close_fingerprint {
+        Some(Ok(Some(fingerprint))) => {
             let key = format!(
                 "{SOURCE_LOCAL_LIFECYCLE}{}",
                 close_path.as_ref().unwrap().display()
             );
-            let fingerprint = content_fingerprint(&content);
             Some((key, fingerprint))
         }
-        Some(Ok(_)) | None => None,
+        Some(Ok(None)) | None => None,
         Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
         Some(Err(error)) => {
             tracing::warn!(%error, "work events ingest: local lifecycle log read failed");
@@ -1047,7 +1496,7 @@ where
         }
     }
 
-    if pending_sources.is_empty() && pending_local_lifecycle.is_none() {
+    if !deferred_local_groups && pending_sources.is_empty() && pending_local_lifecycle.is_none() {
         let authoritative_empty_source_deletion =
             rebuild_required && source_list_changed && had_source_list_fingerprint;
         if rebuild_required && !authoritative_empty_source_deletion {
@@ -1063,12 +1512,21 @@ where
             for name in &vanished_groups {
                 store.remove_group(name);
             }
-            save_intake_store(&mut store, &mut summary);
+            if save_intake_store(&mut store, &mut summary) {
+                retired.forget_resolved();
+            }
             phases.mark("state_save");
             return summary;
         }
     }
 
+    let mut new_corpus = (rebuild_required && repair.is_none() && summary.load_error.is_none())
+        .then(LocalPayloadBuilder::default);
+    let mut local_fold = LocalRebuildFold {
+        stored_snapshots: &stored_group_snapshots,
+        snapshots: BTreeMap::new(),
+        replayed: BTreeMap::new(),
+    };
     before_intake();
     let intake = if rebuild_required {
         let recovery_required = summary.load_error.is_some() || repair.is_some();
@@ -1082,6 +1540,18 @@ where
             }
         };
         let load_shared_contents = || {
+            if !recovery_required {
+                let original = origin_refs
+                    .as_deref()
+                    .expect("incomplete discovery already returned");
+                reload_changed_rebuild_refs(
+                    project_root,
+                    original,
+                    &mut scanned_groups,
+                    &mut pending_sources,
+                    &mut source_key_parts,
+                )?;
+            }
             // Projection/proof recovery needs both generations for comparison.
             let expected_sources = recovery_required.then(|| {
                 pending_sources
@@ -1092,7 +1562,11 @@ where
             let loaded = load_pending_sources_for_rebuild(
                 std::mem::take(&mut pending_sources),
                 worktree_entries,
+                Some(&shard_snapshots_dir),
                 &mut source_key_parts,
+                corpus(),
+                new_corpus.as_mut(),
+                &mut local_fold,
             )?;
             if let Some(expected_sources) = expected_sources.as_ref() {
                 // Discovery preceded the authoritative snapshot. Refuse
@@ -1115,16 +1589,22 @@ where
                 if let (Some(path), Some((_, expected))) =
                     (close_path.as_ref(), pending_local_lifecycle.as_ref())
                 {
-                    let actual = std::fs::read_to_string(path)
-                        .map(|content| content_fingerprint(&content))
-                        .map_err(|cause| gwt_core::WorkspaceStateLoadError::io(path, cause))?;
-                    if &actual != expected {
+                    let actual =
+                        gwt_core::workspace_projection::verified_close_log_fingerprint(path)
+                            .map_err(|cause| gwt_core::WorkspaceStateLoadError::io(path, cause))?;
+                    if actual.as_ref() != Some(expected) {
                         return Err(recovery_error(
                             "recovery refused: local lifecycle history changed before intake",
                         ));
                     }
                 }
             }
+            #[cfg(test)]
+            AFTER_REBUILD_SOURCES_LOADED.with(|slot| {
+                if let Some(writer) = slot.take() {
+                    writer();
+                }
+            });
             Ok(loaded)
         };
         if let Some(repair) = repair {
@@ -1136,12 +1616,20 @@ where
                 repair.validate_candidate,
                 repair.before_publication,
             )
+        } else if corpus().is_some() {
+            gwt_core::work_events_intake::replace_healthy_work_events_with_publication_retries(
+                work_items_path,
+                load_shared_contents,
+                close_path.as_deref(),
+                rebuild_publication_retries(),
+            )
         } else {
-            rebuild_work_events_with_shared_loader(
+            rebuild_work_events_with_publication_retries(
                 work_items_path,
                 load_shared_contents,
                 close_path.as_deref(),
                 recovery_required,
+                rebuild_publication_retries(),
             )
         }
     } else {
@@ -1179,10 +1667,12 @@ where
     match intake {
         Ok((report, shared_fingerprints, local_fingerprint)) => {
             summary.load_error = None;
-            summary.sources_ingested =
-                shared_fingerprints.len() + usize::from(local_fingerprint.is_some());
+            summary.sources_ingested = shared_fingerprints.len()
+                + local_fold.replayed.values().sum::<usize>()
+                + usize::from(local_fingerprint.is_some());
             summary.events_applied = report.applied;
             summary.projection_rebuilt = rebuild_required;
+            summary.republished_after_conflict = report.publication_retries > 0;
             if rebuild_required {
                 // A semantics rebuild establishes a new source snapshot. A
                 // fingerprint retained for a source that was not actually
@@ -1192,6 +1682,8 @@ where
                     &mut store,
                     &discovered_groups,
                     &scanned_groups,
+                    local_fold.snapshots,
+                    &local_fold.replayed,
                     shared_fingerprints,
                 );
                 store.record_projection_version(SOURCE_CONTEXT_FINGERPRINT_VERSION);
@@ -1208,10 +1700,27 @@ where
                 );
             }
             store.record(SOURCE_LIST, discovered_source_list_fingerprint);
-            save_intake_store(&mut store, &mut summary);
+            if save_intake_store(&mut store, &mut summary) {
+                retired.forget_resolved();
+            }
+            if summary.state_bytes_written > 0 {
+                if let Some(new_corpus) = new_corpus {
+                    new_corpus.save(&local_payload_file);
+                }
+            }
             phases.mark("state_save");
         }
         Err(error) => {
+            // A publication conflict follows complete input validation. Keep
+            // only those disposable bytes for a later identity-checked pass.
+            // The winning Works and the intake index remain authoritative.
+            if may_reuse_local_payloads
+                && matches!(error, gwt_core::GwtError::WorkEventsIntakeSnapshotChanged)
+            {
+                if let Some(new_corpus) = new_corpus {
+                    new_corpus.save(&local_payload_file);
+                }
+            }
             tracing::warn!(%error, "work events ingest: globally ordered intake failed");
             if let Some(repair) = repair {
                 repair.failure.replace(Some(error.to_string()));
@@ -1241,15 +1750,24 @@ struct SourceSetFingerprint {
 
 impl SourceSetFingerprint {
     fn capture(sources: &BTreeMap<String, String>) -> Self {
+        Self::capture_ordered(sources)
+    }
+
+    // Git descriptors are also unique and sorted by path within each ref.
+    fn capture_ordered<K: AsRef<str>, V: AsRef<str>>(
+        sources: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
         let mut hasher = Sha256::new();
+        let mut count = 0;
         for (key, fingerprint) in sources {
-            for field in [key, fingerprint] {
+            count += 1;
+            for field in [key.as_ref(), fingerprint.as_ref()] {
                 hasher.update((field.len() as u64).to_le_bytes());
                 hasher.update(field.as_bytes());
             }
         }
         Self {
-            count: sources.len(),
+            count,
             digest: hasher.finalize().into(),
         }
     }
@@ -1262,28 +1780,166 @@ impl SourceSetFingerprint {
 /// The fingerprints `discovered` adds to `group`, or `None` when a source
 /// the store holds changed or disappeared, or the group's history is
 /// unreadable. Either way a rebuild is required.
+///
+/// Issue #8121: a source an execution recovery retired is the one
+/// disappearance that is not a rebuild. Its fingerprint is dropped here, by
+/// the ingest, on the recovery's own record (`retired`), never on what the
+/// archive directory happens to hold.
 fn group_additions<'a>(
     store: &mut WorkEventsIntakeStore,
     group: &str,
     discovered: &'a BTreeMap<String, String>,
+    retired: Option<&mut RetiredSources>,
 ) -> Option<Vec<&'a str>> {
-    let additions = store.group_sources(group).and_then(|previous| {
-        if previous
-            .iter()
-            .any(|(key, fingerprint)| discovered.get(key) != Some(fingerprint))
+    let Some(previous) = store.group_sources(group) else {
+        tracing::info!(group, "work events ingest: known sources unreadable");
+        store.evict_clean_group_sources(group);
+        return None;
+    };
+    let (changed, missing) = known_source_differences(previous, discovered);
+    let mut retired_keys = Vec::new();
+    if changed == 0 && missing > 0 {
+        let missing_keys = previous
+            .keys()
+            .filter(|key| !discovered.contains_key(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        if retired
+            .as_deref()
+            .is_some_and(|retired| retired.covers(group, &missing_keys))
         {
+            retired_keys = missing_keys;
+        }
+    }
+    if changed + missing > retired_keys.len() {
+        // Issue #8121: which kind of difference turns a pass into a full
+        // rebuild. Every known source differing points at the group's
+        // container context; a few point at the files themselves.
+        tracing::info!(
+            group,
+            known = previous.len(),
+            discovered = discovered.len(),
+            changed,
+            missing,
+            "work events ingest: known sources differ"
+        );
+        store.evict_clean_group_sources(group);
+        return None;
+    }
+    let additions = discovered
+        .keys()
+        .filter(|key| !previous.contains_key(*key))
+        .map(String::as_str)
+        .collect();
+    if let Some(retired) = retired {
+        retired.resolve_absent(group, discovered);
+    }
+    if !retired_keys.is_empty() {
+        let dropped = store.remove_group_sources(group, &retired_keys);
+        tracing::info!(
+            group,
+            dropped,
+            "work events ingest: retired sources dropped without a rebuild"
+        );
+    }
+    store.evict_clean_group_sources(group);
+    Some(additions)
+}
+
+/// The recovery's list of sources it moved out of a worktree store, and the
+/// rows this pass has settled (Issue #8121).
+struct RetiredSources {
+    state_path: PathBuf,
+    rows: HashSet<gwt_core::work_events_intake::RetiredWorktreeSource>,
+    resolved: HashSet<gwt_core::work_events_intake::RetiredWorktreeSource>,
+}
+
+impl RetiredSources {
+    fn load(state_path: &Path) -> Self {
+        Self {
+            state_path: state_path.to_path_buf(),
+            rows: gwt_core::work_events_intake::read_retired_worktree_sources(state_path),
+            resolved: HashSet::new(),
+        }
+    }
+
+    /// The row a source key of `group` would have been retired under.
+    fn row(
+        worktree: &Path,
+        group: &str,
+        key: &str,
+    ) -> Option<gwt_core::work_events_intake::RetiredWorktreeSource> {
+        let relative = key.strip_prefix(group)?.trim_start_matches(['/', '\\']);
+        Some(gwt_core::work_events_intake::RetiredWorktreeSource::new(
+            worktree, relative,
+        ))
+    }
+
+    fn worktree(&self, group: &str) -> Option<PathBuf> {
+        if self.rows.is_empty() {
             return None;
         }
-        Some(
-            discovered
-                .keys()
-                .filter(|key| !previous.contains_key(*key))
-                .map(String::as_str)
-                .collect(),
-        )
-    });
-    store.evict_clean_group_sources(group);
-    additions
+        dunce::canonicalize(group.strip_prefix(SOURCE_WORKTREE)?).ok()
+    }
+
+    /// Whether the recovery recorded every one of `keys`.
+    fn covers(&self, group: &str, keys: &[String]) -> bool {
+        let Some(worktree) = self.worktree(group) else {
+            return false;
+        };
+        keys.iter()
+            .all(|key| Self::row(&worktree, group, key).is_some_and(|row| self.rows.contains(&row)))
+    }
+
+    /// Settle the rows of `group` whose file is gone: held ones are being
+    /// dropped by this pass, the others were never folded from this store.
+    /// A row whose file is still there (the recovery stopped before removing
+    /// it) stays listed.
+    fn resolve_absent(&mut self, group: &str, discovered: &BTreeMap<String, String>) {
+        let Some(worktree) = self.worktree(group) else {
+            return;
+        };
+        let worktree = worktree.display().to_string();
+        for row in &self.rows {
+            if row.worktree != worktree {
+                continue;
+            }
+            let present = [
+                format!("{group}/{}", row.path),
+                format!("{group}\\{}", row.path.replace('/', "\\")),
+            ]
+            .iter()
+            .any(|key| discovered.contains_key(key));
+            if !present {
+                self.resolved.insert(row.clone());
+            }
+        }
+    }
+
+    fn forget_resolved(&self) {
+        if let Err(error) = gwt_core::work_events_intake::forget_retired_worktree_sources(
+            &self.state_path,
+            &self.resolved,
+        ) {
+            tracing::warn!(%error, "work events ingest: retired source list was not pruned");
+        }
+    }
+}
+
+/// How many known sources were rediscovered with another fingerprint, and how
+/// many were not rediscovered at all.
+fn known_source_differences(
+    previous: &BTreeMap<String, String>,
+    discovered: &BTreeMap<String, String>,
+) -> (usize, usize) {
+    previous.iter().fold(
+        (0, 0),
+        |(changed, missing), (key, fingerprint)| match discovered.get(key) {
+            Some(found) if found == fingerprint => (changed, missing),
+            Some(_) => (changed + 1, missing),
+            None => (changed, missing + 1),
+        },
+    )
 }
 
 /// After an incremental pass: add what was ingested to each derived group.
@@ -1341,9 +1997,13 @@ fn record_rebuilt_groups(
     store: &mut WorkEventsIntakeStore,
     discovered_groups: &BTreeMap<String, (String, bool)>,
     scanned_groups: &BTreeMap<String, ScannedGroup>,
+    mut folded_local_snapshots: BTreeMap<String, String>,
+    replayed: &BTreeMap<String, usize>,
     ingested: SourceFingerprints,
 ) {
-    store.clear();
+    // A replayed group folded exactly the sources its stored fingerprints and
+    // snapshot record, so neither is loaded or written again.
+    store.clear_except(|group| replayed.contains_key(group));
     let mut groups = BTreeMap::<String, BTreeMap<String, String>>::new();
     for (key, fingerprint) in ingested {
         groups
@@ -1352,24 +2012,40 @@ fn record_rebuilt_groups(
             .insert(key.restore(), restore_source_fingerprint(&fingerprint));
     }
     for name in discovered_groups.keys() {
-        groups.entry(name.clone()).or_default();
+        if !replayed.contains_key(name) {
+            groups.entry(name.clone()).or_default();
+        }
     }
     for (name, sources) in groups {
-        let snapshot = scanned_groups
-            .get(&name)
-            .filter(|scanned| scanned.discovered.matches(&sources))
-            .map(|scanned| scanned.snapshot.clone());
+        let snapshot = if name.starts_with(SOURCE_WORKTREE) {
+            folded_local_snapshots.remove(&name)
+        } else {
+            scanned_groups
+                .get(&name)
+                .filter(|scanned| scanned.discovered.matches(&sources))
+                .map(|scanned| scanned.snapshot.clone())
+        };
         store.set_group(&name, snapshot, sources);
     }
 }
 
-fn save_intake_store(store: &mut WorkEventsIntakeStore, summary: &mut WorkEventsIngestSummary) {
-    match store.save() {
-        Ok(report) => summary.state_bytes_written = report.bytes_written,
-        Err(error) => tracing::warn!(%error, "work events ingest: state save failed"),
-    }
+fn save_intake_store(
+    store: &mut WorkEventsIntakeStore,
+    summary: &mut WorkEventsIngestSummary,
+) -> bool {
+    let saved = match store.save() {
+        Ok(report) => {
+            summary.state_bytes_written = report.bytes_written;
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "work events ingest: state save failed");
+            false
+        }
+    };
     summary.state_sources = store.source_count();
     summary.state_bytes = store.stored_bytes();
+    saved
 }
 
 /// One fetched origin ref and the snapshot of its event trees.
@@ -1407,6 +2083,8 @@ struct RefBatch {
     /// Sources the store did not hold yet.
     new_keys: HashSet<String>,
     requires_rebuild: bool,
+    /// The first ref group whose held source changed or disappeared.
+    rebuild_group: Option<String>,
 }
 
 /// Read the event trees of `batch` in one `cat-file --batch` pass and select
@@ -1426,6 +2104,7 @@ fn read_ref_batch(
     let mut discovered = Vec::with_capacity(batch.len());
     let mut new_keys = HashSet::new();
     let mut requires_rebuild = false;
+    let mut rebuild_group = None;
     let blobs_by_ref = gwt_git::blob::work_event_blobs_batch(
         project_root,
         &commits,
@@ -1435,35 +2114,47 @@ fn read_ref_batch(
             let mut all_oids = HashSet::new();
             let mut new_oids = HashSet::new();
             for (scan, descriptors) in batch.iter().zip(descriptors_by_ref) {
+                let entries = descriptors
+                    .iter()
+                    .filter(|descriptor| {
+                        !is_work_event_writer_temp_residue(Path::new(&descriptor.path))
+                    })
+                    .map(|descriptor| {
+                        all_oids.insert(descriptor.oid.as_str());
+                        (
+                            format!("{SOURCE_REF}{}:{}", scan.refname, descriptor.path),
+                            source_fingerprint_in_context(&descriptor.oid, &scan.context),
+                            descriptor.oid.as_str(),
+                        )
+                    });
+                if select_all || requires_rebuild {
+                    discovered.push(SourceSetFingerprint::capture_ordered(
+                        entries.map(|(key, fingerprint, _)| (key, fingerprint)),
+                    ));
+                    continue;
+                }
                 let mut sources = BTreeMap::new();
                 let mut oid_by_key = HashMap::new();
-                for descriptor in descriptors {
-                    if is_work_event_writer_temp_residue(Path::new(&descriptor.path)) {
-                        continue;
-                    }
-                    let key = format!("{SOURCE_REF}{}:{}", scan.refname, descriptor.path);
-                    sources.insert(
-                        key.clone(),
-                        source_fingerprint_in_context(&descriptor.oid, &scan.context),
-                    );
-                    oid_by_key.insert(key, descriptor.oid.as_str());
-                    all_oids.insert(descriptor.oid.clone());
+                for (key, fingerprint, oid) in entries {
+                    sources.insert(key.clone(), fingerprint);
+                    oid_by_key.insert(key, oid);
                 }
-                if !select_all && !requires_rebuild {
-                    match group_additions(store, &scan.group, &sources) {
-                        Some(keys) => {
-                            for key in keys {
-                                new_oids.insert(oid_by_key[key].to_string());
-                                new_keys.insert(key.to_string());
-                            }
+                match group_additions(store, &scan.group, &sources, None) {
+                    Some(keys) => {
+                        for key in keys {
+                            new_oids.insert(oid_by_key[key].to_string());
+                            new_keys.insert(key.to_string());
                         }
-                        None => requires_rebuild = true,
+                    }
+                    None => {
+                        requires_rebuild = true;
+                        rebuild_group = Some(scan.group.to_string());
                     }
                 }
                 discovered.push(SourceSetFingerprint::capture(&sources));
             }
             if select_all || requires_rebuild {
-                all_oids
+                all_oids.into_iter().map(str::to_owned).collect()
             } else {
                 new_oids
             }
@@ -1474,7 +2165,235 @@ fn read_ref_batch(
         discovered,
         new_keys,
         requires_rebuild,
+        rebuild_group,
     })
+}
+
+/// Surviving refs consulted for a vanished ref's sources.
+const VANISHED_REF_WITNESSES: usize = 4;
+
+/// Per project and vanished group: the witness set that last answered
+/// [`VanishedRef::Awaited`].
+type AwaitedVanishedRefs = HashMap<(PathBuf, String), [u8; 32]>;
+
+/// What the surviving refs say about a vanished ref's sources.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VanishedRef {
+    /// Every source is still folded from two refs: dropping the group leaves
+    /// the fold unchanged.
+    Redundant,
+    /// Every source survives, but not yet twice among folded refs — a landed
+    /// branch whose newest sources are in the ref that merged it. The group
+    /// stays in the ledger, still folded, until it becomes redundant.
+    Awaited,
+    /// Some source survives nowhere: only a rebuild removes it from the fold.
+    Gone,
+}
+
+/// Whether dropping the vanished ref `group` leaves the fold unchanged. A ref
+/// source resolves the same from every ref, and identical copies beyond the
+/// second never change the fold, so the group is redundant once every source
+/// it held is still held twice. The largest surviving refs are the ones that
+/// merged it; anything short of proof keeps the group or the rebuild.
+fn vanished_ref_state(
+    project_root: &Path,
+    store: &mut WorkEventsIntakeStore,
+    group: &str,
+    survivors: &[RefScan],
+) -> VanishedRef {
+    let Some(refname) = group.strip_prefix(SOURCE_REF) else {
+        return VanishedRef::Gone;
+    };
+    // Only a ref folded at its current commit is a witness of redundancy: its
+    // copies are already part of the projection whatever happens later in
+    // this pass. A ref that moved is folded by this pass, so it can show that
+    // a source survives, but not yet that the fold already counts it.
+    let mut folded = Vec::new();
+    let mut moved = Vec::new();
+    for scan in survivors {
+        let Some(held) = store.group(&scan.group) else {
+            continue;
+        };
+        if held.snapshot.as_deref() == Some(scan.snapshot.as_str()) {
+            folded.push((held.sources, scan));
+        } else {
+            moved.push((held.sources, scan));
+        }
+    }
+    for witnesses in [&mut folded, &mut moved] {
+        witnesses.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.refname.cmp(&right.1.refname))
+        });
+        witnesses.truncate(VANISHED_REF_WITNESSES);
+    }
+    // An awaited group is asked again on every pass. The answer depends only
+    // on the witnesses, so an unchanged witness set is not listed again.
+    static AWAITED: OnceLock<Mutex<AwaitedVanishedRefs>> = OnceLock::new();
+    let awaited = || {
+        AWAITED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let asked = {
+        let mut hash = Sha256::new();
+        for (witnesses, kind) in [(&folded, b'f'), (&moved, b'm')] {
+            for (_, scan) in witnesses {
+                hash.update([kind]);
+                hash.update(scan.refname.as_bytes());
+                hash.update([0]);
+                hash.update(scan.commit.as_bytes());
+                hash.update([0]);
+            }
+        }
+        <[u8; 32]>::from(hash.finalize())
+    };
+    let awaited_key = (project_root.to_path_buf(), group.to_string());
+    if awaited().get(&awaited_key) == Some(&asked) {
+        return VanishedRef::Awaited;
+    }
+    let commits = folded
+        .iter()
+        .chain(&moved)
+        .map(|(_, scan)| scan.commit.clone())
+        .collect::<Vec<_>>();
+    let context = container_context(origin_ref_execution_container(refname).as_ref());
+    let Some(held) = store.group_sources(group) else {
+        return VanishedRef::Gone;
+    };
+    // Per source: copies among folded witnesses, copies among all witnesses.
+    let mut copies = HashMap::<&str, (usize, usize)>::with_capacity(held.len());
+    let listed = gwt_git::blob::work_event_blobs_batch(
+        project_root,
+        &commits,
+        EVENTS_TREE_PATH,
+        EVENTS_TREE_DIR,
+        |descriptors_by_ref| {
+            for (index, descriptors) in descriptors_by_ref.iter().enumerate() {
+                for descriptor in descriptors {
+                    let key = format!("{group}:{}", descriptor.path);
+                    if let Some((key, fingerprint)) = held.get_key_value(&key) {
+                        if *fingerprint == source_fingerprint_in_context(&descriptor.oid, &context)
+                        {
+                            let seen = copies.entry(key.as_str()).or_default();
+                            seen.0 += usize::from(index < folded.len());
+                            seen.1 += 1;
+                        }
+                    }
+                }
+            }
+            HashSet::new()
+        },
+    );
+    let seen = |key: &String| copies.get(key.as_str()).copied().unwrap_or_default();
+    let state = if listed.is_err() {
+        VanishedRef::Gone
+    } else if held.keys().all(|key| seen(key).0 >= 2) {
+        VanishedRef::Redundant
+    } else if held.keys().all(|key| seen(key).1 >= 1) {
+        VanishedRef::Awaited
+    } else {
+        VanishedRef::Gone
+    };
+    tracing::info!(
+        group,
+        sources = held.len(),
+        witnesses = folded.len(),
+        moved_witnesses = moved.len(),
+        redundant = state == VanishedRef::Redundant,
+        awaited = state == VanishedRef::Awaited,
+        "work events ingest: vanished ref checked against surviving refs"
+    );
+    store.evict_clean_group_sources(group);
+    if state == VanishedRef::Awaited {
+        awaited().insert(awaited_key, asked);
+    } else {
+        awaited().remove(&awaited_key);
+    }
+    state
+}
+
+/// A fetched Git object is immutable, but a ref can move while its payloads
+/// or the local worktrees are being prepared. Replace only changed ref groups
+/// after capturing Works. A missing ref contributes no sources.
+fn reload_changed_rebuild_refs(
+    repo: &Path,
+    original: &[(String, String)],
+    scanned_groups: &mut BTreeMap<String, ScannedGroup>,
+    pending: &mut Vec<PendingWorkEventsSource>,
+    parts: &mut HashSet<Arc<str>>,
+) -> gwt_core::Result<()> {
+    let current = gwt_git::refs::list_origin_refs_with_commit(repo)?;
+    if current == original {
+        return Ok(());
+    }
+    let previous = original
+        .iter()
+        .map(|(name, oid)| (name, oid))
+        .collect::<HashMap<_, _>>();
+    let mut unchanged = HashSet::new();
+    let mut changed = Vec::new();
+    for (name, oid) in &current {
+        if previous.get(name) == Some(&oid) {
+            unchanged.insert(name.as_str());
+        } else {
+            changed.push(RefScan::new(name, oid));
+        }
+    }
+    scanned_groups.retain(|name, _| {
+        name.strip_prefix(SOURCE_REF)
+            .is_none_or(|name| unchanged.contains(name))
+    });
+    pending.retain(|source| {
+        source
+            .key
+            .group
+            .strip_prefix(SOURCE_REF)
+            .is_none_or(|name| unchanged.contains(name))
+    });
+    let commits = changed
+        .iter()
+        .map(|scan| scan.commit.clone())
+        .collect::<Vec<_>>();
+    let by_ref = gwt_git::blob::work_event_blobs_batch(
+        repo,
+        &commits,
+        EVENTS_TREE_PATH,
+        EVENTS_TREE_DIR,
+        |descriptors| {
+            descriptors
+                .iter()
+                .flatten()
+                .filter(|entry| !is_work_event_writer_temp_residue(Path::new(&entry.path)))
+                .map(|entry| entry.oid.clone())
+                .collect()
+        },
+    )?;
+    let mut by_oid_path = HashMap::new();
+    for (scan, blobs) in changed.iter().zip(by_ref) {
+        let mut discovered = BTreeMap::new();
+        for blob in blobs {
+            if is_work_event_writer_temp_residue(Path::new(&blob.path)) {
+                continue;
+            }
+            let kind = work_event_source_kind_for_ref_path(&blob.path)?;
+            let key = format!("{SOURCE_REF}{}:{}", scan.refname, blob.path);
+            let source = pending_ref_source(scan, &blob, kind, &key, &mut by_oid_path, parts)?;
+            discovered.insert(key, restore_source_fingerprint(&source.fingerprint));
+            pending.push(source);
+        }
+        scanned_groups.insert(
+            scan.group.clone(),
+            ScannedGroup {
+                snapshot: scan.snapshot.clone(),
+                discovered: SourceSetFingerprint::capture(&discovered),
+            },
+        );
+    }
+    Ok(())
 }
 
 /// One local worktree's event sources and the snapshot of their metadata.
@@ -1484,48 +2403,35 @@ struct LocalGroupScan {
     snapshot: String,
     /// Each source with its intake key, in scan order.
     sources: Vec<(WorkEventsSource, String)>,
+    /// True when `sources` was not materialized because a sidecar group
+    /// record proved the snapshot unchanged (#8121). Only the intake skip
+    /// path may consume such a group; derivation needs real sources.
+    verified_snapshot: bool,
+    /// Sources this scan stands for: `sources.len()`, or the recorded
+    /// count for a verified group.
+    source_count: usize,
 }
 
-fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
-    let mut groups = BTreeMap::<String, LocalGroupScan>::new();
-    for source in sources {
-        let key = source.key();
-        let name = source_group(&key).to_owned();
-        let group = groups
-            .entry(name.clone())
-            .or_insert_with(|| LocalGroupScan {
-                name,
-                context: container_context(source.container.as_deref()),
-                snapshot: String::new(),
-                sources: Vec::new(),
-            });
-        group.sources.push((source, key));
-    }
-    groups
-        .into_values()
-        .map(|mut group| {
-            group.snapshot = group_snapshot(
-                "local-metadata-v1",
-                &group.context,
-                group
-                    .sources
-                    .iter()
-                    .map(|(source, key)| (key.as_str(), source.metadata.as_str())),
-            );
-            group
-        })
-        .collect()
+/// Evidence accepted for the discovery pass. A cached payload only defers
+/// the read until the final file identity check.
+#[derive(Clone, Copy)]
+enum VerifiedGroupLookup<'a> {
+    Intake(&'a HashMap<String, String>),
+    Payloads(&'a LocalPayloads),
 }
 
-fn worktree_group_scans(
-    entries: &[crate::worktree_inventory::WorktreeEntry],
-) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + '_ {
-    entries.iter().flat_map(
-        |entry| match worktree_event_sources(std::slice::from_ref(entry)) {
-            Ok(sources) => local_group_scans(sources).into_iter().map(Ok).collect(),
-            Err(error) => vec![Err(error)],
-        },
-    )
+type GroupDiscoveryLookup<'a> = std::cell::Cell<Option<VerifiedGroupLookup<'a>>>;
+
+fn worktree_group_scans<'a>(
+    entries: &'a [crate::worktree_inventory::WorktreeEntry],
+    shard_snapshots_dir: Option<&'a Path>,
+    verified: Option<&'a GroupDiscoveryLookup<'a>>,
+) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + 'a {
+    entries.iter().filter_map(move |entry| {
+        scan_worktree_entry(entry, shard_snapshots_dir, verified)
+            .map(WorktreeEventScan::into_group)
+            .transpose()
+    })
 }
 
 fn validate_work_event_store_path(events_dir: &Path) -> gwt_core::Result<bool> {
@@ -1547,43 +2453,262 @@ fn validate_work_event_store_path(events_dir: &Path) -> gwt_core::Result<bool> {
     Ok(true)
 }
 
+/// The outcome of scanning one worktree's event store (#8121).
+struct WorktreeEventScan {
+    sources: Vec<WorkEventsSource>,
+    /// Set when a sidecar group record short-circuited the scan: the
+    /// group's sources are unchanged, so none were materialized.
+    verified: Option<GroupScanRecord>,
+    /// The intake group this worktree's sources belong to.
+    group: String,
+    /// The container context a group scan derives from its sources.
+    context: String,
+    /// Inputs a fresh group record is written from after a full scan.
+    facts: Option<GroupScanFacts>,
+    snapshots: ShardBucketSnapshots,
+}
+
+impl WorktreeEventScan {
+    fn into_group(mut self) -> Option<LocalGroupScan> {
+        let group = if let Some(record) = self.verified {
+            LocalGroupScan {
+                name: self.group,
+                context: self.context,
+                snapshot: record.snapshot,
+                sources: Vec::new(),
+                verified_snapshot: true,
+                source_count: record.source_count,
+            }
+        } else {
+            #[cfg(test)]
+            MATERIALIZED_LOCAL_SOURCES.with(|rows| rows.set(rows.get() + self.sources.len()));
+            if self.sources.is_empty() {
+                self.snapshots.save();
+                return None;
+            }
+            // One inventory entry owns the legacy log and every shard below its event store.
+            let sources = self
+                .sources
+                .into_iter()
+                .map(|source| {
+                    let key = source.key();
+                    (source, key)
+                })
+                .collect::<Vec<_>>();
+            let snapshot = group_snapshot(
+                "local-metadata-v1",
+                &self.context,
+                sources
+                    .iter()
+                    .map(|(source, key)| (key.as_str(), source.metadata.as_str())),
+            );
+            if let Some(facts) = self
+                .facts
+                .filter(|f| f.settled && (f.bucket_count > 0 || f.flat_count > 0))
+            {
+                self.snapshots.record_group(GroupScanRecord {
+                    snapshot: snapshot.clone(),
+                    source_count: sources.len(),
+                    legacy: facts.legacy,
+                    events_dir: facts.events_dir,
+                    buckets_digest: facts.buckets_digest,
+                });
+            }
+            LocalGroupScan {
+                name: self.group,
+                context: self.context,
+                snapshot,
+                source_count: sources.len(),
+                sources,
+                verified_snapshot: false,
+            }
+        };
+        self.snapshots.save();
+        Some(group)
+    }
+}
+
+/// What a full scan observed, for the group record written beside the
+/// bucket snapshots (#8121).
+struct GroupScanFacts {
+    legacy: Option<String>,
+    events_dir: Option<ShardDirIdentity>,
+    buckets_digest: String,
+    /// Digest buckets the scan encountered.
+    bucket_count: usize,
+    /// Legacy flat shards listed directly in the events directory.
+    /// A group record is written for a store that has buckets or flat
+    /// shards: the events directory's identity covers the flat set
+    /// exactly as it covers the bucket set (the same trust the flat
+    /// scan memo already places in it), so a flat-only store can be
+    /// short-circuited by directory stamps alone instead of stat-ing
+    /// every shard on every cold start (#8121 round 10). Legacy-only
+    /// stores (no events directory) keep their previous behavior.
+    flat_count: usize,
+    /// Every stamp behind the facts stood still past the settle window,
+    /// so a record written from them cannot bless a same-tick publish.
+    settled: bool,
+}
+
+/// Validates a sidecar group record against the live store with directory
+/// stamps alone (#8121). Any doubt — a stamp that moved, an entry a full
+/// scan would reject, a read error — returns None and the full scan runs
+/// (and surfaces the error) instead.
+fn verified_group_record(
+    legacy_path: &Path,
+    events_dir: &Path,
+    group: &str,
+    verified: Option<&GroupDiscoveryLookup<'_>>,
+    snapshots: &mut ShardBucketSnapshots,
+) -> Option<GroupScanRecord> {
+    let (snapshot, count) = match verified?.get()? {
+        VerifiedGroupLookup::Intake(stored) => (stored.get(group)?.as_str(), None),
+        VerifiedGroupLookup::Payloads(cache) => {
+            let (snapshot, count) = cache.group_snapshot(group)?;
+            (snapshot, Some(count))
+        }
+    };
+    let record = snapshots.group_record()?.clone();
+    if record.snapshot != snapshot
+        || record.source_count == 0
+        || count.is_some_and(|count| count != record.source_count)
+    {
+        return None;
+    }
+    let legacy = match std::fs::symlink_metadata(legacy_path) {
+        Ok(metadata) => Some(immutable_metadata_fingerprint(legacy_path, &metadata).ok()?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    if legacy != record.legacy {
+        return None;
+    }
+    if !validate_work_event_store_path(events_dir).ok()? {
+        return (record.events_dir.is_none()
+            && record.buckets_digest == shard_buckets_digest(&BTreeMap::new()))
+        .then_some(record);
+    }
+    let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(events_dir).ok()?).ok()?;
+    if !stamp.settled || Some(stamp.identity) != record.events_dir {
+        return None;
+    }
+    let mut buckets = BTreeMap::new();
+    for entry in std::fs::read_dir(events_dir).ok()? {
+        let entry = entry.ok()?;
+        let kind = entry.file_type().ok()?;
+        if kind.is_dir() {
+            if !is_work_event_bucket_name(&entry.file_name()) {
+                return None;
+            }
+            let bucket_stamp =
+                ShardDirStamp::of(&std::fs::symlink_metadata(entry.path()).ok()?).ok()?;
+            if !bucket_stamp.settled {
+                return None;
+            }
+            buckets.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                bucket_stamp.identity,
+            );
+        } else if !kind.is_file() {
+            return None;
+        }
+    }
+    (shard_buckets_digest(&buckets) == record.buckets_digest).then_some(record)
+}
+
 /// The legacy log and every canonical event shard in each local worktree,
 /// with the size/mtime identity the directory listing already returned. On
 /// Windows `DirEntry::metadata` costs no extra system call; stat-ing every
 /// file again was most of a scan over a few hundred worktrees (#4397).
+/// Production scans go through `scan_worktree_entry` (via
+/// `worktree_group_scans`); this wrapper remains for tests.
+#[cfg(test)]
 fn worktree_event_sources(
     entries: &[crate::worktree_inventory::WorktreeEntry],
+    shard_snapshots_dir: Option<&Path>,
 ) -> gwt_core::Result<Vec<WorkEventsSource>> {
     let mut sources = Vec::new();
     for entry in entries {
-        let container = Some(Arc::new(WorkspaceExecutionContainerRef {
-            branch: entry.branch.clone(),
-            worktree_path: Some(entry.path.clone()),
-            pr_number: None,
-            pr_url: None,
-            pr_state: None,
-        }));
-        let legacy_path = entry.path.join(EVENTS_TREE_PATH);
-        match std::fs::symlink_metadata(&legacy_path) {
-            Ok(metadata) => sources.push(WorkEventsSource {
-                metadata: immutable_metadata_fingerprint(&legacy_path, &metadata)?,
+        let mut scan = scan_worktree_entry(entry, shard_snapshots_dir, None)?;
+        sources.append(&mut scan.sources);
+        scan.snapshots.save();
+    }
+    Ok(sources)
+}
+
+/// The execution container every source of one worktree's event store carries.
+fn worktree_container(
+    entry: &crate::worktree_inventory::WorktreeEntry,
+) -> Option<Arc<WorkspaceExecutionContainerRef>> {
+    Some(Arc::new(WorkspaceExecutionContainerRef {
+        branch: entry.branch.clone(),
+        worktree_path: Some(entry.path.clone()),
+        pr_number: None,
+        pr_url: None,
+        pr_state: None,
+    }))
+}
+
+fn scan_worktree_entry(
+    entry: &crate::worktree_inventory::WorktreeEntry,
+    shard_snapshots_dir: Option<&Path>,
+    verified: Option<&GroupDiscoveryLookup<'_>>,
+) -> gwt_core::Result<WorktreeEventScan> {
+    let container = worktree_container(entry);
+    let context = container_context(container.as_deref());
+    let legacy_path = entry.path.join(EVENTS_TREE_PATH);
+    let events_dir = entry.path.join(EVENTS_TREE_DIR);
+    let group_key = format!("{SOURCE_WORKTREE}{}", events_dir.display());
+    let group = source_group(&group_key).to_owned();
+    let mut snapshots = ShardBucketSnapshots::default();
+    if let Some(dir) = shard_snapshots_dir {
+        snapshots.path = Some(shard_snapshot_path(dir, &group));
+    }
+    if let Some(record) =
+        verified_group_record(&legacy_path, &events_dir, &group, verified, &mut snapshots)
+    {
+        return Ok(WorktreeEventScan {
+            sources: Vec::new(),
+            verified: Some(record),
+            group,
+            context,
+            facts: None,
+            snapshots,
+        });
+    }
+    let mut sources = Vec::new();
+    let mut facts = GroupScanFacts {
+        legacy: None,
+        events_dir: None,
+        buckets_digest: shard_buckets_digest(&BTreeMap::new()),
+        bucket_count: 0,
+        flat_count: 0,
+        settled: true,
+    };
+    match std::fs::symlink_metadata(&legacy_path) {
+        Ok(metadata) => {
+            let fingerprint = immutable_metadata_fingerprint(&legacy_path, &metadata)?;
+            facts.legacy = Some(fingerprint.clone());
+            sources.push(WorkEventsSource {
+                metadata: fingerprint,
                 events_path: legacy_path,
                 kind: WorkEventsSourceKind::Legacy,
                 container: container.clone(),
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            });
         }
-        let events_dir = entry.path.join(EVENTS_TREE_DIR);
-        if !validate_work_event_store_path(&events_dir)? {
-            continue;
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if validate_work_event_store_path(&events_dir)? {
         // The events directory is always listed to find its buckets; its memo
         // only spares the stat of each legacy flat shard. The stamp is taken
         // before the listing so a shard published meanwhile moves past it.
         let flat_stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&events_dir)?)?;
+        facts.events_dir = Some(flat_stamp.identity);
+        facts.settled = flat_stamp.settled;
         let flat_memo = memoized_shard_dir(&events_dir, flat_stamp);
         let mut flat_scanned = Vec::new();
+        let mut buckets = BTreeMap::new();
         let mut store_entries = std::fs::read_dir(&events_dir)?.collect::<Result<Vec<_>, _>>()?;
         store_entries.sort_by_key(std::fs::DirEntry::file_name);
         for store_entry in store_entries {
@@ -1592,6 +2717,7 @@ fn worktree_event_sources(
                 if is_work_event_writer_temp_residue(&store_entry.path()) {
                     continue;
                 }
+                facts.flat_count += 1;
                 match &flat_memo {
                     Some(memo) => {
                         let name = store_entry.file_name();
@@ -1625,13 +2751,28 @@ fn worktree_event_sources(
                     store_entry.path().display()
                 )));
             }
-            push_bucket_shards(&mut sources, &store_entry, &container)?;
+            let bucket_stamp =
+                push_bucket_shards(&mut sources, &store_entry, &container, &mut snapshots)?;
+            facts.settled &= bucket_stamp.settled;
+            buckets.insert(
+                store_entry.file_name().to_string_lossy().into_owned(),
+                bucket_stamp.identity,
+            );
         }
         if flat_memo.is_none() {
             memoize_shard_dir(&events_dir, flat_stamp, flat_scanned);
         }
+        facts.bucket_count = buckets.len();
+        facts.buckets_digest = shard_buckets_digest(&buckets);
     }
-    Ok(sources)
+    Ok(WorktreeEventScan {
+        sources,
+        verified: None,
+        group,
+        context,
+        facts: Some(facts),
+        snapshots,
+    })
 }
 
 /// Appends one digest bucket's shards. While the bucket's mtime is unchanged
@@ -1640,14 +2781,21 @@ fn push_bucket_shards(
     sources: &mut Vec<WorkEventsSource>,
     bucket: &std::fs::DirEntry,
     container: &Option<Arc<WorkspaceExecutionContainerRef>>,
-) -> gwt_core::Result<()> {
+    snapshots: &mut ShardBucketSnapshots,
+) -> gwt_core::Result<ShardDirStamp> {
     let bucket_dir = bucket.path();
+    let bucket_name = bucket.file_name().to_string_lossy().into_owned();
     // Taken before the listing so a shard published meanwhile moves past it.
     // Stat the bucket itself: on Windows the parent listing's copy of a
     // directory's timestamps can lag behind.
     let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&bucket_dir)?)?;
-    let shards = match memoized_shard_dir(&bucket_dir, stamp) {
-        Some(shards) => shards,
+    let known = memoized_shard_dir(&bucket_dir, stamp).or_else(|| {
+        snapshots
+            .take_bucket(&bucket_name, stamp)
+            .map(|cached| memoize_shard_dir(&bucket_dir, stamp, cached))
+    });
+    let (shards, scanned_now) = match known {
+        Some(shards) => (shards, false),
         None => {
             let mut bucket_entries =
                 std::fs::read_dir(&bucket_dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -1667,19 +2815,22 @@ fn push_bucket_shards(
                     scanned.push(shard);
                 }
             }
-            memoize_shard_dir(&bucket_dir, stamp, scanned)
+            (memoize_shard_dir(&bucket_dir, stamp, scanned), true)
         }
     };
+    snapshots.record(bucket_name, stamp, &shards, scanned_now);
     sources.extend(
         shards
             .iter()
             .map(|shard| shard.source(&bucket_dir, container.clone())),
     );
-    Ok(())
+    Ok(stamp)
 }
 
 /// Stats one listed shard; `None` when it was removed since the listing.
 fn scanned_shard(entry: &std::fs::DirEntry) -> gwt_core::Result<Option<ScannedShard>> {
+    #[cfg(test)]
+    WORK_EVENT_SHARD_STATS.with(|stats| stats.set(stats.get() + 1));
     let metadata = match entry.metadata() {
         Ok(metadata) => metadata,
         // Unix stats here; a shard removed since the listing is simply gone.
@@ -1731,19 +2882,57 @@ impl ScannedShard {
 /// a scan started at that moment may be memoised under it.
 #[derive(Clone, Copy)]
 struct ShardDirStamp {
-    modified: std::time::SystemTime,
+    identity: ShardDirIdentity,
     settled: bool,
+}
+
+/// The directory must still be the same directory, including after an atomic
+/// replacement that preserves the old mtime.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ShardDirIdentity {
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
 }
 
 impl ShardDirStamp {
     fn of(metadata: &std::fs::Metadata) -> std::io::Result<Self> {
+        if !metadata.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "work event shard directory was replaced while scanning",
+            ));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
         let modified = metadata.modified()?;
         let settled = std::time::SystemTime::now()
             .duration_since(modified)
             .is_ok_and(|age| age >= SHARD_DIR_MEMO_SETTLE);
-        Ok(Self { modified, settled })
+        Ok(Self {
+            identity: ShardDirIdentity {
+                modified,
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+                #[cfg(unix)]
+                changed: (metadata.ctime(), metadata.ctime_nsec()),
+                #[cfg(not(unix))]
+                created: metadata.created().ok(),
+            },
+            settled,
+        })
     }
 }
+
+type ShardDirScan = (ShardDirIdentity, Arc<[ScannedShard]>);
 
 /// Process-wide memo of shard directory scans (#8121). Shards are immutable:
 /// publishing one creates a file, which moves its directory's mtime, so an
@@ -1751,7 +2940,7 @@ impl ShardDirStamp {
 /// an earlier validated scan exactly as an unchanged group snapshot does.
 #[derive(Default)]
 struct ShardDirMemo {
-    dirs: HashMap<PathBuf, (std::time::SystemTime, Arc<[ScannedShard]>)>,
+    dirs: HashMap<PathBuf, ShardDirScan>,
     /// Shard file names, shared by every worktree that holds the same shard.
     names: HashSet<Arc<std::ffi::OsStr>>,
 }
@@ -1765,8 +2954,8 @@ fn shard_dir_memo() -> std::sync::MutexGuard<'static, ShardDirMemo> {
 
 fn memoized_shard_dir(dir: &Path, stamp: ShardDirStamp) -> Option<Arc<[ScannedShard]>> {
     let memo = shard_dir_memo();
-    let (modified, shards) = memo.dirs.get(dir)?;
-    (*modified == stamp.modified).then(|| Arc::clone(shards))
+    let (identity, shards) = memo.dirs.get(dir)?;
+    (*identity == stamp.identity).then(|| Arc::clone(shards))
 }
 
 fn memoize_shard_dir(
@@ -1792,8 +2981,206 @@ fn memoize_shard_dir(
     }
     let shards: Arc<[ScannedShard]> = shards.into();
     memo.dirs
-        .insert(dir.to_path_buf(), (stamp.modified, Arc::clone(&shards)));
+        .insert(dir.to_path_buf(), (stamp.identity, Arc::clone(&shards)));
     shards
+}
+
+const SHARD_BUCKET_SNAPSHOT_VERSION: u32 = 2;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ShardBucketSnapshotFile<Name> {
+    version: u32,
+    buckets: BTreeMap<String, ShardBucketSnapshot<Name>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<GroupScanRecord>,
+}
+
+/// The scan of one worktree's whole group, recorded beside its bucket
+/// snapshots (#8121): the group snapshot the scan produced, and the stamps
+/// that prove it again next time — the legacy log's metadata fingerprint,
+/// the events directory's identity (which covers the flat shards and the
+/// bucket set, the same trust the flat scan memo already places in it),
+/// and a digest of every bucket's identity (which covers each bucket's
+/// shards). When every stamp still matches, the group's sources are known
+/// to be unchanged without decoding a single shard descriptor.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GroupScanRecord {
+    snapshot: String,
+    source_count: usize,
+    legacy: Option<String>,
+    events_dir: Option<ShardDirIdentity>,
+    buckets_digest: String,
+}
+
+fn shard_buckets_digest(buckets: &BTreeMap<String, ShardDirIdentity>) -> String {
+    content_fingerprint(
+        &buckets
+            .iter()
+            .map(|(name, identity)| {
+                format!(
+                    "{name}\0{}",
+                    serde_json::to_string(identity).unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ShardBucketSnapshot<Name> {
+    identity: ShardDirIdentity,
+    /// Basename, size, and mtime in nanoseconds since the Unix epoch.
+    shards: Vec<(Name, u64, u128)>,
+}
+
+/// Cache one worktree at a time. The existing process memo remains the first
+/// lookup, so a warm scan need not read or decode the sidecar.
+#[derive(Default)]
+struct ShardBucketSnapshots {
+    path: Option<PathBuf>,
+    loaded: Option<BTreeMap<String, ShardBucketSnapshot<String>>>,
+    loaded_group: Option<GroupScanRecord>,
+    pending_group: Option<GroupScanRecord>,
+    scanned: BTreeMap<String, ShardDirScan>,
+    changed: bool,
+}
+
+fn shard_snapshot_path(dir: &Path, group: &str) -> PathBuf {
+    dir.join(format!("{}.json", content_fingerprint(group)))
+}
+
+impl ShardBucketSnapshots {
+    fn ensure_loaded(&mut self) {
+        if self.loaded.is_some() {
+            return;
+        }
+        let mut buckets = BTreeMap::new();
+        let mut group = None;
+        if let Some(path) = self.path.as_ref() {
+            #[cfg(test)]
+            WORK_EVENT_BUCKET_DECODES.with(|count| count.set(count.get() + 1));
+            if let Some(file) = std::fs::read(path)
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<ShardBucketSnapshotFile<String>>(&bytes).ok()
+                })
+                .filter(|snapshot| snapshot.version == SHARD_BUCKET_SNAPSHOT_VERSION)
+            {
+                buckets = file.buckets;
+                group = file.group;
+            }
+        }
+        self.loaded = Some(buckets);
+        self.loaded_group = group;
+    }
+
+    /// The group record the sidecar holds, if it holds a current-version one.
+    fn group_record(&mut self) -> Option<&GroupScanRecord> {
+        // A verified group uses only its stamp, even when the snapshot holds
+        // tens of thousands of descriptors. Decode those only on a full scan.
+        #[derive(serde::Deserialize)]
+        struct Header {
+            version: u32,
+            group: Option<GroupScanRecord>,
+        }
+        let bytes = std::fs::read(self.path.as_ref()?).ok()?;
+        let header: Header = serde_json::from_slice(&bytes).ok()?;
+        if header.version != SHARD_BUCKET_SNAPSHOT_VERSION {
+            return None;
+        }
+        self.loaded_group = header.group;
+        self.loaded_group.as_ref()
+    }
+
+    fn record_group(&mut self, record: GroupScanRecord) {
+        if self.path.is_none() {
+            return;
+        }
+        if self.loaded_group.as_ref() != Some(&record)
+            && self.pending_group.as_ref() != Some(&record)
+        {
+            self.changed = true;
+        }
+        self.pending_group = Some(record);
+    }
+
+    fn take_bucket(&mut self, bucket: &str, stamp: ShardDirStamp) -> Option<Vec<ScannedShard>> {
+        self.path.as_ref().filter(|_| stamp.settled)?;
+        self.ensure_loaded();
+        let saved = self.loaded.as_mut()?;
+        let bucket = saved.remove(bucket)?;
+        if bucket.identity != stamp.identity
+            || bucket.shards.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        {
+            return None;
+        }
+        bucket
+            .shards
+            .into_iter()
+            .map(|(name, len, nanos)| {
+                let name = std::ffi::OsString::from(name);
+                if Path::new(&name).file_name() != Some(name.as_os_str()) {
+                    return None;
+                }
+                let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
+                Some(ScannedShard {
+                    name: name.into(),
+                    len,
+                    modified: std::time::Duration::new(seconds, (nanos % 1_000_000_000) as u32),
+                })
+            })
+            .collect()
+    }
+
+    fn record(
+        &mut self,
+        bucket: String,
+        stamp: ShardDirStamp,
+        shards: &Arc<[ScannedShard]>,
+        scanned_now: bool,
+    ) {
+        if self.path.is_some() && stamp.settled {
+            self.changed |= scanned_now;
+            self.scanned
+                .insert(bucket, (stamp.identity, Arc::clone(shards)));
+        }
+    }
+
+    fn save(self) {
+        let Some(path) = self.path.filter(|_| self.changed) else {
+            return;
+        };
+        let buckets = self
+            .scanned
+            .iter()
+            .filter_map(|(name, (identity, shards))| {
+                let shards = shards
+                    .iter()
+                    .map(|shard| Some((shard.name.to_str()?, shard.len, shard.modified.as_nanos())))
+                    .collect::<Option<Vec<_>>>()?;
+                Some((
+                    name.clone(),
+                    ShardBucketSnapshot {
+                        identity: *identity,
+                        shards,
+                    },
+                ))
+            })
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&ShardBucketSnapshotFile {
+            version: SHARD_BUCKET_SNAPSHOT_VERSION,
+            buckets,
+            group: self.pending_group.clone().or(self.loaded_group),
+        }) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(error) = gwt_core::atomic_file::write_atomic(&path, &bytes) {
+                tracing::debug!(%error, path = %path.display(), "work event bucket snapshot write failed");
+            }
+        }
+    }
 }
 
 fn is_work_event_bucket_name(name: &std::ffi::OsStr) -> bool {
@@ -1865,6 +3252,7 @@ fn container_context(container: Option<&WorkspaceExecutionContainerRef>) -> Stri
         .unwrap_or_else(|| "no-container".to_string())
 }
 
+#[cfg(test)]
 fn source_fingerprint(
     raw_fingerprint: &str,
     container: Option<&WorkspaceExecutionContainerRef>,
@@ -1873,9 +3261,20 @@ fn source_fingerprint(
 }
 
 fn source_fingerprint_in_context(raw_fingerprint: &str, context: &str) -> String {
-    content_fingerprint(&format!(
-        "{SOURCE_CONTEXT_FINGERPRINT_VERSION}\n{raw_fingerprint}\n{context}"
+    restore_source_fingerprint(&compact_source_fingerprint_in_context(
+        raw_fingerprint,
+        context,
     ))
+}
+
+fn compact_source_fingerprint_in_context(raw_fingerprint: &str, context: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    hash.update(b"\n");
+    hash.update(raw_fingerprint);
+    hash.update(b"\n");
+    hash.update(context);
+    hash.finalize().into()
 }
 
 /// Identity of one group's scan: equal snapshots mean the group's sources
@@ -1952,6 +3351,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn known_source_differences_separate_changed_from_missing_sources() {
+        let known = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(key, fingerprint)| (key.to_string(), fingerprint.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let previous = known(&[("a", "1"), ("b", "2"), ("c", "3")]);
+        // An added source is not a difference of a known one.
+        let same = known(&[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")]);
+        assert_eq!(known_source_differences(&previous, &same), (0, 0));
+        let differs = known(&[("a", "1"), ("b", "9")]);
+        assert_eq!(known_source_differences(&previous, &differs), (1, 1));
+    }
+
+    #[test]
     fn rebuild_loader_transfers_ref_source_allocations() {
         let mut parts = HashSet::new();
         let key = SourceKey::capture(
@@ -1967,11 +3382,23 @@ mod tests {
             fingerprint,
             content: Arc::from("ref content"),
             container: None,
-            reload_from_worktree: false,
+            reload: ReloadProof::Git,
         }];
 
-        let (contents, fingerprints) =
-            load_pending_sources_for_rebuild(pending, &[], &mut parts).unwrap();
+        let (contents, fingerprints) = load_pending_sources_for_rebuild(
+            pending,
+            &[],
+            None,
+            &mut parts,
+            None,
+            None,
+            &mut LocalRebuildFold {
+                stored_snapshots: &HashMap::new(),
+                snapshots: BTreeMap::new(),
+                replayed: BTreeMap::new(),
+            },
+        )
+        .unwrap();
 
         assert_eq!(contents.len(), 1);
         assert_eq!(fingerprints.len(), 1);
@@ -2056,7 +3483,7 @@ mod tests {
         });
         std::fs::create_dir_all(entries[0].path.join(".gwt/work")).unwrap();
         std::fs::write(entries[0].path.join(EVENTS_TREE_PATH), "first payload").unwrap();
-        let mut scans = worktree_group_scans(&entries);
+        let mut scans = worktree_group_scans(&entries, None, None);
         // The iterator must not inspect the later worktree while retaining the first.
         std::fs::create_dir_all(entries[1].path.join(".gwt")).unwrap();
         std::fs::write(entries[1].path.join(".gwt/work"), "invalid managed parent").unwrap();
@@ -2083,7 +3510,7 @@ mod tests {
         };
         write_shard(&entry.path, "evt-shared-first", "work-shared-first");
         write_shard(&entry.path, "evt-shared-second", "work-shared-second");
-        let sources = worktree_event_sources(&[entry]).unwrap();
+        let sources = worktree_event_sources(&[entry], None).unwrap();
         assert_eq!(sources.len(), 2);
         let first = sources[0].container.as_ref().unwrap();
         let second = sources[1].container.as_ref().unwrap();
@@ -2116,7 +3543,7 @@ mod tests {
                 .expect("backdate shard directory");
         }
         let scan = || {
-            worktree_event_sources(&entries)
+            worktree_event_sources(&entries, None)
                 .unwrap()
                 .into_iter()
                 .map(|source| (source.events_path, source.metadata))
@@ -2133,6 +3560,117 @@ mod tests {
         assert_eq!(scan().len(), 2);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn settled_shard_bucket_snapshots_survive_the_process_memo() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let entries = [crate::worktree_inventory::WorktreeEntry {
+            id: "snapshot".into(),
+            kind: crate::worktree_inventory::WorktreeEntryKind::Workspace,
+            path: temp.path().join("worktree"),
+            label: "snapshot".into(),
+            branch: Some("work/snapshot".into()),
+            is_active: false,
+        }];
+        let snapshots_dir = temp.path().join("shard-scans");
+        let first = write_shard(&entries[0].path, "evt-memo-first", "work-first");
+        let second = write_shard(&entries[0].path, "evt-memo-second", "work-second");
+        let first_bucket = first.parent().unwrap();
+        let second_bucket = second.parent().unwrap();
+        assert_ne!(first_bucket, second_bucket);
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for bucket in [first_bucket, second_bucket] {
+            std::fs::File::open(bucket)
+                .unwrap()
+                .set_modified(settled)
+                .unwrap();
+        }
+        let scan = || {
+            WORK_EVENT_SHARD_STATS.with(|stats| stats.set(0));
+            let sources = worktree_event_sources(&entries, Some(&snapshots_dir))
+                .unwrap()
+                .into_iter()
+                .map(|source| (source.events_path, source.metadata))
+                .collect::<Vec<_>>();
+            (sources, WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get))
+        };
+        let clear_process_memo = || {
+            let mut memo = shard_dir_memo();
+            for bucket in [first_bucket, second_bucket] {
+                memo.dirs.remove(bucket);
+            }
+        };
+
+        let (sources, stat_count) = scan();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(stat_count, 2);
+        clear_process_memo();
+        assert_eq!(scan(), (sources, 0));
+
+        std::fs::remove_file(&first).unwrap();
+        clear_process_memo();
+        let (sources, stat_count) = scan();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].0, second);
+        assert_eq!(stat_count, 0, "the unchanged sibling bucket stays cached");
+    }
+
+    /// Issue #8121: once a full scan records the group in the sidecar, the
+    /// next ingest skips the group on directory stamps alone — no shard is
+    /// stat-ed even with the process memo cleared — and a shard added to
+    /// the store breaks the proof and is ingested.
+    #[test]
+    fn group_record_short_circuits_an_unchanged_bucketed_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let shard = write_shard(&repo, "evt-group-first", "work-group-first");
+        let bucket = shard.parent().unwrap().to_path_buf();
+        let events_dir = repo.join(EVENTS_TREE_DIR);
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for dir in [&events_dir, &bucket] {
+            std::fs::File::open(dir)
+                .unwrap()
+                .set_modified(settled)
+                .unwrap();
+        }
+        let works = temp.path().join("state/works.json");
+        let state = temp.path().join("state/work-events-intake.json");
+        std::fs::create_dir_all(works.parent().unwrap()).unwrap();
+
+        let first = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(first.projection_rebuilt, "{first:?}");
+        let works_first = std::fs::read(&works).unwrap();
+
+        let clear_process_memo = || {
+            let mut memo = shard_dir_memo();
+            memo.dirs.remove(&events_dir);
+            memo.dirs.remove(&bucket);
+        };
+        clear_process_memo();
+        WORK_EVENT_BUCKET_DECODES.with(|count| count.set(0));
+        WORK_EVENT_SHARD_STATS.with(|stats| stats.set(0));
+        let second = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!second.projection_rebuilt, "{second:?}");
+        assert_eq!(WORK_EVENT_BUCKET_DECODES.with(std::cell::Cell::get), 0);
+        assert_eq!(
+            WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get),
+            0,
+            "a verified group must not stat a single shard"
+        );
+        assert_eq!(std::fs::read(&works).unwrap(), works_first);
+
+        write_shard(&repo, "evt-group-added", "work-group-added");
+        clear_process_memo();
+        let third = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(third.load_error.is_none(), "{third:?}");
+        let works_third = String::from_utf8(std::fs::read(&works).unwrap()).unwrap();
+        assert!(works_third.contains("work-group-added"), "{works_third}");
+    }
+
     #[test]
     fn validated_local_payloads_share_only_identical_bytes() {
         let temp = tempfile::tempdir().unwrap();
@@ -2145,7 +3683,7 @@ mod tests {
         );
         std::fs::write(&first, &bytes).unwrap();
         std::fs::write(&second, &bytes).unwrap();
-        let mut cache = HashMap::new();
+        let mut cache = LocalSourceContents::default();
         let a = read_shared_work_event_source(&first, WorkEventsSourceKind::Legacy, &mut cache)
             .unwrap();
         let b = read_shared_work_event_source(&second, WorkEventsSourceKind::Legacy, &mut cache)
@@ -2165,6 +3703,33 @@ mod tests {
             read_shared_work_event_source(&first, WorkEventsSourceKind::Shard, &mut cache).is_err(),
             "sharing never bypasses each source's validation"
         );
+    }
+
+    #[test]
+    fn identical_shard_aliases_validate_once_and_recheck_changed_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = write_shard(&temp.path().join("a"), "shared", "work");
+        let b = write_shard(&temp.path().join("b"), "shared", "work");
+        let mut cache = LocalSourceContents::default();
+        let mut read = |path: &Path| {
+            read_shared_work_event_source(path, WorkEventsSourceKind::Shard, &mut cache)
+        };
+        WORK_EVENT_SHARD_DECODES.with(|count| count.set(0));
+        let first = read(&a).unwrap();
+        assert!(Arc::ptr_eq(&first, &read(&b).unwrap()));
+        assert_eq!(WORK_EVENT_SHARD_DECODES.with(std::cell::Cell::get), 1);
+        std::fs::write(&b, first.replace("Grouped intake work", "Changed")).unwrap();
+        assert_ne!(first, read(&b).unwrap());
+        assert_eq!(WORK_EVENT_SHARD_DECODES.with(std::cell::Cell::get), 2);
+        std::fs::write(&b, b"{}\n").unwrap();
+        assert!(read(&b).is_err());
+        let wrong_bucket = temp
+            .path()
+            .join("events/wrong")
+            .join(a.file_name().unwrap());
+        std::fs::create_dir_all(wrong_bucket.parent().unwrap()).unwrap();
+        std::fs::copy(&a, &wrong_bucket).unwrap();
+        assert!(read(&wrong_bucket).is_err());
     }
 
     #[test]
@@ -3271,6 +4836,156 @@ mod tests {
             .any(|item| item.id == "work-future-opaque"));
     }
 
+    /// Issue #8121 fixture: a repo whose store holds `ids` as folded shards.
+    fn repo_with_folded_shards(
+        temp: &Path,
+        ids: &[&str],
+    ) -> (PathBuf, PathBuf, PathBuf, Vec<PathBuf>) {
+        let repo = temp.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        init_repo(&repo);
+        let shards = ids
+            .iter()
+            .map(|id| write_shard(&repo, id, &format!("work-{id}")))
+            .collect::<Vec<_>>();
+        let works = temp.join("state/works.json");
+        let state = temp.join("state/work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        (repo, works, state, shards)
+    }
+
+    /// What an execution recovery does to an untracked shard: record the
+    /// removal in the retired-source list, then remove the file.
+    fn retire_shard(repo: &Path, state: &Path, shard: &Path, remove: bool) {
+        let worktree = dunce::canonicalize(repo).expect("canonical worktree");
+        let relative = dunce::canonicalize(shard)
+            .expect("canonical shard")
+            .strip_prefix(&worktree)
+            .expect("shard below worktree")
+            .to_string_lossy()
+            .into_owned();
+        gwt_core::work_events_intake::retire_worktree_source(
+            state,
+            &gwt_core::work_events_intake::RetiredWorktreeSource::new(&worktree, &relative),
+        )
+        .expect("retired source row");
+        if remove {
+            std::fs::remove_file(shard).expect("remove retired shard");
+        }
+    }
+
+    fn retired_rows(state: &Path) -> usize {
+        gwt_core::work_events_intake::read_retired_worktree_sources(state).len()
+    }
+
+    /// Issue #8121 (owner decision 2026-12-09, option A): a shard the recovery
+    /// retired is dropped from the intake cache by the next pass, on the
+    /// recovery's own record. The pass stays incremental and the projection
+    /// keeps what it had folded.
+    #[test]
+    fn shard_retired_by_recovery_drops_its_fingerprint_without_a_rebuild() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-retired"]);
+        let folded = folded_work_items(&works);
+        let held = WorkEventsIntakeStore::open(&state).source_count();
+
+        retire_shard(&repo, &state, &shards[1], true);
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(
+            !summary.projection_rebuilt,
+            "must stay incremental: {summary:?}"
+        );
+        assert!(summary.rebuild_trigger.is_none(), "{summary:?}");
+        assert_eq!(WorkEventsIntakeStore::open(&state).source_count(), held - 1);
+        assert_eq!(retired_rows(&state), 0, "a settled row leaves the list");
+        assert_eq!(folded_work_items(&works), folded, "folded history is kept");
+
+        let again = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!again.projection_rebuilt, "{again:?}");
+        assert_eq!(again.sources_ingested, 0, "{again:?}");
+    }
+
+    /// Issue #8121: the recovery can retire a shard while a pass that already
+    /// compared its group is still running. That pass saves the fingerprint;
+    /// the row survives it, so the following pass drops the fingerprint.
+    #[test]
+    fn shard_retired_while_a_pass_runs_keeps_the_following_pass_incremental() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-retired-mid-pass"]);
+        write_shard(&repo, "evt-added", "work-evt-added");
+
+        let running = {
+            let (repo, state, shard) = (repo.clone(), state.clone(), shards[1].clone());
+            ingest_project_work_events_paths_with_before_intake(
+                &repo.clone(),
+                &works,
+                &state.clone(),
+                move || retire_shard(&repo, &state, &shard, true),
+            )
+        };
+        assert!(!running.projection_rebuilt, "{running:?}");
+        assert_eq!(
+            retired_rows(&state),
+            1,
+            "the running pass must not settle it"
+        );
+
+        let following = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(!following.projection_rebuilt, "{following:?}");
+        assert!(following.rebuild_trigger.is_none(), "{following:?}");
+        assert_eq!(retired_rows(&state), 0);
+    }
+
+    /// Issue #8121: only the recovery's record spares the rebuild. A source
+    /// that disappears next to a retired one still rebuilds.
+    #[test]
+    fn shard_missing_without_a_retired_row_still_rebuilds() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-retired", "evt-lost"]);
+
+        retire_shard(&repo, &state, &shards[1], true);
+        std::fs::remove_file(&shards[2]).expect("unrecorded deletion");
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(summary.projection_rebuilt, "{summary:?}");
+        let trigger = summary.rebuild_trigger.as_ref().expect("recorded trigger");
+        assert_eq!(trigger.cause, WorkEventsRebuildCause::WorktreeSourceChanged);
+    }
+
+    /// Issue #8121: the recovery records the row before it removes the file.
+    /// When it stopped in between, the file is still a source: nothing is
+    /// dropped and the row waits for the removal.
+    #[test]
+    fn retired_row_whose_shard_is_still_present_drops_nothing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-listed-only"]);
+        let held = WorkEventsIntakeStore::open(&state).source_count();
+
+        retire_shard(&repo, &state, &shards[1], false);
+        write_shard(&repo, "evt-added", "work-evt-added");
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(!summary.projection_rebuilt, "{summary:?}");
+        assert_eq!(WorkEventsIntakeStore::open(&state).source_count(), held + 1);
+        assert_eq!(retired_rows(&state), 1, "the row waits for the removal");
+
+        std::fs::remove_file(&shards[1]).expect("the recovery finishes later");
+        let later = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!later.projection_rebuilt, "{later:?}");
+        assert_eq!(WorkEventsIntakeStore::open(&state).source_count(), held);
+        assert_eq!(retired_rows(&state), 0);
+    }
+
     #[test]
     fn shard_source_list_fingerprint_rebuilds_after_deletion() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3315,6 +5030,15 @@ mod tests {
         assert!(
             summary.projection_rebuilt,
             "deletion changes source snapshot: {summary:?}"
+        );
+        let trigger = summary.rebuild_trigger.as_ref().expect("recorded trigger");
+        assert_eq!(trigger.cause, WorkEventsRebuildCause::WorktreeSourceChanged);
+        assert!(
+            trigger
+                .group
+                .as_deref()
+                .is_some_and(|group| group.starts_with(SOURCE_WORKTREE)),
+            "the changed worktree group is named: {trigger:?}"
         );
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(&work_items_path)
@@ -3438,6 +5162,14 @@ mod tests {
             summary.projection_rebuilt,
             "ref deletion changes source list: {summary:?}"
         );
+        let trigger = summary.rebuild_trigger.as_ref().expect("recorded trigger");
+        assert_eq!(trigger.cause, WorkEventsRebuildCause::RefVanished);
+        assert!(
+            trigger.group.as_deref().is_some_and(|group| {
+                group.starts_with(SOURCE_REF) && group.contains("work/deleted-origin-legacy")
+            }),
+            "the vanished ref group is named: {trigger:?}"
+        );
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(&work_items_path)
                 .unwrap()
@@ -3446,6 +5178,248 @@ mod tests {
             .work_items
             .iter()
             .any(|item| item.id == "work-origin-legacy-delete"));
+    }
+
+    /// Commit one legacy event source and point `refs` at that commit.
+    fn repo_with_origin_refs_sharing_one_source(repo: &Path, refs: &[&str]) {
+        std::fs::create_dir_all(repo).expect("repo dir");
+        init_repo(repo);
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "-b", "work/shared-origin-legacy"])
+            .current_dir(repo));
+        let legacy = repo.join(EVENTS_TREE_PATH);
+        std::fs::create_dir_all(legacy.parent().unwrap()).expect("work dir");
+        std::fs::write(
+            &legacy,
+            format!(
+                "{}\n",
+                event_line(
+                    "evt-origin-shared",
+                    "work-origin-shared",
+                    "Shared origin legacy",
+                    "2026-08-12T06:45:00Z",
+                )
+            ),
+        )
+        .expect("legacy source");
+        run(gwt_core::process::hidden_command("git")
+            .args(["add", EVENTS_TREE_PATH])
+            .current_dir(repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["commit", "-m", "origin legacy"])
+            .current_dir(repo));
+        for name in refs {
+            run(gwt_core::process::hidden_command("git")
+                .args(["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"])
+                .current_dir(repo));
+        }
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "main"])
+            .current_dir(repo));
+        std::fs::create_dir_all(repo.join(".gwt/work")).expect("complete local source discovery");
+    }
+
+    fn folded_work_items(work_items_path: &Path) -> serde_json::Value {
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(work_items_path)
+                .unwrap()
+                .unwrap();
+        serde_json::to_value(&projection.work_items).expect("work items json")
+    }
+
+    /// Issue #8121: a merged branch's ref disappears on almost every fetch. Its
+    /// sources are still held by the refs that merged it, and copies beyond the
+    /// second never change the fold, so the pass must stay incremental.
+    #[test]
+    fn vanished_ref_whose_sources_survive_in_two_refs_keeps_the_pass_incremental() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        repo_with_origin_refs_sharing_one_source(
+            &repo,
+            &["work/merged-and-deleted", "develop", "work/merged-it"],
+        );
+        let work_items_path = temp.path().join("state/works.json");
+        let state_path = temp.path().join("state/work-events-intake.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &work_items_path, &state_path)
+                .projection_rebuilt
+        );
+
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "-d",
+                "refs/remotes/origin/work/merged-and-deleted",
+            ])
+            .current_dir(&repo));
+        let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+
+        assert!(
+            !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+            "two surviving copies make the vanished ref redundant: {summary:?}"
+        );
+        let fresh_items = temp.path().join("fresh/works.json");
+        let fresh_state = temp.path().join("fresh/work-events-intake.json");
+        ingest_project_work_events_paths(&repo, &fresh_items, &fresh_state);
+        assert_eq!(
+            folded_work_items(&work_items_path),
+            folded_work_items(&fresh_items),
+            "the incremental state equals a derivation that never saw the ref"
+        );
+        let next = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(
+            !next.projection_rebuilt,
+            "the vanished group left the store: {next:?}"
+        );
+    }
+
+    /// Issue #8121: a landed PR deletes its branch while `develop` advances to
+    /// the same history in the same fetch. The branch's newest events then
+    /// survive in `develop` alone, and the pass must still stay incremental
+    /// (R26 gate: `origin/work/issue-3032`, landed four minutes before launch,
+    /// forced an 84 s full rebuild).
+    #[test]
+    fn landed_branch_vanishing_as_develop_advances_keeps_the_pass_incremental() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        repo_with_origin_refs_sharing_one_source(&repo, &["develop", "work/other"]);
+        // The landing branch: the shared history plus one event of its own.
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "work/shared-origin-legacy"])
+            .current_dir(&repo));
+        let hash = format!("{:x}", sha2::Sha256::digest(b"evt-landing-branch"));
+        let shard = repo
+            .join(EVENTS_TREE_DIR)
+            .join(&hash[..2])
+            .join(format!("{hash}.jsonl"));
+        std::fs::create_dir_all(shard.parent().unwrap()).expect("bucket dir");
+        std::fs::write(
+            &shard,
+            format!(
+                "{}\n",
+                event_line(
+                    "evt-landing-branch",
+                    "work-landing-branch",
+                    "Landing branch",
+                    "2026-08-12T07:00:00Z",
+                )
+            ),
+        )
+        .expect("landing shard");
+        run(gwt_core::process::hidden_command("git")
+            .args(["add", EVENTS_TREE_DIR])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["commit", "-m", "landing branch event"])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["update-ref", "refs/remotes/origin/work/landing", "HEAD"])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "main"])
+            .current_dir(&repo));
+        let work_items_path = temp.path().join("state/works.json");
+        let state_path = temp.path().join("state/work-events-intake.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &work_items_path, &state_path)
+                .projection_rebuilt
+        );
+
+        // One fetch: develop fast-forwards to the landed history, the branch is gone.
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "refs/remotes/origin/develop",
+                "refs/remotes/origin/work/landing",
+            ])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["update-ref", "-d", "refs/remotes/origin/work/landing"])
+            .current_dir(&repo));
+        let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(
+            !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+            "a landed branch must not force a full rebuild: {summary:?}"
+        );
+        let held = folded_work_items(&work_items_path);
+        assert!(
+            held.as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == "work-landing-branch")),
+            "the landed branch's Work stays folded: {held}"
+        );
+        let again = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(
+            !again.projection_rebuilt && again.rebuild_trigger.is_none(),
+            "the retained group does not rebuild later passes either: {again:?}"
+        );
+
+        // A second ref merges develop: every source is held twice, so the
+        // retained group leaves the ledger and the state equals a derivation
+        // that never saw the branch.
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "refs/remotes/origin/work/other",
+                "refs/remotes/origin/develop",
+            ])
+            .current_dir(&repo));
+        let merged = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(!merged.projection_rebuilt, "{merged:?}");
+        let settled = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(!settled.projection_rebuilt, "{settled:?}");
+        assert!(
+            WorkEventsIntakeStore::open(&state_path)
+                .group("ref:refs/remotes/origin/work/landing")
+                .is_none(),
+            "two surviving copies release the retained group"
+        );
+        let fresh_items = temp.path().join("fresh/works.json");
+        let fresh_state = temp.path().join("fresh/work-events-intake.json");
+        ingest_project_work_events_paths(&repo, &fresh_items, &fresh_state);
+        assert_eq!(
+            folded_work_items(&work_items_path),
+            folded_work_items(&fresh_items),
+            "the settled state equals a derivation that never saw the branch"
+        );
+    }
+
+    /// One surviving copy is not proof that dropping the group leaves the fold
+    /// unchanged (the fold counts the second copy), and it is not a reason to
+    /// derive everything again either: the group stays in the ledger, folded,
+    /// until a second copy appears.
+    #[test]
+    fn vanished_ref_with_a_single_surviving_copy_is_retained_without_a_rebuild() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        repo_with_origin_refs_sharing_one_source(&repo, &["work/merged-and-deleted", "develop"]);
+        let work_items_path = temp.path().join("state/works.json");
+        let state_path = temp.path().join("state/work-events-intake.json");
+        ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        let before = folded_work_items(&work_items_path);
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "-d",
+                "refs/remotes/origin/work/merged-and-deleted",
+            ])
+            .current_dir(&repo));
+        for _ in 0..2 {
+            let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+            assert!(
+                !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+                "{summary:?}"
+            );
+        }
+        assert_eq!(folded_work_items(&work_items_path), before);
+        assert!(
+            WorkEventsIntakeStore::open(&state_path)
+                .group("ref:refs/remotes/origin/work/merged-and-deleted")
+                .is_some_and(|group| group.sources > 0),
+            "the group waits in the ledger for a second surviving copy"
+        );
     }
 
     #[test]
@@ -3613,6 +5587,526 @@ mod tests {
         write_shard(&repo, "evt-group-main", "work-group-main");
         write_shard(&linked, "evt-group-linked", "work-group-linked");
         (repo, linked)
+    }
+
+    /// A real deletion must shed its contribution, even when a same-id variant
+    /// survives elsewhere. A new source published after discovery must appear.
+    #[test]
+    fn healthy_removal_replays_untouched_groups_and_folds_current_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-variant", "work-variant-a");
+        let retained = write_shard(&linked, "evt-variant", "work-variant-b");
+        #[cfg(unix)]
+        {
+            let events_dir = linked.join(EVENTS_TREE_DIR);
+            let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+            for directory in std::iter::once(events_dir.clone()).chain(
+                std::fs::read_dir(&events_dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            ) {
+                std::fs::File::open(directory)
+                    .unwrap()
+                    .set_modified(settled)
+                    .unwrap();
+            }
+        }
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        std::fs::remove_file(&removed).unwrap();
+        let retained = retained.canonicalize().unwrap();
+        WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().clear());
+
+        MATERIALIZED_LOCAL_SOURCES.with(|count| count.set(0));
+        let updated =
+            ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                #[cfg(unix)]
+                assert_eq!(
+                    MATERIALIZED_LOCAL_SOURCES.with(std::cell::Cell::get),
+                    1,
+                    "only the changed main group needs source descriptors before capture"
+                );
+                write_shard(&repo, "evt-late-replacement", "work-late-replacement");
+            });
+        assert!(updated.projection_rebuilt, "{updated:?}");
+        let reads = WORK_EVENT_SOURCE_READS.with(|reads| reads.take());
+        if cfg!(unix) {
+            assert!(
+                !reads.contains(&retained),
+                "unchanged group reread: {reads:?}"
+            );
+        }
+        let restart = ingest_project_work_events_paths(&repo, &works, &state);
+        assert_eq!(restart.sources_rederived, 0, "both the initially skipped group and the group changed before capture must have the folded snapshot: {restart:?}");
+        let fresh = temp.path().join("oracle/works.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &fresh, &fresh.with_file_name("state.json"))
+                .projection_rebuilt
+        );
+        let items = |path: &Path| {
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(path)
+                .unwrap()
+                .unwrap()
+                .work_items
+        };
+        let actual = items(&works);
+        assert!(actual.iter().any(|item| item.id == "work-late-replacement"));
+        assert!(actual.iter().any(|item| item.id == "work-variant-b"));
+        assert!(!actual.iter().any(|item| item.id == "work-variant-a"));
+        assert_eq!(actual, items(&fresh));
+    }
+
+    /// Backdates an event store's directories past the settle window, as a
+    /// store that nobody wrote to for a while looks.
+    #[cfg(unix)]
+    fn settle_event_store(worktree: &Path) {
+        let events_dir = worktree.join(EVENTS_TREE_DIR);
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let buckets = std::fs::read_dir(&events_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        for directory in std::iter::once(events_dir).chain(buckets) {
+            std::fs::File::open(directory)
+                .unwrap()
+                .set_modified(settled)
+                .unwrap();
+        }
+    }
+
+    /// Finding 60 option 2: one changed group must not make the rebuild list
+    /// and stat every shard of the groups nobody touched.
+    #[cfg(unix)]
+    #[test]
+    fn healthy_rebuild_replays_a_settled_untouched_group_from_its_stored_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        write_shard(&linked, "evt-stable", "work-stable");
+        settle_event_store(&linked);
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let stored_group = |state: &Path| {
+            let store = WorkEventsIntakeStore::open(state);
+            let name = store
+                .group_names()
+                .find(|name| name.starts_with(SOURCE_WORKTREE) && name.ends_with("/linked"))
+                .expect("linked group")
+                .to_owned();
+            let file = state
+                .with_extension("")
+                .join("groups")
+                .join(format!("{}.json", content_fingerprint(&name)));
+            (
+                store.group(&name).unwrap().clone(),
+                std::fs::metadata(file).unwrap().modified().unwrap(),
+            )
+        };
+        let before = stored_group(&state);
+        std::fs::remove_file(&removed).unwrap();
+
+        MATERIALIZED_LOCAL_SOURCES.with(|count| count.set(0));
+        let updated = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(updated.projection_rebuilt, "{updated:?}");
+        assert_eq!(
+            MATERIALIZED_LOCAL_SOURCES.with(std::cell::Cell::get),
+            2,
+            "only the changed group is listed: once at discovery, once after capture"
+        );
+        assert_eq!(updated.sources_ingested, 3, "{updated:?}");
+        assert_eq!(
+            stored_group(&state),
+            before,
+            "the replayed group's stored fingerprints stay as they were"
+        );
+        let fresh = temp.path().join("oracle/works.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &fresh, &fresh.with_file_name("state.json"))
+                .projection_rebuilt
+        );
+        let items = |path: &Path| {
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(path)
+                .unwrap()
+                .unwrap()
+                .work_items
+        };
+        let actual = items(&works);
+        assert!(!actual.iter().any(|item| item.id == "work-gone"));
+        assert!(actual.iter().any(|item| item.id == "work-stable"));
+        assert_eq!(actual, items(&fresh));
+        let restart = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!restart.changed(), "{restart:?}");
+        assert_eq!(restart.sources_rederived, 0, "{restart:?}");
+
+        // The next change replays the group again: its payloads survived.
+        let removed_again = write_shard(&repo, "evt-gone-again", "work-gone-again");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).changed());
+        std::fs::remove_file(removed_again).unwrap();
+        MATERIALIZED_LOCAL_SOURCES.with(|count| count.set(0));
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        assert_eq!(MATERIALIZED_LOCAL_SOURCES.with(std::cell::Cell::get), 2);
+        assert!(items(&works).iter().any(|item| item.id == "work-stable"));
+    }
+
+    /// A replaced shard moves its bucket's stamp, so the group is listed and
+    /// identity-checked again even when size and mtime were preserved.
+    #[cfg(unix)]
+    #[test]
+    fn settled_group_with_a_replaced_shard_is_reread_instead_of_replayed() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        let original = write_shard(&linked, "evt-external-edit", "work-before");
+        settle_event_store(&linked);
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        std::fs::remove_file(removed).unwrap();
+        let original_mtime = std::fs::metadata(&original).unwrap().modified().unwrap();
+        let edited = std::fs::read_to_string(&original)
+            .unwrap()
+            .replace("work-before", "work-edited");
+        let staged = original.with_extension("tmp");
+        std::fs::write(&staged, edited).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
+        std::fs::rename(staged, &original).unwrap();
+
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                .unwrap()
+                .unwrap();
+        let has = |id: &str| projection.work_items.iter().any(|item| item.id == id);
+        assert!(has("work-edited") && !has("work-before"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn damaged_local_payloads_fall_back_to_live_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-8121-gone", "work-8121-gone");
+        let retained = write_shard(&linked, "evt-8121-stays", "work-8121-stays")
+            .canonicalize()
+            .unwrap();
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let file = state.with_extension("").join("local-payloads-v1");
+        let mut corrupt = std::fs::read(&file).unwrap();
+        *corrupt.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, &corrupt).unwrap();
+        std::fs::remove_file(removed).unwrap();
+        WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().clear());
+        let result = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(result.projection_rebuilt, "{result:?}");
+        assert!(WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow().contains(&retained)));
+        assert_ne!(std::fs::read(&file).unwrap(), corrupt);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn healthy_group_replay_refuses_a_projection_lost_before_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, _) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-8121-race", "work-8121-race");
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let prior = load_work_events_intake_state(&state);
+        std::fs::remove_file(removed).unwrap();
+        let result =
+            ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                std::fs::remove_file(&works).unwrap();
+            });
+        assert!(!result.projection_rebuilt, "{result:?}");
+        assert!(!works.exists());
+        assert_eq!(load_work_events_intake_state(&state), prior);
+    }
+
+    #[test]
+    fn reload_uses_actual_bytes_after_same_length_external_replacement() {
+        for seeded in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+            let (repo, linked) = two_worktree_fixture(temp.path());
+            let original = write_shard(&linked, "evt-external-edit", "work-before");
+            let removed = write_shard(&repo, "evt-removed", "work-removed");
+            let works = temp.path().join("state/works.json");
+            let state = works.with_file_name("work-events-intake.json");
+            if seeded {
+                assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+                std::fs::remove_file(removed).unwrap();
+            }
+            let result =
+                ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                    let original_mtime = std::fs::metadata(&original).unwrap().modified().unwrap();
+                    let merged = std::fs::read_to_string(&original)
+                        .unwrap()
+                        .replace("work-before", "work-edited");
+                    // Exercise both an in-place edit and replacement by a different inode.
+                    let dest = if seeded {
+                        original.with_extension("tmp")
+                    } else {
+                        original.clone()
+                    };
+                    std::fs::write(&dest, merged).unwrap();
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&dest)
+                        .unwrap()
+                        .set_modified(original_mtime)
+                        .unwrap();
+                    if seeded {
+                        std::fs::rename(dest, &original).unwrap();
+                    }
+                });
+            assert!(result.projection_rebuilt, "{result:?}");
+            let projection =
+                gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                    .unwrap()
+                    .unwrap();
+            assert!(
+                projection
+                    .work_items
+                    .iter()
+                    .any(|item| item.id == "work-edited"),
+                "seeded={seeded}"
+            );
+            assert!(
+                !projection
+                    .work_items
+                    .iter()
+                    .any(|item| item.id == "work-before"),
+                "seeded={seeded}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validated_payloads_survive_a_conflict_and_are_rechecked_on_restart() {
+        const CHILD: &str = "GWT_TEST_WORK_EVENTS_CONFLICT_RESTART";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let _home = gwt_core::test_support::ScopedGwtHome::set(&root);
+            let works = root.join("state/works.json");
+            let state = works.with_file_name("work-events-intake.json");
+            let result = ingest_project_work_events_paths(&root.join("repo"), &works, &state);
+            assert!(result.projection_rebuilt, "{result:?}");
+            let projection =
+                gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                    .unwrap()
+                    .unwrap();
+            assert!(projection
+                .work_items
+                .iter()
+                .any(|item| item.id == "work-group-edit"));
+            assert!(!projection
+                .work_items
+                .iter()
+                .any(|item| matches!(item.id.as_str(), "work-group-main" | "work-gone")));
+            let linked = root.join("linked").canonicalize().unwrap();
+            let reads = WORK_EVENT_SOURCE_READS.with(|r| r.take());
+            assert_eq!(
+                reads.iter().filter(|p| p.starts_with(&linked)).count(),
+                0,
+                "{} total raw reads on restart",
+                reads.len()
+            );
+            assert_eq!(
+                reads.len(),
+                1,
+                "only the externally edited source must be read"
+            );
+            assert!(
+                reads
+                    .iter()
+                    .any(|p| p.starts_with(root.join("repo").canonicalize().unwrap())),
+                "the externally edited group was not read from disk"
+            );
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let source = write_shard(&repo, "evt-group-main", "work-group-main");
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        for i in 0..4 {
+            write_shard(
+                &linked,
+                &format!("evt-stable-{i}"),
+                &format!("work-stable-{i}"),
+            );
+        }
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let prior = load_work_events_intake_state(&state);
+        let original_bytes = std::fs::read(&source).unwrap();
+        let cache = state.with_extension("").join("local-payloads-v1");
+        std::fs::remove_file(&cache).unwrap(); // Existing index from an older executable.
+        std::fs::remove_file(&removed).unwrap();
+        let mut winning_bytes = std::fs::read(&works).unwrap();
+        winning_bytes.push(b'\n');
+        let writer_bytes = winning_bytes.clone();
+        let writer_path = works.clone();
+        AFTER_REBUILD_SOURCES_LOADED.with(|slot| {
+            slot.replace(Some(Box::new(move || {
+                gwt_core::atomic_file::write_atomic(&writer_path, &writer_bytes).unwrap();
+            })))
+        });
+        WORK_EVENT_SOURCE_READS.with(|r| r.borrow_mut().clear());
+        // A conflict that outlasts the publication retries ends the pass.
+        REBUILD_PUBLICATION_RETRIES_OVERRIDE.with(|retries| retries.set(Some(0)));
+        let conflicted = ingest_project_work_events_paths(&repo, &works, &state);
+        REBUILD_PUBLICATION_RETRIES_OVERRIDE.with(|retries| retries.set(None));
+        assert!(
+            !conflicted.projection_rebuilt && conflicted.state_bytes_written == 0,
+            "{conflicted:?}"
+        );
+        assert_eq!(std::fs::read(&works).unwrap(), winning_bytes);
+        assert_eq!(load_work_events_intake_state(&state), prior);
+        assert_eq!(WORK_EVENT_SOURCE_READS.with(|r| r.borrow().len()), 6);
+        assert_eq!(std::fs::read(&source).unwrap(), original_bytes);
+        assert!(!removed.exists());
+        let cached_before_restart = cache.is_file();
+        let old = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let bytes = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, bytes.replace("work-group-main", "work-group-edit")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let test = concat!(
+            "project_work_events::tests::",
+            "validated_payloads_survive_a_conflict_and_are_rechecked_on_restart"
+        );
+        let child = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(
+            cached_before_restart,
+            "the conflicting pass must publish its validated inputs"
+        );
+    }
+
+    /// Finding 60 option 1: a Works writer during the source reload no longer
+    /// discards the reload, and an event stored after its source was read is
+    /// back before the same ingest call returns.
+    #[test]
+    fn rebuild_conflict_republishes_and_reads_the_event_written_while_sources_loaded() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        std::fs::remove_file(&removed).unwrap();
+        let mut winning_bytes = std::fs::read(&works).unwrap();
+        winning_bytes.push(b'\n');
+        let writer_path = works.clone();
+        AFTER_REBUILD_SOURCES_LOADED.with(|slot| {
+            slot.replace(Some(Box::new(move || {
+                write_shard(&linked, "evt-late", "work-late");
+                gwt_core::atomic_file::write_atomic(&writer_path, &winning_bytes).unwrap();
+            })))
+        });
+
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(
+            summary.projection_rebuilt && summary.republished_after_conflict,
+            "{summary:?}"
+        );
+        assert!(summary.load_error.is_none(), "{summary:?}");
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                .unwrap()
+                .unwrap();
+        let has = |id: &str| projection.work_items.iter().any(|item| item.id == id);
+        assert!(has("work-group-main") && has("work-group-linked"));
+        assert!(!has("work-gone"), "the deleted source sheds its Work");
+        assert!(
+            has("work-late"),
+            "the event stored after its source was read must be ingested by the follow-up pass"
+        );
+        let settled = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!settled.changed(), "{settled:?}");
+    }
+
+    #[test]
+    fn rebuild_rechecks_remote_ref_after_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let git = |args: &[&str]| {
+            run(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo));
+        };
+        git(&["checkout", "-b", "remote-history"]);
+        let old = write_shard(&repo, "evt-before-ref-move", "work-before-ref-move");
+        git(&["add", "-f", ".gwt/work/events"]);
+        git(&["commit", "-m", "before ref move"]);
+        git(&["update-ref", "refs/remotes/origin/moving", "HEAD"]);
+        std::fs::remove_file(&old).unwrap();
+        let new = write_shard(&repo, "evt-after-ref-move", "work-after-ref-move");
+        git(&["add", "-f", "-A", ".gwt/work/events"]);
+        git(&["commit", "-m", "after ref move"]);
+        git(&["checkout", "main"]);
+        assert!(!old.exists() && !new.exists());
+        let works = temp.path().join("state/works.json");
+        let state = temp.path().join("state/work-events-intake.json");
+        let summary =
+            ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                git(&["update-ref", "refs/remotes/origin/moving", "remote-history"]);
+            });
+        assert!(summary.projection_rebuilt, "{summary:?}");
+        let restart = ingest_project_work_events_paths(&repo, &works, &state);
+        assert_eq!(
+            restart.sources_rederived, 0,
+            "the snapshot must identify the folded ref tip: {restart:?}"
+        );
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                .unwrap()
+                .unwrap();
+        let ids = projection
+            .work_items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(ids.contains(&"work-after-ref-move"));
+        assert!(!ids.contains(&"work-before-ref-move"));
     }
 
     /// Issue #4397 AC-1: a pass re-derives and rewrites only the groups whose
@@ -4091,6 +6585,14 @@ mod tests {
         std::fs::rename(&events, &saved_events).unwrap();
         let refused = ingest_project_work_events_paths(&repo, &works, &state);
         assert!(!refused.projection_rebuilt, "{refused:?}");
+        assert_eq!(
+            refused
+                .rebuild_trigger
+                .as_ref()
+                .map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::CloseProofMismatch),
+            "a refused rebuild still records why it was demanded"
+        );
         assert!(refused.load_error.is_some(), "{refused:?}");
         assert_eq!(std::fs::read(&works).unwrap(), works_before);
         assert_eq!(intake_state_files(&state), state_before);
@@ -4241,11 +6743,19 @@ mod tests {
         let state_path = state_dir.join("work-events-intake.json");
         let initial = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
         assert!(initial.projection_rebuilt);
+        assert_eq!(
+            initial.rebuild_trigger.map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::ProjectionMissing)
+        );
 
         let state = load_work_events_intake_state(&state_path);
         assert!(state.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION));
         let current = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
         assert!(!current.projection_rebuilt);
+        assert_eq!(
+            current.rebuild_trigger, None,
+            "incremental pass: {current:?}"
+        );
         assert_eq!(current.sources_ingested, 0);
         assert!(
             current.sources_skipped >= 1,
@@ -4260,6 +6770,13 @@ mod tests {
         assert!(
             recovered.projection_rebuilt,
             "projection parse failure must override current cache state: {recovered:?}"
+        );
+        assert_eq!(
+            recovered
+                .rebuild_trigger
+                .as_ref()
+                .map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::ProjectionUnreadable)
         );
         assert_eq!(recovered.sources_ingested, 1);
         let projection =
@@ -4452,6 +6969,13 @@ mod tests {
         };
         let raw_fingerprint = content_fingerprint("event content");
         let container_fingerprint = serde_json::to_string(&container).unwrap();
+        assert_eq!(
+            source_fingerprint(&raw_fingerprint, Some(&container)),
+            content_fingerprint(&format!(
+                "{SOURCE_CONTEXT_FINGERPRINT_VERSION}\n{raw_fingerprint}\n{container_fingerprint}"
+            )),
+            "persisted source fingerprint format must stay byte-compatible"
+        );
         let pre_deterministic_duplicate = content_fingerprint(&format!(
             "source-context-v2-global-order\n{raw_fingerprint}\n{container_fingerprint}"
         ));

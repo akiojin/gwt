@@ -9,7 +9,7 @@ gwt-config = { path = "../gwt-config" }
 thiserror = { workspace = true }
 dirs = "7"
 which = "8"
-sha2 = { workspace = true }
+sha2 = { workspace = true, features = ["compress"] }
 hex = { workspace = true }
 reqwest = { workspace = true }
 flate2 = { workspace = true }
@@ -36,6 +36,10 @@ base64 = { workspace = true }
 libc = { workspace = true }
 sysinfo = { workspace = true }
 tempfile = { workspace = true }
+
+# sha2 0.10 enables ARM SHA instructions through this feature.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }

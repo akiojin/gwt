@@ -1,12 +1,13 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    ffi::OsString,
     fs,
     path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
 
 #[cfg(windows)]
-use std::{collections::HashMap, ffi::OsString, os::windows::fs::MetadataExt};
+use std::os::windows::fs::MetadataExt;
 
 use ignore::{
     gitignore::{Gitignore, GitignoreBuilder},
@@ -17,7 +18,7 @@ use serde::Deserialize;
 const INDEX_PATH_POLICY_SOURCE: &str = include_str!("../../runtime/index_path_policy.json");
 static INDEX_PATH_POLICY: OnceLock<IndexPathPolicy> = OnceLock::new();
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 thread_local! {
     static PATH_CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -115,13 +116,15 @@ impl IndexPathPolicy {
         mut paths: Vec<PathBuf>,
     ) -> Vec<PathBuf> {
         let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        #[cfg(windows)]
-        let ordinary_root = fs::symlink_metadata(root)
-            .is_ok_and(|metadata| metadata.is_dir() && metadata.file_attributes() & 0x400 == 0);
-        #[cfg(windows)]
+        let ordinary_root = fs::symlink_metadata(root).is_ok_and(|metadata| {
+            #[cfg(windows)]
+            if metadata.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+            metadata.is_dir()
+        });
         let mut ordinary_directories = HashMap::new();
         paths.retain(|path| {
-            #[cfg(windows)]
             if ordinary_root
                 && path.strip_prefix(root).is_ok_and(|relative| {
                     self.is_builtin_denied_relative_path(relative, path)
@@ -169,7 +172,6 @@ impl IndexPathPolicy {
     }
 }
 
-#[cfg(windows)]
 fn ordinary_batch_path(
     root: &Path,
     relative: &Path,
@@ -184,12 +186,17 @@ fn ordinary_batch_path(
             let mut names = HashSet::new();
             if let Ok(entries) = fs::read_dir(&parent) {
                 for entry in entries.flatten() {
-                    // DirEntry metadata retains reparse attributes on Windows without
-                    // reopening each file. Exact names also preserve canonical casing.
-                    if entry.metadata().is_ok_and(|metadata| {
+                    #[cfg(windows)]
+                    let ordinary = entry.metadata().is_ok_and(|metadata| {
                         (metadata.is_file() || metadata.is_dir())
                             && metadata.file_attributes() & 0x400 == 0
-                    }) {
+                    });
+                    // Unix directory entries can report the type without opening the file.
+                    #[cfg(not(windows))]
+                    let ordinary = entry
+                        .file_type()
+                        .is_ok_and(|kind| kind.is_file() || kind.is_dir());
+                    if ordinary {
                         names.insert(entry.file_name());
                     }
                 }
@@ -290,7 +297,7 @@ fn relative_path(root: &Path, path: &Path) -> PathBuf {
 }
 
 fn relative_path_with_canonical_root(root: &Path, canonical_root: &Path, path: &Path) -> PathBuf {
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     PATH_CANONICALIZE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let canonical_path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical_path
@@ -309,7 +316,7 @@ fn normalize_rel_path(path: &Path) -> String {
         .join("/")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

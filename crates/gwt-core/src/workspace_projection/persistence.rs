@@ -7,8 +7,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
+    ops::Range,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -3049,19 +3051,23 @@ fn external_workspace_transaction_payload_hash(
 fn validate_external_workspace_receipt_transaction(
     receipt: &ExternalWorkspaceCommitReceipt,
     transaction: &PendingWorkspaceStateTransaction,
-) -> Result<()> {
+) -> Result<String> {
     let transaction_id = transaction.transaction_id.as_deref().ok_or_else(|| {
         GwtError::Other("external workspace transaction is missing its transaction id".to_string())
     })?;
-    if receipt.transaction_id != transaction_id
-        || receipt.transaction_payload_hash
-            != external_workspace_transaction_payload_hash(transaction)?
-    {
-        return Err(GwtError::Other(format!(
+    let mismatch = || {
+        GwtError::Other(format!(
             "external workspace commit receipt payload does not match transaction {transaction_id}"
-        )));
+        ))
+    };
+    if receipt.transaction_id != transaction_id {
+        return Err(mismatch());
     }
-    Ok(())
+    let payload_hash = external_workspace_transaction_payload_hash(transaction)?;
+    if receipt.transaction_payload_hash != payload_hash {
+        return Err(mismatch());
+    }
+    Ok(payload_hash)
 }
 
 fn persist_external_workspace_commit_receipt(
@@ -3070,7 +3076,7 @@ fn persist_external_workspace_commit_receipt(
     operation_id: &str,
     transaction: &PendingWorkspaceStateTransaction,
     resolution: ExternalWorkspaceCommitResolution,
-) -> Result<()> {
+) -> Result<ExternalWorkspaceCommitReceipt> {
     ensure_supported_workspace_layout(current_path)?;
     ensure_supported_workspace_layout(work_items_path)?;
 
@@ -3087,7 +3093,7 @@ fn persist_external_workspace_commit_receipt(
     {
         validate_external_workspace_receipt_transaction(&existing, transaction)?;
         if existing.resolution == resolution {
-            return Ok(());
+            return Ok(existing);
         }
         return Err(GwtError::Other(format!(
             "external workspace operation {operation_id} was already resolved as {:?}",
@@ -3112,7 +3118,8 @@ fn persist_external_workspace_commit_receipt(
     write_atomic(
         &external_workspace_commit_receipt_path(current_path, work_items_path, operation_id),
         &bytes,
-    )
+    )?;
+    Ok(receipt)
 }
 
 fn build_workspace_state_transaction_locked<T>(
@@ -4751,16 +4758,53 @@ fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -
     }
 }
 
-pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
-    let _io = io_profile::span(ProjectionIoPhase::Load);
+fn read_workspace_work_items_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     ensure_supported_workspace_layout(path)?;
     match fs::read(path) {
-        Ok(bytes) => {
-            decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?).map(Some)
-        }
+        Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(WorkspaceStateLoadError::io(path, error).into()),
     }
+}
+
+pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
+    read_workspace_work_items_bytes(path)?
+        .map(|bytes| decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?))
+        .transpose()
+}
+
+/// Admit a current-state notification without constructing its unused Work history
+/// again. Both files are read on every notification and only successfully decoded
+/// Works bytes can establish a reusable digest.
+pub fn validate_watcher_work_items(repo_path: &Path) -> Result<()> {
+    static ACCEPTED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+    validate_watcher_work_items_from_path(
+        &gwt_workspace_work_items_path_for_repo_path(repo_path),
+        &ACCEPTED,
+    )
+}
+
+fn validate_watcher_work_items_from_path(
+    path: &Path,
+    accepted: &Mutex<Option<[u8; 32]>>,
+) -> Result<()> {
+    let Some(bytes) = read_workspace_work_items_bytes(path)? else {
+        return Ok(());
+    };
+    let detachments = load_container_detachments(path)?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    if *accepted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        != Some(digest)
+    {
+        decode_workspace_work_items(path, &bytes, &detachments)?;
+        *accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(digest);
+    }
+    Ok(())
 }
 
 fn decode_workspace_work_items(
@@ -4957,9 +5001,7 @@ impl WorkItemsIntakeSnapshot {
         }
         for (path, expected) in &self.files {
             if read_intake_snapshot_file(path)? != *expected {
-                return Err(GwtError::Other(
-                    "work events intake snapshot changed; retry on the next poll".into(),
-                ));
+                return Err(GwtError::WorkEventsIntakeSnapshotChanged);
             }
         }
         Ok(())
@@ -5066,6 +5108,17 @@ impl WorkItemsIntakeSnapshot {
             .transpose()
     }
 
+    /// A size mismatch already rules out publication. Matching sizes still
+    /// require the final byte comparison under the writer lock.
+    pub(crate) fn input_length_changed(&self) -> bool {
+        self.files.iter().any(|(path, captured)| {
+            fs::metadata(path).is_ok_and(|current| {
+                current.is_file()
+                    && captured.as_ref().map(|bytes| bytes.len() as u64) != Some(current.len())
+            })
+        })
+    }
+
     pub(crate) fn close_projection_needs_rebuild(
         &self,
         projection: &WorkItemsProjection,
@@ -5078,11 +5131,7 @@ impl WorkItemsIntakeSnapshot {
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
         // A valid snapshot may intentionally omit a close rejected by the fold.
         // Only a missing or unusable snapshot calls for complete-source repair.
-        if matching_close_projection_snapshot(previous, proofs)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if has_matching_close_projection_snapshot(previous, proofs) {
             return Ok(false);
         }
         has_compacted_machine_local_closes(projection, close_content)
@@ -5149,9 +5198,7 @@ impl WorkItemsIntakeSnapshot {
         with_workspace_work_items_lock(works_path, || {
             for (path, expected) in &self.files {
                 if read_intake_snapshot_file(path)? != *expected {
-                    return Err(GwtError::Other(
-                        "work events intake snapshot changed; retry on the next poll".into(),
-                    ));
+                    return Err(GwtError::WorkEventsIntakeSnapshotChanged);
                 }
             }
             if let Some(prepared) = prepared {
@@ -5837,6 +5884,7 @@ fn with_workspace_transaction_recovery_observed_profiled<T>(
                         &transaction.current_path,
                         &transaction,
                         true,
+                        None,
                     )?;
                     recovered = true;
                 }
@@ -6064,7 +6112,7 @@ fn persist_workspace_state_transaction_locked(
         ));
     }
     write_new_workspace_state_transaction_markers(transaction)?;
-    apply_workspace_state_transaction_locked(current_path, transaction, false)
+    apply_workspace_state_transaction_locked(current_path, transaction, false, None)
 }
 
 fn write_new_workspace_state_transaction_markers(
@@ -6403,8 +6451,8 @@ fn external_workspace_commit_recovery(
         &transaction.work_items_path,
         &external.operation_id,
     )?;
-    if let Some(receipt) = &receipt {
-        validate_external_workspace_receipt_transaction(receipt, transaction)?;
+    let transaction_payload_hash = if let Some(receipt) = &receipt {
+        let verified_hash = validate_external_workspace_receipt_transaction(receipt, transaction)?;
         if external.phase == ExternalWorkspaceCommitPhase::Committed
             && receipt.resolution == ExternalWorkspaceCommitResolution::Rejected
         {
@@ -6412,7 +6460,10 @@ fn external_workspace_commit_recovery(
                 "committed external workspace marker has a rejected receipt".into(),
             ));
         }
-    }
+        verified_hash
+    } else {
+        external_workspace_transaction_payload_hash(transaction)?
+    };
     Ok(ExternalWorkspaceCommitRecovery {
         operation_id: external.operation_id.clone(),
         transaction_id: transaction
@@ -6420,7 +6471,7 @@ fn external_workspace_commit_recovery(
             .clone()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(invalid)?,
-        transaction_payload_hash: external_workspace_transaction_payload_hash(transaction)?,
+        transaction_payload_hash,
         current_path: transaction.current_path.clone(),
         work_items_path: transaction.work_items_path.clone(),
         project_state_root: None,
@@ -6735,18 +6786,6 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                     }
                 }
             }
-            if let Some(receipt) =
-                load_external_workspace_commit_receipt(current_path, work_items_path, operation_id)?
-            {
-                validate_external_workspace_receipt_transaction(&receipt, &transaction)?;
-                if receipt.resolution != requested_resolution {
-                    return Err(GwtError::Other(format!(
-                        "external workspace operation {operation_id} was already resolved as {:?}",
-                        receipt.resolution
-                    )));
-                }
-            }
-
             match decision {
                 ExternalWorkspaceCommitDecision::Commit => {
                     // The terminal external decision is durable before any
@@ -6754,7 +6793,7 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                     // during phase promotion, a reconciler can still recover
                     // the exact transaction rather than misclassifying it as
                     // a reusable/missing operation.
-                    persist_external_workspace_commit_receipt(
+                    let receipt = persist_external_workspace_commit_receipt(
                         current_path,
                         work_items_path,
                         operation_id,
@@ -6770,18 +6809,34 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                         write_workspace_state_transaction_markers(&transaction, false)?;
                     }
                     on_committed(Some(&transaction))?;
-                    let mut publication = transaction.clone();
-                    if let Some(external) = publication.external_commit.as_mut() {
+                    if let Some(external) = transaction.external_commit.as_mut() {
                         external.reconciliation_work_items_path = None;
                     }
                     apply_workspace_state_transaction_locked(
-                        &publication.current_path,
-                        &publication,
+                        &transaction.current_path,
+                        &transaction,
                         true,
+                        Some(&receipt),
                     )?;
                 }
                 ExternalWorkspaceCommitDecision::Reject => {
                     if external_phase == ExternalWorkspaceCommitPhase::Committed {
+                        if let Some(receipt) = load_external_workspace_commit_receipt(
+                            current_path,
+                            work_items_path,
+                            operation_id,
+                        )? {
+                            validate_external_workspace_receipt_transaction(
+                                &receipt,
+                                &transaction,
+                            )?;
+                            if receipt.resolution != requested_resolution {
+                                return Err(GwtError::Other(format!(
+                                    "external workspace operation {operation_id} was already resolved as {:?}",
+                                    receipt.resolution
+                                )));
+                            }
+                        }
                         return Err(GwtError::Other(format!(
                             "cannot reject committed external workspace operation {operation_id}"
                         )));
@@ -6812,6 +6867,7 @@ fn apply_workspace_state_transaction_locked(
     current_path: &Path,
     transaction: &PendingWorkspaceStateTransaction,
     recovering: bool,
+    validated_receipt: Option<&ExternalWorkspaceCommitReceipt>,
 ) -> Result<()> {
     ensure_supported_workspace_layout(&transaction.current_path)?;
     ensure_supported_workspace_layout(&transaction.work_items_path)?;
@@ -6849,13 +6905,28 @@ fn apply_workspace_state_transaction_locked(
             external_commit.phase,
             ExternalWorkspaceCommitPhase::Committed
         );
-        persist_external_workspace_commit_receipt(
-            &transaction.current_path,
-            &transaction.work_items_path,
-            &external_commit.operation_id,
-            transaction,
-            ExternalWorkspaceCommitResolution::Committed,
-        )?;
+        if let Some(expected) = validated_receipt {
+            // The resolver proved the same locked payload before the callback.
+            // Check that its durable receipt survived the callback intact.
+            let observed = load_external_workspace_commit_receipt(
+                &transaction.current_path,
+                &transaction.work_items_path,
+                &external_commit.operation_id,
+            )?;
+            if observed.as_ref() != Some(expected) {
+                return Err(GwtError::Other(
+                    "external workspace commit receipt changed before publication".into(),
+                ));
+            }
+        } else {
+            persist_external_workspace_commit_receipt(
+                &transaction.current_path,
+                &transaction.work_items_path,
+                &external_commit.operation_id,
+                transaction,
+                ExternalWorkspaceCommitResolution::Committed,
+            )?;
+        }
     }
     if let Some(journal_path) = transaction.journal_path.as_deref() {
         if recovering {
@@ -7051,20 +7122,16 @@ fn existing_jsonl_ids(path: &Path) -> Result<HashSet<String>> {
 }
 
 fn repair_jsonl_tail(path: &Path) -> Result<()> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if bytes.is_empty() || bytes.last() == Some(&b'\n') {
+    let Some((tail_start, tail)) = unterminated_jsonl_tail(&mut file)? else {
         return Ok(());
-    }
-
-    let tail_start = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1);
-    if serde_json::from_slice::<serde_json::Value>(&bytes[tail_start..]).is_ok() {
+    };
+    drop(file);
+    if serde_json::from_slice::<serde_json::Value>(&tail).is_ok() {
         let mut file = fs::OpenOptions::new().append(true).open(path)?;
         file.write_all(b"\n")?;
         sync_file(&file, path)?;
@@ -7073,10 +7140,44 @@ fn repair_jsonl_tail(path: &Path) -> Result<()> {
         // append carries only FILE_APPEND_DATA, so `set_len` would fail with
         // ERROR_ACCESS_DENIED there.
         let file = fs::OpenOptions::new().write(true).open(path)?;
-        file.set_len(tail_start as u64)?;
+        file.set_len(tail_start)?;
         sync_file(&file, path)?;
     }
     Ok(())
+}
+
+fn unterminated_jsonl_tail(
+    file: &mut (impl Read + Seek),
+) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+    let len = file.seek(SeekFrom::End(0))?;
+    if len == 0 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(None);
+    }
+    let mut block = [0; 8192];
+    let mut end = len - 1;
+    let start = loop {
+        if end == 0 {
+            break 0;
+        }
+        let begin = end.saturating_sub(block.len() as u64);
+        let chunk = &mut block[..(end - begin) as usize];
+        file.seek(SeekFrom::Start(begin))?;
+        file.read_exact(chunk)?;
+        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            break begin + index as u64 + 1;
+        }
+        end = begin;
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.take(len - start).read_to_end(&mut tail)?;
+    Ok(Some((start, tail)))
 }
 
 fn append_workspace_journal_entries_if_missing(
@@ -8169,16 +8270,43 @@ pub fn record_workspace_work_paused_event_paths(
     event.execution_container = execution_container;
     // Pause must not regress a terminal Work, so leave status_category implicit;
     // record the board refs (if any) so the retained row keeps its provenance.
-    let mut events = Vec::with_capacity(board_refs.len() + 1);
-    for board_ref in board_refs {
-        if let Some(board_ref) = non_empty_clone(Some(board_ref.as_str())) {
-            let mut ref_event = WorkEvent::new(WorkEventKind::Update, work_item_id, updated_at);
-            ref_event.board_entry_id = Some(board_ref);
-            events.push(ref_event);
-        }
-    }
-    events.push(event);
-    record_workspace_work_events_paths(work_items_path, events_path, events)
+    // A Work retains only its newest refs, and those it already holds were
+    // recorded by an earlier event: rewriting the whole list on every stop
+    // grew the close log by hundreds of rows per Pause (Issue #8121).
+    let board_refs = board_refs
+        .iter()
+        .filter_map(|board_ref| non_empty_clone(Some(board_ref.as_str())))
+        .collect::<Vec<_>>();
+    let retained_from = board_refs
+        .len()
+        .saturating_sub(super::work_items::MAX_WORK_BOARD_REFS);
+    with_workspace_work_items_lock(work_items_path, || {
+        let mut projection = load_workspace_work_items_from_path(work_items_path)?
+            .unwrap_or_else(|| WorkItemsProjection::empty(updated_at));
+        let held = projection
+            .work_items
+            .iter()
+            .find(|item| item.id == work_item_id)
+            .map(|item| item.board_refs.as_slice())
+            .unwrap_or_default();
+        let mut events = board_refs[retained_from..]
+            .iter()
+            .filter(|board_ref| !held.contains(board_ref))
+            .map(|board_ref| {
+                let mut ref_event = WorkEvent::new(WorkEventKind::Update, work_item_id, updated_at);
+                ref_event.board_entry_id = Some(board_ref.clone());
+                ref_event
+            })
+            .collect::<Vec<_>>();
+        events.push(event);
+        persist_workspace_work_events_locked(
+            work_items_path,
+            events_path,
+            &mut projection,
+            events,
+        )?;
+        Ok(())
+    })
 }
 
 /// SPEC-2359 Phase W-12 Slice 5a (FR-350): convenience wrapper resolving the
@@ -8620,68 +8748,263 @@ fn terminal_outcome_for_item(
     }
 }
 
+// Cache only positions, never the ledger or its decoded payloads. A busy project
+// may have hundreds of thousands of already projected records and few candidates.
+const MAX_CACHED_CLOSE_CANDIDATES: usize = 4096;
+
+#[path = "close_recovery_index.rs"]
+mod close_recovery_index;
+
+struct LocalCloseCandidateOffsets {
+    works_path: PathBuf,
+    events_path: PathBuf,
+    ledger_hash: [u8; 32],
+    filter_hash: [u8; 32],
+    offsets: Arc<[Range<usize>]>,
+}
+
+struct LocalCloseRecoveryFilter<'a> {
+    seen: HashSet<&'a str>,
+    compacted: HashMap<&'a str, UtcTimestamp>,
+    terminal: HashMap<&'a str, UtcTimestamp>,
+    digest: [u8; 32],
+}
+
+impl<'a> LocalCloseRecoveryFilter<'a> {
+    fn new(projection: &'a WorkItemsProjection) -> Result<Self> {
+        let mut seen = HashSet::new();
+        let mut compacted = HashMap::new();
+        let mut terminal = HashMap::new();
+        let mut hash = Sha256::new();
+        for item in &projection.work_items {
+            let id = item.id.as_str();
+            let through = item.events_compacted_through();
+            let closed = crate::work_events_intake::terminal_close_time(item);
+            let ids: Vec<_> = item.events.iter().map(|event| event.id.as_str()).collect();
+            // Each JSON tuple is self-delimiting. Hash precisely the inputs to
+            // includes(), before map insertion, including duplicate item IDs.
+            serde_json::to_writer(&mut hash, &(id, through, closed, &ids)).map_err(|error| {
+                GwtError::Other(format!("local close recovery filter: {error}"))
+            })?;
+            seen.extend(ids);
+            if let Some(through) = through {
+                compacted.insert(id, through);
+            }
+            if let Some(closed) = closed {
+                terminal.insert(id, closed);
+            }
+        }
+        Ok(Self {
+            seen,
+            compacted,
+            terminal,
+            digest: hash.finalize().into(),
+        })
+    }
+
+    fn predates_compaction(&self, event: &WorkEvent) -> bool {
+        self.compacted
+            .get(event.work_item_id.as_str())
+            .is_some_and(|through| event.updated_at <= *through)
+    }
+
+    fn may_include(&self, work_id: &str, lifecycle: bool, latest: UtcTimestamp) -> bool {
+        self.terminal
+            .get(work_id)
+            .is_none_or(|closed| latest > *closed)
+            && (lifecycle
+                || self
+                    .compacted
+                    .get(work_id)
+                    .is_none_or(|through| latest > *through))
+    }
+
+    fn includes(&self, event: &WorkEvent) -> bool {
+        !self.seen.contains(event.id.as_str())
+            && self.may_include(
+                &event.work_item_id,
+                close_recovery_index::is_close_kind(&event.kind),
+                event.updated_at,
+            )
+    }
+
+    #[cfg(test)]
+    fn select(
+        &self,
+        works_path: &Path,
+        events_path: &Path,
+        bytes: &[u8],
+        cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
+        decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
+    ) -> Result<Vec<WorkEvent>> {
+        let ledger_hash = Sha256::digest(bytes).into();
+        self.select_hashed(works_path, events_path, (bytes, ledger_hash), cache, decode)
+    }
+
+    /// Select the recovery candidates of a ledger whose SHA-256 the caller
+    /// already holds.
+    fn select_hashed(
+        &self,
+        works_path: &Path,
+        events_path: &Path,
+        (bytes, ledger_hash): (&[u8], [u8; 32]),
+        cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
+        mut decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
+    ) -> Result<Vec<WorkEvent>> {
+        let hit = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|old| {
+                old.works_path == works_path
+                    && old.events_path == events_path
+                    && old.ledger_hash == ledger_hash
+                    && old.filter_hash == self.digest
+            })
+            .map(|old| Arc::clone(&old.offsets));
+        if let Some(offsets) = hit {
+            return offsets
+                .iter()
+                .map(|range| decode(&bytes[range.clone()]))
+                .collect();
+        }
+
+        let mut selected = Vec::new();
+        let mut offsets = Vec::new();
+        close_recovery_index::visit(
+            self,
+            (works_path, events_path),
+            bytes,
+            ledger_hash,
+            decode,
+            |range, event| {
+                if self.includes(&event) {
+                    if selected.len() < MAX_CACHED_CLOSE_CANDIDATES {
+                        offsets.push(range);
+                    }
+                    selected.push(event);
+                }
+            },
+        )?;
+        // Every omitted line has already passed strict decoding against these exact ledger bytes.
+        if selected.len() <= MAX_CACHED_CLOSE_CANDIDATES {
+            *cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(LocalCloseCandidateOffsets {
+                    works_path: works_path.to_owned(),
+                    events_path: events_path.to_owned(),
+                    ledger_hash,
+                    filter_hash: self.digest,
+                    offsets: offsets.into(),
+                });
+        }
+        Ok(selected)
+    }
+}
+
 fn recover_unprojected_workspace_work_events_locked(
     projection: &mut WorkItemsProjection,
     work_items_path: &Path,
     events_path: &Path,
 ) -> Result<bool> {
-    let events = read_machine_local_workspace_work_events_from_path(events_path)?;
-    let seen_event_ids = projection
-        .work_items
-        .iter()
-        .flat_map(|item| item.events.iter().map(|event| event.id.clone()))
-        .collect::<HashSet<_>>();
-    let compacted_through = projection
-        .work_items
-        .iter()
-        .filter_map(|item| {
-            item.events_compacted_through()
-                .map(|through| (item.id.as_str(), through))
-        })
-        .collect::<HashMap<_, _>>();
-    let terminal_close_times = projection
-        .work_items
-        .iter()
-        .filter_map(|item| {
-            crate::work_events_intake::terminal_close_time(item)
-                .map(|closed_at| (item.id.as_str(), closed_at))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut durable_events = Vec::new();
-    for event in events {
-        if seen_event_ids.contains(&event.id) {
-            continue;
-        }
-        // Intake already rejects unknown IDs at or before a terminal cutoff.
-        // Apply the same rule here before refolding all retained history.
-        if terminal_close_times
-            .get(event.work_item_id.as_str())
-            .is_some_and(|closed_at| event.updated_at <= *closed_at)
-        {
-            continue;
-        }
-        // A missing inline ID can mean compaction, not an interrupted writer.
-        // Match intake's watermark contract; an unprojected terminal close
-        // still owns lifecycle truth even when stamped before that boundary.
-        if !matches!(
-            event.kind,
-            WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
-        ) && compacted_through
-            .get(event.work_item_id.as_str())
-            .is_some_and(|through| event.updated_at <= *through)
-        {
-            continue;
-        }
-        durable_events.push(event);
-    }
+    static LAST_SELECTION: Mutex<Option<LocalCloseCandidateOffsets>> = Mutex::new(None);
+    repair_jsonl_tail(events_path)?;
+    let (bytes, ledger_hash) = match super::read_close_log(events_path) {
+        Ok((bytes, hash)) if !bytes.is_empty() => (bytes, hash),
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let filter = LocalCloseRecoveryFilter::new(projection)?;
+    let durable_events = filter.select_hashed(
+        work_items_path,
+        events_path,
+        (&bytes, ledger_hash),
+        &LAST_SELECTION,
+        decode_machine_local_close_event,
+    )?;
+    drop(bytes);
+    // Pause and terminal events can arrive before the compaction boundary.
+    // Only proof bound to the current Works bytes can rule out recovery.
+    // If any event needs recovery, replay the entire original candidate set:
+    // the chronological fold also needs earlier compacted lifecycle events.
     if durable_events.is_empty() {
         return Ok(false);
     }
+    // `None`: no proof is bound to the current Works bytes. Otherwise the
+    // candidates that proof does not hold with the same digest.
+    let mut unproven = None;
+    if durable_events
+        .iter()
+        .all(|event| filter.predates_compaction(event))
+    {
+        if let Some(snapshot) = load_matching_close_projection_snapshot(work_items_path)
+            .ok()
+            .flatten()
+        {
+            // Issue #8111: the root proof lists only the identities the Work's
+            // base store does not hold; the binding it carries vouches for the
+            // rest. Each base store is read at most once per recovery.
+            let mut bases = HashMap::new();
+            let mut missing = 0usize;
+            for event in &durable_events {
+                let proven = snapshot.events.get(&event.work_item_id);
+                let Ok(digest) = close_event_projection_digest(event) else {
+                    missing += 1;
+                    continue;
+                };
+                if proven.and_then(|events| events.get(&event.id)) == Some(&digest) {
+                    continue;
+                }
+                let base = bases.entry(event.work_item_id.as_str()).or_insert_with(|| {
+                    proven
+                        .and_then(|events| events.get(CLOSE_PROOF_BASE_BINDING))
+                        .and_then(|binding| CloseProofBaseBinding::parse(binding))
+                        .and_then(|binding| {
+                            read_close_proof_base(
+                                &workspace_close_proof_base_path(
+                                    work_items_path,
+                                    &event.work_item_id,
+                                ),
+                                &binding,
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                });
+                if base.as_ref().and_then(|base| base.get(&event.id)) != Some(&digest) {
+                    missing += 1;
+                }
+            }
+            if missing == 0 {
+                return Ok(false);
+            }
+            unproven = Some(missing);
+        }
+    }
 
+    let started = std::time::Instant::now();
+    let candidates = durable_events.len();
+    let past_compaction = durable_events
+        .iter()
+        .filter(|event| !filter.predates_compaction(event))
+        .count();
     let mut rebuilt =
         crate::work_events_intake::refold_work_events_projection(projection, durable_events)?;
     apply_workspace_container_detachments(work_items_path, &mut rebuilt)?;
     let changed = rebuilt.work_items != projection.work_items;
+    // Issue #8121: how often the whole history is folded again, why, and
+    // whether the fold found anything the projection lacked.
+    tracing::info!(
+        candidates,
+        past_compaction,
+        proof_bound = unproven.is_some(),
+        unproven = unproven.unwrap_or(0),
+        changed,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "work close recovery refolded the projection"
+    );
     if changed {
         *projection = rebuilt;
     }
@@ -9352,14 +9675,26 @@ pub(crate) fn resolve_workspace_work_event_container(
     if container.worktree_path.as_deref() != Some(Path::new(".")) {
         return;
     }
-    let branch_matches = container.branch.as_deref().is_none_or(|event| {
-        source_branch.is_some_and(|source| {
-            canonical_work_branch_identity(source) == canonical_work_branch_identity(event)
-        })
-    });
-    container.worktree_path = source_root
-        .filter(|_| branch_matches)
+    container.worktree_path = container
+        .work_event_source_root(source_root, source_branch)
         .map(Path::to_path_buf);
+}
+
+impl WorkspaceExecutionContainerRef {
+    /// Resolve an owning-root marker only against a checkout of the event's branch.
+    pub(crate) fn work_event_source_root<'a>(
+        &self,
+        source_root: Option<&'a Path>,
+        source_branch: Option<&str>,
+    ) -> Option<&'a Path> {
+        source_root.filter(|_| {
+            self.branch.as_deref().is_none_or(|event| {
+                source_branch.is_some_and(|source| {
+                    canonical_work_branch_identity(source) == canonical_work_branch_identity(event)
+                })
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9425,10 +9760,12 @@ pub fn decode_workspace_work_event_line(line: &[u8]) -> Result<DecodedWorkspaceW
     let json_line = trim_ascii_json_line(line);
     let value: serde_json::Value = serde_json::from_slice(json_line)
         .map_err(|error| GwtError::Other(format!("workspace work event json: {error}")))?;
-    let object = value.as_object().ok_or_else(|| {
-        GwtError::Other("workspace work event json: expected an object".to_string())
-    })?;
-    let kind = object
+    let serde_json::Value::Object(mut compatible) = value else {
+        return Err(GwtError::Other(
+            "workspace work event json: expected an object".into(),
+        ));
+    };
+    let kind = compatible
         .get("kind")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| {
@@ -9441,11 +9778,7 @@ pub fn decode_workspace_work_event_line(line: &[u8]) -> Result<DecodedWorkspaceW
     // those additive fields for the release-A projection view, but keep all
     // known identity/container fields so their existing strict decoders still
     // fail closed on an incompatible schema.
-    let mut compatible = object
-        .iter()
-        .filter(|(field, _)| work_event_field_is_known(field))
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    compatible.retain(|field, _| work_event_field_is_known(field));
     if known_kind.is_none() {
         compatible.insert(
             "kind".to_string(),
@@ -9692,12 +10025,13 @@ pub fn read_machine_local_workspace_work_events_from_path_read_only(
     content
         .split(|byte| *byte == b'\n')
         .filter(|line| !trim_ascii_json_line(line).is_empty())
-        .map(|line| {
-            serde_json::from_slice(trim_ascii_json_line(line)).map_err(|error| {
-                GwtError::Other(format!("machine-local close event json: {error}"))
-            })
-        })
+        .map(decode_machine_local_close_event)
         .collect()
+}
+
+fn decode_machine_local_close_event(line: &[u8]) -> Result<WorkEvent> {
+    serde_json::from_slice(trim_ascii_json_line(line))
+        .map_err(|error| GwtError::Other(format!("machine-local close event json: {error}")))
 }
 
 pub(crate) fn machine_local_close_event_matches_projected_lifecycle(
@@ -9737,11 +10071,7 @@ pub fn workspace_close_projection_needs_rebuild(
     validate_workspace_local_close_path(&proofs_path)?;
     let previous = read_intake_snapshot_file(works_path)?;
     let proofs = read_intake_snapshot_file(&proofs_path)?;
-    if matching_close_projection_snapshot(previous.as_deref(), proofs.as_deref())
-        .ok()
-        .flatten()
-        .is_some()
-    {
+    if has_matching_close_projection_snapshot(previous.as_deref(), proofs.as_deref()) {
         return Ok(false);
     }
     let (Some(previous), Some(closes)) = (previous, read_intake_snapshot_file(close_path)?) else {
@@ -9871,6 +10201,7 @@ fn close_event_projection_digest(event: &WorkEvent) -> Result<String> {
     Ok(close_projection_hash(&bytes))
 }
 
+#[cfg(test)]
 fn matching_close_projection_snapshot(
     projection: Option<&[u8]>,
     proofs: Option<&[u8]>,
@@ -10037,6 +10368,59 @@ impl ReplacedWorkItemsPublication {
         });
         Self { hash, raw, proof }
     }
+}
+
+/// Whether exactly one proof snapshot is bound to these Works bytes.
+///
+/// Callers that only ask this question do not need the snapshots' events,
+/// which are most of a proof file that reaches hundreds of megabytes; reading
+/// just each snapshot's hash keeps the version, count and ambiguity checks of
+/// [`close_projection_snapshot_for_hash`] (Issue #8121).
+fn has_matching_close_projection_snapshot(
+    projection: Option<&[u8]>,
+    proofs: Option<&[u8]>,
+) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Snapshot {
+        projection_hash: String,
+        #[serde(rename = "events")]
+        _events: serde::de::IgnoredAny,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proofs {
+        version: u32,
+        snapshots: Vec<Snapshot>,
+    }
+    let (Some(projection), Some(proofs)) = (projection, proofs) else {
+        return false;
+    };
+    let Ok(proofs) = serde_json::from_slice::<Proofs>(proofs) else {
+        return false;
+    };
+    let hash = close_projection_hash(projection);
+    proofs.version == 1
+        && proofs.snapshots.len() <= 2
+        && proofs
+            .snapshots
+            .iter()
+            .filter(|snapshot| snapshot.projection_hash == hash)
+            .count()
+            == 1
+}
+
+fn load_matching_close_projection_snapshot(
+    works_path: &Path,
+) -> Result<Option<CloseProjectionSnapshot>> {
+    let proofs_path = workspace_close_projection_proofs_path(works_path);
+    validate_workspace_local_close_path(&proofs_path)?;
+    let bytes = read_intake_snapshot_file(works_path)?;
+    let proofs = read_intake_snapshot_file(&proofs_path)?;
+    let (Some(bytes), Some(proofs)) = (bytes, proofs) else {
+        return Ok(None);
+    };
+    close_projection_snapshot_for_hash(&close_projection_hash(&bytes), &proofs)
 }
 
 fn collect_projected_close_events(
@@ -10480,14 +10864,7 @@ fn validate_exact_work_machine_local_close_events_read_only(
         }
         let Some(projected_event) = projected_event else {
             if compacted_proof.is_none() {
-                let proofs_path = workspace_close_projection_proofs_path(works_path);
-                validate_workspace_local_close_path(&proofs_path)?;
-                let bytes = read_intake_snapshot_file(works_path)?;
-                let proofs = read_intake_snapshot_file(&proofs_path)?;
-                compacted_proof = Some(matching_close_projection_snapshot(
-                    bytes.as_deref(),
-                    proofs.as_deref(),
-                )?);
+                compacted_proof = Some(load_matching_close_projection_snapshot(works_path)?);
             }
             let proven = compacted_proof
                 .as_ref()

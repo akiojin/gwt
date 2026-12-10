@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
@@ -185,7 +186,7 @@ impl SourceRecord {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordFile {
     schema_version: u32,
@@ -207,6 +208,25 @@ impl RecordFile {
         Ok(file)
     }
 
+    /// `decode`, reusing what the same bytes of this project's record decoded
+    /// to on the last read.
+    fn decode_generation(key: &str, raw: String) -> io::Result<Self> {
+        if let Some(file) = with_generations(|generations| {
+            generations
+                .records
+                .get(key)
+                .filter(|(bytes, _)| *bytes == raw)
+                .map(|(_, file)| file.clone())
+        }) {
+            return Ok(file);
+        }
+        let file = Self::decode(key, &raw)?;
+        with_generations(|generations| {
+            generations.records.insert(key.into(), (raw, file.clone()));
+        });
+        Ok(file)
+    }
+
     fn committed(self, core_transaction_id: Option<&str>) -> Option<SourceRecord> {
         match self.pending {
             Some(pending) if Some(pending.transaction_id.as_str()) == core_transaction_id => {
@@ -215,6 +235,77 @@ impl RecordFile {
             _ => self.record,
         }
     }
+}
+
+/// What each project's bytes decoded to on their last read (Issue #8121).
+///
+/// A record is read far more often than it is rewritten, and decoding it costs
+/// time in proportion to its size (Issue #7550). Equal bytes decode to equal
+/// values, so a hit skips the decoding and none of the checks made on it.
+#[derive(Default)]
+struct Generations {
+    records: BTreeMap<String, (String, RecordFile)>,
+    mirrors: BTreeMap<String, ProvenMirror>,
+}
+
+struct ProvenMirror {
+    json: String,
+    sha256: String,
+    prefs: IssueMonitorPrefs,
+}
+
+#[cfg(not(test))]
+fn with_generations<T>(run: impl FnOnce(&mut Generations) -> T) -> T {
+    static GENERATIONS: Mutex<Option<Generations>> = Mutex::new(None);
+    run(GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Generations::default))
+}
+
+// Each test thread counts its own decodes.
+#[cfg(test)]
+fn with_generations<T>(run: impl FnOnce(&mut Generations) -> T) -> T {
+    thread_local! {
+        static GENERATIONS: std::cell::RefCell<Generations> =
+            std::cell::RefCell::new(Generations::default());
+    }
+    GENERATIONS.with(|generations| run(&mut generations.borrow_mut()))
+}
+
+fn mirror_fingerprint(key: &str, json: &str) -> String {
+    with_generations(|generations| {
+        generations
+            .mirrors
+            .get(key)
+            .filter(|mirror| mirror.json == json)
+            .map(|mirror| mirror.sha256.clone())
+    })
+    .unwrap_or_else(|| fingerprint(json))
+}
+
+fn decode_mirror(key: &str, json: &str, sha256: String) -> io::Result<IssueMonitorPrefs> {
+    if let Some(prefs) = with_generations(|generations| {
+        generations
+            .mirrors
+            .get(key)
+            .filter(|mirror| mirror.json == json)
+            .map(|mirror| mirror.prefs.clone())
+    }) {
+        return Ok(prefs);
+    }
+    let prefs = decode(Some(json))?;
+    with_generations(|generations| {
+        generations.mirrors.insert(
+            key.into(),
+            ProvenMirror {
+                json: json.into(),
+                sha256,
+                prefs: prefs.clone(),
+            },
+        );
+    });
+    Ok(prefs)
 }
 
 const SPLIT_SCHEMA_VERSION: u32 = 4;
@@ -609,7 +700,7 @@ fn records_dir() -> PathBuf {
     gwt_core::paths::gwt_home().join("machine-state/agent-registry-sources")
 }
 
-fn record_path(key: &str) -> PathBuf {
+pub(crate) fn record_path(key: &str) -> PathBuf {
     records_dir().join(format!("{key}.json"))
 }
 
@@ -807,7 +898,7 @@ fn decode_split(
             continue;
         }
         let committed = record(&key)?
-            .map(|raw| RecordFile::decode(&key, &raw))
+            .map(|raw| RecordFile::decode_generation(&key, raw))
             .transpose()?
             .and_then(|file| file.committed(Some(&shared.record_transaction_id)))
             .ok_or_else(|| {
@@ -1240,7 +1331,8 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
             #[cfg(test)]
             record_io(|io| io.validated_payloads.push(key.clone()));
             // Split storage keeps the superseded fingerprints, not their bytes.
-            if fingerprint(&source.after_json) != source.after_sha256
+            let after_sha256 = mirror_fingerprint(key, &source.after_json);
+            if after_sha256 != source.after_sha256
                 || mirrors.covers_superseded()
                     && !registry.store.split
                     && (raw_hash(source.before_json.as_deref()) != source.before_sha256
@@ -1260,7 +1352,7 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
                     )));
                 }
             }
-            let prefs = decode(Some(&source.after_json))?;
+            let prefs = decode_mirror(key, &source.after_json, after_sha256)?;
             if prefs.schema_version != 2 || prefs.agent_roster.is_some() {
                 return Err(invalid(format!("Invalid Agent execution mirror for {key}")));
             }
@@ -4048,9 +4140,47 @@ pub(crate) fn set_unlocked_read_observer_for_test(observer: Option<std::rc::Rc<d
     READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| *slot.borrow_mut() = observer);
 }
 
+static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
+
 /// Read one stable registry/raw/registry generation, lock-free unless a commit
 /// tears the first attempt (Issue #7851).
 pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
+    read_project_with_cache(path, &LAST_READ)
+}
+
+/// The project's committed preferences, only while a write transaction would
+/// find nothing to do before its mutation: the mirror and recovery floor are
+/// the committed generation and no write awaits its durability confirmation.
+/// Anything else, including an error, is left to that transaction.
+pub(crate) fn read_settled_project(path: &Path) -> Option<IssueMonitorPrefs> {
+    let key = source_key(path)?;
+    let (prefs, settled) = read_project_generation(path, &LAST_READ).ok()??;
+    let confirmed = |marker: PathBuf| matches!(marker.try_exists(), Ok(false));
+    (settled && confirmed(unconfirmed_path()) && confirmed(record_unconfirmed_path(&key)))
+        .then_some(prefs)
+}
+
+// Only the last, fully published project is retained. The read fence still runs
+// on every call, including checks of the canonical mirror and recovery floor.
+struct ProvenProjectRead {
+    path: PathBuf,
+    generation: (String, Option<String>),
+    mirror: String,
+    prefs: IssueMonitorPrefs,
+}
+
+fn read_project_with_cache(
+    path: &Path,
+    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+) -> io::Result<Option<IssueMonitorPrefs>> {
+    Ok(read_project_generation(path, cache)?.map(|(prefs, _)| prefs))
+}
+
+/// The preferences, and whether the mirror and floor are that generation.
+fn read_project_generation(
+    path: &Path,
+    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+) -> io::Result<Option<(IssueMonitorPrefs, bool)>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
     };
@@ -4112,6 +4242,18 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
             std::thread::yield_now();
             continue;
         }
+        let previous = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(previous) = previous.filter(|previous| {
+            previous.path == path
+                && previous.generation == after
+                && observed.as_ref() == Some(&previous.mirror)
+                && floor.as_ref() == Some(&previous.mirror)
+        }) {
+            return Ok(Some((previous.prefs.clone(), true)));
+        }
         let (core, record) = after;
         let (after, mut proven) =
             decode_registry_proven(&core, Mirrors::Only(&key), &|_| Ok(record.clone()))?;
@@ -4131,11 +4273,25 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
                     return Err(invalid(format!("Agent recovery floor conflict for {key}: observed={floor_hash}; read agent.registry.status and explicitly reconcile with expected_floor_sha256")));
                 }
             }
-            return match proven.remove(&key) {
+            let prefs = match proven.remove(&key) {
                 Some(committed) => project_decoded(&after, &key, committed),
                 None => project(&after, &key, Some(&source.after_json)),
+            }?;
+            let mirror = observed
+                .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror));
+            let settled = mirror.is_some();
+            if let Some(mirror) = mirror {
+                *cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Arc::new(ProvenProjectRead {
+                        path: path.to_owned(),
+                        generation: (core, record),
+                        mirror,
+                        prefs: prefs.clone(),
+                    }));
             }
-            .map(Some);
+            return Ok(Some((prefs, settled)));
         }
         let prefs = decode(observed.as_deref())?;
         if prefs.schema_version != 1 || prefs.agent_roster.is_some() {
@@ -4145,7 +4301,7 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
         }
         // A new rosterless project can read the shared snapshot before its first
         // mutation enrolls its execution mirror under source -> registry locks.
-        return project(&after, &key, observed.as_deref()).map(Some);
+        return Ok(Some((project(&after, &key, observed.as_deref())?, false)));
     }
 }
 
@@ -8094,6 +8250,52 @@ mod tests {
     }
 
     #[test]
+    fn running_version_reads_a_migrated_monitor_generation_once() {
+        use std::{cell::Cell, rc::Rc};
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        crate::machine_agent_settings::ensure_migrated().unwrap();
+        let expected = crate::load_issue_monitor_prefs(&path).unwrap();
+        let count = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&count);
+        set_unlocked_read_observer_for_test(Some(Rc::new(move || {
+            observed.set(observed.get() + 1)
+        })));
+        let result = crate::issue_monitor::load_issue_monitor_prefs_for_running_version(&path);
+        set_unlocked_read_observer_for_test(None);
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn unchanged_project_read_reuses_proof_but_detects_changed_mirror_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let cache = Mutex::new(None);
+        let before = read_project_with_cache(&path, &cache).unwrap().unwrap();
+        take_registry_io_for_test();
+        assert_eq!(
+            read_project_with_cache(&path, &cache).unwrap(),
+            Some(before)
+        );
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
+
+        let floor = path.with_extension("committed.json");
+        let mut bytes = fs::read(&floor).unwrap();
+        bytes[0] = b'!';
+        fs::write(floor, bytes).unwrap();
+        assert!(read_project_with_cache(&path, &cache)
+            .unwrap_err()
+            .to_string()
+            .contains("floor conflict"));
+    }
+
+    #[test]
     fn lock_free_reader_retries_when_two_commits_follow_its_source_read() {
         let _lock = crate::env_test_lock()
             .lock()
@@ -10407,8 +10609,50 @@ mod tests {
         );
     }
 
+    /// Issue #8121: a record is read far more often than it is rewritten, so
+    /// the bytes a read already proved are not decoded again.
+    #[test]
+    fn an_unchanged_registry_generation_is_decoded_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a_path, a_key, _, b_key) = two_split_sources();
+        let first = load().unwrap().unwrap();
+        take_registry_io_for_test();
+
+        let second = load().unwrap().unwrap();
+        let io = take_registry_io_for_test();
+        assert_eq!(io.mirror_decodes, 0, "{io:?}");
+        assert_eq!(io.validated_payloads.len(), 2, "{io:?}");
+        assert!(io.validated_payloads.contains(&b_key), "{io:?}");
+        assert_eq!(
+            second.sources[&a_key].after_json,
+            first.sources[&a_key].after_json
+        );
+
+        crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            prefs.merged_issues.push(8121);
+            Ok(())
+        })
+        .unwrap();
+        let third = load().unwrap().unwrap();
+        assert_ne!(
+            third.sources[&a_key].after_json,
+            first.sources[&a_key].after_json
+        );
+        assert_eq!(
+            decode(Some(&third.sources[&a_key].after_json))
+                .unwrap()
+                .merged_issues,
+            vec![8121]
+        );
+    }
+
     /// Issue #7550: what a transaction costs grows with its project's record,
-    /// so each committed generation is decoded once and the new one proven once.
+    /// so the new generation is proven once and each committed generation is
+    /// decoded once, by the first read of its bytes (Issue #8121).
     #[test]
     fn a_prefs_transaction_decodes_each_mirror_generation_once() {
         let _lock = crate::env_test_lock()
@@ -10424,13 +10668,13 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(take_registry_io_for_test().mirror_decodes, 2);
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
 
         crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
 
         let saved = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        assert_eq!(take_registry_io_for_test().mirror_decodes, 1);
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
         assert_eq!(saved.merged_issues, vec![7550]);
     }
 
