@@ -1453,6 +1453,9 @@ jobs:
       # Issue #7451: two projects under one HOME share the machine limit on a
       # native ConPTY host. The slot returns, the other project is admitted,
       # and the original owner resumes; neither may exceed the limit.
+      # Issue #5170: about 150 of each theme's 220 seconds wait for the second
+      # project's own retry. Each theme's fixture owns its HOME, ports, and
+      # processes, so the two themes run in separate workers at the same time.
       - name: Verify shared machine slot return across two projects in both themes
         shell: bash
         env:
@@ -1461,7 +1464,7 @@ jobs:
         run: |
           bash scripts/run-visual-tests.sh issue-queue-launch-live.spec.ts \
             --grep 'Issue #7451 shared HOME returns one machine slot' \
-            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on \
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 30
