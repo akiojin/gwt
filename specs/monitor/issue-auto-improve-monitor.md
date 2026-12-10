@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -125,9 +125,9 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 ### 本文
 
-- FR-001: Issue Monitor は per-project opt-in 設定で有効化され、default は disabled でなければならない
+- FR-001: Issue Monitor は per-project opt-in 設定で有効化され、default は disabled でなければならない（2026-12-10 のオーナー裁定で置き換え：自律モードの既定は ON（裁定の要点 (3)）。この行のうち、「default は disabled」は置き換え。有効・無効を project ごとに持つ点は変えない。削除せず明記して残す）
 - FR-002: Issue Monitor は GitHub webhook ではなく cache polling によって open Issue を検知しなければならない
-- FR-003: Issue Monitor は `auto-improve` label gate を使わず、`gwt-spec` を含む open Issue 全件を候補にしなければならない
+- FR-003: Issue Monitor は `auto-improve` label gate を使わず、`gwt-spec` を含む open Issue 全件を候補にしなければならない（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、Monitor が open Issue の全件を起動の候補にする部分は置き換え。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-004: closed Issue は queue から除外されなければならない
 - FR-005: `gwt-spec` label 付き Issue は `LinkedIssueKind::Spec`、それ以外は `LinkedIssueKind::Issue` として launch routing しなければならない
 - FR-006: Issue Monitor は通常 Agent pane とは別の Monitor card／queue list／Toast で状態を表示しなければならない
@@ -143,12 +143,12 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-016: Operator Status Strip は Issue Monitor window の有無に関係なく `MONITOR` cell を表示し、disabled でも `Off` を表示しなければならない
 - FR-017: `MONITOR` cell は Issue Monitor status を compact に表示し、error/auth_required では alert 表示と hover title に詳細を含めなければならない
 - FR-018: `MONITOR` cell のクリックは Issue Monitor window を open/focus するだけで、Start/Stop/Configure などの状態変更操作を直接実行してはならない。
-- FR-019: Monitor は launched Issue の作業 PR が develop にマージされたことを検知し、その Issue を Merged 状態にして active スロットを解放しなければならない（branch→PR merged 検知。取得失敗時は Launched を維持し誤検知しない）。
+- FR-019: Monitor は launched Issue の作業 PR が develop にマージされたことを検知し、その Issue を Merged 状態にして active スロットを解放しなければならない（branch→PR merged 検知。取得失敗時は Launched を維持し誤検知しない）。（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor がマージを自分で検知して Issue を Merged 状態に確定させる部分は置き換え。実行枠の解放は、精算で確定した結果を読んで行う。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
 - FR-020: active スロットは Merged および window / project / restart クローズで解放され、max active 未満になれば次の Issue を起動できなければならない（FR-009 の前提）。
 - FR-021: 作業がマージされていない Issue のウィンドウ/プロジェクトを閉じた場合、Monitor は偽の完了 / Closed 状態を作らず、その Issue を pending（queue）に戻さなければならない。中途半端な完了状態を作ってはならない。
 - FR-022: 閉じた未完 Issue のエージェントセッションは保持し、通常の close/re-engage では Monitor が既存セッションを resume（`SessionMode::Resume`、`latest_resumable_branch_session`）し、対象 branch に安全に resumable な session がある限り fresh 起動してはならない。ただし explicit failover または AgentFailed retry は FR-100〜FR-104 の `FreshRequired` を優先し、旧 provider conversation を resume してはならない。
 - FR-023: gwt 再起動時、生存ウィンドウの無い Launched を Launched として復元してはならない（pending として扱う）。stale Launched を残さない。
-- FR-024: GitHub Issue がクローズ（リリース等）された launched / merged Issue は Released 状態にしなければならない。scan の open 集合突き合わせで検知してよい。
+- FR-024: GitHub Issue がクローズ（リリース等）された launched / merged Issue は Released 状態にしなければならない。scan の open 集合突き合わせで検知してよい。（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor が Issue のクローズを自分で検知して Released 状態に確定させる部分は置き換え。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
 - FR-025: Merged は project-local に永続化し、まだ open でも自動再 launch してはならない（手動 Launch Now を除く）
 - FR-026: Monitor の inbox state に Merged / Released を追加し、daemon broadcast / frontend protocol の snake_case contract（`merged` / `released`）と window-close control（`window_closed`）を後方互換で保証しなければならない（FR-014 準拠）。
 
@@ -228,11 +228,11 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 ### キュー依存とバンドル実行（FR-085〜FR-093）
 
 - FR-085: Monitor は Issue body の構造化セクションから `Blocked-by:` / `Bundle-with:` マーカーを決定論的に解析しなければならない（AC チェックボックス解析と同様の deterministic parser。ローカルキャッシュの body でも動作し、追加 API 呼び出しを要しない）。マーカーを持たない Issue の挙動は変更してはならない。（廃止済み：設計正本 #7007 項目 147 の決定「依存している課題を仕組みで機械的に止めることはせず」により、この行のうち「依存での機械的停止・優先度の自動ルール」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-086: 起動選定は「先頭 pop」から「ready-scan」に変更しなければならない。queue 先頭から順に走査し、blocker 未解決（FR-087）または bundled member（FR-089）を飛ばして最初の ready な Issue を起動する。飛ばされた Issue の queue 位置は維持する。
+- FR-086: 起動選定は「先頭 pop」から「ready-scan」に変更しなければならない。queue 先頭から順に走査し、blocker 未解決（FR-087）または bundled member（FR-089）を飛ばして最初の ready な Issue を起動する。飛ばされた Issue の queue 位置は維持する。（2026-12-10 のオーナー裁定で置き換え：スケジューラーは積まれた順に、枠が空いたら次を起動する。依存待ちは PM が指定したものだけを保持し、自動で作らない（裁定の要点 (2)）。この行のうち、Monitor が依存を自分で読み、未解決の Issue を飛ばして起動の対象を選ぶ部分は置き換え。依存の判定は PM が行う。後継は specs/core/scheduler.md の FR-003・FR-004。積まれた担当が作業中のとき、後ろの割当を先に起動してよいかは未決（specs/core/scheduler.md の未決事項 1）。削除せず明記して残す）
 - FR-087: `Blocked-by:` の blocker がすべて Done 相当（merge 検知・Merged/Released 状態・completed probe・GitHub close のいずれか）になるまで、その Issue を起動してはならない。blocked 中は inbox に `BlockedByDependency` と blocker 番号（および blocker の hold 状態）を表示する。判定不能時は fail-open（既存 completed_probe と同思想）。（廃止済み：設計正本 #7007 項目 147 の決定「依存している課題を仕組みで機械的に止めることはせず」により、この行のうち「依存での機械的停止・優先度の自動ルール」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-088: 循環依存を検知した場合、当該循環に含まれる依存を無効化して通常キュー扱いとし、Issue サーフェスに循環警告を表示しなければならない。自己参照マーカーは無視する
+- FR-088: 循環依存を検知した場合、当該循環に含まれる依存を無効化して通常キュー扱いとし、Issue サーフェスに循環警告を表示しなければならない。自己参照マーカーは無視する（2026-12-10 のオーナー裁定で置き換え：スケジューラーは積まれた順に、枠が空いたら次を起動する。依存待ちは PM が指定したものだけを保持し、自動で作らない（裁定の要点 (2)）。この行のうち、Monitor が依存を自分で読んで循環を検知し、依存を無効化する部分は置き換え。依存の判定は PM が行う。後継は specs/core/scheduler.md の FR-003・FR-004。削除せず明記して残す）
 - FR-089: `Bundle-with:` を持つ Primary の起動は、(1) 1つの active スロットのみ消費、(2) ブランチは `work/issue-{primary}`、(3) claim は Primary と全 bundled member 分を just-in-time 取得（1件でも他者 claim 済みなら bundle 全体を blocked-by-claim とし部分起動しない）、(4) 全メンバーをキューから除去、(5) 起動プロンプトに bundle 全番号を伝達、しなければならない。bundled member の単独起動は抑止し `BundledWith` 状態で表示する。
-- FR-090: bundle 実行の PR merge 検知時、Monitor は全メンバーへ fan-out しなければならない: 全員を Merged（persisted）にし、bundled member へ「Primary の PR で解決」クロスリンクコメントを投稿して close する。PR body には `Closes` を併記してよいが完了検知の正は Monitor の fan-out とする。fan-out の一部失敗はリトライ対象として残し、silent skip してはならない。
+- FR-090: bundle 実行の PR merge 検知時、Monitor は全メンバーへ fan-out しなければならない: 全員を Merged（persisted）にし、bundled member へ「Primary の PR で解決」クロスリンクコメントを投稿して close する。PR body には `Closes` を併記してよいが完了検知の正は Monitor の fan-out とする。fan-out の一部失敗はリトライ対象として残し、silent skip してはならない。（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor が束ねた全メンバーを Merged にして close する部分と、「完了検知の正は Monitor の fan-out」とする部分は置き換え。精算は束ねた Issue の 1 件ごとに行う（specs/core/issue-completion-settlement.md の FR-007・FR-008）。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
 - FR-091: bundle 起動時、Execution Control Record の `bundled_required_owners` に全 bundled member を記録しなければならない（SPEC #3248 FR-033 の受け皿の初実装）。実行の完了判定・Stop gate との整合は #3248 の bundled-required coverage 契約に従う。
 - FR-092: `issue.monitor.status`（Issue #3357）および Issue サーフェスの表示は、`BlockedByDependency`（blocker 番号・hold 状態・循環警告含む）と `BundledWith`（primary 番号含む）を機械可読に含めなければならない。
 - FR-093: window close / launch 失敗 / stale 復元による requeue（FR-021, FR-023）は bundle 全体を一体として扱い、bundled member を個別の独立行に分解してはならない。bundle 解除は body から `Bundle-with:` マーカーを除去した次の scan でのみ行われる。
@@ -281,7 +281,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-124: Recent history MUST retain at most 100 unique events, evict oldest entries first, and expose a monotonic truncation indicator after eviction or reconciliation loss.
 - FR-125: `IssueMonitorAgentStatus` and JSON operation `issue.monitor.status` MUST expose the same history for both live-daemon and offline preference reads, without mutating monitor state
 - FR-126: `daemon.subscribe` remains a best-effort low-latency notification channel; durable replay and audit belong to status, so this change MUST NOT add a second replay protocol
-- FR-127: The monitor MUST treat an explicit `Closed` candidate and absence from a complete Live open-Issue snapshot as authoritative closure evidence. Cache or LiveIncomplete absence MUST NOT be authoritative
+- FR-127: The monitor MUST treat an explicit `Closed` candidate and absence from a complete Live open-Issue snapshot as authoritative closure evidence. Cache or LiveIncomplete absence MUST NOT be authoritative（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、Monitor がクローズの証拠を自分で判定して確定させる部分は置き換え。証拠の条件（明示の Closed と、完全な Live の一覧に無いことだけを正とし、Cache や不完全な一覧を正としない）を観測の側の規則として残すかどうかは決まっていない。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
 - FR-128: Closure reconciliation MUST remove the Issue atomically from active launches, queue, current inbox, failed-Issue state, failed-window state, autonomous work records, pending delivery/review state, and uncommitted claim/auto-merge grant effects. An attempting or already-successful remote grant MUST leave a durable compensating release/disarm obligation. Unrelated Issues, delivered history, and audit history MUST be preserved.
 - FR-129: Closure and reopen observations MUST use a durable, evidence-domain-tagged, monotonically generated fact with backward-compatible preference decoding. Exact explicit GitHub revisions MUST be compared only within the GitHub revision clock; absence/direct facts MUST NOT compare local observation time against GitHub time and MAY retain the highest valid GitHub revision only as a lower-bound floor. Rebase MUST preserve the maximum generation, prefer Closed for equal explicit revisions or generation ties, and apply the winning fact after companion merges.
 - FR-130: The status projection MUST exclude unresolved Board escalations whose owner Issue is explicitly closed in the canonical cache. Missing or unreadable cache evidence MUST preserve the escalation
@@ -313,7 +313,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 ### bounded merge reconciliation（FR-147〜FR-153）
 
-- FR-147: merge reconciliation は全 merged PR の列挙を廃止し、Monitor が保持する tracked / untracked launch-plan branch の bounded batch のみを `head=<exact branch>`、merged、limit 1 で照合しなければならない。（#3200 FR-076 と整合）
+- FR-147: merge reconciliation は全 merged PR の列挙を廃止し、Monitor が保持する tracked / untracked launch-plan branch の bounded batch のみを `head=<exact branch>`、merged、limit 1 で照合しなければならない。（#3200 FR-076 と整合）（2026-12-10 のオーナー裁定で置き換え：完了認定は 3 分担とする。GitHub 連携がマージを観測し、PM が基準の充足を認定し、gwtd の精算処理だけが認定を保存して close／reopen に反映する。スケジューラーは精算済みの結果を読むだけである（裁定の要点 (4)）。この行のうち、マージの照合の主体を Monitor とする部分は置き換え。照合の範囲の規則（全件を列挙せず、追跡中のブランチだけを照合する）の行き先は決まっていない。後継は specs/core/issue-completion-settlement.md の FR-001〜FR-006 と specs/core/scheduler.md の FR-005。削除せず明記して残す）
 - FR-148: batch cap は20 branch/scan とし、候補順は安定 sort、開始位置は durable な単調 `merge_reconciliation_generation` から導出する。query batch が正常完了した場合だけ generation を進め、失敗時は同じ batch を reset / recovery 後に再試行する。
 - FR-149: `merge_reconciliation_generation` は serde default 0、保存対象、cross-process rebase では max を採用する。既存 preferences と status / daemon / frontend wire shape は互換でなければならない。
 - FR-150: reconciliation の前に free `gh api rate_limit` snapshot を取得し、GraphQL remaining が dynamic reserve（limit の10%、ただし batch 最大 cost 未満にしない）と batch 最大 cost の合計以下なら reconciliation query を実行してはならない。probe 自体の失敗も補助照合失敗として扱い、remote completion を推測してはならない。
@@ -331,13 +331,13 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-156: Issue Monitor は `terminal_queues` を project-local state に永続する。キーは正規化済み hostname、値は `entries`（Issue 番号・`queued_at`・`queued_by`）と `last_seen_at`。
 - FR-157: スキャンのキュー母集団は自 hostname の `entries` とする。未エンキューの open Issue は候補に含めない。`hold` / readiness の既存除外は維持する。
 - FR-158（Issue #5079 改定）: 通常の admission 順序は `priority_order` を正本とする。`priority.set` / `priority.move` は保存済み local terminal queue の entries を同じ順序に並べる。未掲載の Issue はその後に既存の queued 順（`queued_at` に由来する FIFO）を stable に維持する。bounded urgent head は通常順序の上に重なり、既存の urgent 優先を維持する。queue membership の正本は引き続き terminal queue の entries とし、priority 操作だけで新規投入しない。
-- FR-159: 自 hostname の `entries` が空（未定義を含む）の repository では、従来の全件 derive にフォールバックする。更新直後に既存プロジェクトの Monitor が空になってはならない。
+- FR-159: 自 hostname の `entries` が空（未定義を含む）の repository では、従来の全件 derive にフォールバックする。更新直後に既存プロジェクトの Monitor が空になってはならない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、キューが空のときに Monitor が全件から候補を作る部分は置き換え。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-160: `issue.monitor.queue.list` / `.push` / `.remove` / `.move` を提供する。`push` は複数 Issue 番号を受け取り、重複を作らない。`remove` は実行中の launch を打ち切らない。これらに「OFF 方向のみ JSON 可」の非対称制限は課さない。
 - FR-161: GUI・PM・JSON operation は同一の operation を経由する。GUI 専用の書き込み経路を作らない。
 - FR-162: キューへ積むとき GitHub claim へ `status: queued` と保持者 hostname を書く。起動時に既存の Just-in-time claim へ昇格する。
 - FR-163: 他端末の queued claim がある Issue への `push` は既定で拒否し、保持者を返す。`force` 指定で上書きできる。queued claim の取得失敗や期限切れは push を恒久的に妨げてはならない。
 - FR-164: queued claim は active claim より弱い。expire した queued claim は起動判定に影響しない
-- FR-165: terminal queue が空のとき、自動補充が無効なら起動しない。有効なら設定された条件と上限件数に従って積む。既定は無効。
+- FR-165: terminal queue が空のとき、自動補充が無効なら起動しない。有効なら設定された条件と上限件数に従って積む。既定は無効。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、自動補充で Monitor がキューへ積む部分は置き換え。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-166: `issue.monitor.status` は自端末のキュー長、未エンキューの open Issue 件数、他端末が queued 保持している件数を返す。
 - FR-167: hostname の正規化は 1 箇所に閉じる。参照されない terminal queue を検出し、現在の端末が引き取る手段を提供する。
 - FR-168: claim owner identity に host 成分を含める。形式は少なくとも host・username・process を区別できるものとし、**異なるマシンの owner が偶然一致しないこと**を保証する。`whoami` は既に依存に入っており（`crates/gwt/Cargo.toml:70`、現在 `username()` のみ使用）、hostname 取得に新規依存は不要。
@@ -364,9 +364,9 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4213-3: Recheck max_active against latest occupied slots when committing an acquired claim. Compensate a claim that no longer fits using exact ReleaseClaim. Expose the admission count and its constituents in status.
 - FR-4213-4: Reclaim Monitor-owned prompt-ready implementation panes with Completed/Blocked executions even after the launch binding was removed, in ordinary Monitor mode as well as autonomous opt-in. Keep current executions, foreign tabs and stale snapshots protected.
 - FR-4158-1（#4158 project-local label allow-list admission）: project-local IssueMonitorPrefs に allowed_labels を永続化する。未設定/空配列はラベル制限なし。trim・空要素除去・大小文字を無視した重複除去を行い、照合も大小文字を無視する。固定ラベル名は持たない。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-4158-2: 一致しない open Issue は実効キュー/新 claim/自動補充/urgent admission から静かに除外し、needs_human に追加しない。実行中 launch の binding と active slot は保持する。hold/readiness の既存除外も維持する。
+- FR-4158-2: 一致しない open Issue は実効キュー/新 claim/自動補充/urgent admission から静かに除外し、needs_human に追加しない。実行中 launch の binding と active slot は保持する。hold/readiness の既存除外も維持する。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、ラベルの一致で、Monitor が実効キュー・自動補充・urgent admission の対象を自動で決める部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-4158-3: live snapshot の全 Issue を closure reconciliation に渡す。許可リストは fetch の母集団を切り詰めず、complete-live absence を偽造しない。
-- FR-4158-4: 明示 terminal queue の保存された選択は維持し、ラベル不一致の選択を実効 projection と launch queue から外す。次スキャンで一致すれば復帰する。未選択 Issue の投入は既存 auto-refill 設定に従う。空設定は既存キュー方式を bypass しない。
+- FR-4158-4: 明示 terminal queue の保存された選択は維持し、ラベル不一致の選択を実効 projection と launch queue から外す。次スキャンで一致すれば復帰する。未選択 Issue の投入は既存 auto-refill 設定に従う。空設定は既存キュー方式を bypass しない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、ラベルの不一致で Monitor が選択を launch queue から外す部分と、未選択の Issue を auto-refill で投入する部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
 - FR-4158-5: issue.monitor.config.set と GUI から allowed_labels を追加/削除/空配列へ更新できる。GUI 専用の ON 制限は許可ラベルには適用しない。daemon/GUI の disk rebase で設定を保全する。
 - FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-7: 通常 scan の live listing がラベル追加/削除を反映する。手動 issue.view refresh は不要
@@ -408,7 +408,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4383-1: The first post-restart scan recovers absent implementation windows through the existing idle reconciliation, frees their slots, and requeues unfinished executions without consuming a retry attempt or adding backoff.
 - FR-4383-2: An operator requeue may recover a launched row that still holds a slot only when an authenticated current canvas observation proves its bound window absent. Preserve live or uncertain worktree-process vetoes, registration grace, observation ordering, pending delivery protection, and the durable operator release fence.
 - FR-4383-3: Unknown-issue stop refusals retain the existing explicit issue.monitor.requeue recovery guidance. Restore launch failures retain both the linked Issue number and window ID in errors.list target, including failures before PTY registration.
-- FR-4862-R1（#4862 Missing-pane recovery）: After two scan cycles with fresh ordered canvas observations showing the bound pane absent, automatically release and requeue the open unfinished row without incrementing or resetting attempts. Reuse existing release fences so stale preferences cannot resurrect it. Retain registration grace, live/uncertain worktree process protection, valid surviving implementation panes, and project/launch provenance. Replaying the same canvas observation does not establish a second absence.
+- FR-4862-R1（#4862 Missing-pane recovery）: After two scan cycles with fresh ordered canvas observations showing the bound pane absent, automatically release and requeue the open unfinished row without incrementing or resetting attempts. Reuse existing release fences so stale preferences cannot resurrect it. Retain registration grace, live/uncertain worktree process protection, valid surviving implementation panes, and project/launch provenance. Replaying the same canvas observation does not establish a second absence.（2026-12-10 のオーナー裁定との関係：やり直しの上限は残し、上限で対応待ちとする。やり直すか担当を替えるかは PM が決める（裁定の要点 (5)）。この行の、PM の判断を待たない自動のやり直しがどこまで残るかは未決（specs/core/scheduler.md の未決事項 6）。置き換えとは明記していない）
 - FR-4862-R2: A Monitor launch_failed or agent_failed row is displayed as its existing failed state in Backlog with its failure reason, even when cached Work data still claims active agents. Keep the existing four-column layout and controls.（廃止済み：設計正本 #7007 項目 142→167 の決定「「未着手」という区分は作らず、すべて「開始待ち」で出す」により、この行のうち「Backlog」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4862-R3: Reconcile restored persisted missing-pane bindings through the same observation-based recovery on startup scans. Preserve delivered/closed owners and real restored panes.
 - FR-4862-R4: Regression coverage includes restart without a restored pane, ended/blocked missing panes, pre-pane launch failure projection, and cross-Issue duplicate binding repair. Use injected observations, not real agent panes or wall-clock waits.
@@ -1000,3 +1000,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v3 r1（2026-12-09、#8149）：原典（Issue #3165 の spec コメント 7215200774）で ID つきの定義の直後（空行なし）に続き、仕様のどこにも無かった規範的な行 7 行（「Acceptance:」4 行、「Out of scope:」1 行、「Non-goals / untouched:」1 行、「Diagnostics/recovery:」1 行）を、直前の ID の行（FR-4157-4、FR-3642-2、FR-4241-2、FR-5002-3、AC-3165-AR4 の 5 件）の末尾へ原文のまま戻した。これらは当該 ID 群（Issue 節）全体に掛かる受け入れ条件・対象外・診断と復旧の記述で、原典の並びどおり群の最後の ID の行に置いた。ID・既存の文面・ほかの行は変えていない。
 - v4 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #3165 の spec コメント 7215199631／7215199956／7215200350／7215200774／7215201147 と、sections 索引が指す spec/issue-7365＝コメント 6964325432、spec/issue-8088＝コメント 7236107065）と照合した。要約になっていた成功基準の受け入れ基準 5 行（AC-014・AC-016・AC-018・AC-019・AC-021）を原典の全文に差し替えた。原典の Addendum・子 Issue の節にあって仕様に無かった規範的な箇条 233 件を、原典の文面のまま追加した（機能要件 84 件：ID なしの要件 FR-176〜FR-253 の 78 件と、原典が ID を付けていた AR1-OBS-001〜AR1-OBS-006 の 6 件。受け入れ基準 AC-047〜AC-135 の 89 件：Addendum の成功基準と、子 Issue の節の ID なしのシナリオ・検証条件。「対象外」へ 31 件、「振る舞い」へユーザーストーリー 1 件と Edge Cases 28 件）。子 Issue の節の「Acceptance」「Out of scope」「Non-goals」で始まる段落は収録していない（扱いは判断待ち）。AC-001〜AC-013・AC-022〜AC-045 の集約の行、非機能要件、既存の ID は変えていない。
 - v5 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 6 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-4158-1、FR-4158-6、FR-085、FR-087、FR-015、FR-4862-R2。文面は変えていない。
+- v6 r1（2026-12-10、#8149）：意味変更。2026-12-10 のオーナー裁定の要点 (1)(2)(3)(4)(5) と向きが逆の要件 13 行に「置き換え」と後継を明記した（行の全体ではなく、当該の部分が対象）。文面は変えていない。対象：既定値 FR-001／候補・補充を Monitor が自動で決める FR-003・FR-159・FR-165・FR-4158-2・FR-4158-4／依存を Monitor が読む FR-086・FR-088／完了やマージを Monitor が確定させる FR-019・FR-024・FR-090・FR-127・FR-147。FR-4862-R1（窓が無くなったときの自動の再投入）は、PM の判断なしにやり直してよい範囲が未決（specs/core/scheduler.md の未決事項 6）のため、裁定との関係だけを書き、置き換えとは明記していない。全文を読んで付けなかった行：FR-008（同時起動数の既定。根拠は #7007 項目 146・164 で、2026-12-10 の裁定の要点には無い）、FR-075（失敗の証拠の保持で、やり直しを決める主体を定めていない）、FR-4158-5・FR-4158-7（ラベルの設定と読み取りで、候補を決める行ではない。ラベルの役目は specs/core/scheduler.md の未決事項 3）。FR-4158-1・FR-085・FR-087 は v5 r1 で「廃止済み」と明記済み。受け入れ基準の側には付けていない。
