@@ -627,41 +627,80 @@ fn workspace_shards_preserve_the_complete_serial_test_selection() {
     assert!(!required.contains("continue-on-error"));
 }
 
+/// Issue #5170: the live browser checks added eight minutes to workspace
+/// shard 1 alone (p50 19.8 minutes against 11.2-12.7 for shards 2-6 over 15
+/// code PRs on 2026-12-10), so `Test (Rust)` waited for one shard. They own
+/// a job that `Test (Rust)` still requires.
+const LIVE_JOB: &str = "test-linux-live";
+const LIVE_STEPS: [&str; 5] = [
+    "Build checkout binaries for the live Issues regression",
+    "Install Chromium for the live Issues regression",
+    "Verify Issues operator hold in both themes",
+    "Gate in-budget perf routes in both themes",
+    "Retain Issues operator hold evidence",
+];
+
 #[test]
-fn required_linux_shard_runs_t94418_in_both_themes() {
+fn required_linux_live_job_runs_t94418_in_both_themes() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
     let jobs = &workflow["jobs"];
-    let steps = jobs["test"]["steps"].as_sequence().unwrap();
+    let live = &jobs[LIVE_JOB];
+    let steps = live["steps"]
+        .as_sequence()
+        .expect("T94418 must run in a required Linux job");
+    assert_eq!(live["name"], "Test (Linux live browser checks)");
+    assert_eq!(live["needs"], "source-sync");
+    assert_eq!(live["if"], jobs["test"]["if"]);
+    assert_eq!(live["runs-on"], "ubuntu-latest");
+    assert!(live["timeout-minutes"].as_u64().is_some());
+    assert!(live["continue-on-error"].is_null());
+    let shard_steps = jobs["test"]["steps"].as_sequence().unwrap();
+    for name in LIVE_STEPS {
+        assert!(
+            shard_steps.iter().all(|step| step["name"] != name),
+            "{name} must not lengthen a workspace shard"
+        );
+    }
+    // Same shared dependency cache as the shards; cache-warm.yml populates it.
+    assert!(steps.iter().any(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|uses| uses.starts_with("Swatinem/rust-cache@"))
+            && step["with"]["shared-key"] == "linux-workspace"
+    }));
     let position = |name: &str| steps.iter().position(|step| step["name"] == name);
     let browser = position("Verify Issues operator hold in both themes")
-        .expect("T94418 must run in the required Linux test matrix");
+        .expect("T94418 must run in the required Linux live job");
     let regression = &steps[browser];
-    let last_test = steps
-        .iter()
-        .rposition(|step| {
-            step["run"]
-                .as_str()
-                .is_some_and(|run| run.contains("cargo test"))
-        })
-        .unwrap();
+    // cargo test arms test-gh-guard; this job never runs it, so the build
+    // below produces the operational binaries the browser uses.
+    for step in steps {
+        let run = step["run"].as_str().unwrap_or_default();
+        assert!(!run.contains("cargo test") && !run.contains("nextest"));
+        assert!(step["if"]
+            .as_str()
+            .is_none_or(|cond| !cond.contains("matrix")));
+    }
     let restore = position("Build checkout binaries for the live Issues regression")
-        .expect("cargo test arms test-gh-guard; restore operational binaries first");
-    assert!(last_test < restore && restore < browser);
-    assert_eq!(steps[restore]["if"], "matrix.shard == 1");
+        .expect("the browser needs the checkout binaries");
+    assert!(restore < browser);
+    assert!(steps[restore]["if"].is_null());
+    assert_eq!(steps[restore]["env"]["CARGO_PROFILE_DEV_DEBUG"], "0");
     assert_eq!(
         steps[restore]["run"],
         "cargo build -p gwt --bin gwt --bin gwtd"
     );
-    assert_eq!(regression["if"], "matrix.shard == 1");
+    assert!(regression["if"].is_null());
     assert_eq!(regression["env"]["GWT_PLAYWRIGHT_QUEUE_LAUNCH"], "1");
     assert!(regression["continue-on-error"].is_null());
+    assert_eq!(regression["timeout-minutes"].as_u64(), Some(10));
     let run = regression["run"].as_str().unwrap();
     for argument in [
         "dbus-run-session -- xvfb-run -a",
         "issue-queue-launch-live.spec.ts",
         "--grep 'T94418 operator hold survives ordinary exit until explicit requeue$'",
         "--project=chromium-dark --project=chromium-light",
-        "--headed",
+        "--workers=1 --retries=0 --headed --trace=on",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
     ] {
         assert!(
@@ -673,48 +712,58 @@ fn required_linux_shard_runs_t94418_in_both_themes() {
     let retain = position("Retain Issues operator hold evidence")
         .expect("T94418 failures must retain trace and backend log evidence");
     assert!(browser < retain);
-    assert_eq!(steps[retain]["if"], "${{ failure() && matrix.shard == 1 }}");
+    assert_eq!(steps[retain]["if"], "${{ failure() }}");
     let paths = steps[retain]["with"]["path"].as_str().unwrap();
     assert!(paths.contains("crates/gwt/playwright/test-results/"));
     assert!(paths.contains("linux-operator-hold-headed.json"));
     let gate = &jobs["test-rust-required"];
-    assert!(gate["needs"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .any(|job| job == "test"));
+    for job in ["test", LIVE_JOB] {
+        assert!(gate["needs"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|need| need == job));
+    }
     assert_eq!(
-        gate["steps"][0]["env"]["RUST_RESULT"],
-        "${{ needs.test.result }}"
+        gate["steps"][0]["env"]["LIVE_RESULT"],
+        format!("${{{{ needs.{LIVE_JOB}.result }}}}")
     );
     assert!(gate["steps"][0]["run"]
         .as_str()
         .unwrap()
-        .contains("test \"$RUST_RESULT\" = success"));
+        .contains("test \"$LIVE_RESULT\" = success"));
+    let report = jobs["report-post-merge-failure"]["needs"]
+        .as_sequence()
+        .unwrap();
+    assert!(report.iter().any(|need| need == LIVE_JOB));
 }
 
 /// SPEC #3820 AC-4: the inventory routes inside their #3700 budget are gated
-/// in the required Linux matrix, so a regression fails before develop.
+/// in a required Linux job, so a regression fails before develop.
 #[test]
-fn required_linux_shard_gates_in_budget_perf_routes_in_both_themes() {
+fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
-    let steps = workflow["jobs"]["test"]["steps"].as_sequence().unwrap();
+    let steps = workflow["jobs"][LIVE_JOB]["steps"]
+        .as_sequence()
+        .expect("the route budget gate must run in a required Linux job");
     let position = |name: &str| steps.iter().position(|step| step["name"] == name);
     let gate = position("Gate in-budget perf routes in both themes")
-        .expect("the route budget gate must run in the required Linux test matrix");
+        .expect("the route budget gate must run in the required Linux live job");
     let restore = position("Build checkout binaries for the live Issues regression").unwrap();
     let retain = position("Retain Issues operator hold evidence").unwrap();
     assert!(restore < gate && gate < retain);
     let step = &steps[gate];
-    assert_eq!(step["if"], "matrix.shard == 1");
+    assert!(step["if"].is_null());
     assert_eq!(step["env"]["GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE"], "1");
     assert!(step["continue-on-error"].is_null());
+    assert_eq!(step["timeout-minutes"].as_u64(), Some(10));
     let run = step["run"].as_str().unwrap();
     for argument in [
         "dbus-run-session -- xvfb-run -a",
         "route-inventory-live.spec.ts",
         "--grep 'in-budget inventory routes stay inside their #3700 budgets$'",
         "--project=chromium-dark --project=chromium-light",
+        "--workers=1",
         "--retries=0",
         "--headed",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
@@ -939,7 +988,9 @@ node() {
     }
     let required = job_body(&workflow, "  test-rust-required:");
     assert!(required.contains("name: Test (Rust)\n"));
-    assert!(required.contains("needs: [test, test-linux-infrastructure, source-sync]"));
+    assert!(
+        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, source-sync]")
+    );
     assert!(required
         .contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}"));
     assert!(required.contains("RUST_RESULT: ${{ needs.test.result }}"));
