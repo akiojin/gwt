@@ -511,6 +511,7 @@ fn publish_update_download(
                         gwt_core::update::PendingUpdateOrigin::ManualLater
                     },
                     auto_apply_deferred: false,
+                    target_exe: std::env::current_exe().ok(),
                 };
                 gwt_core::update::log_update_event(
                     "download_complete",
@@ -5816,6 +5817,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
         let mut admission = crate::update_front_door::UpdateApplyAdmission::default();
@@ -6158,6 +6160,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
         let mut state = gwt_core::update::UpdateState::Available {
@@ -6383,6 +6386,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         let mut admission = crate::update_front_door::UpdateApplyAdmission::default();
         assert!(admission.begin_resolution());
@@ -6414,6 +6418,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         let mut admission = crate::update_front_door::UpdateApplyAdmission::default();
         assert!(admission.begin_resolution());
@@ -6499,6 +6504,7 @@ mod tests {
             downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&replacement).unwrap();
         let events = super::failed_update_reset_events(&mut runtime, "999.0.0");

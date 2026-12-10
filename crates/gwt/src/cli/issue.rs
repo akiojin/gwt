@@ -12008,6 +12008,7 @@ mod tests {
                 downloaded_at: "2026-11-08T18:38:00Z".into(),
                 origin: gwt_core::update::PendingUpdateOrigin::Automatic,
                 auto_apply_deferred: false,
+                target_exe: None,
             },
         )
         .unwrap();

@@ -2242,6 +2242,7 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     };
     gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
     let replacement = gwt_core::update::UpdateState::Available {
@@ -2335,6 +2336,7 @@ fn manual_update_check_preserves_pending_release_when_cleanup_fails() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     };
     gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
     let old = gwt_core::update::UpdateState::Available {

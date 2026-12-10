@@ -3066,6 +3066,7 @@ fn deferred_update_cancels_a_scheduled_apply_after_its_raw_drain_was_cleared() {
         downloaded_at: since.to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let (mut runtime, user_events) = sample_runtime_with_events(temp.path(), tabs, Some("tab-0"));
@@ -3944,6 +3945,7 @@ fn app_runtime_manual_update_click_with_running_agent_enters_drain_instead_of_ap
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     gwt::update_settings::set(Some(false)).unwrap();
@@ -4077,6 +4079,7 @@ fn app_runtime_manual_drain_applies_gracefully_once_quiescent() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     gwt::update_settings::set(Some(false)).unwrap();
@@ -4869,6 +4872,7 @@ fn issue_5343_reconnect_restores_staged_cta_and_elevation_notice() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
@@ -4914,6 +4918,7 @@ fn issue_3807_reconnect_hides_staged_cta_when_installed_bundle_is_already_newer(
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     // The running process is older, but /Applications already holds v999.0.0.
@@ -4957,6 +4962,7 @@ fn issue_5343_unknown_msi_scope_reconnect_names_reason_and_preserves_staged_payl
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);

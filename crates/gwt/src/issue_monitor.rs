@@ -56992,6 +56992,7 @@ mod tests {
                 downloaded_at: now.into(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: true,
+                target_exe: None,
             },
         )
         .unwrap();

@@ -428,6 +428,7 @@ mod tests {
             downloaded_at: "2026-10-01T00:00:00Z".into(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         update::persist_pending_update_manifest(&manifest).unwrap();
         let outcome = ensure(

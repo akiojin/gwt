@@ -990,6 +990,14 @@ Common windows include:
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  The update check follows the channel of the running build: a release
+  candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
+  formal release promoted from it; a formal release is offered formal releases
+  only. Set `update_channel = "rc"` or `update_channel = "stable"` at the top
+  of `~/.gwt/config.toml` to choose the channel yourself.
+  A downloaded update is applied at startup only when gwt is started from the
+  executable that downloaded it. Starting another gwt executable runs that
+  executable unchanged.
   `Restart now` opens a confirmation showing active agent counts, pending
   claims, verification leases, and affected Issues. When work is active,
   `Apply after all agents finish` is the default choice; it holds new launches
