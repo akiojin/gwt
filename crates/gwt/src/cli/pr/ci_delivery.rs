@@ -560,7 +560,7 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
 ) -> Option<i32> {
     use crate::cli::verification_record as verification;
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-    let pm_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let pm_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     if !crate::pm_registry::registered_pm_worktree_authority(&worktree, &pm_session, &worktree) {
         return None;
     }
@@ -731,7 +731,7 @@ fn create<E: crate::cli::CliEnv>(
     request: &CiCreateRequest,
 ) -> io::Result<(gwt_git::PrStatus, String)> {
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(refused)?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(refused)?;
     let authority = actor(&worktree, &session_id, request)?;
     let snapshot = env.fetch_ci_delivery_snapshot(&request.base, &request.head)?;
     snapshot.validate(request)?;

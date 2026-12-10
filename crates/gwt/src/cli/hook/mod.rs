@@ -345,7 +345,7 @@ pub(crate) fn refresh_managed_assets_for_hook_front_door(
 /// A denial does not park an Issue. Report only the owning Session's observed
 /// phase; missing identity or unreadable preferences cannot establish a park.
 fn parked_owner_issue() -> Option<u64> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let session = gwt_agent::Session::load_and_migrate(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
     )
@@ -488,7 +488,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
             gwt_core::error_ledger::ErrorKind::HookFailure,
             format!("{name}: {message}"),
             gwt_core::error_ledger::ErrorTarget {
-                session_id: std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok(),
+                session_id: gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok(),
                 project_root: Some(env.repo_path().display().to_string()),
                 ..gwt_core::error_ledger::ErrorTarget::default()
             },
@@ -523,7 +523,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
             format!("{event}/{handler}: {detail}"),
             ErrorTarget {
                 issue: linked_issue,
-                session_id: std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok(),
+                session_id: gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok(),
                 project_root: Some(env.repo_path().display().to_string()),
                 ..ErrorTarget::default()
             },
@@ -552,7 +552,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
                 return Ok(2);
             };
             let cwd = env.repo_path().to_path_buf();
-            let current_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
             let (dispatch_result, completion) = event_dispatcher::dispatch_observed(
                 event,
                 &stdin,
@@ -584,7 +584,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
                 return Ok(2);
             };
             let cwd = env.repo_path().to_path_buf();
-            let current_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
             let (dispatch_result, completion) = provider_event::dispatch_observed(
                 provider,
                 native_event,
@@ -743,7 +743,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
                 let stable_config =
                     crate::managed_assets::process_stable_codex_config_path_for_worktree_with(
                         &project_root,
-                        std::env::var_os("CODEX_HOME").as_deref(),
+                        gwt_core::env::var_os("CODEX_HOME").as_deref(),
                         gwt_core::paths::home_dir().as_deref(),
                     );
                 if let Some(explicit_config) = explicit_config {
@@ -797,7 +797,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
         }
         HookKind::SkillDiscussionStopCheck => {
             let cwd = env.repo_path().to_path_buf();
-            let current_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
             let output = skill_discussion_stop_check::handle_with_input(
                 &cwd,
                 &stdin,
@@ -807,7 +807,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
         }
         HookKind::SkillPlanSpecStopCheck => {
             let cwd = env.repo_path().to_path_buf();
-            let current_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
             let output = skill_plan_spec_stop_check::handle_with_input(
                 &cwd,
                 &stdin,
@@ -817,7 +817,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
         }
         HookKind::SkillBuildSpecStopCheck => {
             let cwd = env.repo_path().to_path_buf();
-            let current_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
             let output = skill_build_spec_stop_check::handle_with_input(
                 &cwd,
                 &stdin,
@@ -827,7 +827,7 @@ fn run_daemon_hook_inner<E: CliEnv>(
         }
         HookKind::SkillRegisterSpecStopCheck => {
             let cwd = env.repo_path().to_path_buf();
-            let current_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
             let output = skill_register_spec_stop_check::handle_with_input(
                 &cwd,
                 &stdin,

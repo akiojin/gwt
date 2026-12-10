@@ -53,6 +53,72 @@ pub fn var(key: &str) -> Result<String, VarError> {
     }
 }
 
+/// `std::env::vars_os` that honours the current thread's overrides: a pinned
+/// variable replaces the process value and a hidden one is omitted.
+///
+/// Readers that snapshot the whole environment (for example the base
+/// environment of a launched agent) use this so a test's pin reaches them
+/// exactly as it reaches [`var_os`].
+pub fn vars_os() -> Vec<(OsString, OsString)> {
+    let overrides = OVERRIDES.with(|overrides| overrides.borrow().clone());
+    if overrides.is_empty() {
+        return std::env::vars_os().collect();
+    }
+    let mut vars: Vec<_> = std::env::vars_os()
+        .filter(|(key, _)| {
+            key.to_str()
+                .is_none_or(|key| !overrides.contains_key(&identity(key)))
+        })
+        .collect();
+    vars.extend(
+        overrides
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (OsString::from(key), value))),
+    );
+    vars
+}
+
+/// A copy of one thread's overrides, for carrying them to a worker thread or
+/// a child process the thread starts.
+#[derive(Clone, Default)]
+pub struct EnvOverrides(HashMap<String, Option<OsString>>);
+
+/// The current thread's overrides.
+pub fn overrides() -> EnvOverrides {
+    EnvOverrides(OVERRIDES.with(|overrides| overrides.borrow().clone()))
+}
+
+impl EnvOverrides {
+    /// Each override: `Some(value)` when pinned, `None` when hidden.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Option<&std::ffi::OsStr>)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_deref()))
+    }
+
+    /// Makes these the current thread's overrides until the guard drops.
+    pub fn install(&self) -> ScopedEnvOverrides {
+        let previous = OVERRIDES.with(|overrides| overrides.replace(self.0.clone()));
+        ScopedEnvOverrides {
+            previous,
+            _not_send: PhantomData,
+        }
+    }
+}
+
+/// RAII guard restoring the overrides [`EnvOverrides::install`] replaced.
+pub struct ScopedEnvOverrides {
+    previous: HashMap<String, Option<OsString>>,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for ScopedEnvOverrides {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.previous);
+        OVERRIDES.with(|overrides| *overrides.borrow_mut() = previous);
+    }
+}
+
 /// RAII guard pinning or hiding one variable for the current thread only.
 ///
 /// Nested guards restore the previous override on drop. The guard is not
@@ -121,6 +187,37 @@ mod tests {
         }
         assert_eq!(override_for(KEY), None);
         assert_eq!(var_os(KEY), None);
+    }
+
+    #[test]
+    fn a_snapshot_applies_the_pins_and_omits_hidden_variables() {
+        let _pin = ScopedEnvOverride::set(KEY, "pinned");
+        let _hidden = ScopedEnvOverride::unset("PATH");
+        let snapshot = vars_os();
+        assert!(snapshot
+            .iter()
+            .any(|(key, value)| key == KEY && value == "pinned"));
+        assert!(!snapshot.iter().any(|(key, _)| key
+            .to_str()
+            .is_some_and(|key| identity(key) == identity("PATH"))));
+        assert!(std::env::var_os("PATH").is_some());
+    }
+
+    #[test]
+    fn captured_overrides_carry_to_another_thread_and_restore_on_drop() {
+        let _pin = ScopedEnvOverride::set(KEY, "carried");
+        let captured = overrides();
+        let seen = std::thread::spawn(move || {
+            let before = var_os(KEY);
+            let inside = {
+                let _installed = captured.install();
+                var_os(KEY)
+            };
+            (before, inside, var_os(KEY))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(seen, (None, Some("carried".into()), None));
     }
 
     #[test]

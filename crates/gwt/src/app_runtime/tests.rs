@@ -40,7 +40,7 @@ use gwt_core::{
     logging::{current_log_file, init as init_logging, LogLevel, LoggingConfig},
     paths::gwt_cache_dir,
     repo_hash::detect_repo_hash,
-    test_support::{fixture_git_command, ScopedGwtHome},
+    test_support::{fixture_git_command, ScopedEnvOverride, ScopedGwtHome},
 };
 use gwt_github::{
     ApiError, Cache, CommentId, CommentSnapshot, FakeIssueClient, FetchResult, IssueClient,
@@ -695,11 +695,11 @@ fn path_with_tool_parent(tool: &Path) -> OsString {
     std::env::join_paths(paths).expect("join PATH")
 }
 
-fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvVar {
-    ScopedEnvVar::set("PATH", path_with_tool_parent(tool))
+fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvOverride {
+    ScopedEnvOverride::set("PATH", path_with_tool_parent(tool))
 }
 
-fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvVar {
+fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvOverride {
     prepend_tool_parent_to_path(fake_gh)
 }
 
@@ -12519,7 +12519,7 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
             "the agent environment scope must serialize its process environment writes"
         );
         PathBuf::from(
-            std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .expect("captured native PM runtime path"),
         )
     });

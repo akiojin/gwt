@@ -2,7 +2,7 @@
 id: all-provider-usage-readers
 title: 全 provider の使用量 reader — usage source registry による provider 非依存の使用量取得と表示
 area: usage
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -63,6 +63,9 @@ gwt の利用者は、Codex / Claude Code 以外の provider で動く窓も含�
 - **AC-005**: ある provider の取得失敗が、他の provider の取得と表示に影響しない（検証方法：panic する source を混ぜても他 source の行が正常に返るテスト）。
 - **AC-006**: provider ごとの取得戦略の調査結果が plan に記録されている（検証方法：plan の調査表に全 provider の結論が埋まっていること。結果は設計節に転記）。
 - **AC-007**: headed の dark / light 両テーマで、4 provider 以上の表示が破綻しない (visual)（検証方法：headed Chromium の目視確認と console / page error ゼロ）。
+- **AC-008**: `cargo test -p gwt` の usage registry 関連テストが GREEN（provider 列挙・n/a 表示・既存値の非退行を含む）（検証方法：原典 成功基準。元は ID なし、転記時に付番）。
+- **AC-009**: registry に検証用のダミー usage source を 1 件追加するだけのテストで、表示側のコード差分なしに新 provider が列挙されることが固定されている（検証方法：原典 成功基準。元は ID なし、転記時に付番）。
+- **AC-010**: headed の dark / light 両テーマで、4 provider 以上の USAGE 表示と popover が破綻しないことを目視で確認できる（検証方法：原典 成功基準。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -81,3 +84,4 @@ gwt の利用者は、Codex / Claude Code 以外の provider で動く窓も含�
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #7347（本文格納型 SPEC）から転記。原典 FR-001〜FR-007 と AC-1〜AC-7 をそのまま対応づけた。
+- v2 r1（2026-12-08、#8149）: 原典（Issue #7347 の本文）と箇条単位で照合した。FR-001〜FR-007 と AC-001〜AC-007 は原典と同文。原典にあって本ファイルに無かった成功基準 3 項目を AC-008〜AC-010 として原文のまま追加した。差し替え 0 件、追加 3 件。

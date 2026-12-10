@@ -2,7 +2,7 @@
 id: pr-management
 title: PR 管理（PR ステータス表示とライフサイクル）
 area: git
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -34,7 +34,6 @@ MergeDialog、ReviewDialog、PR ステータス表示、チェックスイート
 
 - local branch／worktree inventory と local Git backend の意味論（#1644 の範囲）
 - GitHub Issue／Spec の discovery／search と version history の導線（#1643 の範囲）
-- PR のマージ管理の自動化（旧 Merge Sweep 系）の運用面
 
 ## 用語
 
@@ -70,10 +69,10 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 
 ## 受け入れ基準
 
-- **AC-001**: 必須 checks が `queued` または `in_progress` の PR は、主状態が `Checking merge status...` と表示され `Blocked` にならない（原典 S1）
-- **AC-002**: 必須 checks が失敗している、または review が `CHANGES_REQUESTED` の PR は、主状態が `Blocked` と表示される（原典 S2）
-- **AC-003**: `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` の PR は、既存の意味と表示が維持される（原典 S3）
-- **AC-004**: mergeability 再取得の retry 中は、主状態が `Checking merge status...` を維持し、merge 実行はできない（原典 S4）
+- **AC-001**: Given: PR に必須 checks が設定されている When: 必須 checks が `queued` または `in_progress` の状態で PR 管理画面を開く Then: 主状態は `Checking merge status...` と表示され、`Blocked` にはならない（原典 S1）
+- **AC-002**: Given: PR で必須 checks が失敗している、または review が `CHANGES_REQUESTED` である When: PR 管理画面を開く Then: 主状態は `Blocked` と表示される（原典 S2）
+- **AC-003**: Given: PR が `MERGED` / `CLOSED` / `CONFLICTING` / `MERGEABLE` のいずれかである When: PR 管理画面または関連バッジを表示する Then: 既存の意味と表示は維持される（原典 S3）
+- **AC-004**: Given: mergeability 再取得の retry 中である When: PR ステータスを表示する Then: 主状態は `Checking merge status...` を維持し、merge 実行はできない（原典 S4）
 - **AC-005**: 必須 checks 実行中の PR が `Blocked` ではなく `Checking merge status...` と表示される（原典 SC-001）
 - **AC-006**: 必須 checks 失敗または `CHANGES_REQUESTED` の PR は引き続き `Blocked` と表示される（原典 SC-002）
 - **AC-007**: `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` の既存挙動に回帰がない（原典 SC-003）
@@ -100,3 +99,4 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1649 から転記。原典はコメント格納型（spec artifact 一式）。内容は原文どおりとし、ID の対応づけと UI 面の差異注記のみ行った。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1649 のコメント 4083133499）と箇条単位で照合した。Given／When の条件（「PR に必須 checks が設定されている」「PR 管理画面を開く」「PR 管理画面または関連バッジを表示する」「PR ステータスを表示する」）が落ちた要約になっていた AC-001〜AC-004 を、原典のシナリオ S1〜S4 の Given／When／Then の全文へ差し替えた。対象外から、原典に無い「PR のマージ管理の自動化（旧 Merge Sweep 系）の運用面」を外した。差し替え 4 件、追加 0 件。

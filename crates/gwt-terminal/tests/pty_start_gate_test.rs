@@ -5,7 +5,7 @@ use std::{
     process::Command,
     sync::{Mutex, OnceLock},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gwt_terminal::{
@@ -61,16 +61,12 @@ fn target_config(sentinel: &Path) -> SpawnConfig {
     }
 }
 
-fn wait_for_path(path: &Path, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() {
-            return true;
-        }
-        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
-        thread::sleep(Duration::from_millis(10));
+/// Waits for a file a released target always creates, so only the file ends
+/// the wait.
+fn wait_for_path(path: &Path) {
+    while !path.exists() {
+        thread::sleep(Duration::from_millis(100));
     }
-    false
 }
 
 #[test]
@@ -145,7 +141,7 @@ fn pending_pty_does_not_run_target_until_release() {
     assert!(!sentinel.exists(), "target ran before release");
 
     let handle = pending.release().expect("release pending PTY");
-    assert!(wait_for_path(&sentinel, Duration::from_secs(5)));
+    wait_for_path(&sentinel);
     drop(handle);
 }
 
@@ -227,8 +223,21 @@ fn pending_pane_materializes_only_after_release() {
 
     let pane = pending.release().expect("release pending pane");
     assert_eq!(pane.status(), &PaneStatus::Running);
-    assert!(wait_for_path(&sentinel, Duration::from_secs(5)));
+    wait_for_path(&sentinel);
     drop(pane);
+}
+
+/// Waits for a priority report and returns it. A report may be observed
+/// between its create and its single write, so an empty one is not yet
+/// written.
+fn wait_for_report(path: &Path) -> String {
+    loop {
+        let report = fs::read_to_string(path).unwrap_or_default();
+        if !report.trim().is_empty() {
+            return report;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Report the scheduling priority of the current process in the platform's
@@ -331,24 +340,14 @@ fn start_gate_policy_lowers_target_and_grandchild_priority() {
     assert!(!target_report.exists(), "target ran before release");
 
     let handle = pending.release().expect("release pending PTY");
-    assert!(wait_for_path(&target_report, Duration::from_secs(10)));
-    assert!(wait_for_path(&grandchild_report, Duration::from_secs(10)));
     let expected = expected_priority_report(ProcessPriority::BelowNormal);
-    // The report file may be observed between create and write; poll briefly.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let target = fs::read_to_string(&target_report).unwrap_or_default();
-        let grandchild = fs::read_to_string(&grandchild_report).unwrap_or_default();
-        if target.trim() == expected && grandchild.trim() == expected {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "target priority {target:?} / grandchild priority {grandchild:?}, expected {expected:?}"
-        );
-        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
-        thread::sleep(Duration::from_millis(20));
-    }
+    let target = wait_for_report(&target_report);
+    let grandchild = wait_for_report(&grandchild_report);
+    assert_eq!(
+        (target.trim(), grandchild.trim()),
+        (expected.as_str(), expected.as_str()),
+        "target and grandchild priority"
+    );
     drop(handle);
 }
 
@@ -427,7 +426,7 @@ fn pending_pty_waits_for_a_delayed_helper_hello() {
 #[cfg(windows)]
 mod lifecycle {
     use super::*;
-    use std::{io, sync::mpsc};
+    use std::{io, sync::mpsc, time::Instant};
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},

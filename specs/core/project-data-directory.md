@@ -2,7 +2,7 @@
 id: project-data-directory
 title: プロジェクトデータディレクトリ統合 — projects/<repo-hash> 集約・PoC パス廃止・マイグレーション
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -14,6 +14,7 @@ issues:
   - 2021
 supersedes_issues:
   - 2021
+  - 3524
 ---
 
 # プロジェクトデータディレクトリ統合 — projects/<repo-hash> 集約・PoC パス廃止・マイグレーション
@@ -52,7 +53,7 @@ gwt では、プロジェクトスコープのデータが `~/.gwt/` 配下の�
 
 ### US-2: アプリ全体の GUI セッション状態は global file に分離される (P0) -- completed
 
-1. 複数の project tab が開かれている状態でセッション状態を保存すると、`session.json` に `tabs`, `active_tab_id`, `recent_projects` が保存される。
+1. 複数の project tab が開かれている状態でセッション状態を保存すると、`session.json` に `tabs`, `active_tab_id`, `recent_projects` が保存される。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 2. 再起動時の復元では、`session.json` からタブ一覧を読み、各タブの workspace は対応する project-scoped `workspace.json` から別途読み込む。
 
 ### US-3: 旧 PoC workspace file から透過的に移行できる (P0) -- completed
@@ -89,6 +90,12 @@ gwt では、プロジェクトスコープのデータが `~/.gwt/` 配下の�
 - **FR-011**: global data (`cache/`, `runtime/`, `config.toml`, `sessions/`) の path は変更しない。
 - **FR-012**: Workspace current projection と journal は `~/.gwt/projects/<repo-hash>/workspace/` 配下に保存する。
 - **FR-013**: removed Memo / notes は active project data contract から除外する。
+- **FR-014**: `workspace.store_consolidate` は `project_root` を明示 param として受理し、未知 param を拒否する。apply authority は ambient `GWT_SESSION_ID` に束縛し、永続化された Session record の worktree から解決した project identity が対象と一致する場合のみ許可する。Session id を param から受け取らない（元 Issue #3524 の AC-1、着地形はコメント ID 5321957698）。
+- **FR-015**: refusal は現行 manifest hash を返さない。dry run が審査記録 `project-state/store-consolidation-plan.json` を発行し、apply は hash・canonical identity・Session の一致を要求する。hash が disk と一致していても審査記録が無ければ `plan_not_issued` で落ちる（元 Issue #3524 の AC-2、同コメント）。
+- **FR-016**: 移行は canonical と全 orphan の `project-state/works.lock` を sorted order で try-lock し、quarantine 移動から rebuild までを 1 トランザクションで保持する。busy は待たずに `WriterBusy` の refusal とする（元 Issue #3524 の AC-3、同コメント）。
+- **FR-017**: 拒否は、安定した `reason_code` / `target.project_root` / `target.project_hash` / `retryable` / `detail` を持つ JSON を envelope の output に出し、exit 3 で返す（元 Issue #3524 の AC-4、同コメント）。
+- **FR-018**: orphan の `works.json` の eventless 行も legacy metadata として引き継ぎ、readback で「入力に存在した Work id が 1 件も欠けていない」ことを検証する。欠けた場合は `readback_failed` で fail closed とする（元 Issue #3524 の AC-5、同コメント）。
+- **FR-019**: `workspace_execution_container_same` は worktree_path 優先の identity 判定とし、same-origin + same-branch + 2 worktree で片方を失わない（元 Issue #3524 の AC-6、同コメント）。
 
 ## 受け入れ基準
 
@@ -97,6 +104,10 @@ gwt では、プロジェクトスコープのデータが `~/.gwt/` 配下の�
 - **AC-003**: logs と coordination の path helper が `projects/<repo-hash>/` 配下を返す（原典 SC-003）。
 - **AC-004**: 旧 `~/.gwt/poc/terminal/workspace.json` からの自動 migration が動作する（原典 SC-004）。
 - **AC-005**: 関連 SPEC（#2020, #2013, #1924, #1974, #2007, #2016, #2359）の保存境界が現行状態と矛盾しない（原典 SC-005）。
+- **AC-006**: 既存の分裂 store を、Work を 1 件も失わずに canonical store へ統合できる（元 Issue #3524 の成功基準 1。元は ID なし、転記時に付番）。
+- **AC-007**: 移行は live writer と競合しない（元 Issue #3524 の成功基準 2。同上）。
+- **AC-008**: 移行前に plan を読まずに apply することが構造的に不可能である（元 Issue #3524 の成功基準 3。同上）。
+- **AC-009**: 判断不能ケースが構造化 `needs_human` として観測可能である（元 Issue #3524 の成功基準 4。同上）。
 
 ## 非機能要件
 
@@ -140,3 +151,5 @@ project-scoped active data の owner 対応：`projects/<repo-hash>/workspace.js
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2021 から転記。2026-05-10 の completion reconciliation で paths::tests（24/24）、persistence::tests（18/18）、workspace_projection、coordination（41/41）、logging（18/18）、Memo removal（4件）の検証が記録されている。
+- v1 r2（2026-12-08、#8149）：Issue #3524（project store の移行）を束ね、分裂 store の統合 operation `workspace.store_consolidate` の移行契約を FR-014〜FR-019・AC-006〜AC-009 として追記した（MIGRATION の再判定「統合、追記対象あり」）。要件の文面は元 Issue の着地形（コメント 5321957698）、受け入れ基準は本文の成功基準 1〜4。成功基準 5（実データの dry-run 検証）は一回限りの実測なので収録していない。NF-001（起動時に同期、ユーザー操作なし）は旧 PoC ファイルの移行を指し、FR-014〜FR-019 の明示 operation による移行には当たらない。
+- v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：（ID なし）。文面は変えていない。

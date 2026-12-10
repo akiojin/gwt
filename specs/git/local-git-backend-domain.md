@@ -2,7 +2,7 @@
 id: local-git-backend-domain
 title: Local Git Backend Domain（Ref / Worktree・Inventory・Cleanup）
 area: git
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -96,7 +96,7 @@ supersedes_issues:
 ## 受け入れ基準
 
 - **AC-001**: local refs と remote refs が存在する状態で inventory mode を `Local` にすると、local refs だけが表示される（原典 US1 シナリオ 1）
-- **AC-002**: inventory mode を `Remote` にすると、remote-only refs を含む remote projection が表示される（原典 US1 シナリオ 2）
+- **AC-002**: Given local refs と remote refs が存在する、When inventory mode を `Remote` にする、Then remote-only refs を含む remote projection が表示される（原典 US1 シナリオ 2）
 - **AC-003**: 同じ canonical branch 名の local/remote ref がある状態で inventory mode を `All` にすると、identity を壊さない統合 projection として表示できる（原典 US1 シナリオ 3）
 - **AC-004**: remote-only ref を選択して open action を行うと、worktree create flow が提案される（原典 US2 シナリオ 1）
 - **AC-005**: local branch に既存 worktree instance がある状態で open action を行うと、既存 worktree instance が返される（原典 US2 シナリオ 2）
@@ -104,11 +104,11 @@ supersedes_issues:
 - **AC-007**: worktree instance がある状態で display name を解決すると、「手動 display_name → issue linkage → AI summary → branch name」の順で決まる（原典 US3 シナリオ 1）
 - **AC-008**: cleanup を検討する際、safety は protected／current／agent-running／change／unpushed／pr-state を含めて判定できる（原典 US3 シナリオ 2）
 - **AC-009**: issue linkage または tool usage が更新されたとき、shell は worktree projection の再構築におけるこの domain 更新だけを見ればよい（原典 US3 シナリオ 3）
-- **AC-010**: worktree から agent/terminal が起動される際、session metadata は参照先 worktree instance を安定して特定できる（原典 US4 シナリオ 1）
-- **AC-011**: branch display name が変わっても、session relation は branch label ではなく worktree identity を使うため親 relation は壊れない（原典 US4 シナリオ 2）
-- **AC-012**: Branch Browser が ref inventory を必要とするとき、shell ローカル merge ロジックではなく本仕様の projection を使う（原典 US5 シナリオ 1）
-- **AC-013**: project open または manual refresh が repo state invalidation を起こすとき、invalidation reason と refresh boundary は本仕様で定義される（原典 US5 シナリオ 2）
-- **AC-014**: PR/GitHub 機能が local branch/worktree context を必要とするとき、adjacent spec は本仕様の振る舞いを消費し、再定義しない（原典 US5 シナリオ 3）
+- **AC-010**: Given worktree から agent/terminal が起動される、When session metadata を記録する、Then 参照先 worktree instance を安定して特定できる（原典 US4 シナリオ 1）
+- **AC-011**: Given branch display name が変わる、When session relation を再評価する、Then branch label ではなく worktree identity を使うため親 relation は壊れない（原典 US4 シナリオ 2）
+- **AC-012**: Given Branch Browser が ref inventory を必要とする、When backend projection を参照する、Then shell ローカル merge ロジックではなく `#1644` の projection を使う（原典 US5 シナリオ 1）
+- **AC-013**: Given project open または manual refresh が repo state invalidation を起こす、When backend refresh policy を決める、Then invalidation reason と refresh boundary は `#1644` で定義される（原典 US5 シナリオ 2）
+- **AC-014**: Given PR/GitHub 機能が local branch/worktree context を必要とする、When local Git state を参照する、Then adjacent spec は `#1644` の振る舞いを消費し、再定義しない（原典 US5 シナリオ 3）
 - **AC-015**: Branch Browser が本仕様の domain projection だけで `Local / Remote / All` を表示できる（原典 SC-001）
 - **AC-016**: remote-only ref と realized worktree instance を混同しない（原典 SC-002）
 - **AC-017**: worktree create/focus の判断ルールがテストで固定される（原典 SC-003）
@@ -165,3 +165,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1644 から転記。原典はコメント格納型（spec artifact 一式）。内容は原文どおりとし、ID の対応づけのみ行った。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1644 のコメント 4083139439）と箇条単位で照合し、Given／When の句が落ちていた受け入れ基準 6 件（AC-002・AC-010〜AC-014）の文面を原典の Acceptance Scenario の全文へ差し替えた。追加 0 件。

@@ -2,7 +2,7 @@
 id: release-notes-window
 title: リリースノートウィンドウ — CHANGELOG バンドル閲覧・任意バージョンへの更新／ダウングレード
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -16,7 +16,7 @@ supersedes_issues:
 
 # リリースノートウィンドウ — CHANGELOG バンドル閲覧・任意バージョンへの更新／ダウングレード
 
-> 転記注記：出典は Issue #2780 のコメントに格納された SPEC 本体（`artifact:spec`、2026-06-24 版）。原典は v1 本体に 2026-05-28 Amendment（v2、FR-011〜FR-019）と 2026-06-24 Amendment（FR-020〜FR-025）が同居する複合 artifact であり、各追補は節見出しに日付を明記して取り込んだ。原典の受け入れシナリオ 1〜13 は AC-001〜AC-013 へ対応づけた。FR-001〜FR-025 は原典 ID を保持する。各 Amendment の成功基準はテストコマンド列挙の形であり、検証方法として設計節に記録する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の tasks 節（Phase A〜I）は転記対象外。
+> 転記注記：出典は Issue #2780 のコメントに格納された SPEC 本体（`artifact:spec`、2026-06-24 版）。原典は v1 本体に 2026-05-28 Amendment（v2、FR-011〜FR-019）と 2026-06-24 Amendment（FR-020〜FR-025）が同居する複合 artifact であり、各追補は節見出しに日付を明記して取り込んだ。原典の受け入れシナリオ 1〜13 は AC-001〜AC-013 へ対応づけた。FR-001〜FR-025 は原典 ID を保持する。各 Amendment の成功基準はテストコマンド列挙の形であり、検証方法として設計節に記録する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の tasks 節（Phase A〜I）は転記対象外。 追記（v2 r1、2026-12-09）: 原典（コメント 4786399996、2026-06-24 作成・同日最終更新）と箇条単位で照合した。FR-015 は原典の子の箇条書き（ボタンの 3 状態の条件・ラベル・様式）が落ちていたので原典の全文に戻した。成功基準（3 節、計 19 項目。原典に ID なし）は、要約を設計節に置くだけだったので、原典の文面のまま AC-014〜AC-032 として受け入れ基準に加えた。対象外に、原典の Out of Scope 3 節の項目を原文で加えた。
 
 ## 目的と対象範囲
 
@@ -28,6 +28,23 @@ gwt のリリースノートをアプリ内の Canvas floating window で閲覧�
 
 - v1 除外：`gwtd release notes` CLI subcommand、検索 / フィルタ、Unreleased section の auto-modal
 - v2 除外：data migration の双方向対応、複数 update channel 管理、CLI からの version 指定 update
+
+原典の Out of Scope の各節の項目は次のとおり（原文）：
+
+- Out of Scope (v1)
+  - `gwtd release notes` CLI subcommand（v2 候補）
+  - 検索 / フィルタ機能（v2 候補）
+  - 更新通知時の "What's new" auto-modal 表示（update-cta からの手動動線で代替）
+  - Unreleased section 表示（現状 CHANGELOG.md に該当 section なし）
+- Out of Scope (v2)
+  - 過去バージョンのバイナリのローカルアーカイブ化 (毎回 GitHub から fetch)
+  - データ migration の双方向対応 (downgrade で破損するデータの自動 rollback は別 SPEC)
+  - "ベータチャネル" のような複数 update channel 管理
+  - Release Notes window 以外の場所からの version 指定 update UI (将来 CLI `gwtd update --version v1.2.3` は v3 候補)
+- Out of Scope (2026-06-24)
+  - 既に公開済みの GitHub Release v9.62.0 body をこの作業で編集すること
+  - Release Notes window 内の全文検索 / filter UI
+  - GitHub Releases API の永続キャッシュ追加（既存 update cache 以外の保存層は作らない）
 
 ## 用語
 
@@ -70,7 +87,10 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 - **FR-012**: gwt-core::update は `UpdateManager::resolve_state_for_version(&self, version: &str, current_exe: Option<&Path>) -> Result<UpdateState, String>` を提供し、`fetch_release_by_tag` と `choose_apply_plan` で platform-specific asset を解決して `UpdateState::Available { current, latest: version, release_url, asset_url, checked_at }` を返す。Downgrade ケースでは `latest < current` も成立し得るが、payload の `latest` フィールドはこの context では「選択中のバージョン」を表す
 - **FR-013**: `BackendEvent::ReleaseNotesPayload` に `current_version: String` フィールドを追加し、frontend が button state 判定 (current / update / downgrade) に使用できるようにする。現在の running version は `env!("CARGO_PKG_VERSION")` から取得する
 - **FR-014**: `FrontendEvent` に `ApplyUpdateToVersion { version: String }` を追加する。Backend handler は `resolve_state_for_version` で UpdateState を構築し、既存の `ApplyUpdateStart` パイプライン経由で `prepare_update_payload_with_progress` → `apply_prepared_payload_with_ops` に流す。進捗・完了・失敗は既存の `UpdateProgress` / `UpdateReady` / `UpdateApplyError` でブロードキャストする
-- **FR-015**: Release Notes window の content pane header 右上に sticky な action button を配置する。状態 3 種（current / update / downgrade）
+- **FR-015**: Release Notes window の content pane header 右上に sticky な action button を配置する。状態 3 種:
+  - `version === current_version` → `Current version` (disabled)
+  - `version > current_version` → `Update to v{x}` (primary)
+  - `version < current_version` → `Downgrade to v{x}` (caution style)
 - **FR-016**: Downgrade ボタンクリック時は native `confirm()` を使用せず、in-app modal で「v{x} へダウングレードしますか? データ形式の互換性は保証されません」と Cancel / Confirm Downgrade を表示する。Confirm のみが `ApplyUpdateToVersion` を送信する
 - **FR-017**: Apply ボタン押下 (downgrade では Confirm 押下) で Release Notes window は閉じ、以降の進捗 UI は既存の `#update-modal` (update-cta.js) が描画する
 - **FR-018**: 過去バージョンのバイナリはローカルに保持しない (毎回 GitHub Releases から fetch する)。`~/.gwt/updates/` は staging payload のみで apply 完了時にクリーンアップされる現状を維持する
@@ -87,7 +107,43 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 受け入れ基準
 
-- **AC-001〜AC-013**: 原典の受け入れシナリオ 1〜13（v1 の閲覧シナリオ、v2 の更新／ダウングレードシナリオ、2026-06-24 Amendment のフォールバック／バッジ／ノイズ抑制シナリオ）をすべて満たす。各シナリオの Given/When/Then は原典 artifact に保持される。
+原典の受け入れシナリオ 1〜13 を、原典の文書の順で書き出した（原典は Issue #2780 のコメント 4786399996。シナリオは見出し語と叙述の形で、Given/When/Then の形ではない）。
+
+- **AC-001**: 現バージョン閲覧 — gwt GUI 起動後、画面上の `#app-version` バージョンラベルをクリックすると、Release Notes ウィンドウが開き、右ペインに現バージョンの notes が表示される（原典シナリオ 1、v1）
+- **AC-002**: 過去バージョン切替 — ウィンドウ内 sidebar で別バージョンを選択すると、右ペインの内容が選択バージョンに即座に切り替わる（原典シナリオ 2、v1）
+- **AC-003**: 更新通知連動 — `#update-modal`（新バージョン通知）内の "View release notes" リンクをクリックすると、最新版の notes を事前確認できる（原典シナリオ 3、v1）
+- **AC-004**: オフライン動作 — ネットワーク非接続でも、バンドルされた CHANGELOG.md からすべてのバージョン履歴を閲覧できる（原典シナリオ 4、v1）
+- **AC-005**: エラー時挙動 — CHANGELOG.md のパースに想定外の失敗があっても、UI は panic / クラッシュせず、エラー pane と repo URL を案内する（原典シナリオ 5、v1）
+- **AC-006**: 現バージョン選択時の disabled 状態 — Release Notes window で現在インストール中のバージョンを選択すると、コンテンツペイン右上のアクションボタンは "Current version" ラベルで disabled になり、クリックできない（原典シナリオ 6、v2）
+- **AC-007**: 新バージョンへの update — より新しいバージョンを選択して "Update to v{x}" をクリックすると、Release Notes window が閉じ、既存の update modal が downloading 状態で起動して進捗を表示する。Ready 後は既存の Restart now / Later フローに合流する（原典シナリオ 7、v2）
+- **AC-008**: 古いバージョンへの downgrade — より古いバージョンを選択して "Downgrade to v{x}" をクリックすると、データ互換性警告つきの確認 modal が表示される。Confirm で update flow に進み、Cancel で何も起きない（原典シナリオ 8、v2）
+- **AC-009**: GitHub tag fetch 失敗時 — 選択バージョンの tag が GitHub Releases に存在しない、または platform 用 asset が無い場合、update modal の failed 状態でエラーメッセージが表示され、Release Notes window は閉じない（原典シナリオ 9、v2）
+- **AC-010**: 未更新バイナリから最新版ノートを閲覧 — v9.61.0 実行中に更新状態が `v9.62.0` を通知している場合、上部バージョンラベル `v9.61.0 -> v9.62.0` をクリックすると Release Notes window は v9.62.0 を選択し、GitHub Release body 由来の v9.62.0 notes を表示する（原典シナリオ 10、Amendment）
+- **AC-011**: Sidebar current badge — Release Notes window の左 sidebar では、現在実行中バージョンの行に `Current` badge が表示され、選択中の row styling と混同しない（原典シナリオ 11、Amendment）
+- **AC-012**: Release note noise suppression — Release Notes window と今後生成される `CHANGELOG.md` / GitHub Release body には、merge commit と develop 同期だけを目的にした chore commit を利用者向け item として表示しない（原典シナリオ 12、Amendment）
+- **AC-013**: Remote fallback failure — focus version が同梱履歴になく GitHub Release body 取得にも失敗した場合、window はクラッシュせずエラー pane と GitHub Releases / CHANGELOG 導線を表示する（原典シナリオ 13、Amendment）
+
+原典の成功基準（v1 の 7 項目、2026-05-28 Amendment の 6 項目、2026-06-24 Amendment の 6 項目。いずれも ID なし）を、原典の文面のまま書き出した（AC-014〜AC-032）。
+
+- **AC-014**: `cargo test -p gwt-core release_notes::tests` が GREEN（unit: parser fixture + 既存 v9.38.0 / v9.37.0 / 古い形式バージョン）（原典 成功基準 1、v1。元は ID なし、転記時に付番）
+- **AC-015**: WebSocket round-trip テスト（`OpenReleaseNotes` → `ReleaseNotesPayload`）が GREEN（原典 成功基準 2、v1。元は ID なし、転記時に付番）
+- **AC-016**: `pnpm test:frontend-unit` で release-notes-window.js の DOM / 簡易 markdown レンダリングテストが GREEN（原典 成功基準 3、v1。元は ID なし、転記時に付番）
+- **AC-017**: Playwright E2E で acceptance scenarios 1〜5 が全て PASS（原典 成功基準 4、v1。元は ID なし、転記時に付番）
+- **AC-018**: `cargo clippy --all-targets --all-features -- -D warnings` クリーン（原典 成功基準 5、v1。元は ID なし、転記時に付番）
+- **AC-019**: `cargo run -p gwt --bin gwt` で目視確認: バージョンラベル click → window 開く → version 切替 → content 更新の golden path が動作（原典 成功基準 6、v1。元は ID なし、転記時に付番）
+- **AC-020**: markdownlint / commitlint クリーン（原典 成功基準 7、v1。元は ID なし、転記時に付番）
+- **AC-021**: `cargo test -p gwt-core update::tests` に `fetch_release_by_tag` / `resolve_state_for_version` (downgrade 含む) の unit test が GREEN（原典 追加 成功基準 1、v2。元は ID なし、転記時に付番）
+- **AC-022**: WebSocket round-trip テスト (`ApplyUpdateToVersion` → `UpdateProgress` → `UpdateReady`) が GREEN（原典 追加 成功基準 2、v2。元は ID なし、転記時に付番）
+- **AC-023**: `pnpm test:frontend-unit` で release-notes-window.test.js の button states (current / update / downgrade) + confirm modal のテストが GREEN（原典 追加 成功基準 3、v2。元は ID なし、転記時に付番）
+- **AC-024**: Playwright E2E で Acceptance Scenarios 6〜9 が PASS（原典 追加 成功基準 4、v2。元は ID なし、転記時に付番）
+- **AC-025**: `cargo clippy --all-targets --all-features -- -D warnings` クリーン（原典 追加 成功基準 5、v2。元は ID なし、転記時に付番）
+- **AC-026**: `cargo run -p gwt --bin gwt` 起動後、`#app-version` クリック → Release Notes window → sidebar 切替で content header button が current / update / downgrade に正しく切り替わることを目視確認（原典 追加 成功基準 6、v2。元は ID なし、転記時に付番）
+- **AC-027**: `cargo test -p gwt-core release_notes::tests` で release body parsing と noise suppression が GREEN（原典 追加 成功基準 1、Amendment。元は ID なし、転記時に付番）
+- **AC-028**: `cargo test -p gwt-core update::tests::fetch_release_notes_entry_returns_sanitized_entry` が GREEN（原典 追加 成功基準 2、Amendment。元は ID なし、転記時に付番）
+- **AC-029**: `cargo test -p gwt --test release_notes_protocol_test` と runtime focused tests が GREEN（原典 追加 成功基準 3、Amendment。元は ID なし、転記時に付番）
+- **AC-030**: `pnpm --dir crates/gwt test:frontend-unit -- release-notes-window` で current badge と selected row の独立表示が GREEN（原典 追加 成功基準 4、Amendment。元は ID なし、転記時に付番）
+- **AC-031**: `pnpm --dir crates/gwt test:frontend-unit -- app-version` または既存 app wiring test で `vCurrent -> vLatest` click が latest focus になることを確認（原典 追加 成功基準 5、Amendment。元は ID なし、転記時に付番）
+- **AC-032**: `git-cliff` の local/offline focused verification で merge commit item と develop sync chore item が v9.62.0 相当 output に出ないことを確認（原典 追加 成功基準 6、Amendment。元は ID なし、転記時に付番）
 
 ## 非機能要件
 
@@ -108,4 +164,6 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 変更履歴
 
+- v1 r2（2026-12-08、#8149）：受け入れ基準のまとめ書き（AC-001〜AC-013）を、原典（Issue #2780 のコメント 4786399996）のシナリオ 1〜13 の原文で書き出した。意味の変更はない。
 - v1（2026-12-04、#8148）：Issue #2780 から転記。v1 本体（FR-001〜010）、2026-05-28 Amendment（v2、FR-011〜019）、2026-06-24 Amendment（FR-020〜025）を帰属つきで取り込んだ。Quiet Work UI（#2356）からの cross-link（Release Notes window は Quiet Work の対象面の 1 つ）は operator-design-system 側にも記録がある。
+- v2 r1（2026-12-09、#8149）：原典（Issue #2780 の spec コメント 4786399996）と箇条単位で照合した。原典に同じ ID の無い 13 行（AC-001〜AC-013）は原典のシナリオ 1〜13 と同文。FR-015 を原典の全文（子の箇条書き 3 行）に差し替え、ID なしの成功基準 19 項目を AC-014〜AC-032 として原文で追加し、対象外に原典の Out of Scope 3 節の 11 項目を原文で追記した。（差し替え 1 件、追加 19 件）

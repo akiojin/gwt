@@ -2,7 +2,7 @@
 id: project-tab-management
 title: プロジェクトタブ管理 — マルチプロジェクト・タブ切替・最近のプロジェクト
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -137,8 +137,8 @@ Project tab close は影響範囲が大きいため、running Agent の有無に
 - **FR-001**: `PersistedSessionState` は `tabs: Vec<PersistedSessionTabState>`, `active_tab_id: Option<String>`, `recent_projects: Vec<RecentProjectEntry>` を保持する。
 - **FR-002**: `PersistedSessionTabState` は `id`, `title`, `project_root`, `kind` を保持し、workspace payload を内包しない。
 - **FR-003**: session state は `~/.gwt/session.json` に保存する。
-- **FR-004**: `OpenProjectDialog` / `ReopenRecentProject` で project tab を開く。既存 tab と同一 path の場合は新規作成せず既存 tab にフォーカスする。
-- **FR-005**: `SelectProjectTab` は active tab を切り替え、別 tab の Launch Wizard を閉じる。
+- **FR-004**: `OpenProjectDialog` / `ReopenRecentProject` で project tab を開く。既存 tab と同一 path の場合は新規作成せず既存 tab にフォーカスする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-005**: `SelectProjectTab` は active tab を切り替え、別 tab の Launch Wizard を閉じる。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-006**: `CloseProjectTab` は tab と紐づく window runtime を停止し、隣接 tab へのフォールバックまたは project picker 表示を行う。
 - **FR-007**: recent projects は最大 12 件を保持し、新規追加時に重複を除去して先頭に挿入する。
 - **FR-008**: 起動時は `session.json` を読み込んだ後、各 tab の workspace を #2020 の `load_restored_workspace_state(project_root)` でロードする。
@@ -146,24 +146,24 @@ Project tab close は影響範囲が大きいため、running Agent の有無に
 - **FR-010**: `AppStateView` は `tabs`, `active_tab_id`, `recent_projects` を保持し、frontend protocol の surface は維持する。
 - **FR-011**: `ProjectTabView` は `running_agent_count: u32` と `running_agents: Vec<RunningAgentSummary { display_name: String, branch: Option<String> }>` を露出する。`running_agents` は `cli::pane::is_agent_pane` 相当の判定（`agent_id.is_some()` または `preset` が `Agent` / `Claude` / `Codex`）かつ `WindowState::Running` の window を集計する。
 - **FR-012**: project tab の close（`×`）は `running_agent_count == 0` のとき従来どおり `CloseProjectTab` を即時 dispatch し、`running_agent_count > 0` のときは確認 modal を経由して、`[Close anyway]` 押下時のみ `CloseProjectTab` を dispatch する。`CloseProjectTab` 本体の挙動（window stop + tab 削除 + active fallback）は本 amendment では変更しない（注記：2026-06-16 Update の FR-018 で置き換えられた）。
-- **FR-013**: project tab 左側の indicator は tab 内の Agent / Claude / Codex window runtime state を集約し、`Error` があれば `BLOCK N`、`Starting` / legacy `NotStarted` があれば `START N`、`Running` があれば `RUN N` の優先度で状態ピルとして表示しなければならない。`Idle` / `Waiting` / `Stopped` はピルを表示しない。
+- **FR-013**: project tab 左側の indicator は tab 内の Agent / Claude / Codex window runtime state を集約し、`Error` があれば `BLOCK N`、`Starting` / legacy `NotStarted` があれば `START N`、`Running` があれば `RUN N` の優先度で状態ピルとして表示しなければならない。`Idle` / `Waiting` / `Stopped` はピルを表示しない。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-014**: project tab 状態ピルは Index health（`ProjectIndexStatus`）を表示してはならない。Index health は dedicated Index window / health surface が owner とする。
 - **FR-015**: project tab 状態ピルは短い英字ラベル・数・色・リムで状態を示し、連続点滅 animation に依存してはならない。`prefers-reduced-motion: reduce` でも情報量は変わらない。
-- **FR-016**: Project 切替ショートカットは `Shift+Cmd+↑/↓`（Windows/Linux は `Ctrl+Shift+↑/↓`）とし、既存 `Shift+Cmd+←/→` window focus cycle を変更してはならない（2026-06-16 Update）。
+- **FR-016**: Project 切替ショートカットは `Shift+Cmd+↑/↓`（Windows/Linux は `Ctrl+Shift+↑/↓`）とし、既存 `Shift+Cmd+←/→` window focus cycle を変更してはならない（2026-06-16 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-017**: Project Switcher は既存 `AppStateView.tabs`, `active_tab_id`, `recent_projects`, `ProjectTabView.running_agent_count`, `running_agents` から描画し、backend protocol を追加しない（2026-06-16 Update）。
 - **FR-018**: Project tab close は running count に関わらず frontend confirm modal を経由しなければならない（2026-06-16 Update。FR-012 を置き換える）。
 - **FR-019**: Agent completion notification は frontend の runtime state transition を観測し、`Running -> Idle` を turn complete、`Running -> Stopped/Error` を stopped/error として分類しなければならない（2026-06-16 Update）。
 - **FR-020**: 通知対象は document hidden または focus 外、かつ Running 継続 5 分以上の場合に限る（2026-06-16 Update）。
 - **FR-021**: Browser Notification permission はユーザー操作なしに要求してはならない。OS 通知は permission granted 時のみ補助的に出す（2026-06-16 Update）。
 - **FR-022**: 未読通知状態は frontend session-local state とし、永続化しない（2026-06-16 Update）。
-- **FR-023**: 上部 project chrome は単一の `Projects ▾` とし、独立した Open Project split button（`#open-project-group`）を撤去しなければならない（2026-06-17 Update）。
-- **FR-024**: `Projects ▾` メニューは `OPEN`（open tabs）/ `RECENT` / `Open Folder…` / `Clone from GitHub…` を持ち、既存 `AppStateView` / `ProjectTabView` から描画し、backend protocol を追加してはならない（FR-017 を継承。2026-06-17 Update）。
+- **FR-023**: 上部 project chrome は単一の `Projects ▾` とし、独立した Open Project split button（`#open-project-group`）を撤去しなければならない（2026-06-17 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-024**: `Projects ▾` メニューは `OPEN`（open tabs）/ `RECENT` / `Open Folder…` / `Clone from GitHub…` を持ち、既存 `AppStateView` / `ProjectTabView` から描画し、backend protocol を追加してはならない（FR-017 を継承。2026-06-17 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-025**: `Cmd+O`（mac）/ `Ctrl+O`（Win/Linux）は Open Folder ダイアログを起動し、既存 hotkey guard（入力欄 focus / modal 表示 / キーリピート）に従わなければならない。Clone はメニュー経由のみとする（2026-06-17 Update）。
 - **FR-026**: 0 タブ picker（`#project-picker`）と `Projects ▾` メニューの取り込みアクション語句は `Open Folder…` / `Clone from GitHub…` に統一しなければならない（2026-06-17 Update）。
 
 ## 受け入れ基準
 
-- **AC-001**: 複数 project tab を同時に保持できる（原典 SC-001）。
+- **AC-001**: 複数 project tab を同時に保持できる（原典 SC-001）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-002**: tab の select / close / reopen recent が期待どおり動く（原典 SC-002）。
 - **AC-003**: 再起動後に `session.json` から tab と recent projects が復元される（原典 SC-003）。
 - **AC-004**: 各 tab の workspace が対応する `projects/<repo-hash>/workspace.json` から読み込まれる（原典 SC-004）。
@@ -171,12 +171,12 @@ Project tab close は影響範囲が大きいため、running Agent の有無に
 - **AC-006**: project tab close（`×`）は agent 起動中（`running_agent_count > 0`）のときだけ確認 modal を表示し、agent 起動なしのときは即時 close する。modal の `[Cancel]` は WebSocket message を送信せず、`[Close anyway]` で初めて `CloseProjectTab` を dispatch する（原典 SC-006。注記：2026-06-16 Update の AC-010 で置き換えられた）。
 - **AC-007**: project tab 状態ピルは Agent lifecycle を `BLOCK N` / `START N` / `RUN N` の短い英字ラベルで表示し、`Idle` / `Waiting` / `Stopped` / agent なしでは表示されない（原典 SC-007）。
 - **AC-008**: Index health の ready / repairing / error は project tab 状態ピルに影響しない（原典 SC-008）。
-- **AC-009**: Project 切替ショートカットと Project Switcher で Project 間移動でき、window 切替ショートカットは回帰しない（原典 SC-009、2026-06-16 Update）。
+- **AC-009**: Project 切替ショートカットと Project Switcher で Project 間移動でき、window 切替ショートカットは回帰しない（原典 SC-009、2026-06-16 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-010**: Project tab close は running なしでも確認 modal を表示し、Cancel 系操作では close を送信しない（原典 SC-010、2026-06-16 Update）。
 - **AC-011**: 5 分未満または表示中/focus 中の Agent 完了では通知が出ない（原典 SC-011、2026-06-16 Update）。
 - **AC-012**: 5 分以上かつ非表示/focus 外の Agent 完了・停止・異常で、分類された app 内通知と Project Switcher 未読バッジが表示される（原典 SC-012、2026-06-16 Update）。
 - **AC-013**: Notification permission が granted でない場合でも app 内 toast と未読バッジで機能が成立する（原典 SC-013、2026-06-16 Update）。
-- **AC-014**: 単一の `Projects ▾` から switch / reopen recent / Open Folder / Clone がすべて成立する（原典 SC-014、2026-06-17 Update）。
+- **AC-014**: 単一の `Projects ▾` から switch / reopen recent / Open Folder / Clone がすべて成立する（原典 SC-014、2026-06-17 Update）。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-015**: Open Project split button 撤去後も Clone from GitHub に常時到達でき、Issue #2684 の到達性 goal を回帰させない（原典 SC-015、2026-06-17 Update）。
 - **AC-016**: `Cmd+O` / `Ctrl+O` で Open Folder を一発起動でき、取り込みアクションの語句が picker と統合メニューで一貫する（原典 SC-016、2026-06-17 Update）。
 
@@ -218,3 +218,4 @@ PersistedSessionState
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2013 から転記。本体（2026-06-16）に 2026-06-16 Update と 2026-06-17 Update を含む。FR-012／AC-006 が FR-018／AC-010 で置き換えられたことを各所に注記した。
+- v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 9 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-004、FR-005、FR-013、FR-016、FR-023、FR-024、AC-001、AC-009、AC-014。文面は変えていない。

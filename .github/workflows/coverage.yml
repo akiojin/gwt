@@ -21,8 +21,47 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # Issue #5170 (pr-ci-throughput FR-020..FR-022): a change whose files are
+  # all spec Markdown skips the jobs that never read a spec file. Deciding
+  # needs the file list, and so a runner. Only a pull request titled as a spec
+  # change pays for it: for every other run this job resolves as skipped at
+  # once and the jobs below start without queueing behind it (one queue hop
+  # cost a median of 59 minutes on 2026-12-09). The title only admits the
+  # check; the files decide. Other events carry no title, so the job skips
+  # for them. A failed or skipped decision runs everything. Pinned by
+  # crates/gwt/tests/ci_concurrency_contract_test.rs.
+  specs-only:
+    name: Classify specs-only change
+    if: ${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      specs_only: ${{ steps.classify.outputs.specs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit under test and its parents.
+          fetch-depth: 2
+          sparse-checkout: scripts/ci_specs_only.py
+          sparse-checkout-cone-mode: false
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        run: |
+          # The first parent of the tested merge commit is the current base
+          # tip. Any other checkout shape lists nothing, which is not
+          # specs-only. --no-renames lists both paths of a renamed file.
+          files=""
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
+          fi
+          echo "$files"
+          python3 scripts/ci_specs_only.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
+
   coverage-shard:
     name: Coverage shard (${{ matrix.shard }}/6)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -209,8 +248,8 @@ jobs:
 
   rust-coverage:
     name: Rust Coverage
-    needs: coverage-shard
-    if: ${{ always() }}
+    needs: [coverage-shard, specs-only]
+    if: ${{ always() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Verify coverage shards succeeded

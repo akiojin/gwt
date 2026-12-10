@@ -3,7 +3,7 @@ id: opencode-agent-alignment
 title: OpenCode エージェント整合 — npm パッケージ起動経路・hook 配線検証・resume/model parity
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -34,7 +34,7 @@ supersedes_issues:
 - Windows 固有の shim 正規化で既存 `package_runner_candidates` の流用範囲を超える対応（#2981/#2062/#2192 系の別 Issue に委譲）。
 - OpenCode 以外のエージェント（Hermes/OpenClaw/Gemini 等）の hook/起動経路の見直し。
 
-第2弾の追加の対象外：credential bridge / config merge（OpenCode auth は global、不要）、provider 動的列挙（OpenCode は `--model provider/model` 1 本の free-text で足り、auth.json からの provider 列挙は follow-up）、OAuth ブラウザ自動起動（pane では `opencode auth login` の URL 手動起動を許容）。
+第2弾の追加の対象外：credential bridge / config merge（OpenCode auth は global、不要）、provider 動的列挙（OpenCode は `--model provider/model` 1 本の free-text で足り、auth.json からの provider 列挙は follow-up）、OAuth ブラウザ自動起動（pane では `opencode auth login` の URL 手動起動を許容）。原典は同じ節に「構築する `command_override` 機構は Hermes #3152 FR-006 launcher の follow-up にも再利用可（別 Issue）」も挙げている。
 
 ## 用語
 
@@ -101,3 +101,4 @@ gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3151 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
+- v1 r2（2026-12-08、#8149）：原典（Issue #3151 の本文）と箇条単位で照合した。機能要件・受け入れ基準の差し替え 0 件、追加 0 件。第2弾の対象外のうち落ちていた 1 項目（`command_override` 機構の Hermes 側 follow-up への再利用は別 Issue）を原文で追記した。

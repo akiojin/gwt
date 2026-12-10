@@ -62,7 +62,7 @@ fn runtime_state_invalid_event_exits_one() {
     // surfaces `InvalidEvent`.
     let tmp = tempfile::tempdir().unwrap();
     let runtime_path = tmp.path().join("runtime-state.json");
-    let _runtime_path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     let mut env = TestEnv::new(tmp.path().to_path_buf());
     let code = dispatch(
@@ -327,8 +327,8 @@ fn event_dispatcher_non_blocking_events_are_silent_without_live_runtime() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _runtime_path = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
-    let _session_id = ScopedEnvVar::unset("GWT_SESSION_ID");
+    let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+    let _session_id = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
     let tmp = tempfile::tempdir().unwrap();
 
     for event in [
