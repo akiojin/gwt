@@ -1397,14 +1397,14 @@ mod submit_split_tests {
     #[test]
     fn same_operation_recovery_writes_only_submit_and_honors_a_late_ack() {
         use gwt::pm_registry::{self, PmDeliveryReceiptStatus};
-        use gwt_core::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{env_lock, ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _gwt_home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";

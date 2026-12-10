@@ -2688,6 +2688,35 @@ fn daemon_monitor_frames_update_each_owner_project() {
         .issue_monitor_daemon_inbox_events(&active_root, Vec::new())
         .iter()
         .any(|event| matches!(event.event, BackendEvent::IssueMonitorInbox { .. })));
+    let has_inbox = |events: Vec<OutboundEvent>| {
+        events
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::IssueMonitorInbox { .. }))
+    };
+    assert!(!has_inbox(
+        runtime.issue_monitor_daemon_inbox_events(&active_root, Vec::new())
+    ));
+    active.record_candidate(owner_monitor_issue(42));
+    assert!(has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    assert!(!has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    let context = runtime.project_context("active").expect("active context");
+    let _ = runtime.frontend_project_sync_events("new-client", &context);
+    assert!(has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    // A client-specific list updates the shared cache without broadcasting.
+    active.inbox[0].error_message = Some("launch is pending".into());
+    runtime.remember_issue_monitor_inbox(&active_root, &active.inbox);
+    assert!(has_inbox(
+        runtime.issue_monitor_daemon_inbox_events(&active_root, active.inbox)
+    ));
 }
 
 #[test]
@@ -3066,6 +3095,7 @@ fn deferred_update_cancels_a_scheduled_apply_after_its_raw_drain_was_cleared() {
         downloaded_at: since.to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let (mut runtime, user_events) = sample_runtime_with_events(temp.path(), tabs, Some("tab-0"));
@@ -3944,6 +3974,7 @@ fn app_runtime_manual_update_click_with_running_agent_enters_drain_instead_of_ap
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     gwt::update_settings::set(Some(false)).unwrap();
@@ -4077,6 +4108,7 @@ fn app_runtime_manual_drain_applies_gracefully_once_quiescent() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     gwt::update_settings::set(Some(false)).unwrap();
@@ -4869,6 +4901,7 @@ fn issue_5343_reconnect_restores_staged_cta_and_elevation_notice() {
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
@@ -4914,6 +4947,7 @@ fn issue_3807_reconnect_hides_staged_cta_when_installed_bundle_is_already_newer(
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     // The running process is older, but /Applications already holds v999.0.0.
@@ -4957,6 +4991,7 @@ fn issue_5343_unknown_msi_scope_reconnect_names_reason_and_preserves_staged_payl
         downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);

@@ -50,6 +50,9 @@
           };
           var hold = function (name, url, projectKey) {
             var socket = new WebSocket(url);
+            // Issue #8121: the Project connection asks for spliced projection
+            // frames, which arrive as binary; app.js rebuilds them in order.
+            if (projectKey) socket.binaryType = "arraybuffer";
             var early = { projectKey: projectKey, socket: socket, events: [] };
             socket.addEventListener("open", function () {
               socket.send('{"kind":"frontend_ready"}');
@@ -64,7 +67,7 @@
           };
           // The Hub connection is created first, as app.js creates them.
           hold("__gwtEarlyHubSocket", origin + "/ws", null);
-          hold("__gwtEarlyProjectSocket", origin + "/ws?repo_hash=" + match[1], match[1]);
+          hold("__gwtEarlyProjectSocket", origin + "/ws?repo_hash=" + match[1] + "&projection_splice=2", match[1]);
           window.setTimeout(abandon, 30000);
         } catch (e) {
           /* app.js opens the connection itself */

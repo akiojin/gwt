@@ -3806,7 +3806,9 @@ pub(crate) fn owned_process_window_state(
         placement: previous.map_or(crate::persistence::WindowPlacement::Surface, |row| {
             row.placement.clone()
         }),
-        persist: true,
+        // Launch-scoped shells have no Session to restore. A restartable shell
+        // uses its stable workspace ID instead of the operation's digest.
+        persist: session.is_some() || !crate::persistence::is_owner_operation_pane_id(raw),
         agent_id: active.map(|active| active.agent_id.clone()),
         agent_name: session.and_then(|session| session.agent_name.clone()),
         agent_color: None,

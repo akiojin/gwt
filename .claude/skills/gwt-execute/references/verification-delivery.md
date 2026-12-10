@@ -26,7 +26,7 @@ Run the full local matrix through `verify.run`. For new protected gwt PRs,
 follow the [CI visual evidence path](../../gwt-verify/references/agent-visual.md).
 For other UI work, select its Playwright
 commands with `params.headed_e2e_commands`; each entry must exactly match an
-entry in `params.commands`. gwtd adds `--headed` and its embedded reporter and
+entry in `params.commands`. gwtd adds its embedded reporter (the run stays headless unless `GWT_HEADED_E2E=1`) and
 records actual Chromium results for both dark and light themes. Use
 `browser-check` for an isolated checkout instance; the E2E tests must assert the
 changed behavior and zero console/page errors. For a local headed UI handoff, Ready

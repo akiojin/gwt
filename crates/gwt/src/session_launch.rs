@@ -967,7 +967,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let _unset = gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _unset =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         assert!(current_github_writer(&repo).is_none());
         drop(_unset);
 
@@ -977,8 +978,10 @@ mod tests {
         session
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
         let writer = current_github_writer(&repo).expect("named session");
         assert_eq!(writer.role, GithubWriterRole::Agent);
         assert_eq!(writer.name, "テツヤ");

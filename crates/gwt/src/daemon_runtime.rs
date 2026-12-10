@@ -2293,7 +2293,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
 
     #[derive(Clone)]
@@ -2438,8 +2438,8 @@ mod tests {
         let _lock = env_test_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _url = ScopedEnvVar::set(GWT_HOOK_FORWARD_URL_ENV, "unsupported://local");
-        let _token = ScopedEnvVar::set(GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let _url = ScopedEnvOverride::set(GWT_HOOK_FORWARD_URL_ENV, "unsupported://local");
+        let _token = ScopedEnvOverride::set(GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
         let mut event = hook_live_test_event("Stop", None);
         event.project_root = None;
 
@@ -2623,7 +2623,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("profile.jsonl");
-        let _profile = ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &path);
+        let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &path);
         let server = HookLiveTestServer::start(vec![(Duration::ZERO, StatusCode::NO_CONTENT)]);
         let event = hook_live_test_event("PreToolUse", Some("private-readiness-nonce"));
         emit_live_event_with_policy(
@@ -3195,7 +3195,7 @@ mod tests {
     #[test]
     fn runtime_hook_event_captures_continue_work_readiness_only_for_internal_delivery() {
         let _env_lock = env_test_lock();
-        let _nonce = ScopedEnvVar::set(
+        let _nonce = ScopedEnvOverride::set(
             gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             "continue-ready-private",
         );
@@ -3251,8 +3251,8 @@ mod tests {
     #[test]
     fn execution_continuation_never_follows_redirects_or_forwards_its_bearer() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let server = BindingProbeServer::start_redirect();
         let target = HookForwardTarget {
             url: server.forward_url.clone(),
@@ -3282,11 +3282,11 @@ mod tests {
     #[test]
     fn strict_agent_bridge_env_rejects_partial_pair_without_fallback() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::set(
+        let _url = ScopedEnvOverride::set(
             GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:8787/internal/hook-live",
         );
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
 
         let error = HookForwardTarget::from_env_strict()
             .expect_err("partial agent bridge environment must fail closed");
@@ -3402,8 +3402,8 @@ mod tests {
     #[test]
     fn execution_continuation_preserves_bounded_safe_rejection_diagnostics() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let server = BindingProbeServer::start(
             StatusCode::CONFLICT,
             serde_json::json!({
@@ -3566,8 +3566,8 @@ mod tests {
             101,
         );
         runtime.save(&path).unwrap();
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
-        let _path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &path);
         let request = crate::AgentWorkspaceUpdateRequest {
             primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
@@ -3630,8 +3630,8 @@ mod tests {
     #[test]
     fn operation_local_bridge_failures_have_stable_reason_codes() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let request = crate::AgentWorkspaceUpdateRequest {
             primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
@@ -4129,10 +4129,10 @@ mod tests {
             .join("runtime")
             .join("42")
             .join("session-1.json");
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-1");
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-1");
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
 
         handle_forward("{}").expect("forward hook remains fail-open");
     }

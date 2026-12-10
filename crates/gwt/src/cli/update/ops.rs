@@ -115,6 +115,7 @@ impl UpdateCliOps for RealUpdateCliOps {
                 downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
+                target_exe: std::env::current_exe().ok(),
             },
         )
         .map_err(|_| "could not stage the requested version for the running GUI".to_string())?;

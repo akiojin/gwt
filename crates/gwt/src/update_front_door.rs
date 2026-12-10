@@ -546,6 +546,7 @@ pub fn prepare_and_persist_pending_update(
         downloaded_at: UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: std::env::current_exe().ok(),
     };
     gwt_core::update::persist_pending_update_manifest(&manifest)?;
     Ok(manifest)
@@ -852,6 +853,20 @@ pub fn try_apply_pending_update_at_bootstrap(startup_dir: &Path) -> bool {
         Some(m) => m,
         None => return false,
     };
+    // Issue #8213 (FR-RC3): the payload belongs to the executable that staged
+    // it. Launching another executable (a checkout or measurement build)
+    // starts that executable as it is and leaves the payload for its owner.
+    let target = std::env::current_exe()
+        .map_or(gwt_core::update::PendingUpdateTarget::Unrecorded, |exe| {
+            manifest.target_for(&exe)
+        });
+    if target == gwt_core::update::PendingUpdateTarget::AnotherExecutable {
+        gwt_core::update::log_update_event(
+            "pending_for_another_executable",
+            &[("level", "info"), ("version", &manifest.version)],
+        );
+        return false;
+    }
     // Issue #3807 (AC-1): compare against the installed bundle, not only the
     // compiled version of this process.
     let current_version = gwt_core::update::effective_current_version();
@@ -878,6 +893,10 @@ pub fn try_apply_pending_update_at_bootstrap(startup_dir: &Path) -> bool {
                 ],
             );
         }
+        return false;
+    }
+    if target != gwt_core::update::PendingUpdateTarget::ThisExecutable {
+        // No recorded target: keep it staged for an explicit apply.
         return false;
     }
     let requires_elevation = std::env::current_exe().map_or(true, |exe| {
@@ -1169,6 +1188,7 @@ mod poll_state_tests {
                 downloaded_at: "2026-05-10T12:00:00Z".to_string(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
+                target_exe: None,
             }
         }
     }
@@ -1330,6 +1350,46 @@ mod poll_state_tests {
         );
     }
 
+    /// Issue #8213 AC-5 (FR-RC3 / AC-120): a launch of an executable other
+    /// than the one the payload was staged for starts as it is. It neither
+    /// applies nor discards the payload. The staged version equals the
+    /// running one so a regression takes the discard branch instead of
+    /// spawning a helper and exiting the test process.
+    #[test]
+    fn issue_8213_bootstrap_leaves_a_payload_staged_for_another_executable() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let payload = home.path().join("prepared-binary");
+        std::fs::write(&payload, "prepared payload").unwrap();
+        let installed = home.path().join("installed").join("gwt");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "installed gwt").unwrap();
+        let manifest = gwt_core::update::PendingUpdateManifest {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            asset_url: "https://example.invalid/update".to_string(),
+            payload: gwt_core::update::PreparedPayload::PortableBinary {
+                path: payload.clone(),
+            },
+            downloaded_at: "2026-12-10T00:00:00Z".to_string(),
+            origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
+            auto_apply_deferred: false,
+            target_exe: Some(installed),
+        };
+        gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+        let before = std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap();
+
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
+
+        assert_eq!(
+            std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap(),
+            before
+        );
+        assert_eq!(
+            std::fs::read_to_string(payload).unwrap(),
+            "prepared payload"
+        );
+    }
+
     #[test]
     fn bootstrap_clears_stale_manifest_in_tempdir() {
         // Stage a stale manifest pointing at a real on-disk payload so
@@ -1349,6 +1409,7 @@ mod poll_state_tests {
             downloaded_at: "2026-05-10T12:00:00Z".to_string(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest_in(tempdir.path(), &manifest)
             .expect("persist");
@@ -1380,6 +1441,7 @@ mod poll_state_tests {
             downloaded_at: "2026-09-07T00:00:00Z".to_string(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).expect("persist manifest");
         manifest

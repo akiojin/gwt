@@ -588,11 +588,11 @@ fn execute<E: CliEnv>(
 mod tests {
     use gwt_core::{
         pm_authorization::{self, OperationIntent},
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
     use serde_json::{json, Value};
 
-    fn registered_pm(repo: &std::path::Path) -> ScopedEnvVar {
+    fn registered_pm(repo: &std::path::Path) -> ScopedEnvOverride {
         use crate::pm_registry::{self, PmPrefs, PmRegistration};
         pm_registry::save_pm_prefs(
             &pm_registry::pm_prefs_path_for_repo_path(repo),
@@ -609,7 +609,7 @@ mod tests {
             },
         )
         .unwrap();
-        ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-settings-test")
+        ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-settings-test")
     }
 
     #[test]
@@ -821,8 +821,8 @@ mod tests {
             serde_json::to_value(pm_authorization::approvals(&repo).unwrap()).unwrap();
         for caller in [None, Some("  "), Some("implementation-agent")] {
             let _session = match caller {
-                Some(id) => ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, id),
-                None => ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
+                Some(id) => ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, id),
+                None => ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
             };
             let mut env = crate::cli::TestEnv::new(repo.clone());
             env.stdin = json!({"operation":intent.operation,"params":intent.params}).to_string();
@@ -840,7 +840,7 @@ mod tests {
             assert_eq!(std::fs::read(&audit_path).ok(), audit_before);
         }
         // Removing authority remains available when no PM is running.
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let mut env = crate::cli::TestEnv::new(repo.clone());
         env.stdin =
             json!({"operation":"pm.approval.revoke","params":{"id":approval.id}}).to_string();

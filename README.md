@@ -990,6 +990,14 @@ Common windows include:
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  The update check follows the channel of the running build: a release
+  candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
+  formal release promoted from it; a formal release is offered formal releases
+  only. Set `update_channel = "rc"` or `update_channel = "stable"` at the top
+  of `~/.gwt/config.toml` to choose the channel yourself.
+  A downloaded update is applied at startup only when gwt is started from the
+  executable that downloaded it. Starting another gwt executable runs that
+  executable unchanged.
   `Restart now` opens a confirmation showing active agent counts, pending
   claims, verification leases, and affected Issues. When work is active,
   `Apply after all agents finish` is the default choice; it holds new launches
@@ -3316,6 +3324,17 @@ cache refreshes reuse general pages within the existing 15-minute freshness
 window; queue reads and explicit refreshes still fetch live data.
 
 ### Releasing
+
+Every push to `develop` that changes what is distributed publishes a release
+candidate: the **Release** workflow tags the commit `vX.Y.Z-rc.N` and uploads
+the same assets as a formal release to a GitHub prerelease. `X.Y.Z` is the
+version the next formal release would get and `N` counts the candidates of
+that version. A push that changes only spec files publishes none.
+
+A formal release is the promotion of the newest candidate. Prepare Release
+refuses to start until that candidate is published and covers `develop`; when
+it refuses, wait for the Release run of the latest `develop` push and run it
+again.
 
 To cut a release, trigger the **Prepare Release** workflow from GitHub
 Actions (Actions → `Prepare Release` → `Run workflow`). It runs on `develop`
