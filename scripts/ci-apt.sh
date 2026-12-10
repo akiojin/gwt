@@ -320,6 +320,66 @@ sanitize_ci_sources() {
   done < <(source_files)
 }
 
+# Issue #5170: nine jobs on 2026-12-10 (job 149356068824 is one), all on
+# AWS-hosted runners of image 20261207.23.1, started with no Ubuntu source apt
+# could read. `apt-get update` printed "Reading package lists...", fetched
+# nothing, exited 0, and each of the three attempts ended a second later in
+# "Unable to locate package". That is no mirror outage, so nothing above
+# applied. Why the runner has no source is not visible from the job; the state
+# found is printed here so the next occurrence records it.
+#
+# The source written is the one sanitize_ci_sources leaves on a healthy runner.
+# Other architectures use a different archive, and a host that is not a CI
+# runner keeps whatever its owner configured.
+SOURCES_RESTORED=0
+
+update_fetched_nothing() {
+  ! grep -aqE '^(Hit|Get|Ign|Err):[0-9]+ ' "${ATTEMPT_LOG}"
+}
+
+restore_ubuntu_sources() {
+  ((SOURCES_RESTORED == 0)) || return 1
+  sources_are_managed && [[ "${GITHUB_ACTIONS:-}" == "true" ]] || return 1
+  SOURCES_RESTORED=1
+
+  local apt_dir="${GWT_APT_ETC_DIR:-/etc/apt}"
+  local os_release="${apt_dir%/*}/os-release"
+  local id="" codename="" arch source
+  if [[ -r "${os_release}" ]]; then
+    id="$(sed -n 's/^ID=//p' "${os_release}" | tr -d '"')"
+    codename="$(sed -n 's/^VERSION_CODENAME=//p' "${os_release}" | tr -d '"')"
+  fi
+  arch="$("${DPKG}" --print-architecture 2>/dev/null || true)"
+
+  log "source-restore=needed reason=apt-get update fetched no index id=${id:-unknown} codename=${codename:-unknown} arch=${arch:-unknown}"
+  ls -la "${apt_dir}" "${apt_dir}/sources.list.d" 2>&1 | sed 's/^/[ci-apt] source-state /'
+  while IFS= read -r source; do
+    log "source-state file=${source} bytes=$(wc -c <"${source}" | tr -d ' ')"
+    grep -av '^[[:space:]]*\(#\|$\)' "${source}" | head -n 20 | sed 's/^/[ci-apt] source-state   /'
+  done < <(source_files)
+
+  if [[ "${id}" != ubuntu || -z "${codename}" || "${arch}" != amd64 ]]; then
+    log "source-restore=skipped reason=only an amd64 Ubuntu runner with a known release is restored"
+    return 1
+  fi
+
+  local restored="${apt_dir}/sources.list.d/gwt-ci-ubuntu.sources"
+  local body
+  body="$(printf '%s\n' \
+    "Types: deb" \
+    "URIs: ${PRIMARY_MIRROR}/" \
+    "Suites: ${codename} ${codename}-updates ${codename}-backports ${codename}-security" \
+    "Components: main universe restricted multiverse" \
+    "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg")"
+  if [[ -w "${apt_dir}/sources.list.d" ]]; then
+    printf '%s\n' "${body}" >"${restored}" || return 1
+  elif ! printf '%s\n' "${body}" | run_as_root tee "${restored}" >/dev/null; then
+    log "source-restore=failed source=${restored}"
+    return 1
+  fi
+  log "source-restore=applied source=${restored}"
+}
+
 lock_is_held() {
   if [[ -n "${GWT_APT_LOCK_PROBE:-}" ]]; then
     held_lock_path="probe"
@@ -661,6 +721,9 @@ run_once() {
       return "${status}"
     fi
     run_apt_get update || status=$?
+    if ((status == 0)) && update_fetched_nothing && restore_ubuntu_sources; then
+      run_apt_get update || status=$?
+    fi
     if mirror_unreachable; then
       return "${MIRROR_UNREACHABLE}"
     fi
