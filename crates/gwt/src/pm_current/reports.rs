@@ -471,7 +471,7 @@ fn decision_snapshot(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnaps
 }
 
 /// The saved reports, their decision queue and their Board mirror: everything
-/// [`load`] derives from the report stores alone. It is kept between loads so
+/// `load` derives from the report stores alone. It is kept between loads so
 /// a Current-card refresh (a session or Issue-cache change) does not decode the
 /// report journal three times and the Board history once more.
 #[derive(Clone)]
