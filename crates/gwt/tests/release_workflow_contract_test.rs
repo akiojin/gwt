@@ -140,3 +140,95 @@ fn release_branch_merges_trigger_release_without_reverse_sync() {
     assert!(workflow.contains("from akiojin/release/"));
     assert!(!workflow.contains("sync-develop"));
 }
+
+fn release_workflow() -> String {
+    fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap()
+}
+
+/// Issue #8213 AC-1: a develop push publishes a release candidate. The
+/// candidate is a prerelease, so GitHub never reports it as the latest
+/// release, and its version comes from `scripts/release_candidate.py`.
+#[test]
+fn develop_pushes_publish_a_prerelease_candidate() {
+    let workflow = release_workflow();
+    assert!(workflow.contains("branches: [main, develop]"));
+    assert!(workflow.contains("github.ref == 'refs/heads/develop'"));
+    assert!(workflow.contains("python3 scripts/release_candidate.py next"));
+    let create = workflow
+        .split("- name: Create GitHub Release")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  build-gwt:").next())
+        .expect("workflow must keep the release creation step");
+    assert!(
+        create.contains("--prerelease"),
+        "a candidate must be created as a prerelease: {create}"
+    );
+}
+
+/// The candidate is built from develop, whose Cargo.toml carries the last
+/// formal version. Every build job must stamp the candidate version, or the
+/// binary reports the old version and never sees the next candidate as newer.
+/// A push that publishes no candidate must not build at all.
+#[test]
+fn every_build_job_builds_the_candidate_version_or_skips() {
+    let workflow = release_workflow();
+    for job in ["build-gwt", "build-msi", "build-dmg"] {
+        let body = workflow
+            .split(&format!("\n  {job}:\n"))
+            .nth(1)
+            .and_then(|rest| rest.split("\n  upload-release:").next())
+            .unwrap_or_else(|| panic!("release.yml must keep the {job} job"));
+        let body = body.split("\n  build-").next().unwrap();
+        assert!(
+            body.contains("if: needs.create-tag.outputs.tag_name != ''"),
+            "{job} must skip when the push publishes no candidate"
+        );
+        let stamp = body
+            .find("- name: Apply release candidate version")
+            .unwrap_or_else(|| panic!("{job} must stamp the candidate version"));
+        let build = body
+            .find("cargo build --release")
+            .unwrap_or_else(|| panic!("{job} must build the release binaries"));
+        assert!(
+            stamp < build,
+            "{job} must stamp the version before building"
+        );
+    }
+}
+
+/// A candidate closes no report and is not a formal release: the merge guard
+/// and the feedback notification stay on the formal path.
+#[test]
+fn candidate_runs_skip_the_formal_release_side_effects() {
+    let workflow = release_workflow();
+    assert!(workflow.contains("if: github.event_name == 'push' && github.ref == 'refs/heads/main'"));
+    assert!(workflow.contains(
+        "if: github.repository == 'akiojin/gwt' && needs.create-tag.outputs.prerelease != 'true'"
+    ));
+}
+
+/// Issue #8213 AC-2: a formal release is the promotion of a candidate. The
+/// check runs before any version file changes, and again after the rebase
+/// that can pull in merges the candidate does not cover.
+#[test]
+fn prepare_release_promotes_a_published_candidate_that_covers_develop() {
+    let workflow = prepare_release_workflow();
+    let guard = workflow
+        .find("- name: Require a release candidate that covers develop")
+        .expect("Prepare Release must require a release candidate");
+    assert!(guard < workflow.find("- name: Apply version bump").unwrap());
+    assert!(workflow.contains("release_candidate.py promotable --version \"$NEW_VERSION\")"));
+    let push = workflow
+        .split("git pull --rebase origin develop")
+        .nth(1)
+        .and_then(|rest| rest.split("git push origin develop").next())
+        .expect("the bump is rebased before it is pushed");
+    assert!(
+        push.contains("release_candidate.py promotable --version \"$NEW_VERSION\" --ref HEAD~1"),
+        "the rebased bump must still sit on source the candidate covers"
+    );
+    assert!(
+        workflow.contains("grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'"),
+        "the previous tag must be a formal tag, never a candidate tag"
+    );
+}

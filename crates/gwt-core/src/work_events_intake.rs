@@ -29,10 +29,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::{GwtError, Result, WorkspaceStateLoadError, WorkspaceStateLoadErrorKind};
 use crate::workspace_projection::{
     decode_workspace_work_event_line, load_workspace_work_items_from_path,
-    machine_local_close_event_matches_projected_lifecycle, resolve_workspace_work_event_container,
-    workspace_execution_container_same, DecodedWorkspaceWorkEvent, DuplicateWorkEventProvenance,
-    WorkEvent, WorkEventApplyOutcome, WorkEventKind, WorkItem, WorkItemsIntakeSnapshot,
-    WorkItemsProjection, WorkspaceExecutionContainerRef, WorkspaceStatusCategory,
+    machine_local_close_event_matches_projected_lifecycle, record_close_log_validated,
+    recorded_close_log_fingerprint, resolve_workspace_work_event_container,
+    validated_close_log_prefix, workspace_execution_container_same, DecodedWorkspaceWorkEvent,
+    DuplicateWorkEventProvenance, WorkEvent, WorkEventApplyOutcome, WorkEventKind, WorkItem,
+    WorkItemsIntakeSnapshot, WorkItemsProjection, WorkspaceExecutionContainerRef,
+    WorkspaceStatusCategory,
 };
 
 /// Per-run accounting so callers (and tests) can see what happened.
@@ -44,6 +46,10 @@ pub struct WorkEventsIntakeReport {
     pub skipped_opaque: usize,
     pub skipped_invalid: usize,
     pub skipped_terminal: usize,
+    /// Times a loader-based rebuild re-captured Works after a concurrent
+    /// writer and published the same loaded sources again. Events written
+    /// after those sources were read are absent until the next intake pass.
+    pub publication_retries: usize,
 }
 
 impl WorkEventsIntakeReport {
@@ -476,9 +482,22 @@ pub fn ingest_work_event_sources_with_local_path(
     let snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, local_path)?;
     let shared_sources = shared_sources.into_iter().collect::<Vec<_>>();
     let local_content = snapshot.local_content()?;
-    let local_fingerprint = local_content.map(content_fingerprint);
+    // The commit below publishes only while the log still holds these bytes.
+    let local_fingerprint = local_content.map(|content| {
+        local_path
+            .and_then(|path| recorded_close_log_fingerprint(path, content.len()))
+            .unwrap_or_else(|| content_fingerprint(content))
+    });
+    let local_log = local_path.zip(local_content);
+    let validated = local_log.map_or(0, |(path, content)| {
+        validated_close_log_prefix(path, content.len())
+    });
     let (report, projection) =
-        prepare_ingested_work_events(&snapshot, shared_sources, local_content)?;
+        prepare_ingested_work_events(&snapshot, shared_sources, local_content, validated)?;
+    // Every row of this capture decoded strictly, now or in an earlier pass.
+    if let Some((path, content)) = local_log {
+        record_close_log_validated(path, content);
+    }
     let prepared = projection
         .map(|projection| snapshot.prepare(projection))
         .transpose()?;
@@ -490,6 +509,7 @@ fn prepare_ingested_work_events(
     snapshot: &WorkItemsIntakeSnapshot,
     sources: Vec<SharedWorkEventsSource>,
     local_content: Option<&str>,
+    validated_local_prefix: usize,
 ) -> Result<(WorkEventsIntakeReport, Option<WorkItemsProjection>)> {
     let mut report = WorkEventsIntakeReport::default();
     let previous = snapshot
@@ -506,9 +526,6 @@ fn prepare_ingested_work_events(
         .flat_map(|item| item.events.iter().map(|event| event.id.clone()))
         .collect();
     let mut incoming = collect_shared_work_event_sources(sources, &mut report)?;
-    if let Some(content) = local_content {
-        incoming.extend(collect_machine_local_work_events(content)?);
-    }
     // Issue #4508: an event dropped by inline-history compaction is already
     // folded into its Work item's authoritative state. Its source shard is
     // immutable and keeps offering it, so without this watermark every pass
@@ -528,6 +545,22 @@ fn prepare_ingested_work_events(
                 .map(|through| (item.id.clone(), (through, item)))
         })
         .collect::<HashMap<_, _>>();
+    if let Some(content) = local_content {
+        // Issue #8121: almost every local row is already folded. Rows an
+        // earlier pass decoded strictly are judged from the fields the filter
+        // below reads, and only the survivors are decoded in full.
+        incoming.extend(collect_unfolded_machine_local_work_events(
+            content,
+            validated_local_prefix,
+            |id, work_item_id, updated_at| {
+                !seen_event_ids.contains(id)
+                    && compacted_through
+                        .get(work_item_id)
+                        .is_some_and(|(through, _)| updated_at <= *through)
+            },
+            &mut report.skipped_duplicate,
+        )?);
+    }
     if !compacted_through.is_empty() {
         let detachments = snapshot.detachments()?;
         incoming.retain(|(event, _)| {
@@ -774,7 +807,13 @@ pub fn rebuild_work_events_contents<'a>(
         .into_iter()
         .map(|content| SharedWorkEventsSource::new(content, None))
         .collect::<Vec<_>>();
-    publish_rebuilt_work_events(&snapshot, shared_sources, close_content, true)
+    publish_rebuilt_work_events(
+        &snapshot,
+        snapshot.projection(),
+        shared_sources,
+        close_content,
+        true,
+    )
 }
 
 /// Rebuild using the machine-local lifecycle log at `close_path`. The file is
@@ -802,10 +841,19 @@ pub fn rebuild_work_events_paths<'a>(
     .map(|(report, _, _)| report)
 }
 
+/// Publications a healthy loader-based rebuild repeats after a concurrent Works
+/// writer before it gives up and leaves discovery to the caller's next pass.
+pub const REBUILD_PUBLICATION_RETRIES: usize = 3;
+
 /// Capture authoritative state before loading mutable shared sources, then run
 /// the loader and heavy preparation without the Work lock. Byte comparison at
-/// publication rejects concurrent writers; callers must not advance fingerprints
-/// on that error and should retry discovery on their next poll.
+/// publication rejects concurrent writers. A healthy rebuild then captures the
+/// winning state and publishes the same loaded sources again, at most
+/// [`REBUILD_PUBLICATION_RETRIES`] times; the report counts those retries and
+/// the caller must run another intake pass, because an event written after its
+/// source was read is missing from that publication. Past the bound, and for
+/// recovery, the error stands: callers must not advance fingerprints on it and
+/// should retry discovery on their next poll.
 /// Proof recovery must be admitted against the caller's complete source inventory;
 /// otherwise proof loss discovered after the earlier decision is refused.
 pub fn rebuild_work_events_with_shared_loader<F, T>(
@@ -817,17 +865,172 @@ pub fn rebuild_work_events_with_shared_loader<F, T>(
 where
     F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
 {
-    let snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
+    rebuild_work_events_with_publication_retries(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        allow_close_proof_recovery,
+        REBUILD_PUBLICATION_RETRIES,
+    )
+}
+
+/// [`rebuild_work_events_with_shared_loader`] with an explicit bound on how
+/// often the loaded sources are published again after a concurrent writer.
+/// Zero keeps the first conflict fatal.
+pub fn rebuild_work_events_with_publication_retries<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+    allow_close_proof_recovery: bool,
+    publication_retries: usize,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
+    rebuild_work_events_with_admission(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        allow_close_proof_recovery,
+        false,
+        publication_retries,
+    )
+}
+
+/// Replace the sources of a healthy projection using previously ingested
+/// immutable groups. A missing or damaged captured projection needs a new
+/// discovery pass with complete live sources before it can be recovered.
+pub fn replace_healthy_work_events_with_shared_loader<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
+    replace_healthy_work_events_with_publication_retries(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        REBUILD_PUBLICATION_RETRIES,
+    )
+}
+
+/// [`replace_healthy_work_events_with_shared_loader`] with an explicit bound on
+/// how often the loaded sources are published again after a concurrent writer.
+/// Zero keeps the first conflict fatal.
+pub fn replace_healthy_work_events_with_publication_retries<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+    publication_retries: usize,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
+    rebuild_work_events_with_admission(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        false,
+        true,
+        publication_retries,
+    )
+}
+
+fn rebuild_work_events_with_admission<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+    allow_close_proof_recovery: bool,
+    require_healthy: bool,
+    publication_retries: usize,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
+    let mut snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
+    let mut previous = snapshot.projection();
+    if require_healthy && !matches!(&previous, Ok(Some(_))) {
+        return Err(GwtError::Other(
+            "work events replacement requires a healthy Works projection; retry full discovery"
+                .into(),
+        ));
+    }
     let (shared_contents, loaded_metadata) = load_shared_contents()?;
+    let mut retries = 0;
+    loop {
+        match publish_rebuild_attempt(
+            &snapshot,
+            previous,
+            &shared_contents,
+            allow_close_proof_recovery,
+        ) {
+            Ok((mut report, close_fingerprint)) => {
+                report.publication_retries = retries;
+                return Ok((report, loaded_metadata, close_fingerprint));
+            }
+            // The sources took minutes to validate and a writer superseded only
+            // the Works state. Capture that winner and fold the same validated
+            // sources onto it instead of discarding them. Recovery is excluded:
+            // it was admitted against the first snapshot's complete inventory.
+            Err(GwtError::WorkEventsIntakeSnapshotChanged)
+                if !allow_close_proof_recovery && retries < publication_retries =>
+            {
+                retries += 1;
+                snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
+                previous = snapshot.projection();
+                if !matches!(&previous, Ok(Some(_))) {
+                    return Err(GwtError::WorkEventsIntakeSnapshotChanged);
+                }
+                tracing::info!(
+                    retries,
+                    "work events rebuild: Works changed while sources loaded; republishing onto the new snapshot"
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// One publication of already loaded sources against one captured snapshot.
+fn publish_rebuild_attempt(
+    snapshot: &WorkItemsIntakeSnapshot,
+    previous: Result<Option<WorkItemsProjection>>,
+    shared_contents: &[SharedWorkEventsSource],
+    allow_close_proof_recovery: bool,
+) -> Result<(WorkEventsIntakeReport, Option<String>)> {
+    // If a writer already superseded the snapshot, folding the stale ledger
+    // buys nothing.
+    if !allow_close_proof_recovery
+        && matches!(&previous, Ok(Some(_)))
+        && snapshot.input_length_changed()
+    {
+        return Err(GwtError::WorkEventsIntakeSnapshotChanged);
+    }
     let close_content = snapshot.local_content()?;
     let close_fingerprint = close_content.map(content_fingerprint);
+    #[cfg(test)]
+    BEFORE_REBUILD_PUBLICATION.with(|slot| {
+        if let Some(writer) = slot.borrow_mut().as_mut() {
+            writer();
+        }
+    });
     let report = publish_rebuilt_work_events(
-        &snapshot,
-        shared_contents,
+        snapshot,
+        previous,
+        shared_contents.iter().cloned(),
         close_content,
         allow_close_proof_recovery,
     )?;
-    Ok((report, loaded_metadata, close_fingerprint))
+    Ok((report, close_fingerprint))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs before every publication attempt of a loader-based rebuild.
+    static BEFORE_REBUILD_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Explicit proof-only repair from the caller's complete shared-source inventory.
@@ -942,11 +1145,11 @@ fn unique_close_proof_repair_target<'a>(
 
 fn publish_rebuilt_work_events(
     snapshot: &WorkItemsIntakeSnapshot,
-    shared_sources: Vec<SharedWorkEventsSource>,
+    previous: Result<Option<WorkItemsProjection>>,
+    shared_sources: impl IntoIterator<Item = SharedWorkEventsSource>,
     close_content: Option<&str>,
     allow_close_proof_recovery: bool,
 ) -> Result<WorkEventsIntakeReport> {
-    let previous = snapshot.projection();
     let proof_recovery = match &previous {
         Ok(Some(projection)) => {
             snapshot.close_projection_needs_rebuild(projection, close_content)?
@@ -1032,7 +1235,7 @@ fn rebuild_work_event_sources_locked_with_legacy(
 
 fn prepare_rebuilt_work_events(
     previous: Result<Option<WorkItemsProjection>>,
-    shared_sources: Vec<SharedWorkEventsSource>,
+    shared_sources: impl IntoIterator<Item = SharedWorkEventsSource>,
     close_content: Option<&str>,
     extra_legacy_items: Vec<WorkItem>,
 ) -> Result<(
@@ -1115,25 +1318,35 @@ fn collect_shared_work_event_sources_with_decoder<F>(
 where
     F: FnMut(&[u8]) -> Result<DecodedWorkspaceWorkEvent>,
 {
-    // A shard can be offered by hundreds of refs. Keep one raw source and
-    // its multiplicity instead of retaining every decoded event in a cache.
-    // Retaining the Arc also keeps its pointer identity valid while grouping.
-    let mut grouped = Vec::<(SharedWorkEventsSource, usize)>::new();
-    let mut group_by_identity = HashMap::<_, usize>::new();
+    // A shard offered by many worktrees or refs still has one immutable payload.
+    // Retain its first source for diagnostics. Only rooted contexts can change
+    // the meaning of a portable "." in that payload.
+    struct Shard {
+        content: Arc<str>,
+        first_context: Option<Arc<WorkspaceExecutionContainerRef>>,
+        rooted_contexts: Vec<Arc<WorkspaceExecutionContainerRef>>,
+        copies: usize,
+    }
+    let mut grouped = Vec::<Shard>::new();
+    let mut group_by_identity = HashMap::new();
     for source in sources {
-        let context = source.source_execution_container.as_deref();
-        let root = context.and_then(|context| context.worktree_path.as_ref());
-        let branch = root.and_then(|_| context.and_then(|context| context.branch.clone()));
-        let identity = (
-            Arc::as_ptr(&source.content) as *const () as usize,
-            root.cloned(),
-            branch,
-        );
-        if let Some(&index) = group_by_identity.get(&identity) {
-            grouped[index].1 += 1;
-        } else {
-            group_by_identity.insert(identity, grouped.len());
-            grouped.push((source, 1));
+        let identity = Arc::as_ptr(&source.content) as *const ();
+        let index = *group_by_identity.entry(identity).or_insert_with(|| {
+            grouped.push(Shard {
+                content: source.content,
+                first_context: source.source_execution_container.clone(),
+                rooted_contexts: Vec::new(),
+                copies: 0,
+            });
+            grouped.len() - 1
+        });
+        let shard = &mut grouped[index];
+        shard.copies += 1;
+        if let Some(context) = source
+            .source_execution_container
+            .filter(|c| c.worktree_path.is_some())
+        {
+            shard.rooted_contexts.push(context);
         }
     }
     drop(group_by_identity);
@@ -1144,8 +1357,9 @@ where
     // event, and the first identical duplicate records its provenance; any
     // further identical copy is a no-op it would only count as a duplicate.
     let mut copies_by_stable_key = HashMap::<String, u8>::new();
-    for (source, multiplicity) in grouped {
-        for line in source
+    for shard in grouped {
+        let multiplicity = shard.copies;
+        for line in shard
             .content
             .lines()
             .map(str::trim)
@@ -1163,36 +1377,93 @@ where
                     continue;
                 }
             };
-            let context = source.source_execution_container.as_deref();
-            resolve_workspace_work_event_container(
-                &mut event,
-                context.and_then(|context| context.worktree_path.as_deref()),
-                context.and_then(|context| context.branch.as_deref()),
-            );
-            if is_close_kind(&event) {
-                report.skipped_close_kind += multiplicity;
+            let mut collect = |event: WorkEvent, count| {
+                // A legacy supersession id can be bound to the resolved path.
+                if is_close_kind(&event) {
+                    report.skipped_close_kind += count;
+                    return Ok(());
+                }
+                if event.execution_container.is_none() {
+                    warn_containerless_event_once(&event, shard.first_context.as_deref());
+                }
+                collect_shared_work_event_copies(
+                    event,
+                    count,
+                    &mut copies_by_stable_key,
+                    &mut incoming,
+                    report,
+                )
+            };
+            if multiplicity == 1 {
+                let context = shard.first_context.as_deref();
+                resolve_workspace_work_event_container(
+                    &mut event,
+                    context.and_then(|context| context.worktree_path.as_deref()),
+                    context.and_then(|context| context.branch.as_deref()),
+                );
+                collect(event, 1)?;
                 continue;
             }
-            if event.execution_container.is_none() {
-                warn_containerless_event_once(&event, source.source_execution_container.as_deref());
-            }
-            let stable_key = serde_json::to_string(&event).map_err(|error| {
-                GwtError::Other(format!("work events intake stable key: {error}"))
-            })?;
-            let copies = copies_by_stable_key.get(&stable_key).copied().unwrap_or(0);
-            let accepted = multiplicity.min(usize::from(2 - copies));
-            report.skipped_duplicate += multiplicity - accepted;
-            if accepted == 0 {
+            let Some(portable) = event
+                .execution_container
+                .as_ref()
+                .filter(|container| container.worktree_path.as_deref() == Some(Path::new(".")))
+            else {
+                collect(event, multiplicity)?;
                 continue;
+            };
+            // Group by the spelling that reaches the JSON wire. Mismatched
+            // checkouts and rootless refs all resolve the marker to no path.
+            // The fold orders the resulting variants by their stable JSON keys.
+            let mut by_root = BTreeMap::new();
+            if multiplicity > shard.rooted_contexts.len() {
+                by_root.insert(None, multiplicity - shard.rooted_contexts.len());
             }
-            copies_by_stable_key.insert(stable_key.clone(), copies + accepted as u8);
-            if accepted == 2 {
-                incoming.push((event.clone(), stable_key.clone()));
+            for context in &shard.rooted_contexts {
+                let root = portable.work_event_source_root(
+                    context.worktree_path.as_deref(),
+                    context.branch.as_deref(),
+                );
+                *by_root.entry(root.map(Path::as_os_str)).or_default() += 1;
             }
-            incoming.push((event, stable_key));
+            let mut roots = by_root.into_iter().peekable();
+            while let Some((root, count)) = roots.next() {
+                event
+                    .execution_container
+                    .as_mut()
+                    .expect("portable container")
+                    .worktree_path = root.map(PathBuf::from);
+                if roots.peek().is_none() {
+                    collect(event, count)?;
+                    break;
+                }
+                collect(event.clone(), count)?;
+            }
         }
     }
     Ok(incoming)
+}
+
+fn collect_shared_work_event_copies(
+    event: WorkEvent,
+    multiplicity: usize,
+    copies_by_stable_key: &mut HashMap<String, u8>,
+    incoming: &mut Vec<(WorkEvent, String)>,
+    report: &mut WorkEventsIntakeReport,
+) -> Result<()> {
+    let stable_key = serde_json::to_string(&event)
+        .map_err(|error| GwtError::Other(format!("work events intake stable key: {error}")))?;
+    let copies = copies_by_stable_key.get(&stable_key).copied().unwrap_or(0);
+    let accepted = multiplicity.min(usize::from(2 - copies));
+    report.skipped_duplicate += multiplicity - accepted;
+    if accepted > 0 {
+        copies_by_stable_key.insert(stable_key.clone(), copies + accepted as u8);
+        if accepted == 2 {
+            incoming.push((event.clone(), stable_key.clone()));
+        }
+        incoming.push((event, stable_key));
+    }
+    Ok(())
 }
 
 /// Reader aliases, retries and rebuilds may decode the same historical event.
@@ -1227,10 +1498,53 @@ fn warn_containerless_event_once(
 }
 
 fn collect_machine_local_work_events(content: &str) -> Result<Vec<(WorkEvent, String)>> {
+    collect_unfolded_machine_local_work_events(content, 0, |_, _, _| false, &mut 0)
+}
+
+/// The fields that decide whether intake drops a non-close row as already
+/// folded (`prepare_ingested_work_events`).
+#[derive(Deserialize)]
+struct LocalFoldKey<'a> {
+    #[serde(borrow)]
+    id: std::borrow::Cow<'a, str>,
+    kind: WorkEventKind,
+    #[serde(borrow)]
+    work_item_id: std::borrow::Cow<'a, str>,
+    updated_at: UtcTimestamp,
+}
+
+/// [`collect_machine_local_work_events`] without the rows `already_folded`
+/// names, which are added to `skipped`. Only rows inside
+/// `content[..validated]`, which an earlier pass decoded strictly, are judged
+/// before their full decode; close kinds are never skipped.
+fn collect_unfolded_machine_local_work_events(
+    content: &str,
+    validated: usize,
+    already_folded: impl Fn(&str, &str, UtcTimestamp) -> bool,
+    skipped: &mut usize,
+) -> Result<Vec<(WorkEvent, String)>> {
+    let at_line_end = validated == 0 || content.as_bytes().get(validated - 1) == Some(&b'\n');
+    let validated = if at_line_end { validated } else { 0 };
+    let (prefix, rest) = content.split_at(validated);
     let mut incoming = Vec::new();
-    for line in content.lines() {
+    for (line, validated) in prefix
+        .lines()
+        .map(|line| (line, true))
+        .chain(rest.lines().map(|line| (line, false)))
+    {
         let line = line.trim();
         if line.is_empty() {
+            continue;
+        }
+        if validated
+            && serde_json::from_str::<LocalFoldKey<'_>>(line).is_ok_and(|key| {
+                !matches!(
+                    key.kind,
+                    WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
+                ) && already_folded(&key.id, &key.work_item_id, key.updated_at)
+            })
+        {
+            *skipped += 1;
             continue;
         }
         let event: WorkEvent = serde_json::from_str(line)
@@ -1271,6 +1585,9 @@ fn fold_work_events(
         }
     }
 
+    // Applying events can append Works, but only finalization reorders them.
+    // Index touched IDs lazily so a one-event intake still does one lookup.
+    let mut work_positions = HashMap::new();
     let mut processed_event_ids = seen_event_ids.clone();
     let mut reported_applied_event_ids = HashSet::new();
     for mut events in event_groups {
@@ -1307,11 +1624,19 @@ fn fold_work_events(
         };
 
         let event = events.remove(canonical_index);
-        let terminal_cutoff = projection
-            .work_items
-            .iter()
-            .find(|item| item.id == event.work_item_id)
-            .and_then(terminal_close_time);
+        let existing_index = work_positions
+            .get(&event.work_item_id)
+            .copied()
+            .or_else(|| {
+                let index = projection
+                    .work_items
+                    .iter()
+                    .position(|item| item.id == event.work_item_id)?;
+                work_positions.insert(event.work_item_id.clone(), index);
+                Some(index)
+            });
+        let terminal_cutoff =
+            existing_index.and_then(|index| terminal_close_time(&projection.work_items[index]));
         if let Some(closed_at) = terminal_cutoff {
             // Structural lineage audits from another host may share a close
             // instant or arrive later with an earlier timestamp. They cannot
@@ -1322,7 +1647,12 @@ fn fold_work_events(
                 continue;
             }
         }
-        if projection.apply_event_for_batch(event) == WorkEventApplyOutcome::Applied {
+        if projection.apply_event_at(event, existing_index, true) == WorkEventApplyOutcome::Applied
+        {
+            if existing_index.is_none() {
+                let index = projection.work_items.len() - 1;
+                work_positions.insert(projection.work_items[index].id.clone(), index);
+            }
             if reported_applied_event_ids.insert(event_id.clone()) {
                 report.applied += 1;
             }
@@ -1829,6 +2159,24 @@ impl WorkEventsIntakeStore {
         }
     }
 
+    /// Drop `keys` from `group` and clear its snapshot, so the next scan
+    /// compares the remaining fingerprints per source. Returns how many
+    /// fingerprints were held and dropped.
+    pub fn remove_group_sources(&mut self, group: &str, keys: &[String]) -> usize {
+        let Some(mut sources) = self.group_sources(group).cloned() else {
+            return 0;
+        };
+        let held = sources.len();
+        for key in keys {
+            sources.remove(key);
+        }
+        let removed = held - sources.len();
+        if removed > 0 {
+            self.set_group(group, None, sources);
+        }
+        removed
+    }
+
     pub fn remove_group(&mut self, group: &str) {
         if self.index.groups.remove(group).is_some() {
             self.removed_groups.insert(group.to_string());
@@ -1840,7 +2188,20 @@ impl WorkEventsIntakeStore {
 
     /// Drop every fingerprint (a rebuild establishes a new source snapshot).
     pub fn clear(&mut self) {
-        let groups = self.index.groups.keys().cloned().collect::<Vec<_>>();
+        self.clear_except(|_| false);
+    }
+
+    /// [`Self::clear`], except that the groups `retained` accepts keep their
+    /// snapshot and stored fingerprints untouched: a rebuild folded exactly
+    /// what they already record.
+    pub fn clear_except(&mut self, retained: impl Fn(&str) -> bool) {
+        let groups = self
+            .index
+            .groups
+            .keys()
+            .filter(|group| !retained(group))
+            .cloned()
+            .collect::<Vec<_>>();
         for group in groups {
             self.remove_group(&group);
         }
@@ -1912,12 +2273,18 @@ impl WorkEventsIntakeStore {
                 sources,
             })
             .map_err(|error| GwtError::Other(format!("work events intake group: {error}")))?;
-            crate::workspace_projection::write_atomic(&self.group_path(&group), &body)?;
+            let path = self.group_path(&group);
+            let identical = std::fs::symlink_metadata(&path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == body.len() as u64)
+                && std::fs::read(&path).is_ok_and(|current| current == body);
+            if !identical {
+                crate::workspace_projection::write_atomic(&path, &body)?;
+                report.groups_written += 1;
+                report.bytes_written += body.len() as u64;
+            }
             if let Some(entry) = self.index.groups.get_mut(&group) {
                 entry.bytes = body.len() as u64;
             }
-            report.groups_written += 1;
-            report.bytes_written += body.len() as u64;
             // Persisted sources can be reloaded; do not retain every saved
             // group while later groups and the index are serialized.
             self.loaded.remove(&group);
@@ -1964,6 +2331,116 @@ fn remove_file_if_present(path: &Path) {
     }
 }
 
+/// Worktree sources an execution recovery moved out of their event store
+/// (Issue #8121). The recovery appends a row before it removes the file; the
+/// ingest, still the only writer of the intake cache, drops the fingerprint
+/// of a listed source it no longer finds instead of rebuilding for it.
+const RETIRED_SOURCES_FILE: &str = "retired-sources.jsonl";
+
+/// One retired source: the canonical worktree and the store-relative path
+/// (`/` separated) the recovery removed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RetiredWorktreeSource {
+    pub worktree: String,
+    pub path: String,
+}
+
+impl RetiredWorktreeSource {
+    pub fn new(worktree: &Path, relative: &str) -> Self {
+        Self {
+            worktree: worktree.display().to_string(),
+            path: relative.replace('\\', "/"),
+        }
+    }
+}
+
+pub fn retired_worktree_sources_path(state_path: &Path) -> PathBuf {
+    state_path.with_extension("").join(RETIRED_SOURCES_FILE)
+}
+
+/// Record that `source` is about to leave its store. One locked append per
+/// row, so writers in several processes never interleave.
+pub fn retire_worktree_source(
+    state_path: &Path,
+    source: &RetiredWorktreeSource,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = retired_worktree_sources_path(state_path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Windows grants an append-only handle no access the file lock accepts,
+    // so the handle also asks to read.
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&path)?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    // The row starts on its own line even after a writer died mid-row.
+    let mut line = vec![b'\n'];
+    serde_json::to_writer(&mut line, source).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    let written = file.write_all(&line).and_then(|()| file.sync_data());
+    let _ = fs2::FileExt::unlock(&file);
+    written
+}
+
+/// The retired sources still waiting for an ingest. A missing file is empty
+/// and an unreadable row is skipped: the worst outcome is the rebuild the
+/// list exists to avoid.
+pub fn read_retired_worktree_sources(state_path: &Path) -> HashSet<RetiredWorktreeSource> {
+    let Ok(body) = std::fs::read(retired_worktree_sources_path(state_path)) else {
+        return HashSet::new();
+    };
+    body.split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect()
+}
+
+/// Drop the rows an ingest resolved, after its cache was saved. Rows appended
+/// meanwhile are kept: the file is re-read under the writers' lock.
+pub fn forget_retired_worktree_sources(
+    state_path: &Path,
+    resolved: &HashSet<RetiredWorktreeSource>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    if resolved.is_empty() {
+        return Ok(());
+    }
+    let path = retired_worktree_sources_path(state_path);
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    fs2::FileExt::lock_exclusive(&file)?;
+    let rewritten = (|| {
+        let mut body = Vec::new();
+        file.read_to_end(&mut body)?;
+        let mut kept = Vec::with_capacity(body.len());
+        for line in body.split(|byte| *byte == b'\n') {
+            let Ok(row) = serde_json::from_slice::<RetiredWorktreeSource>(line) else {
+                continue;
+            };
+            if !resolved.contains(&row) {
+                kept.extend_from_slice(line);
+                kept.push(b'\n');
+            }
+        }
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&kept)?;
+        file.sync_data()
+    })();
+    let _ = fs2::FileExt::unlock(&file);
+    rewritten
+}
+
 /// Content sha256 used as the fingerprint for filesystem sources (git blob
 /// oids serve the same purpose for ref sources).
 pub fn content_fingerprint(content: &str) -> String {
@@ -1976,6 +2453,88 @@ pub fn content_fingerprint(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #8121: a writer that died mid-row leaves a broken tail. It is
+    /// skipped, and neither the next row nor a prune is lost to it.
+    #[test]
+    fn retired_source_list_survives_a_broken_tail_row() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = temp.path().join("work-events-intake.json");
+        let row = |name: &str| RetiredWorktreeSource::new(Path::new("/wt"), name);
+        retire_worktree_source(&state, &row("a.jsonl")).expect("first row");
+        let list = retired_worktree_sources_path(&state);
+        let mut body = std::fs::read(&list).expect("list");
+        body.extend_from_slice(b"{\"worktree\":\"/wt\",\"pa");
+        std::fs::write(&list, body).expect("broken tail");
+
+        retire_worktree_source(&state, &row("b.jsonl")).expect("row after the broken tail");
+        assert_eq!(
+            read_retired_worktree_sources(&state),
+            HashSet::from([row("a.jsonl"), row("b.jsonl")])
+        );
+
+        forget_retired_worktree_sources(&state, &HashSet::from([row("a.jsonl")])).expect("prune");
+        assert_eq!(
+            read_retired_worktree_sources(&state),
+            HashSet::from([row("b.jsonl")])
+        );
+    }
+
+    /// Issue #8121: judging validated rows before their full decode must keep
+    /// exactly the rows the full decode followed by the same filter keeps.
+    #[test]
+    fn validated_local_rows_are_filtered_before_their_full_decode() {
+        let at = |second: u8| {
+            format!("2026-12-07T00:00:{second:02}Z")
+                .parse::<UtcTimestamp>()
+                .unwrap()
+        };
+        let row = |kind, work: &str, second| {
+            let mut line = serde_json::to_string(&WorkEvent::new(kind, work, at(second))).unwrap();
+            line.push('\n');
+            line
+        };
+        let folded = [
+            row(WorkEventKind::Update, "folded", 1),
+            row(WorkEventKind::Pause, "folded", 2),
+            row(WorkEventKind::Update, "open", 3),
+            row(WorkEventKind::Discard, "folded", 4),
+            row(WorkEventKind::Update, "folded", 9),
+        ]
+        .concat();
+        let already_folded =
+            |_: &str, work: &str, updated_at: UtcTimestamp| work == "folded" && updated_at <= at(5);
+        let expected = collect_machine_local_work_events(&folded)
+            .unwrap()
+            .into_iter()
+            .filter(|(event, _)| {
+                is_close_kind(event)
+                    || !already_folded(&event.id, &event.work_item_id, event.updated_at)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 4);
+        let mut skipped = 0;
+        let kept = collect_unfolded_machine_local_work_events(
+            &folded,
+            folded.len(),
+            already_folded,
+            &mut skipped,
+        )
+        .unwrap();
+        assert_eq!(kept, expected);
+        assert_eq!(skipped, 1);
+
+        // A row an earlier pass never decoded is still decoded strictly.
+        let appended = row(WorkEventKind::Update, "folded", 1).replace('{', "{\"unknown\":1,");
+        let content = format!("{folded}{appended}");
+        let strict = |validated| {
+            collect_unfolded_machine_local_work_events(&content, validated, already_folded, &mut 0)
+        };
+        assert!(strict(folded.len()).is_err());
+        assert_eq!(strict(content.len()).unwrap(), expected);
+        // A position that is not a line end validates nothing.
+        assert!(strict(content.len() - 1).is_err());
+    }
     use crate::workspace_projection::save_workspace_work_items_projection_to_path;
     use crate::workspace_projection::{WorkItemsProjection, WorkspaceStatusCategory};
     use std::sync::Arc;
@@ -2411,6 +2970,9 @@ mod tests {
 
     #[test]
     fn issue_5380_containerless_warning_is_once_per_event_across_sources_and_rebuilds() {
+        // A subscriber-free sibling can register the warning callsite first.
+        // Keep its interest dynamic for this thread's scoped subscriber.
+        let _interest_guard = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let tmp = tempfile::tempdir().unwrap();
         let _home = crate::test_support::ScopedGwtHome::set(tmp.path());
         let works = tmp.path().join("works.json");
@@ -2539,10 +3101,12 @@ mod tests {
             ]
             .join("\n"),
         );
-        let sources = vec![
-            SharedWorkEventsSource::new(Arc::clone(&content), Some(source_container("work/one"))),
-            SharedWorkEventsSource::new(Arc::clone(&content), Some(source_container("work/two"))),
-        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let sources = ["work/one", "work/two"].map(|branch| {
+            let mut context = source_container(branch);
+            context.worktree_path = Some(tmp.path().join(branch));
+            SharedWorkEventsSource::new(Arc::clone(&content), Some(context))
+        });
         let mut report = WorkEventsIntakeReport::default();
         let mut decode_calls = 0;
         let mut decoded_title = None;
@@ -3043,6 +3607,18 @@ mod tests {
         legacy.id = "event-legacy".to_string();
         legacy.execution_container.as_mut().unwrap().worktree_path = Some(foreign.clone());
         bytes.extend(serde_json::to_vec(&legacy).unwrap());
+        // A legacy audit id is valid at one resolved root only.
+        let successor = crate::workspace_projection::successor_work_id("parent-work");
+        let mut audit = WorkEvent::new(WorkEventKind::Discard, &successor, legacy.updated_at);
+        audit.id = format!("superseded-{successor}");
+        audit.related_work_item_id = Some("parent-work".into());
+        let mut anchor = source_container("work/target");
+        anchor.worktree_path = Some(first.clone());
+        audit.execution_container = Some(anchor);
+        audit.bind_successor_supersession_identity().unwrap();
+        audit.execution_container.as_mut().unwrap().worktree_path = Some(".".into());
+        bytes.push(b'\n');
+        bytes.extend(serde_json::to_vec(&audit).unwrap());
         let content: Arc<str> = String::from_utf8(bytes).unwrap().into();
         let copied_to_develop = tmp.path().join("develop-worktree");
         let sources = [
@@ -3059,7 +3635,21 @@ mod tests {
             SharedWorkEventsSource::new(Arc::clone(&content), Some(context))
         });
         let mut report = WorkEventsIntakeReport::default();
-        let events = collect_shared_work_event_sources(sources, &mut report).expect("collect");
+        let mut decodes = 0;
+        let events = collect_shared_work_event_sources_with_decoder(sources, &mut report, |line| {
+            decodes += 1;
+            decode_workspace_work_event_line(line)
+        })
+        .expect("collect");
+        assert_eq!(decodes, 3);
+        assert_eq!(
+            events.len(),
+            7,
+            "two accepted copies per distinct wire event at most"
+        );
+        assert_eq!(report.skipped_duplicate, 4);
+        assert_eq!(report.skipped_close_kind, 4);
+        assert!(events.iter().any(|(event, _)| event.id == audit.id));
         let portable_paths = events
             .iter()
             .filter(|(event, _)| event.id == portable.id)
@@ -3511,6 +4101,163 @@ mod tests {
         assert_eq!(target.latest_next_action(), Some("Original next"));
         assert_eq!(target.execution_containers.len(), 1);
         assert_eq!(target.events.len(), 2);
+    }
+
+    #[test]
+    fn healthy_replacement_retries_a_superseded_ledger_before_decoding_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = temp.path().join("works.json");
+        let ledger = temp.path().join("work-events-closed.jsonl");
+        let original =
+            serde_json::to_vec(&WorkItemsProjection::empty(UtcTimestamp::now())).unwrap();
+        std::fs::write(&works, &original).unwrap();
+        std::fs::write(&ledger, b"invalid row\n").unwrap();
+
+        // The captured ledger is unreadable. Decoding it would fail the pass
+        // for a reason the superseding writer already removed.
+        let (report, (), _) = replace_healthy_work_events_with_shared_loader(
+            &works,
+            || {
+                std::fs::write(&ledger, b"")?;
+                Ok((Vec::new(), ()))
+            },
+            Some(&ledger),
+        )
+        .expect("the superseding ledger is captured and published");
+        assert_eq!(report.publication_retries, 1);
+        assert!(std::fs::read(&ledger).unwrap().is_empty());
+
+        std::fs::write(&works, &original).unwrap();
+        std::fs::write(&ledger, b"invalid row\n").unwrap();
+        let error = replace_healthy_work_events_with_publication_retries(
+            &works,
+            || {
+                std::fs::write(&ledger, b"")?;
+                Ok((Vec::new(), ()))
+            },
+            Some(&ledger),
+            0,
+        )
+        .unwrap_err();
+        assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
+        assert_eq!(std::fs::read(&works).unwrap(), original);
+        assert!(std::fs::read(&ledger).unwrap().is_empty());
+    }
+
+    /// Clears the per-attempt writer even when an assertion unwinds.
+    struct PublicationWriter;
+
+    impl PublicationWriter {
+        fn install(writer: impl FnMut() + 'static) -> Self {
+            BEFORE_REBUILD_PUBLICATION.with(|slot| slot.replace(Some(Box::new(writer))));
+            Self
+        }
+    }
+
+    impl Drop for PublicationWriter {
+        fn drop(&mut self) {
+            BEFORE_REBUILD_PUBLICATION.with(|slot| slot.replace(None));
+        }
+    }
+
+    fn append_newline(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn healthy_empty_works(dir: &Path) -> PathBuf {
+        let works = dir.join("works.json");
+        std::fs::write(
+            &works,
+            serde_json::to_vec(&WorkItemsProjection::empty(UtcTimestamp::now())).unwrap(),
+        )
+        .unwrap();
+        works
+    }
+
+    /// Finding 60 option 1: a Works writer that lands while the sources load
+    /// must not cost the pass its validated sources.
+    #[test]
+    fn healthy_rebuild_republishes_loaded_sources_over_a_concurrent_works_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = healthy_empty_works(temp.path());
+        let sources = sources_from_refs(&event_with_own_container(), 1);
+
+        let (report, (), _) = replace_healthy_work_events_with_shared_loader(
+            &works,
+            || {
+                append_newline(&works);
+                Ok((sources, ()))
+            },
+            None,
+        )
+        .expect("the loaded sources are folded onto the writer's state");
+
+        assert_eq!(report.publication_retries, 1);
+        assert_eq!(report.applied, 1);
+        let projection = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        assert!(projection
+            .work_items
+            .iter()
+            .any(|item| item.id == "work-owned"));
+    }
+
+    #[test]
+    fn healthy_rebuild_gives_up_after_the_publication_retry_bound() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = healthy_empty_works(temp.path());
+        let sources = sources_from_refs(&event_with_own_container(), 1);
+        let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _writer = PublicationWriter::install({
+            let (attempts, works) = (std::rc::Rc::clone(&attempts), works.clone());
+            move || {
+                attempts.set(attempts.get() + 1);
+                append_newline(&works);
+            }
+        });
+
+        let error =
+            replace_healthy_work_events_with_shared_loader(&works, || Ok((sources, ())), None)
+                .unwrap_err();
+
+        assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
+        assert_eq!(attempts.get(), REBUILD_PUBLICATION_RETRIES + 1);
+        let projection = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        assert!(
+            projection.work_items.is_empty(),
+            "a pass that never won the lock must not publish"
+        );
+    }
+
+    #[test]
+    fn recovery_rebuild_is_not_republished_after_a_concurrent_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = healthy_empty_works(temp.path());
+        let sources = sources_from_refs(&event_with_own_container(), 1);
+        let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _writer = PublicationWriter::install({
+            let attempts = std::rc::Rc::clone(&attempts);
+            move || attempts.set(attempts.get() + 1)
+        });
+
+        let error = rebuild_work_events_with_shared_loader(
+            &works,
+            || {
+                append_newline(&works);
+                Ok((sources, ()))
+            },
+            None,
+            true,
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
+        assert_eq!(attempts.get(), 1, "recovery keeps its first snapshot");
     }
 
     #[test]
@@ -4266,12 +5013,24 @@ mod tests {
             Some("snapshot")
         );
         let mut expected = grouped_state();
-        expected.record(added, "fp-new");
+        expected.record(added.clone(), "fp-new");
         assert_eq!(load_work_events_intake_state(&path), expected);
 
         let mut unchanged = WorkEventsIntakeStore::open(&path);
         assert!(!unchanged.is_dirty());
         assert_eq!(unchanged.save().expect("noop save").groups_written, 0);
+
+        // A full rebuild replaces all groups. The snapshot lives in the index.
+        let mut rebuilt = unchanged.group_sources(group).unwrap().clone();
+        unchanged.clear();
+        unchanged.set_group(group, Some("rebuilt".into()), rebuilt.clone());
+        assert_eq!(unchanged.save().unwrap().groups_written, 0);
+        rebuilt.insert(added.clone(), "fp-NEW".into());
+        unchanged.set_group(group, None, rebuilt);
+        assert_eq!(unchanged.save().unwrap().groups_written, 1);
+        assert!(WorkEventsIntakeStore::open(&path)
+            .group_sources(group)
+            .is_some_and(|rows| rows[&added] == "fp-NEW"));
     }
 
     /// Issue #4397 AC-5: the legacy flat file migrates verbatim, and the

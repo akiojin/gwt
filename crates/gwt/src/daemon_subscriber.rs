@@ -1528,13 +1528,23 @@ pub(crate) async fn inspect_project_owner_within(
     endpoint: &DaemonEndpoint,
     deadline: Duration,
 ) -> Result<ProjectOwnerIdentity, String> {
-    let value = tokio::time::timeout(
+    validate_project_owner_health(
+        read_project_owner_health_within(client, deadline).await?,
+        endpoint,
+    )
+}
+
+/// The owner's raw health reply, read within the caller's deadline.
+pub(crate) async fn read_project_owner_health_within(
+    client: &crate::project_runtime::client::ProjectRuntimeClient,
+    deadline: Duration,
+) -> Result<serde_json::Value, String> {
+    tokio::time::timeout(
         deadline,
         client.command(crate::project_runtime::events::OwnerCommand::Health),
     )
     .await
-    .map_err(|_| HEALTH_TIMEOUT.to_string())??;
-    validate_project_owner_health(value, endpoint)
+    .map_err(|_| HEALTH_TIMEOUT.to_string())?
 }
 
 pub(crate) fn validate_project_owner_health(

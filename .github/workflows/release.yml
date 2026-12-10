@@ -1,14 +1,22 @@
 name: Release
 
+# Issue #8213 (the release-flow spec): a push to develop publishes a
+# release candidate (`vX.Y.Z-rc.N`, a GitHub prerelease) and a push to main
+# publishes the formal release promoted from one. Both run the same build
+# jobs; `create-tag` decides which of the two this run is from its ref.
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 # Issue #4119: serialize release runs without cancelling one. A release creates
 # a tag and uploads assets, so cancel-in-progress would leave a partial release;
 # a second push to main waits for the first run instead. Pinned by
 # crates/gwt/tests/ci_concurrency_contract_test.rs.
+# The group is per ref, so develop keeps one candidate build running and one
+# waiting; GitHub replaces the waiting run with the newest push, whose tree
+# contains the pushes it replaced. A candidate is therefore numbered per
+# build, not per merge.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -24,18 +32,26 @@ jobs:
   create-tag:
     name: Create Tag and Release
     runs-on: ubuntu-latest
-    # Only run on release branch merges or manual trigger
-    # Supports: merge commit and workflow_dispatch
+    # main: only release branch merges or a manual trigger (merge commit and
+    # workflow_dispatch). develop: every push; the candidate step below decides
+    # whether this push publishes one.
     if: |
       github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/develop' ||
       startsWith(github.event.head_commit.message, 'chore(release):') ||
       contains(github.event.head_commit.message, 'from akiojin/release/') ||
       contains(github.event.head_commit.message, 'from akiojin/develop')
     outputs:
+      # Empty when a develop push publishes no candidate; the build jobs skip.
       tag_name: ${{ steps.tag.outputs.tag_name }}
       version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
+      # Candidate numbering reads every tag and the commits since the latest
+      # formal one.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # Issue #3545 AC-3: `main` is the default branch, so any closing keyword
       # that reached it with this merge (Release PR body, carried commit
@@ -43,7 +59,7 @@ jobs:
       # Reopen those Issues with a marker comment. A guard failure must not
       # block the release build, so the step only annotates the run.
       - name: Reopen Issues closed by the release merge
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,20 +68,36 @@ jobs:
           python3 scripts/release_close_guard.py \
             --merge-sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Fetch tags
+        run: git fetch --tags --force
+
       - name: Get version from Cargo.toml
         id: tag
         run: |
-          VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          set -euo pipefail
+          if [ "$GITHUB_REF" = "refs/heads/develop" ]; then
+            PLAN=$(python3 scripts/release_candidate.py next)
+            echo "$PLAN"
+            SKIP=$(sed -n 's/^skip=//p' <<<"$PLAN")
+            if [ -n "$SKIP" ]; then
+              echo "No release candidate for this push: $SKIP" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            VERSION=$(sed -n 's/^version=//p' <<<"$PLAN")
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "previous=$(sed -n 's/^previous=//p' <<<"$PLAN")" >> "$GITHUB_OUTPUT"
+          else
+            VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           TAG_NAME="v${VERSION}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION, Tag: $TAG_NAME"
 
-      - name: Fetch tags
-        run: git fetch --tags
-
       - name: Check if tag exists
         id: check-tag
+        if: steps.tag.outputs.tag_name != ''
         run: |
           TAG_NAME="${{ steps.tag.outputs.tag_name }}"
           if git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
@@ -76,6 +108,8 @@ jobs:
             echo "Tag $TAG_NAME does not exist"
           fi
 
+      # The tag names the commit this run builds: the release merge on main,
+      # or the develop commit a candidate was built from.
       - name: Create and push tag
         if: steps.check-tag.outputs.exists == 'false'
         run: |
@@ -90,7 +124,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ steps.tag.outputs.tag_name }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+          PREVIOUS: ${{ steps.tag.outputs.previous }}
         run: |
+          # A candidate is a prerelease: GitHub never reports it as the latest
+          # release, so the formal channel does not see it.
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release create "$TAG_NAME" \
+              --title "$TAG_NAME" \
+              --notes "Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}" \
+              --prerelease \
+              --draft
+            exit 0
+          fi
+
           # Extract changelog for this version
           if [ -f CHANGELOG.md ]; then
             NOTES=$(sed -n "/## \[${TAG_NAME#v}\]/,/## \[/p" CHANGELOG.md | head -n -1)
@@ -106,6 +153,7 @@ jobs:
   build-gwt:
     name: Build gwt (${{ matrix.platform }})
     needs: create-tag
+    if: needs.create-tag.outputs.tag_name != ''
     runs-on: ${{ matrix.os }}
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
@@ -140,6 +188,17 @@ jobs:
             archive_name: gwt-windows-x86_64.zip
     steps:
       - uses: actions/checkout@v7
+      # Issue #8213: develop carries the version of the last formal release.
+      # A release candidate is built from that source with its own version, so
+      # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
+      # this checkout; Cargo rewrites Cargo.lock for the workspace packages.
+      - name: Apply release candidate version
+        if: needs.create-tag.outputs.prerelease == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
       - name: Reset broken pre-installed Rust on macOS runners
         if: runner.os == 'macOS'
         shell: bash
@@ -282,12 +341,24 @@ jobs:
   build-msi:
     name: Build MSI installer (Windows)
     needs: create-tag
+    if: needs.create-tag.outputs.tag_name != ''
     runs-on: windows-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
       WIX_VERSION: "6.0.2"
     steps:
       - uses: actions/checkout@v7
+      # Issue #8213: develop carries the version of the last formal release.
+      # A release candidate is built from that source with its own version, so
+      # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
+      # this checkout; Cargo rewrites Cargo.lock for the workspace packages.
+      - name: Apply release candidate version
+        if: needs.create-tag.outputs.prerelease == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: x86_64-pc-windows-msvc
@@ -305,7 +376,10 @@ jobs:
       - name: Build MSI
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$env:RELEASE_VERSION -bindpath gwt=target/x86_64-pc-windows-msvc/release
+          # An MSI ProductVersion is numeric. Every candidate of X.Y.Z and its
+          # formal release carry X.Y.Z; wix/main.wxs lets one replace another.
+          $msiVersion = $env:RELEASE_VERSION -replace '-rc\..*$', ''
+          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$msiVersion -bindpath gwt=target/x86_64-pc-windows-msvc/release
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -315,6 +389,7 @@ jobs:
   build-dmg:
     name: Build DMG installer (macOS ${{ matrix.expected_arch }})
     needs: create-tag
+    if: needs.create-tag.outputs.tag_name != ''
     runs-on: macos-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
@@ -330,6 +405,17 @@ jobs:
             dmg_name: gwt-macos-x86_64.dmg
     steps:
       - uses: actions/checkout@v7
+      # Issue #8213: develop carries the version of the last formal release.
+      # A release candidate is built from that source with its own version, so
+      # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
+      # this checkout; Cargo rewrites Cargo.lock for the workspace packages.
+      - name: Apply release candidate version
+        if: needs.create-tag.outputs.prerelease == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' Cargo.toml
+          grep -m1 '^version = ' Cargo.toml
       - name: Reset broken pre-installed Rust on macOS runners
         shell: bash
         run: |
@@ -536,8 +622,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release edit "${{ needs.create-tag.outputs.tag_name }}" --draft=false
+      # A candidate is not the published result of a report; the formal
+      # release promoted from it is.
       - name: Record published results on feedback reports
-        if: github.repository == 'akiojin/gwt'
+        if: github.repository == 'akiojin/gwt' && needs.create-tag.outputs.prerelease != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.create-tag.outputs.tag_name }}

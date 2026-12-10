@@ -224,7 +224,13 @@ pub fn snapshot(
     let observed_at = gwt_core::timestamp::UtcTimestamp::now();
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
-    snapshot_from_inventory(repo, update, observed_at, &inventory)
+    snapshot_from_inventory(repo, update, observed_at, &inventory).current
+}
+
+struct CurrentObservation {
+    current: Result<PmCurrentSnapshot, String>,
+    pr_fetched_at: Option<UtcTimestamp>,
+    pr_cache_ttl_secs: u64,
 }
 
 fn snapshot_from_inventory(
@@ -232,7 +238,7 @@ fn snapshot_from_inventory(
     update: Option<&gwt_core::update::UpdateState>,
     observed_at: UtcTimestamp,
     inventory: &crate::session_inventory::SessionInventory,
-) -> Result<PmCurrentSnapshot, String> {
+) -> CurrentObservation {
     let monitor = crate::cli::issue::load_monitor_agent_status(repo, inventory.sessions.len()).map(
         |(mut status, _capacity)| {
             crate::cli::issue::merge_board_escalations_into_needs_human(repo, &mut status);
@@ -292,7 +298,7 @@ fn snapshot_from_inventory(
     };
     // Reuse pr.list's budget/TTL read, without advancing its escalation history.
     // A failed refresh can still expose the previous observation and its time.
-    let _ = gwt_git::pr_status::fetch_pr_inventory_cached(repo, &cache_path, &options);
+    let _ = gwt_git::pr_status::refresh_pr_inventory_cache(repo, &cache_path, &options);
     let cache = gwt_git::pr_status::PrInventoryCache::load(&cache_path);
     (facts.release, facts.release_observed_at) = release_from_cache(&cache);
     facts.review_attention = review_attention_from_cache(&cache);
@@ -311,6 +317,18 @@ fn snapshot_from_inventory(
             gwt_core::update::UpdateState::Failed { .. } => {}
         }
     }
+    CurrentObservation {
+        current: current_from_facts(repo, observed_at, facts),
+        pr_fetched_at: cache.fetched_at,
+        pr_cache_ttl_secs: options.cache_ttl_secs,
+    }
+}
+
+fn current_from_facts(
+    repo: &Path,
+    observed_at: UtcTimestamp,
+    facts: PmMonitorFacts,
+) -> Result<PmCurrentSnapshot, String> {
     let status = latest_status(repo)
         .map_err(|error| format!("PM current status could not be loaded: {error}"))?;
     let stale_minutes = status

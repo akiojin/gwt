@@ -1005,6 +1005,7 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/web/__tests__/surface-naming.test.mjs",
     "scripts/ci_specs_only.py",
     "scripts/test_ci_specs_only.py",
+    "scripts/test_release_candidate.py",
     "scripts/validate-specs.mjs",
     "scripts/validate-specs.test.mjs",
 ];

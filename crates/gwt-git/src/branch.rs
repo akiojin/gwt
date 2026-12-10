@@ -309,7 +309,15 @@ pub fn cleanup_readiness_base_target_with_known_refs(
     Ok(None)
 }
 
-/// Successful merge/no-changes verdicts for immutable (branch, base) tips.
+/// Flush verdicts stored during a scan to the persistent cache file
+/// (Issue #8121 round 11). Stores are batched in memory; callers that run a
+/// whole scan call this once at the end so the file is written at most once
+/// per scan instead of once per verdict.
+pub fn flush_cleanup_verdict_cache(repo_path: &Path) {
+    crate::merge_verdict_cache::flush(repo_path);
+}
+
+/// Completed cleanup-readiness verdicts for immutable (branch, base) tips.
 /// Keep one cache per repository; errors are retried rather than cached.
 #[derive(Debug, Default)]
 pub struct CleanupReadinessCache {
@@ -338,7 +346,7 @@ impl CleanupReadinessCache {
             let reason = if let Some(reason) = self.verdicts.get(&key) {
                 *reason
             } else {
-                // Issue #8121: a positive verdict stored by an earlier process
+                // Issue #8121: a verdict stored by an earlier process
                 // answers before any git runs.
                 let persisted = crate::merge_verdict_cache::cached_readiness(
                     repo_path,
@@ -346,7 +354,7 @@ impl CleanupReadinessCache {
                     &base_tip.sha,
                 );
                 let reason = if let Some(persisted) = persisted {
-                    Some(CleanupReadinessReason::from(persisted))
+                    persisted.map(CleanupReadinessReason::from)
                 } else {
                     // Use the captured SHAs, so a ref moving during this scan
                     // cannot store a newer result under the older cache key.
@@ -365,16 +373,14 @@ impl CleanupReadinessCache {
                     } else {
                         None
                     };
-                    // Only positive verdicts are persisted; "not ready" stays
-                    // in this process-local cache.
-                    if let Some(reason) = computed {
-                        crate::merge_verdict_cache::store_readiness(
-                            repo_path,
-                            &branch_tip.sha,
-                            &base_tip.sha,
-                            reason.into(),
-                        );
-                    }
+                    // Both diff comparisons must complete before a negative
+                    // verdict can be written. Git errors return above.
+                    crate::merge_verdict_cache::store_readiness(
+                        repo_path,
+                        &branch_tip.sha,
+                        &base_tip.sha,
+                        computed.map(Into::into),
+                    );
                     computed
                 };
                 // Prune obsolete tips only on insertion, keeping warm lookups constant-time.
@@ -987,6 +993,42 @@ mod tests {
             .unwrap();
         assert_eq!(restarted, Some(first));
         assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 0);
+    }
+
+    #[test]
+    fn cleanup_readiness_reloads_negative_verdict_for_exact_tip_pair() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_named_repo(repo);
+        run(&["update-ref", "refs/remotes/origin/develop", "HEAD"], repo);
+        run(&["checkout", "-b", "work/unmerged"], repo);
+        make_commit(repo, "unmerged.txt", "work", "unmerged change");
+        let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+
+        assert_eq!(
+            CleanupReadinessCache::default()
+                .base_target(repo, "work/unmerged", &tips)
+                .unwrap(),
+            None
+        );
+        // A restart after the scan-end flush, not after a crash mid-scan.
+        flush_cleanup_verdict_cache(repo);
+        crate::merge_verdict_cache::forget_memoized_file(repo);
+
+        let mut restarted = CleanupReadinessCache::default();
+        let before = gwt_core::process::thread_git_spawn_count();
+        assert_eq!(
+            restarted.base_target(repo, "work/unmerged", &tips).unwrap(),
+            None
+        );
+        assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 0);
+
+        run(&["update-ref", "refs/remotes/origin/develop", "HEAD"], repo);
+        let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+        let target = restarted.base_target(repo, "work/unmerged", &tips).unwrap();
+        assert_eq!(target.unwrap().reason, CleanupReadinessReason::Merged);
     }
 
     #[test]

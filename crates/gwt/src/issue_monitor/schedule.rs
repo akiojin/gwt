@@ -476,22 +476,26 @@ fn context(
     prefs: &IssueMonitorPrefs,
     sessions: &Path,
 ) -> (BTreeMap<u64, u64>, BTreeMap<u64, String>) {
-    let specs: BTreeMap<_, _> = prefs
-        .terminal_queues
-        .values()
-        .flat_map(|queue| &queue.entries)
-        .filter_map(|entry| {
-            crate::issue_monitor_worker::cached_agent_member_spec_owner(root, entry.number)
-                .map(|owner| (entry.number, owner))
-        })
-        .collect();
-    // Observe the Session ledger once for the queue, rather than once per SPEC.
-    let historical = crate::agent_names::previous_spec_members(
-        root,
-        sessions,
-        &specs.values().copied().collect(),
-    );
-    (specs, historical)
+    // Every owner lookup below resolves this project's Issue cache from the
+    // repository identity. Resolve it once per call, not once per Issue.
+    gwt_core::repo_hash::with_repo_identity_memo(|_| {
+        let specs: BTreeMap<_, _> = prefs
+            .terminal_queues
+            .values()
+            .flat_map(|queue| &queue.entries)
+            .filter_map(|entry| {
+                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, entry.number)
+                    .map(|owner| (entry.number, owner))
+            })
+            .collect();
+        // Observe the Session ledger once for the queue, rather than once per SPEC.
+        let historical = crate::agent_names::previous_spec_members(
+            root,
+            sessions,
+            &specs.values().copied().collect(),
+        );
+        (specs, historical)
+    })
 }
 
 pub fn mutate_project_agent_schedule(
@@ -766,6 +770,14 @@ impl IssueMonitorState {
     }
 
     pub fn agent_schedule_launch_exclusion(&self, number: u64) -> Option<String> {
+        self.agent_schedule_launch_exclusion_in(&SharedPrefs::new(), number)
+    }
+
+    pub(super) fn agent_schedule_launch_exclusion_in(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+    ) -> Option<String> {
         if self
             .agent_roster
             .as_ref()
@@ -826,7 +838,7 @@ impl IssueMonitorState {
                 && !self.agent_has_other_pending_claim(number, member_id)
                 && !self.agent_schedule_ineligible.contains_key(member_id)
                 && !self
-                    .prefs()
+                    .shared_prefs(prefs)
                     .registered_launch_profiles_for_issue(number)
                     .is_empty();
             return (!available)
@@ -873,7 +885,7 @@ impl IssueMonitorState {
                 .first()
                 .is_none_or(|profile| profile.agent_member_id.is_none()))
             || self
-                .prefs()
+                .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(number)
                 .iter()
                 .any(|profile| profile.agent_member_id.as_deref() == Some(id));

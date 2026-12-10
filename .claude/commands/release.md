@@ -106,7 +106,7 @@ git pull origin develop
 ### 3. リリース対象コミット確認
 
 ```bash
-PREV_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -1)
+PREV_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
 ```
 
 上記で取得したタグから現在までのコミット数を確認:

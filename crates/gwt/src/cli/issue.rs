@@ -7777,8 +7777,14 @@ where
     F: FnMut(&std::path::Path) -> Result<(), String>,
 {
     let cache_root = env.cache_root();
-    let before = crate::issue_cache::issue_cache_source_fingerprint(&cache_root)
-        .map_err(|err| SpecOpsError::from(ApiError::Network(err)))?;
+    // Unvalidated or missing entries queue an index refresh after their
+    // commit regardless of the previous indexed document contents.
+    let before = if force_rebuild {
+        None
+    } else {
+        crate::issue_cache::issue_cache_source_fingerprint(&cache_root)
+            .map_err(|err| SpecOpsError::from(ApiError::Network(err)))?
+    };
     let snapshot = match env.client().fetch(number, since)? {
         gwt_github::FetchResult::Updated(snapshot) => snapshot,
         gwt_github::FetchResult::NotModified => {
@@ -7803,9 +7809,14 @@ where
     else {
         return Err(SpecOpsError::CacheConflict(number));
     };
-    let after = crate::issue_cache::issue_cache_source_fingerprint(&cache_root)
-        .map_err(|err| SpecOpsError::from(ApiError::Network(err)))?;
-    if force_rebuild || crate::issue_cache::issue_cache_source_changed(&before, &after) {
+    let needs_index_refresh = if force_rebuild {
+        true
+    } else {
+        let after = crate::issue_cache::issue_cache_source_fingerprint(&cache_root)
+            .map_err(|err| SpecOpsError::from(ApiError::Network(err)))?;
+        crate::issue_cache::issue_cache_source_changed(&before, &after)
+    };
+    if needs_index_refresh {
         // Issue #4087 AC-3: the snapshot is already committed; the index is a
         // derived artifact. A runner failure (deadline kill, exit 143) used to
         // fail this read and withhold the receipt, so every following read
@@ -12008,6 +12019,7 @@ mod tests {
                 downloaded_at: "2026-11-08T18:38:00Z".into(),
                 origin: gwt_core::update::PendingUpdateOrigin::Automatic,
                 auto_apply_deferred: false,
+                target_exe: None,
             },
         )
         .unwrap();
@@ -21511,6 +21523,7 @@ command = "my-agent-cli"
         env.client.seed(updated.clone());
 
         let mut rebuild_calls = Vec::new();
+        crate::issue_cache::take_issue_source_fingerprint_scans();
         let entry = refresh_issue_cache_with_index_rebuild(&mut env, updated.number, |repo_path| {
             rebuild_calls.push(repo_path.to_path_buf());
             Ok(())
@@ -21519,6 +21532,7 @@ command = "my-agent-cli"
 
         assert_eq!(entry.snapshot.state, IssueState::Closed);
         assert_eq!(rebuild_calls, vec![env.repo_path().to_path_buf()]);
+        assert_eq!(crate::issue_cache::take_issue_source_fingerprint_scans(), 2);
     }
 
     /// Issue #4087 AC-3: the cache write and its validation receipt do not
@@ -21543,12 +21557,18 @@ command = "my-agent-cli"
         env.client.seed(remote.clone());
 
         let mut rebuild_calls = 0;
+        crate::issue_cache::take_issue_source_fingerprint_scans();
         let first =
             load_or_refresh_issue_with_index_rebuild(&mut env, remote.number, false, |_| {
                 rebuild_calls += 1;
                 Err("injected rebuild failure".to_string())
             })
             .expect("an index rebuild failure must not fail the cache write");
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            0,
+            "an unconditional rebuild does not need a full cache comparison"
+        );
         assert_eq!(first.snapshot.title, remote.title);
         assert!(
             Cache::new(env.cache_root())

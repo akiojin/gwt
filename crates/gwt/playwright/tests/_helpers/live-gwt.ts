@@ -116,13 +116,12 @@ export async function installLiveGwtInitScript(
       (window as any).__gwtPlaywrightMessages = [];
       (window as any).__gwtPlaywrightMessageSequence = 0;
       const NativeWebSocket = window.WebSocket;
-      window.WebSocket = new Proxy(NativeWebSocket, {
-        construct(Target, args) {
-          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
-          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
-          socket.addEventListener("message", (event) => {
+      // Issue #8121: a spliced projection frame arrives as binary; the page
+      // rebuilds its text and reports it here.
+      const record = (data: unknown) => {
+            if (typeof data !== "string") return;
             try {
-              const payload = JSON.parse(String(event.data));
+              const payload = JSON.parse(data);
               const sequence = ((window as any).__gwtPlaywrightMessageSequence as number) + 1;
               (window as any).__gwtPlaywrightMessageSequence = sequence;
               const messages = (window as any).__gwtPlaywrightMessages as Array<{
@@ -137,7 +136,13 @@ export async function installLiveGwtInitScript(
             } catch {
               /* non-JSON backend frames are irrelevant to the test bridge */
             }
-          });
+      };
+      (window as any).__gwtPlaywrightRecordFrame = record;
+      window.WebSocket = new Proxy(NativeWebSocket, {
+        construct(Target, args) {
+          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
+          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
+          socket.addEventListener("message", (event) => record(event.data));
           return socket;
         },
       });

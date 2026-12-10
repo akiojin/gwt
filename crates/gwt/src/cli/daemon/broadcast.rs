@@ -23,7 +23,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -223,7 +223,23 @@ pub struct BroadcastHub {
     issue_monitor_materializers: Arc<AtomicUsize>,
     gui_windows: Arc<AtomicUsize>,
     gui_window_detached_at: Arc<Mutex<Option<Instant>>>,
+    /// Counts `subscribe` calls: a publisher that skips a repeat reads it to
+    /// learn that a receiver arrived after the frame it would be repeating.
+    subscriptions: Arc<AtomicU64>,
+    issue_monitor_inbox_sent: Arc<Mutex<Option<IssueMonitorInboxSent>>>,
 }
+
+/// The last Issues inbox published and what has happened to it since.
+struct IssueMonitorInboxSent {
+    inbox: Value,
+    subscriptions: u64,
+    repeats_skipped: u32,
+}
+
+/// An unchanged Issues inbox is still republished after this many skipped
+/// publications. The hub has no replay buffer, so this repeat is what a
+/// receiver that lagged past the last inbox frame recovers from.
+pub(crate) const ISSUE_MONITOR_INBOX_REPEATS_SKIPPED: u32 = 11;
 
 impl Default for BroadcastHub {
     fn default() -> Self {
@@ -235,6 +251,8 @@ impl Default for BroadcastHub {
             issue_monitor_materializers: Arc::new(AtomicUsize::new(0)),
             gui_windows: Arc::new(AtomicUsize::new(0)),
             gui_window_detached_at: Arc::new(Mutex::new(None)),
+            subscriptions: Arc::new(AtomicU64::new(0)),
+            issue_monitor_inbox_sent: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -251,7 +269,35 @@ impl BroadcastHub {
         let sender = guard
             .entry(channel.to_string())
             .or_insert_with(|| broadcast::channel(DEFAULT_CHANNEL_CAPACITY).0);
+        self.subscriptions.fetch_add(1, Ordering::SeqCst);
         sender.subscribe()
+    }
+
+    /// Whether this Issues inbox has to be published. The inbox carries every
+    /// queued Issue with its body, and a monitor at rest produces the same one
+    /// on every tick. It is due when it differs from the last one published,
+    /// when a receiver subscribed since, and once every
+    /// `ISSUE_MONITOR_INBOX_REPEATS_SKIPPED` skipped repeats.
+    pub(crate) fn issue_monitor_inbox_is_due(&self, inbox: &Value) -> bool {
+        let subscriptions = self.subscriptions.load(Ordering::SeqCst);
+        let mut sent = self
+            .issue_monitor_inbox_sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sent) = sent.as_mut().filter(|sent| {
+            sent.subscriptions == subscriptions
+                && sent.repeats_skipped < ISSUE_MONITOR_INBOX_REPEATS_SKIPPED
+                && sent.inbox == *inbox
+        }) {
+            sent.repeats_skipped += 1;
+            return false;
+        }
+        *sent = Some(IssueMonitorInboxSent {
+            inbox: inbox.clone(),
+            subscriptions,
+            repeats_skipped: 0,
+        });
+        true
     }
 
     pub(crate) fn acquire_issue_monitor_materializer(&self) -> IssueMonitorMaterializerLease {
@@ -560,7 +606,27 @@ mod tests {
     use super::{
         BroadcastHub, IssueMonitorControlQueueError, DEFAULT_CHANNEL_CAPACITY,
         GUI_WINDOW_RECONNECT_GRACE, ISSUE_MONITOR_CONTROL_CAPACITY,
+        ISSUE_MONITOR_INBOX_REPEATS_SKIPPED,
     };
+
+    #[test]
+    fn an_unchanged_issue_monitor_inbox_is_due_only_for_new_receivers_and_the_bound() {
+        let hub = BroadcastHub::new();
+        let inbox = json!([{"issue": {"number": 1}}]);
+        assert!(hub.issue_monitor_inbox_is_due(&inbox));
+        assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+
+        assert!(hub.issue_monitor_inbox_is_due(&json!([{"issue": {"number": 2}}])));
+        assert!(hub.issue_monitor_inbox_is_due(&inbox));
+
+        let _late = hub.subscribe("issues");
+        assert!(hub.issue_monitor_inbox_is_due(&inbox), "a late receiver");
+        for _ in 0..ISSUE_MONITOR_INBOX_REPEATS_SKIPPED {
+            assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+        }
+        assert!(hub.issue_monitor_inbox_is_due(&inbox), "a lagged receiver");
+        assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+    }
 
     #[test]
     fn subscribe_creates_channel_lazily() {

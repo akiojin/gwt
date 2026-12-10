@@ -2902,6 +2902,15 @@ pub(crate) fn archive_untracked_work_events_for_recovery(worktree: &Path) -> io:
                 "Work event changed during execution recovery",
             ));
         }
+        // Issue #8121: the ingest folded this shard from the worktree store.
+        // Tell it the removal is ours before the file goes, so the missing
+        // source drops its fingerprint instead of forcing a full rebuild.
+        if let Err(error) = gwt_core::work_events_intake::retire_worktree_source(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(worktree),
+            &gwt_core::work_events_intake::RetiredWorktreeSource::new(worktree, &dirty.path),
+        ) {
+            tracing::warn!(%error, path = %source.display(), "retired Work event source was not recorded");
+        }
         fs::remove_file(&source)?;
         archived += 1;
     }
@@ -3021,7 +3030,47 @@ pub(crate) fn work_event_dirty_paths(worktree: &Path) -> Result<Vec<WorkEventDir
 pub(crate) fn work_event_dirty_paths_for_diagnosis(
     worktree: &Path,
 ) -> Result<Vec<WorkEventDirtyPath>, ()> {
-    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now())
+    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now()).0
+}
+
+/// Worktree-local observations for one display projection. Delivery and
+/// execution operations still perform their usual independent checks.
+#[derive(Default)]
+pub(super) struct ProjectionWorkEventScans(WorkEventScanCache);
+
+impl ProjectionWorkEventScans {
+    pub(super) fn read(&mut self, worktree: &Path) -> Result<Vec<WorkEventDirtyPath>, ()> {
+        if let Some((_, paths)) = self.0.get(worktree) {
+            return Ok(paths.clone());
+        }
+        let (result, fingerprint) =
+            work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now());
+        if let (Ok(paths), Some(fingerprint)) = (&result, fingerprint) {
+            self.0
+                .insert(worktree.to_path_buf(), (fingerprint, paths.clone()));
+        }
+        result
+    }
+
+    pub(super) fn dependencies(&self) -> WorkEventDiagnosisDependencies {
+        WorkEventDiagnosisDependencies(
+            self.0
+                .iter()
+                .map(|(path, (stamp, _))| (path.clone(), *stamp))
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct WorkEventDiagnosisDependencies(Vec<(PathBuf, [u8; 32])>);
+
+impl WorkEventDiagnosisDependencies {
+    pub(super) fn unchanged(&self) -> bool {
+        self.0.iter().all(|(path, stamp)| {
+            work_event_store_fingerprint(path).is_some_and(|(current, _)| current == *stamp)
+        })
+    }
 }
 
 /// Timestamps younger than this cannot prove that no later write shares
@@ -3043,12 +3092,12 @@ fn work_event_scan_cache() -> std::sync::MutexGuard<'static, WorkEventScanCache>
 fn work_event_dirty_paths_for_diagnosis_at(
     worktree: &Path,
     now: std::time::SystemTime,
-) -> Result<Vec<WorkEventDirtyPath>, ()> {
+) -> (Result<Vec<WorkEventDirtyPath>, ()>, Option<[u8; 32]>) {
     let before = work_event_store_fingerprint(worktree);
     if let Some((digest, _)) = &before {
         if let Some((cached, dirty)) = work_event_scan_cache().get(worktree) {
             if cached == digest {
-                return Ok(dirty.clone());
+                return (Ok(dirty.clone()), Some(*digest));
             }
         }
     }
@@ -3069,9 +3118,10 @@ fn work_event_dirty_paths_for_diagnosis_at(
                 cache.clear();
             }
             cache.insert(worktree.to_path_buf(), (digest, dirty.clone()));
+            return (scanned, Some(digest));
         }
     }
-    scanned
+    (scanned, None)
 }
 
 /// Digest and newest timestamp of the files that decide the Work event
@@ -6578,18 +6628,25 @@ fn snapshot_verification_caller_authority(
     worktree: &Path,
     session_id: &str,
 ) -> io::Result<VerificationCallerAuthority> {
-    snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        || {
+            let session_path =
+                gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 fn snapshot_verification_caller_authority_with_session_loader(
     worktree: &Path,
     session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce() -> io::Result<gwt_agent::Session>,
 ) -> io::Result<VerificationCallerAuthority> {
-    verify_runtime_not_revoked(worktree, session_id)?;
+    verify_runtime_not_revoked(worktree, session_id, load_stop_requests)?;
     let Some(execution) =
         execution_state::load(worktree).map_err(|_| verification_caller_authority_error())?
     else {
@@ -6616,8 +6673,10 @@ fn snapshot_verification_caller_authority_with_session_loader(
         .map_err(|_| verification_caller_authority_error())?
         .ok_or_else(verification_caller_authority_error)?;
 
+    // The strict load has already validated this ledger and the current
+    // worktree publication. Rechecking the same immutable ledger adds no
+    // fresh authority evidence.
     if !execution_state::integrity_ok(&execution)
-        || !execution_state::generation_ledger_integrity_ok(&ledger)
         || ledger.current_effective_status() != Some(execution.status)
         || !matches!(
             execution.status,
@@ -6700,9 +6759,20 @@ fn snapshot_verification_caller_authority_with_session_loader(
     })
 }
 
+type RuntimeStopRequests = Vec<crate::issue_monitor::IssueMonitorRuntimeStopRequest>;
+type RuntimeStopRequestLoader = fn(&Path) -> io::Result<RuntimeStopRequests>;
+
+pub(super) fn load_runtime_stop_requests(prefs_path: &Path) -> io::Result<RuntimeStopRequests> {
+    crate::load_issue_monitor_prefs(prefs_path).map(|prefs| prefs.monitor_runtime_stop_requests)
+}
+
 /// A stopped runtime cannot borrow a resumed Session's sidecar to regain a slot.
 /// Requests remain scoped to the captured process incarnation, not the ECR.
-fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<()> {
+fn verify_runtime_not_revoked(
+    worktree: &Path,
+    session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
+) -> io::Result<()> {
     let denied = || {
         io::Error::new(
             ErrorKind::PermissionDenied,
@@ -6713,9 +6783,8 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
             ),
         )
     };
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
-            .map_err(|_| {
+    let requests = load_stop_requests(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
+        .map_err(|_| {
             io::Error::new(
                 ErrorKind::PermissionDenied,
                 concat!(
@@ -6725,8 +6794,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
                 ),
             )
         })?;
-    let requests = prefs
-        .monitor_runtime_stop_requests
+    let requests = requests
         .iter()
         .filter(|request| request.session_id == session_id)
         .collect::<Vec<_>>();
@@ -7137,10 +7205,15 @@ pub(crate) fn snapshot_current_generation_caller_binding(
     worktree: &Path,
     session_id: Option<&str>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |id| {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        |id| {
+            let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 /// Read-only projection diagnosis uses its already parsed Session snapshot.
@@ -7150,16 +7223,22 @@ pub(crate) fn snapshot_current_generation_caller_binding_for_projection(
     session_id: Option<&str>,
     session: Option<&gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |_| {
-        session
-            .cloned()
-            .ok_or_else(verification_caller_authority_error)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        execution_state::projection_runtime_stop_requests,
+        |_| {
+            session
+                .cloned()
+                .ok_or_else(verification_caller_authority_error)
+        },
+    )
 }
 
 fn snapshot_current_generation_caller_binding_with_session_loader(
     worktree: &Path,
     session_id: Option<&str>,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce(&str) -> io::Result<gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
     let (_, current_binding) =
@@ -7171,10 +7250,12 @@ fn snapshot_current_generation_caller_binding_with_session_loader(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(verification_caller_authority_error)?;
-    let authority =
-        snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-            load_session(session_id)
-        })?;
+    let authority = snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_stop_requests,
+        || load_session(session_id),
+    )?;
     if authority.execution_binding != current_binding {
         return Err(verification_caller_authority_error());
     }
@@ -15695,6 +15776,25 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         assert_eq!(fs::read(archive).unwrap(), original);
         assert!(!source.exists());
+        // Issue #8121: the removal, and only it, is recorded for the ingest.
+        let retired = gwt_core::work_events_intake::read_retired_worktree_sources(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(
+                &fixture.repo,
+            ),
+        )
+        .into_iter()
+        .collect::<Vec<_>>();
+        let [retired] = retired.as_slice() else {
+            panic!("exactly the archived shard is retired: {retired:?}");
+        };
+        let worktree = dunce::canonicalize(&fixture.repo).unwrap();
+        assert_eq!(retired.worktree, worktree.display().to_string());
+        assert_eq!(
+            dunce::canonicalize(source.parent().unwrap())
+                .unwrap()
+                .join(source.file_name().unwrap()),
+            worktree.join(&retired.path)
+        );
         assert!(fixture.event_shard_path("invalid-event").exists());
         assert!(fixture.event_shard_path(&staged.id).exists());
         assert_eq!(
@@ -16748,7 +16848,9 @@ fn default_integration_test_builds_a_guarded_binary() {
                 .path()
                 .join(format!("git-trace-{}.log", scans.get()));
             let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
-            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now).unwrap();
+            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now)
+                .0
+                .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
             // The trace variable is process-wide, so parallel tests write to
             // it too: count only Git processes opened on this repository.
@@ -16789,6 +16891,65 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.commit("chore(work): record pending Work events");
         assert_eq!(scan(), (Vec::new(), 1), "a commit is re-read");
         assert_eq!(scan(), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn projection_dirty_scan_shares_one_observation_and_checks_the_next_build() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        // Publish a settled observation without wall-clock sleeps.
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        let first = first.unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(stamp.is_some());
+
+        let mut build = ProjectionWorkEventScans::default();
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        let dependencies = build.dependencies();
+        assert!(dependencies.unchanged());
+
+        fixture.write_event_shard("pending-second", b"{}\n");
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        assert!(
+            !dependencies.unchanged(),
+            "a concurrent writer vetoes caching the completed projection"
+        );
+
+        let mut next = ProjectionWorkEventScans::default();
+        let current = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(current.len(), 2);
+        assert_eq!(next.read(&fixture.repo).unwrap(), current);
+    }
+
+    #[test]
+    fn projection_dirty_scan_stays_live_when_the_store_cannot_be_fingerprinted() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-before-replacement", b"{}\n");
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        assert!(stamp.is_some());
+        let mut original = ProjectionWorkEventScans::default();
+        assert_eq!(original.read(&fixture.repo), first);
+        let dependencies = original.dependencies();
+        assert!(dependencies.unchanged());
+
+        let store = fixture.repo.join(WORK_EVENT_STORE_RELATIVE);
+        let backup = store.with_file_name("saved-events");
+        fs::rename(&store, &backup).unwrap();
+        fs::write(&store, b"temporary file where the store belongs\n").unwrap();
+        assert!(work_event_store_fingerprint(&fixture.repo).is_none());
+        assert!(!dependencies.unchanged());
+        let mut build = ProjectionWorkEventScans::default();
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
+
+        fs::remove_file(&store).unwrap();
+        fs::rename(backup, store).unwrap();
+        fixture.write_event_shard("pending-after-replacement", b"{}\n");
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(direct.len(), 2);
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
     }
 
     #[test]

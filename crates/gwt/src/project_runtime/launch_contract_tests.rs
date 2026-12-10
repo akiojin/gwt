@@ -3007,6 +3007,122 @@ mod owner_checkpoint_contract_tests {
     use crate::project_runtime::{events::OwnerCommand, test_support::ProjectOwnerHarness};
     use std::sync::atomic::Ordering;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_accepted_start_work_shells_register_a_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let owner = ProjectOwnerHarness::start(&root).await.unwrap();
+        let client = owner.client();
+        let launch = |raw: &str, terminal_window_only: bool, command: &str, args: &[&str]| {
+            OwnerCommand::LaunchConfiguredShell {
+                id: owner.pane_id(raw),
+                operation_id: raw.into(),
+                terminal_window_only,
+                config: Box::new(crate::launch_wizard::ShellLaunchConfig {
+                    working_dir: Some(root.clone()),
+                    branch: None,
+                    base_branch: None,
+                    display_name: "Shell".into(),
+                    runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                    docker_service: None,
+                    docker_lifecycle_intent: Default::default(),
+                    windows_shell: None,
+                    env_vars: Default::default(),
+                    remove_env: Vec::new(),
+                    command_override: Some(command.into()),
+                    command_args_override: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+                }),
+                cols: 80,
+                rows: 24,
+            }
+        };
+        let (exe, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/d", "/s", "/c", "set /p input="])
+        } else {
+            ("/bin/cat", &[])
+        };
+        let shell_work = |raw: &str| {
+            gwt_core::workspace_projection::load_workspace_projection(&root)
+                .unwrap()
+                .and_then(|p| {
+                    p.agents
+                        .into_iter()
+                        .find(|a| a.session_id == owner.pane_id(raw))
+                })
+        };
+
+        client
+            .command(launch("terminal-restore", true, exe, args))
+            .await
+            .unwrap();
+        assert!(client
+            .command(launch(
+                "failed-work",
+                false,
+                "gwt-missing-shell-command",
+                &[]
+            ))
+            .await
+            .is_err());
+        let cancelled = launch("cancelled-work", false, exe, args);
+        client
+            .command(OwnerCommand::PendingCancelExact {
+                id: owner.pane_id("cancelled-work"),
+                operation_id: "cancelled-work".into(),
+                expected_request: serde_json::to_value(&cancelled).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(client.command(cancelled).await.is_err());
+        client
+            .command(launch("started-work", false, exe, args))
+            .await
+            .unwrap();
+        let registered =
+            shell_work("started-work").expect("registration must precede the launch receipt");
+        // The same canonical command is idempotent, including legacy callers that
+        // serialize no terminal-only flag.
+        let replay = launch("started-work", false, exe, args);
+        assert!(serde_json::to_value(&replay)
+            .unwrap()
+            .get("terminal_window_only")
+            .is_none());
+        client.command(replay).await.unwrap();
+        assert_eq!(
+            shell_work("started-work").unwrap().updated_at,
+            registered.updated_at
+        );
+        assert!(shell_work("terminal-restore").is_none());
+        assert!(shell_work("failed-work").is_none());
+        assert!(shell_work("cancelled-work").is_none());
+
+        // An owner without negotiated support sees the original Work launch and
+        // the exact same cancellation proof, including an arbitrary operation ID.
+        let endpoint_path = gwt_core::daemon::RuntimeScope::from_project_root(
+            &root,
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap()
+        .endpoint_path(&gwt_core::paths::gwt_home());
+        let endpoint = serde_json::from_slice(&std::fs::read(endpoint_path).unwrap()).unwrap();
+        let legacy = crate::project_runtime::client::ProjectRuntimeClient::new(&endpoint).unwrap();
+        let legacy_request = || launch("user-chosen-shell-operation", true, exe, args);
+        legacy.command(legacy_request()).await.unwrap();
+        assert!(shell_work("user-chosen-shell-operation").is_some());
+        let cancelled = legacy
+            .command(OwnerCommand::PendingCancelExact {
+                id: owner.pane_id("user-chosen-shell-operation"),
+                operation_id: "user-chosen-shell-operation".into(),
+                expected_request: serde_json::to_value(legacy_request()).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_ne!(cancelled["request_matches"], false);
+        owner.shutdown().await;
+    }
+
     #[test]
     fn launch_complete_dropped_prepared_handoff_defers_exact_cleanup() {
         let _env = gwt_core::test_support::env_lock()

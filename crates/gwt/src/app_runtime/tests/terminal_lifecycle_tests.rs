@@ -3131,6 +3131,7 @@ fn stage_host_drain_update(temp: &Path, version: &str) {
         downloaded_at: "2026-10-13T00:00:00Z".into(),
         origin: gwt_core::update::PendingUpdateOrigin::Automatic,
         auto_apply_deferred: false,
+        target_exe: None,
     })
     .unwrap();
 }

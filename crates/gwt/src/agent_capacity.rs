@@ -995,11 +995,12 @@ impl RuntimeProbe {
             })
             .map(sysinfo::Process::pid)
             .collect::<Vec<_>>();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             // Session liveness needs fresh identities for every process; CPU
             // counters are consumed only for GUI roots. On Windows, sampling
-            // every unrelated process repeats GetSystemTimes for each one.
+            // every unrelated process repeats GetSystemTimes for each one; on
+            // macOS it copies each one's argument block (Issue #8121).
             system.refresh_processes_specifics(
                 sysinfo::ProcessesToUpdate::Some(&gui_pids),
                 true,
@@ -1918,8 +1919,46 @@ mod tests {
         }
     }
 
+    /// Issue #8121: between samples only the processes that started, were
+    /// replaced or exited are read again; the table still follows them.
     #[test]
-    #[cfg(windows)]
+    #[cfg(unix)]
+    fn machine_sampling_follows_processes_that_start_and_exit() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let mut probe = RuntimeProbe::default();
+        let sample = |probe: &mut RuntimeProbe| {
+            probe
+                .sample_machine(&MachineCapacitySnapshot::default(), epoch_seconds())
+                .unwrap();
+        };
+        sample(&mut probe);
+        let mut child = gwt_core::process::hidden_command("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = sysinfo::Pid::from_u32(child.id());
+        sample(&mut probe);
+        let listed = probe.system.as_ref().unwrap().process(pid);
+        assert_eq!(
+            listed.map(|process| process.name().to_os_string()),
+            Some("sleep".into()),
+            "a process started between samples is listed with its name"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        sample(&mut probe);
+        assert!(
+            probe.system.as_ref().unwrap().process(pid).is_none(),
+            "a process that exited between samples is dropped"
+        );
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
     fn machine_sampling_does_not_initialize_non_gui_cpu_counters() {
         let _lock = crate::env_test_lock()
             .lock()

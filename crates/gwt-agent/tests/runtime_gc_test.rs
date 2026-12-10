@@ -30,6 +30,47 @@ fn runtime_gc_reclaims_five_minute_dead_namespaces_on_minute_schedule() {
     assert!(RUNTIME_NAMESPACE_GC_INTERVAL <= Duration::from_secs(60));
 }
 
+/// Every hook-driven Session leaves a bridge receipt and its lock beside the
+/// sidecar. They describe that sidecar's launch and go when it goes.
+#[test]
+fn runtime_gc_reclaims_the_bridge_companions_of_a_dead_sidecar() {
+    let root = tempfile::tempdir().unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let old = now - AGE;
+    let companions = |pid: u32, id: &str, modified: SystemTime| {
+        let dir = gwt_agent::runtime_state_dir_for_pid(root.path(), pid);
+        fs::create_dir_all(&dir).unwrap();
+        for extension in ["bridge-receipt", "bridge-lock"] {
+            let path = dir.join(format!("{id}.{extension}"));
+            fs::write(&path, b"{}").unwrap();
+            set_mtime(&path, modified);
+        }
+        set_mtime(&dir, modified.min(old));
+    };
+    namespace(root.path(), 1, "dead", old);
+    companions(1, "dead", old);
+    // A sidecar removed by an earlier pass leaves its companions behind.
+    companions(2, "orphan", old);
+    namespace(root.path(), 3, "written", old);
+    companions(3, "written", old + Duration::from_secs(1));
+    namespace(root.path(), 4, "stray", old);
+    let stray = gwt_agent::runtime_state_dir_for_pid(root.path(), 4).join("stray.bridge-notes");
+    fs::write(&stray, b"{}").unwrap();
+    set_mtime(&stray, old);
+    set_mtime(gwt_agent::runtime_state_dir_for_pid(root.path(), 4), old);
+
+    let report = collect_stale_runtime_namespaces(root.path(), now, AGE, |_| Some(false)).unwrap();
+    assert_eq!(report.reclaimed, 2, "{:?}", report.reasons);
+    for pid in [1, 2] {
+        assert!(!gwt_agent::runtime_state_dir_for_pid(root.path(), pid).exists());
+    }
+    assert_eq!(report.reasons["recent"], 1);
+    assert_eq!(report.reasons["unknown_file"], 1);
+    for (pid, id) in [(3, "written"), (4, "stray")] {
+        assert!(gwt_agent::runtime_state_path_for_pid(root.path(), pid, id).exists());
+    }
+}
+
 #[test]
 fn runtime_gc_keeps_namespace_during_sidecar_publication() {
     use fs2::FileExt;
