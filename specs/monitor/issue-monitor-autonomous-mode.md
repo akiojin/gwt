@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -416,6 +416,10 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-163: US-3620-A の補足。CPU 制約は P コア数から GUI CPU を差し引いて求める。GUI CPU の観測値が上がった場合は、1 回の測定更新でその差の一部（6 分の 1）だけを反映し、持続した負荷は約 2 分で収束させる。観測値が下がった場合は直ちに反映する。GUI プロセスの同一性が変わった場合や前回の測定が失効している場合は、平滑化せずに新しい測定値を使う。これにより一度の負荷スパイクで新規起動枠が 0 まで落ちて分単位で戻る揺れを防ぐ。観測不能を小さい容量として扱わない既存の扱い（直前に受理した上限の維持）は変えない。受け入れは実装 owner #7922 に記録する。（元は ID なし、転記時に付番。原典「Issue #7922 — GUI CPU の一時的な急上昇で容量が揺れない」）
 - FR-164: An unattended saved Session marked as an independent review must enter the existing locked physical-spawn machine fence during automatic restore. A fresh observed Auto limit holds the restore when the live process count is full or cannot be established. The hold starts no child and keeps the exact saved review Session, conversation and existing stopped window eligible for a later automatic restore without changing the implementation binding. After capacity becomes available, a new restore request for the same source may proceed. Manual restart, answered handoff, pre-claim scheduling and release/main/other-host criteria are outside this slice.（元は ID なし、転記時に付番。原典「T-188c — Automatic independent review restore admission」）
 
+### 2026-12-10 のオーナー裁定（自律モードの既定値）
+
+- FR-Z395-1: 自律モードの既定は ON とする。新規のプロジェクト／エージェントは、自律モードが有効な状態で始まる。無効化は利用者側の明示操作による。（オーナー裁定 2026-12-10 01:47、論点 CC377 S-1。転記元の本文と受け入れ基準には既定 OFF（opt-in）と読める記述が残るが、2026-07-31 の改訂とこの裁定が現行であり、OFF と読める記述は履歴として扱う）
+
 ## 受け入れ基準
 
 ### 本文シナリオ（原典シナリオ 1〜25）
@@ -667,3 +671,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v4 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #3200 の spec コメント 7510797668／7510798195／7510798681／7510799079）と照合し、要約になっていた受け入れ基準 35 行（原典シナリオ 1〜25・49〜52・54 の AC-001〜AC-025・AC-078〜AC-081・AC-083 の 30 行、成功基準 SC-001〜SC-003・SC-020・SC-029 の AC-026〜AC-028・AC-045・AC-054 の 5 行）を原典の全文に差し替えた。原典の Addendum・子 Issue の節にあって仕様に無かった ID なしの規範的な箇条 189 件を、原典の文面のまま追加した（機能要件 FR-100〜FR-164 の 65 件、受け入れ基準 AC-105〜AC-172 の 68 件、「対象外」へ 24 件、「振る舞い」へユーザーストーリー 8 件と Edge Cases 24 件）。「設計」の後続 Addendum 群の 1 文を、この収録に合わせて改めた。既存の ID の付け替えはない。既定値（OFF／ON）の読み替えに関わる行（FR-001〜FR-003 と用語）は変更していない。
 - v5 r1（2026-12-09、#8149）：#7007 設計正本との照合で、項目165 の「資格ラベルが付いた順ではない。後から資格ラベルが付いた古い Issue も、作成順の位置に入る」がどの要件にも無かったので、FR-085 に補った。
 - v6 r1（2026-12-10、#8149）：意味変更。2026-12-10 のオーナー裁定の要点 (1)(2)(3)(4)(5) と向きが逆の行 13 行に「置き換え」と後継を明記した（行の全体ではなく、当該の部分が対象）。文面は変えていない。対象：自律モードの既定を OFF とする FR-001・AC-001・AC-023・AC-029（裁定の要点 (3)。FR-001 の 2026-07-31 改訂と同じ向き）／取り込みと自動補充を Monitor が行う FR-082・FR-087・FR-088・FR-089・FR-092・FR-093／失敗の 3 分類 FR-020／完了を Monitor が確定させる FR-028・FR-070。FR-022・FR-026・FR-095（自動の再試行・回収・立て直し）は、PM の判断なしにやり直してよい範囲が未決（specs/core/scheduler.md の未決事項 6）のため、裁定との関係だけを書き、置き換えとは明記していない。全文を読んで付けなかった行：FR-003・FR-006・FR-014（autonomous-eligible の条件と再評価で、自動マージのゲートの資格を定める行であり、割当や投入を決める行ではない）、FR-024（Deliver Fix ループの上限で、やり直しの上限を残す裁定と同じ向き）、FR-094（資格ラベルと除外ラベルの区別。ラベルの役目は specs/core/scheduler.md の未決事項 3）。FR-080〜FR-097 に対応する受け入れ基準（AC-094〜AC-103）には付けていない。
+- v7 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定「自律モードの既定は ON」を FR-Z395-1 として追加した。転記元の既定 OFF（opt-in）と読める記述との差分を、この行に注記した。 既存の文面は変えていない。（develop に先に着地した v6 r1 と番号が重なったので、v7 r1 へ送った。v6 r1 が FR-001・AC-001・AC-023・AC-029 に付けた「置き換え」の後継の要件が、この FR-Z395-1 である）

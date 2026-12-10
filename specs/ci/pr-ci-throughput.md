@@ -3,7 +3,7 @@ id: pr-ci-throughput
 title: PR CI の所要時間短縮 — 全作業の着地律速の解消
 area: ci
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -140,6 +140,7 @@ v1 で未転記だった原典の Acceptance（子 Issue #5566・#5599 の節と
 - 否決された実験の記録: lint.yml audit の ubuntu-slim 移行は実測で通常 VM 26〜35 秒に対し slim 57 秒と遅く、証拠に基づいて否決し workflow と契約を byte 同一に復元した（PR #7422 は merge 前に close）。再試行しないための記録として保持する。
 - macOS cache の根本原因（#7444 で配送）: Clippy 先着による不完全 cache の固定が原因で、3 workflow の macOS 共有 key を揃え Check／Clippy を restore-only にした。
 - 仕様だけの変更の省略（FR-020〜FR-022）の根拠と比較: 2026-11-28〜2026-12-09 にマージされた develop 向け PR 200 本のうち 51 本が `specs/**/*.md` だけの変更だった（`.gwt/` を含むものは 0 本）。直近 12 本（#8338〜#8352）の最終 head では、1 本あたり 37 job を実行し、job 実行時間の合計は中央値 276 分（265〜288 分）だった。仕様ファイルを検査する `Clippy & Rustfmt` は中央値 7.0 分、Commit Message Lint は 0.5 分で、残りは仕様ファイルを読まない。PM default ruling（override available）: job 単位で省略する。比較した案は (a) job 単位の省略（採用。runner の待ち行列に入る job 自体が減る）、(b) job は残して重い step だけを省く（不採用。job ごとに runner を待つため待ち行列が減らない）、(c) workflow の `paths-ignore`（不採用。required check が報告されず、PR が待ち続ける）。`docs/` と他の Markdown には広げない。`docs/gui-envelope-parity.md` を Rust のテストが `include_str!` で読み、`CHANGELOG.md` と `.claude/`・`.codex/` はバイナリに埋め込まれるためである。
+- 必ず走る job の中での省略（FR-021 の範囲内、2026-12-10、PR #8444）: 上の (b) を不採用としたのは、省略の全体の方式としてである。`Clippy & Rustfmt` は仕様検査と Markdownlint を持つため job 単位では省けず、着地後の仕様だけの PR 12 本（#8426〜#8439）では中央値 5.9 分（4.9〜7.2 分）かかっていた。内訳は Clippy 157〜235 秒、rustdoc 55〜77 秒、GTK 依存の導入と cache で約 1 分で、Markdownlint と仕様検査は合計 10 秒未満だった。この job に限り、job の中で同じ分類器を呼び、仕様だけの変更では Rust の toolchain を使う step を省く。job 自体と、仕様検査・Markdownlint ほかの step は条件を持たない。判定は題が `docs(specs)` で始まる PR に限り、判定の失敗と出力なしは全 step を実行する。PM default ruling（override available）: job の中で判定する。比較した案は (a) job の中の step で判定（採用。runner 待ちが増えない）、(b) 分類 job を `needs` で待つ（不採用。runner 待ちが 1 段増え、必ず走る job に job 単位の条件が付く）、(c) 仕様検査を別の軽い job へ移す（不採用。required check の構成が変わる）。
 - 見送った候補の記録（2026-12-09、PR #8356 で PM 了承）: Test workflow の group から `run_id` を外す案は採らない。同じ PR の重複 run は実測 0 件で、外すと Issue #5059 の base 同期の保護が壊れる。
 
 ## 変更履歴
@@ -147,3 +148,4 @@ v1 で未転記だった原典の Acceptance（子 Issue #5566・#5599 の節と
 - v1 r1（2026-12-04）: 初版。Issue #5170（コメント格納型 SPEC、2026-11-14 版）から転記。原典 FR-5599-1〜4 を FR-001〜FR-004 へ対応づけ、FR 番号のなかった各節の規範内容に FR-005〜FR-011 を付番した。原典 AC-1〜AC-7 を AC-001〜AC-007 へ対応づけ、確定状態を本文に明記した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #5170 のコメント 6881687359、2026-11-16 更新の版）と箇条単位で照合した。保持条件などが落ちた翻訳・要約になっていた FR-006〜FR-011 を原典の該当段落の全文へ、「11 件」が落ちていた AC-002 を原典の文面へ差し替えた。原典にあって本ファイルに無かった有限スライス 8 節の定めを FR-012〜FR-019、各節の Acceptance 14 件を AC-008〜AC-021 として原文のまま追加し、対象外に #5599 節の Out of scope を原文で追加した。差し替え 7 件、追加 22 件。
 - v3 r1（2026-12-10、#5170）：仕様ファイルだけの変更で重い job を省く定めを追加した（FR-020〜FR-022、AC-022〜AC-024、用語 1 件、振る舞い 1 行、設計 2 項）。根拠：直近 200 本のうち 51 本が仕様だけの PR で、1 本あたり 37 job・合計 276 分（中央値）を実行していた実測。FR-002 と Issue #4119 の契約に、仕様だけの変更に限った例外を設ける意味の変更のため版を上げた。
+- v3 r2（2026-12-10、#5170）：設計に 1 項を追加した（必ず走る `Clippy & Rustfmt` の中で、仕様だけの変更では Rust 用の step を省く。PR #8444 の実装の記録）。FR-021 が「実行しなくてよい」と定める範囲内で、要件と受け入れ基準は変えていないため改訂番号だけを上げた。

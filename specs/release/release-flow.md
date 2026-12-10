@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -191,6 +191,10 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 未整理の点（本変更要求では決めていない）：(1) RC の版番号の具体の形。(2) チャンネルの分け方の実体（GitHub Release の prerelease の印を使うか、別の経路にするか）。(3) 正式リリースを出す手順（現行の Prepare Release と Release PR）との関係。(4) 版番号の決め方（コミットの種別からの自動判定、FR-RA2）を RC にどう当てるか。(5) RC リリースごとのシンボルの保管（developer-mode の定め）の手順。
 
+### 2026-12-10 のオーナー裁定 I04（シンボルの保管）
+
+- **FR-I04-1**: デバッグ用のシンボルは、リリースごとに保管し、配布物には入れない。（オーナー裁定 2026-12-10、I04。保管したシンボルの使い方は developer-mode FR-018 が持つ）
+
 ## 受け入れ基準
 
 - **AC-001**: GitHub Release が 5 プラットフォームのダウンロード可能なバイナリを生成する。（検証方法：リリース確認。原典 SC-001）
@@ -212,6 +216,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **AC-017**: RC リリースが、正式リリースの最新版として取得されない。正式のチャンネルを向く利用者には、RC が更新の候補として出ない。（検証方法：RC を出した後の、正式チャンネルでの更新確認の結果）（Issue #8213）
 - **AC-018**: RC リリースの版番号から、元になったマージ（またはビルド）を 1 つに特定できる。（検証方法：版番号とコミットの突き合わせ）（Issue #8213）
 - **AC-019**: release workflow contract tests plus real Git fixture tests pass. One real versioned-head release merges while develop receives further merges, with unchanged release head and successful publication.（検証方法：テスト実行と実リリースの証跡確認。原典 Issue #5177 追補の Success criteria、元は ID なし、転記時に付番）
+- **AC-I04-1**: リリースの成果物にシンボルが含まれず、そのリリースのシンボルが保管場所から取り出せる。（検証方法：配布物の中身と保管場所の確認）（FR-I04-1）
 
 ## 非機能要件
 
@@ -237,3 +242,4 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-1（GitHub Release および bunx/npx 経由で gwt を配布する、BUILD ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメント（BUILD／DOCKER／DESIGN／SEARCH の 4 ドメインへの分割）で、本仕様の転記注記にも「#1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの」と明記されている。#1927 の残りの US も全て後継が確定している（US-2 は docker-devcontainer-ui、US-3〜US-7 は skill-system-and-hooks、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
 - v1 r2（2026-12-08、#8149）：オーナー指示（2026-12-05、Issue #8213）を反映し、develop へのマージで RC リリースを出す定め（FR-RC1〜FR-RC3、AC-016〜AC-018）を追加した。実施は再設計・再構築の後。版番号の形、チャンネルの実体、現行の Release PR の流れとの関係は未整理（本文に記録）。変更要求ドラフトであり、決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了。
 - v2 r1（2026-12-09、#8149）：原典（Issue #1932 の spec コメント 5014660946）と箇条単位で照合し、仕様のどの行にも当たらなかった Issue #5177 追補の Success criteria 1 件を AC-019 として原文のまま追加した（差し替え 0 件、追加 1 件）。既存の行は変更なし。
+- v3 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 I04 を反映し、FR-I04-1 と AC-I04-1 を追加した（シンボルはリリースごとに保管し、配布物に入れない）。 既存の文面は変えていない。

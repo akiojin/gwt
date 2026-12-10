@@ -2,7 +2,7 @@
 id: managed-hooks-v2
 title: gwt Managed-Hooks v2（Execution Control / Evidence / Gate 契約）
 area: skills
-version: 3
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -322,9 +322,9 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 ### Forced Skip Permission Launch Contract（FR-179〜FR-187）
 
 - FR-179: Execution Control Record must store the Permission Mode Decision for the launch: provider, source profile id, skip permission forced/effective, provider support result, custom skip args/config overlay, policy reason, timestamp, and any unsupported/dropped-flag diagnostic
-- FR-180: Execution launch materialization must force `skip_permissions=true` and run Execution Permission Readiness before prompt injection. If the provider/custom agent cannot express skip permissions or the generated command/config drops the skip flag, launch must fail closed with a Gate Decision Record and concrete recovery action
+- FR-180: Execution launch materialization must force `skip_permissions=true` and run Execution Permission Readiness before prompt injection. If the provider/custom agent cannot express skip permissions or the generated command/config drops the skip flag, launch must fail closed with a Gate Decision Record and concrete recovery action（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-181: Start Work, Issue Monitor, `gwt-build-spec`, and `gwt-fix-issue` must use the same permission-readiness validator. No launch path may honor user/profile/last-settings values that disable `skip_permissions` for linked producing-work Execution.
-- FR-182: Provider support must be explicit and tested. Built-in providers must map skip permission to their canonical flag/config (`--yolo`, `--dangerously-skip-permissions`, OpenCode permission overlay, or equivalent). Custom agents must either provide `skip_permissions_args` / supported overlay metadata or be classified as unsupported for Execution launch.
+- FR-182: Provider support must be explicit and tested. Built-in providers must map skip permission to their canonical flag/config (`--yolo`, `--dangerously-skip-permissions`, OpenCode permission overlay, or equivalent). Custom agents must either provide `skip_permissions_args` / supported overlay metadata or be classified as unsupported for Execution launch.（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-183: gwt must not expose or accept a skip-less interactive permission mode for linked producing-work Execution sessions. A provider permission prompt after launch is a regression, not an accepted waiting state, and cannot settle verification, completion, PR, Deliver, or merge gates.
 - FR-184: Enabling skip permissions satisfies only provider tool-permission continuity. It must not be treated as permission to bypass Issue/SPEC owner gates, user verification, PR review, CI, transport authorization, or branch protection
 - FR-185: Permission-readiness blocks and prompt-stop detections must surface through Gate Decision Records, Issue Monitor inbox/status, action logs, and Gate Doctor with a recovery plan: select a supported provider, configure custom-agent `skip_permissions_args`, or repair the launch materialization that dropped the forced skip flag.
@@ -461,6 +461,12 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-327: Direct owner: #7494; IMPLEMENTATION-GAP in the execution evidence contract. In the gwt checkout, verify.run must execute JavaScript and nominated headed commands with the Node major declared by the test-frontend job in .github/workflows/test.yml. Discover a matching installed runtime automatically from PATH and standard Homebrew/nvm installations; if unavailable, fail before the workload with the required major and installation/PATH recovery instructions. Apply the same command-local environment to inherited and daemon-hosted execution. Other projects and Rust-only commands keep their existing environment. Preserve trace, timeout, measured headed evidence, freshness and delivery gates. A bounded investigation may record that the Node 26/Playwright 1.49.1 hang remains unconfirmed rather than speculate or require a dependency upgrade.（原典「Issue #7494: CI-aligned Node verification runtime」、元は ID なし）
 - FR-328: 完了済みの実行を保持する同じセッションに検証の追指示が届く場合、検証義務を生成しない。旧フックが残した検証義務は履歴に保持し、Stop はその義務を理由に拒否しない。（原典「Issue #7315 — Completed 後の検証追指示」、元は ID なし）
 - FR-329: For gwt's protected develop delivery, contributors can run visual/interaction verification headless on the workstation and use measured CI headed Chromium in both themes for UI evidence. The same PR's protected WebView check must run the measurement and retain its report, screenshots and traces. Agent visual review is recorded against the exact CI run and PR head. Local headed evidence remains an explicit option. CI delegation requires a published CI contract and a live required check.（原典「Issue #7855: CI headed E2E for protected WebView delivery」、元は ID なし）
+
+### 2026-12-10 のオーナー裁定 H02（フックの規則は順序に依存しない）
+
+- FR-H02-1: フックの規則は、同じ種類のフックが並行に実行される前提で設計し、フックの実行順序に依存させない。（オーナー裁定 2026-12-10 08:03、H02。材料：Codex CLI 0.167.0 と Claude Code のどちらも同種のフックは並行実行される、という実測）
+- FR-H02-2: 拒否（deny）は最終決定として扱う。どれか 1 つのフックが拒否したら、並行する許可では覆らない。（同上）
+- FR-H02-3: 順序に依存するのは入力の書き換えの競合だけであり、この場合の規則は「後勝ち」とする。仕様に書く順序の規則はこれだけとする。（同上）
 
 ## 受け入れ基準
 
@@ -901,6 +907,7 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - SC-240: Mixed-version, expiry, replay, response-loss, readback-mismatch, concurrent attempt, and auto-merge no-double-send tests pass; protected enforcement is absent in observe-only slices and activates atomically with exact intent transport.
 - SC-241: RED/GREEN focused and lifecycle integration tests prove Active settlement → commit/push → verification → Completed → ambiguous handoff prompt → Ready PR create, with diagnosis/gate agreement and exactly one transport. Foreign Session, predecessor generation, tampered or arbitrary head, takeover suffix, missing/unsettled receipt, Active prompt, explicit new implementation prompt, and tampered Completed authority remain fail-closed. Strict Rust tests, format, clippy, coverage at least 90%, canonical SPEC readback, and non-UI verification pass.
 - SC-243: AS-239〜243 / FR-261〜267 の RED→GREEN 回帰、focused/full Cargo tests、strict format/clippy、managed asset parity、coverage 90% 以上、canonical SPEC readback が成功する。実 PR 1 件が Draft create → CodeRabbit review/thread 対応 → 担当 agentの `pr.ready` → auto-merge の順で着地し、UI 変更なしの User Verification Result は `n/a` とする。
+- AC-H02-1: 同じイベントに許可を返すフックと拒否を返すフックを並べたとき、並べる順を入れ替えても結果が拒否になる。（検証方法：2 つのツールでの実測）（FR-H02-1・FR-H02-2）
 
 ## 非機能要件
 
@@ -932,3 +939,5 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v1 r2（2026-12-08、#8149）：受け入れ基準の節の末尾に「原典の受け入れシナリオ（原典の節と番号を保持）」を追加し、AC-008〜AC-031 に当たる原典（Issue #3248 の spec コメント）の項目 198 件を、原典の 30 節に分けて原典の文面のまま収録した。既存の要件・受け入れ基準の行は変更なし。収録していない 11 件は転記注記に記した。
 - v2 r1（2026-12-08、#8149）：機能要件のうち原典（Issue #3248 の spec コメント 7176659995／7176660559／7176660869／7176661258／7176661575）に同じ ID の定義行がある 239 行を原典と突き合わせ、要約・切り詰めで条件・数値・識別子が落ちていた 159 行（切り詰め・要約 156、別の文面 3）を原典の定義の全文へ差し替えた（同文 77 行と、同文に注記だけを足した 3 行は変更なし。差し替えた行の行末の注記 6 件は残した）。原典に定義行があり仕様に無かった 41 件（AC 18、SC 23）を原典の ID のまま足した。AC-008〜AC-031 と原典の受け入れシナリオ（AS-…）の行は変更なし。
 - v3 r1（2026-12-09、#8149）：原典（Issue #3248 の spec コメント 7176659995／7176660559／7176660869／7176661258／7176661575）に同じ ID の定義が無い行 41 件と、原典の ID なしの規範的な箇条を照合した。要約になっていた 12 行（AC-001〜AC-007、AC-032〜AC-035、AC-037）を原典の箇条の全文へ差し替えた。原典に在って仕様に無かった受け入れシナリオ 11 件（AS-0804-233・234、AS-0815-235〜238、AS-0819-239〜243）、ID なしの成功基準・受け入れの箇条 9 件（AC-039〜AC-047）、Issue 別の節・Amendment の節の ID なしの要件 61 件（FR-269〜FR-329）を足した。対象外の節に原典の Out of Scope・Scope boundary の項目 24 件を足した。AC-008〜AC-031、AC-036、AC-038、NF-001〜NF-003 と既存の機能要件の行は変更なし。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-180、FR-182。文面は変えていない。
+- v5 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 H02 を反映し、FR-H02-1〜FR-H02-3 と AC-H02-1 を追加した（フックの規則は順序に依存しない前提で統一、拒否は最終決定、書き換えの競合だけ後勝ち）。FR-006 の「順序付き gate pipeline」は 1 つのフックの中の処理順であり、フックどうしの順序ではないので変えていない。 既存の文面は変えていない。
