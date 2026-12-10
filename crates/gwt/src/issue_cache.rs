@@ -2742,7 +2742,7 @@ esac
         let release = temp.path().join("release");
         let fake_gh = temp.path().join("fake-gh");
         gwt_core::test_support::write_executable_script(&fake_gh, &format!(
-            "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
+            "#!/bin/sh\necho $$ > '{}' || exit 1\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
             pid_file.display(), release.display(),
         )).expect("fake child");
         let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
