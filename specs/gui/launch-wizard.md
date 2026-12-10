@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 3
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -738,8 +738,8 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-108**: Agent 入力は候補件数がしきい値以内なら segmented、超過時は dropdown に fallback し、いずれの場合も利用不可候補を disabled 表示しつつ送信値契約を維持しなければならない
 - **FR-109**: Skip permissions / Fast mode はトグルスイッチで提示し、内部 checkbox semantics と既存 `set_skip_permissions` / `set_fast_mode` 契約を維持しなければならない
 - **FR-110**: 新規コントロール（slider / segmented / toggle）は SPEC-2356 design token のみでスタイルし、dark / light 両テーマで判読可能でなければならない
-- **FR-111**: Launch Wizard は Claude Opus の reasoning 候補に opt-in の `Ultracode`（`stored_value="ultracode"`, `is_default=false`）を `Max` の後に提示しなければならない。既定は xHigh を維持する
-- **FR-112**: `Ultracode` の表示は、選択 agent が Claude Opus であり、かつ installed Claude Code バージョン >= 2.1.154、かつ workflows 有効のときに限定しなければならない（いずれか不成立または判定不能なら非表示）。判定材料は FR-146 で selected version へ拡張される
+- **FR-111**: Launch Wizard は Claude Opus の reasoning 候補に opt-in の `Ultracode`（`stored_value="ultracode"`, `is_default=false`）を `Max` の後に提示しなければならない。既定は xHigh を維持する（2026-12-10 のオーナー裁定で置き換え：Ultracode は、対応する実行環境が使えるときだけ、エージェント設定の詳細項目として選べる（起動のその場では選ばない）。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-015。削除せず明記して残す）
+- **FR-112**: `Ultracode` の表示は、選択 agent が Claude Opus であり、かつ installed Claude Code バージョン >= 2.1.154、かつ workflows 有効のときに限定しなければならない（いずれか不成立または判定不能なら非表示）。判定材料は FR-146 で selected version へ拡張される（2026-12-10 のオーナー裁定で置き換え：Ultracode は、対応する実行環境が使えるときだけ、エージェント設定の詳細項目として選べる（起動のその場では選ばない）。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-015。削除せず明記して残す）
 - **FR-113**: workflows 有効判定は env `CLAUDE_CODE_DISABLE_WORKFLOWS` と user global `~/.claude/settings.json` の `disableWorkflows` を参照する（キー不在=有効）。project/local settings の起動前判定は対象外
 - **FR-114**: Claude Code の `ultracode` 有効化は global user settings を編集せず、session-local `--settings` override で `ultracode=true` を渡さなければならない。fast mode と併用時は単一 `--settings` JSON に統合する
 - **FR-115**: `reasoning=ultracode` のとき `CLAUDE_CODE_EFFORT_LEVEL` を設定してはならない（ultracode は effort 値ではなく、xhigh はラベル単独で送られる）
@@ -942,3 +942,5 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - 束ね記録（2026-12-04、#8148 第22弾）: Issue #1489（AI エージェントモデル管理）を本仕様へ束ねた。照合結果: #1489 の FR-001（Launch UI は agent ごとにモデル候補を提示しなければならない）は、本仕様の agent 別モデル候補提示（Claude／Codex の候補と Default の扱い）に引き継がれている。FR-002（モデルカタログは launch UI 仕様側で再定義せず multi-agent 親仕様側で管理する）は、カタログの実体が本仕様に一本化された現行形へ置き換えられた（カタログ自体は本仕様に存続する）。FR-003 のモデルカタログ（Codex は gpt-5.4 を既定とし gpt-5.4／gpt-5.4-mini／gpt-5.3-codex-spark／gpt-5.3-codex／gpt-5.2 を候補とする）は、#1489 自身の追補（2026-04-24、Codex カタログ更新：既定を gpt-5.5 とし候補を gpt-5.5／gpt-5.4／gpt-5.4-mini／gpt-5.3-codex／gpt-5.3-codex-spark／gpt-5.2 とし、Default (Auto) は `--model` を渡さず CLI 既定に委ねる）を経て、本仕様の Codex モデル候補（`gpt-5.5`、`gpt-5.4`、`gpt-5.4-mini`、`gpt-5.3-codex-spark` の順）に後継形が存続している。同追補は実装証跡を `CODEX_MODEL_OPTIONS` と `launch_wizard::tests` と明記しており、本仕様がカタログの置き場であることを裏付ける。FR-009〜FR-012（Codex Fast mode の表示条件、`-c service_tier=fast` の付与、Fast mode 既定値の永続化と復元）は、本仕様 FR-100〜FR-104 と US-33 に引き継がれている（FR-102 が Codex Fast mode の既存 `-c service_tier=fast` contract の維持を明記し、FR-103 が persisted session／previous profile／Quick Start からの Fast mode 選択の復元を定める）。FR-004（Codex 既定モデルの version gate による解決）は、Default (Auto) で CLI 既定へ委ねる方式へ置き換えられたため引き継がない（#1489 自身の 2026-04-24 追補で確定）。FR-005（既存候補と保存済み model ID の後方互換維持）は、同追補で旧候補（gpt-5.2-codex 等）を候補から外すことが明示され置き換えられたため引き継がない。FR-006（実装は RED テストから開始する手順要件）は製品契約ではないため引き継がない。FR-007・FR-008（実効モデルが gpt-5.4 の場合の `model_context_window`／`model_auto_compact_token_limit` の context override）は、本仕様に同形の契約を確認できず、gpt-5.4 が既定・最上位モデルだった時代のモデル固有挙動であり既定解決が CLI 委ねへ移ったため引き継がない。#1489 は 2026-03-24 に「SPEC data migrated to local specs/ directory」で閉じられたが、これは旧ローカル specs/ への移行記録であり、現行のファイル方式の仕様管理（#8148）とは別物である。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2014 の spec コメント 5947078503・5947078703・5947078865）と照合し直した。切り詰められていた 2 行（FR-059、FR-168）を原典の全文へ差し替え、Issue #4825 superseding amendment 節の ID なし要件 4 件を FR-178〜FR-181 として追加した。振る舞いの節には、原典にあって落ちていた受け入れシナリオ 43 件（US-26 の 5 件、US-Docker-TTY の 5 件、US-33 追加分の 3 件、2026-06-12 Fix の 6 件、2026-06-13 Amendment の 6 件、US-40 の 11 件、Issue #3290 の 2 件、AS-41、Issue #4825 の 4 件）と US-40 のエッジケース 6 件・対象外 3 件、Issue #4825 の対象外を原文のまま足し、原典と食い違っていた US-40・US-41 のユーザーストーリーを原文へ直した。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 15 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-156、AC-101、AC-103、FR-150、（ID なし）、FR-003a、FR-016、FR-018、FR-056、FR-170、AC-006、AC-064。文面は変えていない。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 15 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-156、AC-101、AC-103、FR-150、（ID なし）、FR-003a、FR-016、FR-018、FR-056、FR-170、AC-006、AC-064。文面は変えていない。
+- v5 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う FR-111・FR-112 に「置き換え」を明記した。 既存の文面は変えていない。
