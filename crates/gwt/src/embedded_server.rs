@@ -1128,7 +1128,7 @@ mod tests {
     };
     use futures_util::{Sink, SinkExt, StreamExt};
     use gwt::{BackendEvent, FrontendEvent, RuntimeHookEvent, RuntimeHookEventKind};
-    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar};
+    use gwt_core::test_support::ScopedEnvVar;
     use reqwest::StatusCode as HttpStatusCode;
     use tokio::runtime::Runtime;
     use tokio_tungstenite::{
@@ -4612,7 +4612,7 @@ mod tests {
         // loaded runner spent it inside a file lock after the reservation, and
         // the retry reserved a second transaction. The provider ACK below ends
         // the delivery instead of an expiry into the Unconfirmed replay path.
-        let _wake_budget = ScopedEnvOverride::set(
+        let _wake_budget = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
