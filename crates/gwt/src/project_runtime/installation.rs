@@ -4938,7 +4938,7 @@ pub fn issue_monitor_delivery_marker_result(
 #[cfg(test)]
 mod owner_admission_tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
 
     #[test]
     fn automatic_pm_restore_waits_for_census_before_retrying_the_same_reservation() {
@@ -5772,8 +5772,6 @@ mod owner_admission_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
         let _gwt_home = ScopedGwtHome::set(temp.path());
         let _clock =
             gwt_core::operation_deadline::ScopedOperationClock::set(std::time::Instant::now());

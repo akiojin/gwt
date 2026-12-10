@@ -895,8 +895,7 @@ struct LintFixture {
     _cache: tempfile::TempDir,
     _repo: tempfile::TempDir,
     _home: tempfile::TempDir,
-    _home_var: gwt_core::test_support::ScopedEnvVar,
-    _userprofile_var: gwt_core::test_support::ScopedEnvVar,
+    _home_var: gwt_core::test_support::ScopedGwtHome,
     _lock: gwt_core::test_support::EnvLockGuard,
 }
 
@@ -908,8 +907,7 @@ fn lint_fixture(number: u64, spec: &str, tasks: &str) -> LintFixture {
     gwt_config::home::assert_test_path(&home_root);
     std::fs::create_dir_all(&home_root).expect("test home root");
     let home = tempfile::tempdir_in(home_root).expect("home");
-    let home_var = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-    let userprofile_var = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+    let home_var = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let cache = tempfile::tempdir().expect("cache");
     let repo = tempfile::tempdir().expect("repo");
     crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -931,7 +929,6 @@ fn lint_fixture(number: u64, spec: &str, tasks: &str) -> LintFixture {
         _repo: repo,
         _home: home,
         _home_var: home_var,
-        _userprofile_var: userprofile_var,
         _lock: lock,
     }
 }

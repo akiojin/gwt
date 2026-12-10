@@ -761,7 +761,7 @@ const ISSUE_MONITOR_LAUNCH_RESERVE: std::time::Duration = std::time::Duration::f
 
 pub fn issue_monitor_readback_budget() -> std::time::Duration {
     #[cfg(test)]
-    if let Some(budget_ms) = std::env::var_os("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS")
+    if let Some(budget_ms) = gwt_core::env::var_os("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS")
         .and_then(|value| value.to_string_lossy().parse::<u64>().ok())
         .filter(|budget_ms| *budget_ms <= 60_000)
     {
@@ -5460,8 +5460,10 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _session_env = [
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            ),
         ];
         let repo = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -5824,7 +5826,7 @@ pub(crate) mod tests {
 
     #[test]
     fn issue_6877_launch_readback_ignores_unselected_queue_labels() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         use gwt_git::pr_status::{parse_pr_inventory_json, PrState};
 
         let _lock = crate::env_test_lock()
@@ -5850,8 +5852,8 @@ pub(crate) mod tests {
         if let Some(existing) = std::env::var_os("PATH") {
             path_entries.extend(std::env::split_paths(&existing));
         }
-        let _path = ScopedEnvVar::set("PATH", std::env::join_paths(path_entries).unwrap());
-        let _sandbox = ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _path = ScopedEnvOverride::set("PATH", std::env::join_paths(path_entries).unwrap());
+        let _sandbox = ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let mut monitor = test_monitor(Default::default());
         monitor.terminal_queue_push(&[42], "test", "2026-11-13T00:00:00Z");
         let mut prefs = monitor.prefs();
@@ -7521,11 +7523,12 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _session_env = [
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            ),
         ];
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -7685,11 +7688,12 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _session_env = [
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            ),
         ];
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -8034,12 +8038,10 @@ pub(crate) mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for provider in [gwt_agent::AgentId::Codex, gwt_agent::AgentId::ClaudeCode] {
             let home = tempfile::tempdir().unwrap();
-            let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-            let _userprofile =
-                gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let _session_env = [
-                gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-                gwt_core::test_support::ScopedEnvVar::unset(
+                gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+                gwt_core::test_support::ScopedEnvOverride::unset(
                     gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 ),
             ];
@@ -8123,11 +8125,12 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _session_env = [
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            ),
         ];
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -8316,11 +8319,12 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _session_env = [
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            ),
         ];
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -9230,7 +9234,7 @@ pub(crate) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let fake_gh = write_fake_gh_listing(temp.path(), &[7, 8]);
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let repo = shrink_probe_repo(temp.path(), &[]);
         let previous = IssueMonitorIssue {
             labels: vec!["gwt-spec".into(), "gwt-queued".into()],
@@ -9358,7 +9362,7 @@ pub(crate) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let fake_gh = write_fake_gh_listing(temp.path(), &[7, 8]);
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let repo = shrink_probe_repo(temp.path(), &[(8, "CLOSED")]);
         let mut monitor = test_monitor(IssueMonitorConfig::default());
         monitor.record_candidate(issue(7));
@@ -9385,7 +9389,7 @@ pub(crate) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let fake_gh = write_fake_gh_listing(temp.path(), &[7, 8, 9]);
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let repo = shrink_probe_repo(temp.path(), &[(8, "CLOSED"), (9, "OPEN")]);
         let mut before = test_monitor(IssueMonitorConfig::default());
         for number in [7, 8, 9] {
@@ -9430,7 +9434,7 @@ pub(crate) mod tests {
         let cache_root = temp.path().join("cache");
         std::fs::create_dir_all(&repo_path).expect("create repo path");
         let fake_gh = write_fake_gh_listing(temp.path(), &[4080, 7, 8]);
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         // The cache knows only #7 and its last full refresh is 50 minutes past
         // the 15-minute TTL — the production state on 2026-09-07.
@@ -9563,9 +9567,9 @@ pub(crate) mod tests {
         let fresh = serde_json::json!({"last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(), "ttl_minutes": 15}).to_string();
         std::fs::write(&refresh_meta, &fresh).unwrap();
         let fake_gh = write_fake_gh_listing(temp.path(), &[42]);
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let _path = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(
                 std::iter::once(temp.path().to_path_buf()).chain(std::env::split_paths(&path)),
@@ -9687,9 +9691,9 @@ pub(crate) mod tests {
         std::fs::create_dir_all(cache_root.parent().unwrap()).unwrap();
         std::fs::write(&cache_root, "not a cache directory").unwrap();
         let fake_gh = write_fake_gh_listing(temp.path(), &[42]);
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let _path = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(
                 std::iter::once(temp.path().to_path_buf()).chain(std::env::split_paths(&path)),
@@ -9956,7 +9960,7 @@ pub(crate) mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _budget = gwt_core::test_support::ScopedEnvVar::set(
+        let _budget = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS",
             "50",
         );
@@ -10901,13 +10905,13 @@ exit 0
         if let Some(existing) = std::env::var_os("PATH") {
             path_entries.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(path_entries).expect("join PATH"),
         );
         // Issue #3675: mark the fake as installed so the unsandboxed-gh spawn
         // guard lets ProcessKind::Gh spawns through inside this scope.
-        let _sandbox = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
 
         let issues = vec![IssueMonitorIssue {
             author_login: None,
@@ -10993,11 +10997,11 @@ exit 0
         if let Some(existing) = std::env::var_os("PATH") {
             path_entries.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(path_entries).expect("join PATH"),
         );
-        let _sandbox = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
 
         let issues = vec![IssueMonitorIssue {
             author_login: None,
@@ -11285,13 +11289,15 @@ esac
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(paths).expect("join PATH"),
         );
-        let _sandbox = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
-        let _fixtures =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_CI_RERUN_FIXTURES", temp.path());
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
+        let _fixtures = gwt_core::test_support::ScopedEnvOverride::set(
+            "GWT_TEST_CI_RERUN_FIXTURES",
+            temp.path(),
+        );
         let workflow = |attempt, status| {
             std::fs::write(
                 temp.path().join("run.json"),
@@ -11448,13 +11454,13 @@ esac
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(paths).expect("join PATH"),
         );
-        let _sandbox = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let _fixtures =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GATE_FIXTURES", temp.path());
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp.path());
         let pr_base = |base: &str| {
             std::fs::write(
                 temp.path().join("pr.json"),
@@ -11930,7 +11936,7 @@ mod remote_read_cache_tests {
 #[cfg(test)]
 mod live_readonly_stage_observation {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     /// Opt-in isolated readonly live-stage run; never executes scan effects.
     #[test]
@@ -11960,10 +11966,10 @@ mod live_readonly_stage_observation {
         let (owner, repo) = github_remote_owner_and_repo(&repo_path).expect("GitHub repository");
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _real = ScopedEnvVar::set("GWT_ALLOW_REAL_GH", "1");
+        let _real = ScopedEnvOverride::set("GWT_ALLOW_REAL_GH", "1");
         let _markers: Vec<_> = ["GWT_TEST_GH", "GWT_TEST_GH_SANDBOX", "GWT_FAKE_GH_MODE"]
             .into_iter()
-            .map(ScopedEnvVar::unset)
+            .map(ScopedEnvOverride::unset)
             .collect();
         std::fs::create_dir_all(&output).unwrap();
         let trace = output.join("live-stage.jsonl");

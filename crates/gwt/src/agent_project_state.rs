@@ -8583,17 +8583,17 @@ mod tests {
                     worktree,
                     &session.id,
                 );
-                let _session_env = gwt_core::test_support::ScopedEnvVar::set(
+                let _session_env = gwt_core::test_support::ScopedEnvOverride::set(
                     gwt_agent::GWT_SESSION_ID_ENV,
                     &session.id,
                 );
-                let _forward_url = gwt_core::test_support::ScopedEnvVar::unset(
+                let _forward_url = gwt_core::test_support::ScopedEnvOverride::unset(
                     gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
                 );
-                let _forward_token = gwt_core::test_support::ScopedEnvVar::unset(
+                let _forward_token = gwt_core::test_support::ScopedEnvOverride::unset(
                     gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
                 );
-                let _runtime_path = gwt_core::test_support::ScopedEnvVar::unset(
+                let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
                     gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 );
 
@@ -9005,14 +9005,14 @@ mod tests {
     fn identity_gate_uses_trusted_worktree_binding_independent_of_monitor_launch_row() {
         with_strict_target_fixture(|repo, session| {
             use crate::cli::hook::{workflow_policy, HookEvent, HookOutput};
-            use gwt_core::test_support::ScopedEnvVar;
+            use gwt_core::test_support::ScopedEnvOverride;
 
             let (session, binding) = bind_session_to_current_execution(repo, session);
             seed_work_mutation_surfaces(repo, repo);
             seed_unique_mutation_target(repo, repo, &session, "work-monitor-independent-identity");
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-            let _review_dispatch = ScopedEnvVar::unset("GWT_REVIEW_DISPATCH");
-            let _pm_marker = ScopedEnvVar::set(
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+            let _review_dispatch = ScopedEnvOverride::unset("GWT_REVIEW_DISPATCH");
+            let _pm_marker = ScopedEnvOverride::set(
                 crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
                 repo.join("inherited-pm-scratch"),
             );
@@ -9285,10 +9285,10 @@ mod tests {
     fn split_root_exact_unbound_adopt_is_rejected_byte_identically() {
         with_split_root_exact_unbound_fixture(
             |project_state_root, worktree, nested, _sibling, session| {
-                let _forward_url = gwt_core::test_support::ScopedEnvVar::unset(
+                let _forward_url = gwt_core::test_support::ScopedEnvOverride::unset(
                     gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
                 );
-                let _forward_token = gwt_core::test_support::ScopedEnvVar::unset(
+                let _forward_token = gwt_core::test_support::ScopedEnvOverride::unset(
                     gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
                 );
                 let before = ExecutionBindingAuthoritySnapshot::capture(
@@ -9306,7 +9306,7 @@ mod tests {
                         .and_then(|probe| probe.reason.as_deref()),
                     Some("exact_unbound_session_requires_execution_continue")
                 );
-                let _session_env = gwt_core::test_support::ScopedEnvVar::set(
+                let _session_env = gwt_core::test_support::ScopedEnvOverride::set(
                     gwt_agent::GWT_SESSION_ID_ENV,
                     &session.id,
                 );
@@ -9409,7 +9409,7 @@ mod tests {
                     worktree,
                     &session.id,
                 );
-                let _session_env = gwt_core::test_support::ScopedEnvVar::set(
+                let _session_env = gwt_core::test_support::ScopedEnvOverride::set(
                     gwt_agent::GWT_SESSION_ID_ENV,
                     &session.id,
                 );
@@ -9477,21 +9477,21 @@ mod tests {
 
                     let _ambient = caller.map_or_else(
                         || {
-                            gwt_core::test_support::ScopedEnvVar::unset(
+                            gwt_core::test_support::ScopedEnvOverride::unset(
                                 gwt_agent::GWT_SESSION_ID_ENV,
                             )
                         },
                         |caller| {
-                            gwt_core::test_support::ScopedEnvVar::set(
+                            gwt_core::test_support::ScopedEnvOverride::set(
                                 gwt_agent::GWT_SESSION_ID_ENV,
                                 caller,
                             )
                         },
                     );
-                    let _forward_url = gwt_core::test_support::ScopedEnvVar::unset(
+                    let _forward_url = gwt_core::test_support::ScopedEnvOverride::unset(
                         gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
                     );
-                    let _forward_token = gwt_core::test_support::ScopedEnvVar::unset(
+                    let _forward_token = gwt_core::test_support::ScopedEnvOverride::unset(
                         gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
                     );
                     for command in [
@@ -9681,7 +9681,7 @@ mod tests {
                 );
             }
 
-            let _session_env = gwt_core::test_support::ScopedEnvVar::set(
+            let _session_env = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_ID_ENV,
                 "legacy-session-without-ledger",
             );
@@ -9731,7 +9731,7 @@ mod tests {
                 let ledger_path =
                     gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", session.id));
                 std::fs::write(&ledger_path, "broken = [").expect("corrupt durable Session ledger");
-                let _session_env = gwt_core::test_support::ScopedEnvVar::set(
+                let _session_env = gwt_core::test_support::ScopedEnvOverride::set(
                     gwt_agent::GWT_SESSION_ID_ENV,
                     &session.id,
                 );
@@ -13595,8 +13595,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let branch = "work/docker-gateway";
         let repo = init_git_repo(
@@ -13610,8 +13609,8 @@ mod tests {
         save_session_fixture(&session);
 
         let no_gateway = [
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
         ];
         assert_eq!(
             diagnose_session_work_mutation_target(&repo, &session.id)
@@ -13621,12 +13620,14 @@ mod tests {
         );
         drop(no_gateway);
 
-        let _url = gwt_core::test_support::ScopedEnvVar::set(
+        let _url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:9/internal/hook-live",
         );
-        let _token =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "t");
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            "t",
+        );
         diagnose_session_work_mutation_target(&repo, &session.id)
             .expect("the authenticated Host gateway is the canonical workspace.update route");
         assert!(
@@ -13635,7 +13636,7 @@ mod tests {
         );
 
         let _partial =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
         assert_eq!(
             diagnose_session_work_mutation_target(&repo, &session.id)
                 .expect_err("an incomplete gateway capability is unusable")
@@ -13652,16 +13653,18 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _forward_url =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
         let _forward_token =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _runtime_path =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        );
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
-        let _provider_actor =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", RAW_PROVIDER_ACTOR_ID);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _provider_actor = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_THREAD_ID",
+            RAW_PROVIDER_ACTOR_ID,
+        );
         let temp = tempfile::tempdir().expect("tempdir");
         let branch = "work/strict-session";
         let mut cases = Vec::new();
@@ -13837,7 +13840,7 @@ mod tests {
                 WorkMutationSnapshot::capture(&case.project_state_root, &case.work_event_root);
             case.ledger.install();
 
-            let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+            let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::session::GWT_SESSION_ID_ENV,
                 case.ledger.session_id(),
             );
@@ -13895,14 +13898,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _forward_url =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
         let _forward_token =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _runtime_path =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        );
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let branch = "work/strict-session";
         let repo = init_git_repo(
@@ -13936,7 +13939,7 @@ mod tests {
 
         for session in [&provider_present, &provider_absent] {
             save_session_fixture(session);
-            let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+            let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::session::GWT_SESSION_ID_ENV,
                 &session.id,
             );

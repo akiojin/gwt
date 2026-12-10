@@ -498,9 +498,9 @@ pub(crate) fn execute<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
-    fn pm(repo: &Path) -> ScopedEnvVar {
+    fn pm(repo: &Path) -> ScopedEnvOverride {
         use crate::pm_registry::{
             pm_prefs_path_for_repo_path, save_pm_prefs, PmPrefs, PmRegistration,
         };
@@ -519,7 +519,7 @@ mod tests {
             },
         )
         .unwrap();
-        ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "release-policy-pm")
+        ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "release-policy-pm")
     }
     fn proof() -> ReleasePolicyContext {
         ReleasePolicyContext {

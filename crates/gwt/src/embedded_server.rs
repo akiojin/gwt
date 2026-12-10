@@ -1979,8 +1979,7 @@ mod tests {
         // The durable authority check runs on spawn_blocking threads where the
         // thread-local ScopedGwtHome does not apply, so isolate HOME itself.
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let runtime = Runtime::new().expect("tokio runtime");
         let (proxy, events) = AppEventProxy::stub();
@@ -2682,8 +2681,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create repository");
         for args in [
@@ -4614,7 +4612,7 @@ mod tests {
         // loaded runner spent it inside a file lock after the reservation, and
         // the retry reserved a second transaction. The provider ACK below ends
         // the delivery instead of an expiry into the Unconfirmed replay path.
-        let _wake_budget = ScopedEnvVar::set(
+        let _wake_budget = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
