@@ -10,7 +10,7 @@ pub(super) fn spawn(
     deadline: std::time::Instant,
     test_hooks: super::IssueMonitorWorkerTestHooks,
 ) -> tokio::task::JoinHandle<Result<IssueMonitorState, IssueMonitorScanFailure>> {
-    tokio::task::spawn_blocking(move || {
+    super::spawn_blocking_with_caller_env(move || {
         #[cfg(any(test, feature = "test-gh-guard"))]
         if let Some(admission) = &test_hooks.admission_override {
             return admission(monitor);
