@@ -594,7 +594,7 @@ const REPAIR_JOIN_WINDOW: Duration = Duration::from_secs(3);
 /// Default (and env-shortenable) wait for missing / corrupt scope repair
 /// before returning `INDEX_NOT_READY` (FR-388: 30 seconds).
 fn search_repair_wait_ms() -> u64 {
-    std::env::var("GWT_INDEX_SEARCH_REPAIR_WAIT_MS")
+    gwt_core::env::var("GWT_INDEX_SEARCH_REPAIR_WAIT_MS")
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(30_000)
@@ -608,7 +608,7 @@ fn search_repair_wait_ms() -> u64 {
 const SEARCH_REPAIR_BUDGET_MS: u64 = 30 * 60 * 1_000;
 
 fn search_repair_budget_ms() -> u64 {
-    std::env::var("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS")
+    gwt_core::env::var("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS")
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(SEARCH_REPAIR_BUDGET_MS)
@@ -617,7 +617,7 @@ fn search_repair_budget_ms() -> u64 {
 /// Hard attempt budget. Fault-injection tests may shorten it, but environment
 /// input can never extend the production 30-second ceiling.
 fn search_attempt_deadline_ms() -> u64 {
-    std::env::var("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS")
+    gwt_core::env::var("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .unwrap_or(SEARCH_ATTEMPT_HARD_LIMIT_MS)
@@ -944,9 +944,13 @@ fn spawn_tracked_repair_with(
     // further downstream, ever recovered. The budget stays finite so a wedged
     // runner still releases its admission (Issue #3866). Thread-local
     // deadlines do not cross `std::thread::spawn`, so the absolute expiry is
-    // captured here rather than inside the worker.
+    // captured here rather than inside the worker. The same holds for the
+    // caller's environment overrides (SPEC #4072), which the worker installs
+    // so it resolves the same home and runner settings as the search.
     let deadline = Instant::now() + Duration::from_millis(search_repair_budget_ms());
+    let env_overrides = gwt_core::env::overrides();
     let task: RepairTask = Box::new(move || {
+        let _env_overrides = env_overrides.install();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _lease = lease;
         job();
