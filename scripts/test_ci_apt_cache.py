@@ -236,6 +236,52 @@ class AptCacheTests(unittest.TestCase):
         self.assert_in_order(result.stdout, "Unable to locate package", "status=mirror-unreachable",
                              "mirror-switch to=http://azure.archive.ubuntu.com/ubuntu")
 
+    # Issue #5170: nine jobs on 2026-12-10 (e.g. 149356068824), all on AWS-hosted
+    # runners, had no Ubuntu source. `apt-get update` printed only "Reading
+    # package lists...", exited 0, and every attempt ended in "Unable to locate
+    # package" within a second.
+    def runner_without_ubuntu_sources(self):
+        self.apt.write_text(
+            '#!/usr/bin/env bash\n'
+            'echo "$*" >> "$GWT_MOCK_TRACE"\n'
+            'echo "Reading package lists..."\n'
+            'if grep -qrE "^URIs: https://archive[.]ubuntu[.]com/ubuntu/" "$GWT_APT_ETC_DIR"/sources.list.d; then\n'
+            '  if [[ "$*" == *update* ]]; then echo "Get:1 https://archive.ubuntu.com/ubuntu resolute InRelease [136 kB]"; fi\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [[ "$*" == *install* ]]; then echo "E: Unable to locate package libgtk-3-dev"; exit 100; fi\n'
+            'exit 0\n', encoding="utf-8", newline="\n",
+        )
+        (self.root / "apt/sources.list.d/microsoft-prod.list").write_text(
+            "deb [arch=amd64] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n")
+        (self.root / "os-release").write_text('ID=ubuntu\nVERSION_CODENAME=resolute\n')
+        dpkg = self.root / "dpkg"
+        dpkg.write_text('#!/usr/bin/env bash\necho amd64\n', encoding="utf-8", newline="\n")
+        dpkg.chmod(0o755)
+        return dict(GWT_APT_DPKG=dpkg.as_posix(), GWT_APT_OFFLINE_CACHE="0", GITHUB_STEP_SUMMARY="")
+
+    def test_ci_runner_without_an_ubuntu_source_gets_one_restored(self):
+        env = self.runner_without_ubuntu_sources()
+        result = self.install(GITHUB_ACTIONS="true", **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        restored = (self.root / "apt/sources.list.d/gwt-ci-ubuntu.sources").read_text()
+        self.assertIn("URIs: https://archive.ubuntu.com/ubuntu/\n", restored)
+        self.assertIn("Suites: resolute resolute-updates resolute-backports resolute-security\n", restored)
+        self.assertIn("Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n", restored)
+        # The state the runner was found in is reported before it is repaired.
+        self.assert_in_order(result.stdout, "source-restore=needed", "source-state file=",
+                             "source-restore=applied", "Get:1 https://archive.ubuntu.com/ubuntu")
+        calls = (self.root / "trace").read_text().splitlines()
+        self.assertEqual([c.split()[-1] if "update" in c else "install" for c in calls],
+                         ["update", "update", "install"], calls)
+        self.assertNotIn("Unable to locate package", result.stdout)
+
+    def test_local_install_without_a_source_is_not_given_one(self):
+        env = self.runner_without_ubuntu_sources()
+        result = self.install(GITHUB_ACTIONS="false", **env)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.root / "apt/sources.list.d/gwt-ci-ubuntu.sources").exists())
+
     def test_local_install_preserves_the_configured_mirror(self):
         source = self.root / "apt/sources.list"
         body = "deb http://azure.archive.ubuntu.com/ubuntu/ noble main\n"
