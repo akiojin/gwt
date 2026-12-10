@@ -7459,8 +7459,12 @@ mod tests {
         write_prompt_board_fixture(&root, &events);
         reset_prompt_board_read_test_counters();
         let started = std::time::Instant::now();
+        // A deadline selects the bounded prompt path. The decode count below
+        // proves the bound; elapsed time is printed for diagnosis only, because
+        // a latency threshold here measures host load.
         let _deadline = crate::operation_deadline::ScopedOperationDeadline::enter(
-            started + Duration::from_millis(200),
+            // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a wedged 12,000-entry fixture.
+            started + crate::deadline_budget::HANG_GUARD,
         );
         let read = LocalProvider
             .load_prompt_reminder_for_repo_hash(
@@ -7482,7 +7486,6 @@ mod tests {
         assert_eq!(decoded, PROMPT_BOARD_ENTRY_LIMIT);
         assert_eq!(read.recent_entries.len(), PROMPT_BOARD_ENTRY_LIMIT);
         assert_eq!(read.recent_entries.last().unwrap().id, "fixture-11999");
-        assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
     }
 
     #[test]
