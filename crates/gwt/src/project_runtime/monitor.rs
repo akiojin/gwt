@@ -80,6 +80,7 @@ pub(crate) fn capture_restored_launch(
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
         source: Some(captured),
     }))
@@ -408,6 +409,7 @@ pub(crate) fn reject_preflight_launch(
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
             },
         };
         launch.check_current()?;

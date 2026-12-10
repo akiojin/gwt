@@ -2,7 +2,7 @@
 id: gwt-cli
 title: GWT CLI — dual-mode binary、gwt hook、GitHub workflow parity
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -33,8 +33,8 @@ supersedes_issues:
 - shell completion スクリプト生成。
 - `gwt issue` / `gwt pr` / `gwt actions` の内部 transport の固定（canonical surface は CLI contract であり、transport は follow-up refactor で変更可能）。
 - #4309 amendment の範囲外：新規 mutation operation、budget cost accounting、GUI 変更。
-- #4488 amendment の範囲外：identity gate 免除、monitor lifecycle/control operation、UI 変更。
-- #3693 amendment の範囲外：merge operation、branch 削除、PR 作成/edit/Ready gate の弱体化、GUI 変更。
+- #4488 amendment の範囲外：identity gate 免除、monitor lifecycle/control operation、UI 変更、index repair。
+- #3693 amendment の範囲外：merge operation、branch 削除、PR 作成/edit/Ready gate の弱体化、PM-only restrictions、GUI 変更、無関係な Host bridge failure の修復（repairs of unrelated Host bridge failures）。
 - #4319 amendment の範囲外：cd policy、interpreter sandboxing、custom allowlist 設定、tool artifact 出力ディレクトリ変更。
 
 ## 用語
@@ -61,8 +61,18 @@ supersedes_issues:
 
 ### Edge Cases（原典）
 
-- TUI 起動中に別 terminal から `gwt` CLI を叩く：runtime-state は session 単位ファイルのため競合しない。複数 session の同時書き込みは session id で分離される。
-- `gwt hook` を PATH 外から絶対パスで呼ぶ：settings 生成時に絶対パスを埋め込むため問題なし。
+- **Windows**: `gwt hook` は PowerShell と cmd の両方から呼ばれる。stdin JSON 読み込みと終了コードの伝播が両方で正しく動くこと。
+- **gwt バイナリが PATH にない**: hook 生成時に `which gwt` で確認し、見つからなければ `cargo run -p gwt-tui --` へフォールバックするか、明示的なエラーメッセージを出す (ユーザーが `npm install -g gwt` を実行するまで hook は非機能扱い)。
+- **stdin が空**: hook イベントで stdin が空の場合、panic せず exit 0 (安全側)。
+- **巨大な stdin**: Claude Code は command 引数を JSON に含める。MB 単位の入力でも OOM しない (ストリーミングではなく一度読みで OK)。
+- **Hook event 名の大小文字**: Claude Code は `PreToolUse` (PascalCase) を送る。`gwt hook runtime-state` はこれを case-insensitive に受ける。
+- **同時実行**: 並列で同じ runtime-state path に書き込む場合は atomic rename で競合回避 (現行 shell と同等の挙動)。
+- **`forward` hook の owner 分離**: 本 SPEC では `HookKind::Forward` と initial handler surface を追加した。registration target、loopback-only transport、managed hook registration、non-gwt session の silent no-op 挙動は follow-up SPEC-2022/#2022 が owner で、PR #2082 と #2609 により実装・文書化済み。
+- **block hook の matcher**: `block-bash-policy` は Bash コマンド文字列を解析するため matcher は `Bash` 固定。Edit / Write / 他の Claude Code tool イベントは検査対象ではない。Bash 以外の経路で worktree 外を変更されるリスクは本 SPEC スコープ外 (Claude Code 側の permission 機構で別途防御する想定)。
+- **`block_git_dir_override` の防御範囲**: 環境変数経由 (`GIT_DIR=...`, `env GIT_DIR=...`, `export GIT_DIR=...`, `declare -x GIT_DIR=...`) のみ block する。`git --git-dir=...` flag 形式は Node 実装互換のため allow。flag 形式も封じたい場合は follow-up SPEC で別 hook を追加する判断とする。
+- **Issue/SPEC read の鮮度**: `gwt issue view/comments/linked-prs` は cache-first を正とするが、`--refresh` は必ず live fetch を優先する。
+- **PR / review-thread / Actions log の鮮度**: `gwt pr checks`、`gwt pr review-threads`、`gwt actions logs/job-logs` は stale cache を避けるため live-first とする。
+- **Guardrail rollout 順序**: GitHub CLI policy は parity 完了と同じ change set でのみ有効化できる。replacement がない workflow を先に block する intermediate release は禁止。
 
 ## 機能要件
 
@@ -231,14 +241,88 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 - **AC-026**: `gwtd serach` 等の typo 実行で stderr に did-you-mean が出力され、stdout が空である（原典 US-15 Success Criteria）。
 - **AC-027**: 検索系 5 skill の正本手順から Python runner 直接呼び出しが消え、fallback 節のみに残る（原典 US-15 Success Criteria）。
 - **AC-028**: parser / help / did-you-mean のユニットテストが追加され、全テスト・clippy・fmt・markdownlint が green（原典 US-15 Success Criteria）。
-- **AC-029**: Windows native-close の受け入れシナリオ 1〜3：runtime 存在下の native close で 5 秒以内に process と直下の子孫が残らないこと、cleanup の重複要求でも一度だけ実行されること、graceful cleanup が詰まっても backstop で process exit へ進むこと（原典 2026-05-28 Follow-up Acceptance Scenarios）。
-- **AC-030**: family split の受け入れシナリオ 1〜5：51 variants が family 別 nested enum として整理され、各 family が自 module で parse / run を所有し、既存 CLI 動作と外部 caller が完全互換で、PR 差分が review 可能な規模に収まること（原典 2026-05-01 Follow-up）。
+- **AC-029**: 1. Given Windows GUI `gwt.exe` に agent / PTY runtime が存在する、when native titlebar X を押す、then runtime cleanup が開始され、5 秒以内に `gwt.exe` と直下の WebView / PTY 子孫 process が残らない。2. Given cleanup 中に close / quit / loop-destroyed 相当の event が重複する、when shutdown coordinator が複数回呼ばれる、then cleanup は一度だけ実行され、二重 kill や panic を起こさない。3. Given graceful cleanup が event-loop thread で詰まる、when GUI native close が要求される、then backstop が timeout 後に process exit へ進み、無期限に常駐しない（原典 2026-05-28 Follow-up Acceptance Scenarios）。
+- **AC-030**: 1. Given 再構成後の `CliCommand` enum、When 内容を確認する、Then 51 variants が flat に並ぶのではなく family 別 nested enum (10 family、各 family 1 variant) として整理されている。2. Given 各 family enum、When `crates/gwt/src/cli/<family>.rs` を確認する、Then `pub enum <Family>Command` を所有し parse / run も同 module に配置されている。3. Given family-nested 化後の CLI 動作、When 既存 CLI 動作 (`gwt --help` 出力 / `gwt issue spec list` / `gwt pr current` / `gwt board post --kind status` 等) を比較する、Then 全 caller が完全互換で動作する。4. Given 外部 caller (gwtd skills、hook settings、`/Applications/GWT.app/Contents/MacOS/gwtd` 経路など)、When 想定 command line を実行する、Then unchanged で動作する。5. Given family-nested 化を 1 PR でまとめて実施する、When PR 規模を確認する、Then `cli.rs` の差分は中程度 (推定 +500 / -1500 行) に収まり review 可能（原典 2026-05-01 Follow-up）。
 - **AC-031**: #4309 AC-1 through AC-6 are proven by hook, ledger and generated-asset tests（原典 AC-4309-1。原典ではチェック済みで記録されていたが、チェック欄は持ち越さない）。
 - **AC-032**: cargo test -p gwt-core -p gwt --all-features and cargo clippy --all-targets --all-features -- -D warnings pass; skill parity passes（原典 AC-4309-2。同上）。
 - **AC-033**: #4488 AC-1 through AC-5 pass with in-NeedsHuman and outside-NeedsHuman regression tests（原典 AC-4488-1。原典では未チェックで記録されていた）。
-- **AC-034**: #3693 の受け入れシナリオ：base-only の main→develop edit が GitHub transport へ到達すること、comment 有無両方で PR を close できること、terminally blocked な実行でも PR close が可能で producing edits は拒否されること、JSON envelope 経由の復旧が regression test で覆われること。Transport failures は復旧を主張せず failure を返す（原典 #3693 amendment Acceptance scenarios / Success criteria）。
+- **AC-034**: Acceptance scenarios: a base-only main-to-develop edit reaches the GitHub transport; a PR can be closed with and without a comment; a terminally blocked execution may close a PR while producing edits remain rejected; recovery through JSON envelopes is covered by regression tests. Transport failures return failure rather than claiming recovery. Success criteria: #3693 AC-1 through AC-3 pass with parser, dispatch/gate and transport regression coverage, and the canonical verification matrix passes（原典 #3693 amendment Acceptance scenarios / Success criteria）。
 - **AC-035**: Issue #4319 AC-1 through AC-5 are proven by focused hook tests and the documented policy（原典 AC-4319-1。原典ではチェック済みで記録されていたが、チェック欄は持ち越さない）。
 - **AC-036**: Issue #4319 AC-6 passes through canonical verification and required CI, and source is delivered to develop（原典 AC-4319-2。同上）。
+- **AC-037**: Given シェルから `gwt` を引数なしで起動、when バイナリが走る、then ratatui の TUI が起動する（原典 US-1 Acceptance Scenarios 1）。
+- **AC-038**: Given `gwt issue spec 1930` を実行、when バイナリが走る、then TUI を起動せず argv を CLI ディスパッチに渡して stdout にセクション内容を出力して exit する（原典 US-1 Acceptance Scenarios 2）。
+- **AC-039**: Given `gwt --help` を実行、when バイナリが走る、then 全トップレベルサブコマンド一覧を stdout に出力して exit 0 する（原典 US-1 Acceptance Scenarios 3）。
+- **AC-040**: Given トップレベル名前空間 (`issue`, `pr`, `actions`, `hook`, 将来の `worktree`/`agent`/`search`)、when サブコマンドが階層化されている、then 動詞はトップレベル、名詞は第二階層に来る (例: `gwt issue spec create`, `gwt pr review-threads`)（原典 US-2 Acceptance Scenarios 1）。
+- **AC-041**: Given `--json` グローバルフラグ、when 指定される、then 人間向けテキストではなく機械可読 JSON で stdout に出力する（原典 US-2 Acceptance Scenarios 2）。
+- **AC-042**: Given `--help` 任意階層、when 付加される、then その階層で有効なサブコマンド/フラグを一覧する（原典 US-2 Acceptance Scenarios 3）。
+- **AC-043**: Given 未知のサブコマンド、when 呼ばれる、then exit code 2、stderr に usage、stdout には何も出さない（原典 US-2 Acceptance Scenarios 4）。
+- **AC-044**: Given Claude Code / Codex が PreToolUse event を発火、when settings が `gwt hook runtime-state PreToolUse` を呼ぶ、then stdin JSON を読まず、`$GWT_SESSION_RUNTIME_PATH` に `{"status":"Running","updated_at":"...","last_activity_at":"...","source_event":"PreToolUse"}` を atomic write する（原典 US-3 Acceptance Scenarios 1）。
+- **AC-045**: Given Bash PreToolUse で `git rebase -i origin/main` を実行、when settings が `gwt hook block-bash-policy` を呼ぶ、then stdin JSON から command を抽出し、branch policy / cd policy / file-op policy / git-dir policy / GitHub CLI policy を順に評価し、最初の block 判定を stdout の decision JSON + exit code 2 で返す（原典 US-3 Acceptance Scenarios 2）。
+- **AC-046**: Given 同 Bash で `cd /etc` (worktree 外への cd) を実行、when `gwt hook block-bash-policy` が呼ばれる、then cd をブロック、decision JSON + exit 2。worktree 内の `cd subdir` は allow（原典 US-3 Acceptance Scenarios 3）。
+- **AC-047**: Given 同 Bash で `rm -rf /etc/foo` (worktree 外への絶対パス) を実行、when `gwt hook block-bash-policy` が呼ばれる、then rm をブロック。`mkdir <worktree>/new-dir` のように worktree 内の絶対パス、または `rm -rf target/` のように cwd 配下に解決される相対パスは allow（原典 US-3 Acceptance Scenarios 4）。
+- **AC-048**: Given 同 Bash で `GIT_DIR=/other/.git git status` (env var 上書き) を実行、when `gwt hook block-bash-policy` が呼ばれる、then `GIT_DIR` 上書きをブロック。`git --git-dir=/other/.git status` のような flag 形式は本 SPEC では allow (Node 実装と互換)（原典 US-3 Acceptance Scenarios 5）。
+- **AC-049**: Given 同 Bash で `gh issue view 1942`、`gh pr checks 1949`、`gh run view 123456789` のように canonical replacement が存在する GitHub workflow command を実行、when `gwt hook block-bash-policy` が呼ばれる、then direct GitHub CLI command を block し、stop reason では `gwt issue ...` / `gwt pr ...` / `gwt actions ...` と `gwt-search`、`~/.gwt/cache/issues/` を canonical alternative として案内する（原典 US-3 Acceptance Scenarios 6。#4309 amendment により read 側の扱いは変更されている）。
+- **AC-050**: Given 同 Bash で `gh api repos/akiojin/gwt/issues` または `gh api graphql -f query='query { repository(owner:\"akiojin\", name:\"gwt\") { pullRequest(number:1) { id } } }'` のように Issue/PR/review-thread/actions-log resource を直接読む command を実行、when `gwt hook block-bash-policy` が呼ばれる、then workflow-focused `gh api` / `gh api graphql` を block する（原典 US-3 Acceptance Scenarios 7。#4309 amendment により read 側の扱いは変更されている）。
+- **AC-051**: Given 許可対象のコマンド (`git branch --list`、`gh auth status`、`gh repo view`、`gh release list` 等)、when `gwt hook block-bash-policy` が呼ばれる、then exit 0 で通過する（原典 US-3 Acceptance Scenarios 8）。
+- **AC-052**: Given `gwt hook` だけを引数なしで呼ぶ、when 実行、then 使用可能な hook 名一覧を stderr に表示して exit 2（原典 US-3 Acceptance Scenarios 9）。
+- **AC-053**: Given `gwt hook forward` が呼ばれる、when 実行、then stdin を drain して silent に exit 0 を返す。本 SPEC では hook surface を追加し、registration target と live bridge の owner は follow-up SPEC-2022/#2022 が担う（原典 US-3 Acceptance Scenarios 10）。
+- **AC-054**: Given Claude Code / Codex が任意の hook event を発火、when settings が event-level dispatcher を 1 回だけ呼ぶ、then dispatcher は既存の runtime-state / forward / policy / reminder / stop-check の順序を保ったまま同一 hook invocation 内で実行し、stdout には runtime が受け付ける単一の hook JSON または空出力だけを返す（原典 US-3 Acceptance Scenarios 11）。
+- **AC-055**: Given gwt-tui が hook config を再生成、when 結果を見る、then どのエントリも `node .../gwt-block-*.mjs` を含まず、代わりに `gwt hook block-bash-policy` を含む（原典 US-4 Acceptance Scenarios 1）。
+- **AC-056**: Given 同上の runtime-state hook、when 結果を見る、then inline posix shell ではなく `gwt hook runtime-state <event>` を呼び、`GWT_MANAGED_HOOK=runtime-state` を含まない（原典 US-4 Acceptance Scenarios 2）。
+- **AC-057**: Given PowerShell 環境 (Windows)、when hook が発火する、then 同じ `gwt hook runtime-state <event>` コマンドが Posix と同じ挙動で動作する (cross-platform 統一)（原典 US-4 Acceptance Scenarios 3）。
+- **AC-058**: Given gwt-tui が hook config を再生成、when 結果を見る、then 各 hook event は managed command 1 本だけを持ち、event-level dispatcher 経由で runtime-state / forward / policy / reminder / stop-check を統合実行する（原典 US-4 Acceptance Scenarios 4）。
+- **AC-059**: Given US-3 + US-4 が完了、when settings/hooks json が再生成済み、then .mjs スクリプトは 1 件も参照されていない (grep で確認)（原典 US-5 Acceptance Scenarios 1）。
+- **AC-060**: Given .mjs ファイル群、when `git rm` で削除、then どのテストも失敗しない（原典 US-5 Acceptance Scenarios 2）。
+- **AC-061**: Given 既存リポジトリからの移行、when 古い settings.json が .mjs を参照している、then 次回の hook 再生成で自動的に `gwt hook` 形式に置き換わる (手動編集不要)（原典 US-5 Acceptance Scenarios 3）。
+- **AC-062**: Given 任意のサブコマンドに `--json`、when 実行、then stdout は人間向けフォーマットではなく JSON のみ（原典 US-6 Acceptance Scenarios 1）。
+- **AC-063**: Given `--quiet`、when 実行、then 通常の進捗メッセージを抑制、エラーだけ stderr に出す（原典 US-6 Acceptance Scenarios 2）。
+- **AC-064**: Given `--no-color`、when 実行、then ANSI エスケープを含まないプレーンテキストを出力する（原典 US-6 Acceptance Scenarios 3）。
+- **AC-065**: Given 成功ケース、then exit 0（原典 US-7 Acceptance Scenarios 1）。
+- **AC-066**: Given ドメインエラー (SpecNotFound, BodyTooLarge 等)、then exit 1（原典 US-7 Acceptance Scenarios 2）。
+- **AC-067**: Given usage error (不明サブコマンド, 引数欠落)、then exit 2（原典 US-7 Acceptance Scenarios 3）。
+- **AC-068**: Given hook の block 判定、then exit 2 + stdout decision JSON（原典 US-7 Acceptance Scenarios 4）。
+- **AC-069**: Given Ctrl+C 中断、then exit 130（原典 US-7 Acceptance Scenarios 5）。
+- **AC-070**: Given 現行トップレベル `gwt issue *` / `gwt pr *` / `gwt actions *` / `gwt hook *`、when 設計を見る、then 新規トップレベル動詞を追加することに阻害要因がない (clap やマニュアルディスパッチの両方に対応)（原典 US-8 Acceptance Scenarios 1）。
+- **AC-071**: Given 新しい名前空間追加時、when 既存サブコマンドを呼ぶ、then 後方互換を壊さない (破壊的変更の場合は `!` で明示)（原典 US-8 Acceptance Scenarios 2）。
+- **AC-072**: Given `~/.gwt/cache/issues/1942/` に warm cache がある、when `gwt issue view 1942` を実行、then まず cache を返し、`--refresh` が無い限り不要な live fetch を行わない（原典 US-9 Acceptance Scenarios 1）。
+- **AC-073**: Given 同じ Issue の comment cache がある、when `gwt issue comments 1942` を実行、then cache-first で一覧を返し、`--refresh` で GitHub から更新する（原典 US-9 Acceptance Scenarios 2）。
+- **AC-074**: Given `gwt issue linked-prs 1942` を実行、when linked PR summary が必要、then user-facing surface は `gwt issue` のままで、内部実装の transport は問わず summary を返す（原典 US-9 Acceptance Scenarios 3）。
+- **AC-075**: Given `gwt issue create --title ... -f body.md` を実行、when 作成が成功、then live write 後に cache を同期更新する（原典 US-9 Acceptance Scenarios 4）。
+- **AC-076**: Given `gwt issue comment 1942 -f note.md` を実行、when 投稿が成功、then live write 後に cache を同期更新する（原典 US-9 Acceptance Scenarios 5）。
+- **AC-077**: Given current branch に PR が紐づく、when `gwt pr current` を実行、then branch に対応する PR metadata を live fetch して返す（原典 US-10 Acceptance Scenarios 1）。
+- **AC-078**: Given `gwt pr create --base develop --title "..." -f pr-body.md` を実行、when 投稿が成功、then live write で PR を作成し、作成直後の PR metadata を返す（原典 US-10 Acceptance Scenarios 2）。
+- **AC-079**: Given `gwt pr edit 1949 --title "..." -f pr-body.md` を実行、when 更新が成功、then live write で title/body/labels を更新し、更新後の PR metadata を返す（原典 US-10 Acceptance Scenarios 3）。
+- **AC-080**: Given `gwt pr view 1949` を実行、when 詳細が必要、then title/state/url と workflow 判断に必要な PR metadata を live fetch して返す（原典 US-10 Acceptance Scenarios 4）。
+- **AC-081**: Given `gwt pr checks 1949` を実行、when latest checks が必要、then stale cache を挟まず live fetch した結果を返す（原典 US-10 Acceptance Scenarios 5）。
+- **AC-082**: Given `gwt pr review-threads 1949` を実行、when unresolved thread が必要、then thread state を live fetch して返す（原典 US-10 Acceptance Scenarios 6）。
+- **AC-083**: Given `gwt pr review-threads reply-and-resolve 1949 -f response.md` を実行、when 投稿が成功、then live mutation で reply + resolve を完了する（原典 US-10 Acceptance Scenarios 7）。
+- **AC-084**: Given `gwt actions logs --run 123456789` または `gwt actions job-logs --job 987654321` を実行、when log が必要、then always live fetch で log を取得する（原典 US-10 Acceptance Scenarios 8）。
+- **AC-085**: Given `gwt issue view/comments/create/comment/linked-prs` が同じ release で利用可能、when `gh issue view 1942` または `gh api repos/akiojin/gwt/issues/1942` を実行、then hook は block し、stop reason で `gwt issue ...` を案内する（原典 US-11 Acceptance Scenarios 1）。
+- **AC-086**: Given `gwt pr current/create/edit/view/comment/checks/review-threads` が同じ release で利用可能、when `gh pr view 1949` または `gh api graphql -f query='query { repository(owner:\"akiojin\", name:\"gwt\") { pullRequest(number:1949) { id } } }'` を実行、then hook は block し、stop reason で `gwt pr ...` を案内する（原典 US-11 Acceptance Scenarios 2）。
+- **AC-087**: Given `gwt actions logs/job-logs` が同じ release で利用可能、when `gh run view 123456789` または Actions log を取る `gh api` を実行、then hook は block し、stop reason で `gwt actions ...` を案内する（原典 US-11 Acceptance Scenarios 3）。
+- **AC-088**: Given `gh auth status`、`gh repo view`、`gh release list` のように workflow parity の対象外な command、when hook が呼ばれる、then allow のままにする（原典 US-11 Acceptance Scenarios 4）。
+- **AC-089**: Given parity が未実装の workflow、when corresponding `gh` command を実行、then no intermediate release may block that workflow. guardrail は same change set で canonical `gwt` replacement が入るまで inactive のままとする（原典 US-11 Acceptance Scenarios 5）。
+- **AC-090**: Given 新しい `gwt issue` または `gwt pr` surface を追加する、when parsing と dispatch を実装する、then 変更は owning command-family module と薄い top-level route table に局所化される（原典 US-12 Acceptance Scenarios 1）。
+- **AC-091**: Given `gwt actions` または `gwt hook` の挙動を更新する、when shared environment や transport helper を再利用する、then それらは小さな shared module に留まり、特定 family 実装へ逆依存しない（原典 US-12 Acceptance Scenarios 2）。
+- **AC-092**: Given focused CLI tests を実行する、when ある family が regression を起こす、then その family は無関係な family internals を経由せずに exercise できる（原典 US-12 Acceptance Scenarios 3）。
+- **AC-093**: Given `gwt serve` を実行、when バイナリが走る、then wry/tao の native window は開かず、`gwt browser URL: http://127.0.0.1:<port>/` を stderr に出して embedded server を serve し続ける（原典 US-14 受け入れシナリオ 1（旧）。2026-05-20 Amendment で新シナリオ 1 に改訂。US-14 は #2920 へ supersede 済み）。
+- **AC-094**: Given `gwt --headless` を実行、when 引数 parse する、then `gwt serve` と同じ FrontDoorRoute (`Headless`) に解決し、同じ behavior を提供する（原典 US-14 受け入れシナリオ 2。US-14 は #2920 へ supersede 済み）。
+- **AC-095**: Given `gwt serve --bind 0.0.0.0 --port 8787 --open`、when 実行する、then `0.0.0.0:8787` で listen し、`open` / `xdg-open` / `explorer` でデフォルトブラウザを起動する。`--open` の spawn が失敗しても URL を stderr に出すだけで server は継続する（原典 US-14 受け入れシナリオ 3。US-14 は #2920 へ supersede 済み）。
+- **AC-096**: Given `gwt serve` 起動中、when 接続されたブラウザを閉じる、then agent / PTY は生存し続け、別タブから再接続できる。`Ctrl-C` / SIGINT / SIGTERM が `app.stop_all_runtimes()` と server shutdown を順に走らせる（原典 US-14 受け入れシナリオ 4。US-14 は #2920 へ supersede 済み）。
+- **AC-097**: Given 同一 (gwt_home, startup_dir) で `gwt` (GUI) が起動中、when `gwt serve` を起動する、then 別の lock kind を取り両方が並走可能で、stderr に共存 warning を出す。同 kind の二重起動 (`gwt serve` を 2 回) は従来通り拒否する（原典 US-14 受け入れシナリオ 5。US-14 は #2920 へ supersede 済み）。
+- **AC-098**: Given `gwt serve` 起動中にブラウザから接続、when access log を確認する、then `tracing::info!(target: "gwt_access", ...)` 経由で client IP / method / path / status / user-agent / elapsed_ms が stderr と `~/.gwt/logs/<date>/` に記録される。WebSocket connect / disconnect も同 target で記録される（原典 US-14 受け入れシナリオ 6。US-14 は #2920 へ supersede 済み）。
+- **AC-099**: Given Finder / Start Menu / Dock からの GWT.app 起動、when 実行する、then 従来通り GUI WebView が開き、headless route は使われない (terminal 起動限定)（原典 US-14 受け入れシナリオ 7。US-14 は #2920 へ supersede 済み）。
+- **AC-100**: Given `gwt serve` を実行、when バイナリが走る、then wry/tao の native window は開かず、`gwt browser URL: http://127.0.0.1:<port>/` を stderr に出して embedded server を serve し続け、`--no-open` が指定されていなければ既定ブラウザを自動起動して当該 URL を開く（原典 2026-05-20 Amendment 新シナリオ 1。#2920 で default false に逆転）。
+- **AC-101**: Given `gwt serve --no-open` を実行、when バイナリが走る、then embedded server を serve し続けるが既定ブラウザは起動しない。`--no-open` と `--open` を同時に指定した場合、後着の flag が勝つ (右側優先)（原典 2026-05-20 Amendment シナリオ 3'。US-14 は #2920 へ supersede 済み）。
+- **AC-102**: Given インデックス済み repo、when `gwtd search "<query>" --json` を実行する、then 既定 scope merge（GUI の `default_index_search_scopes` と同一）の検索結果が機械可読 JSON で stdout に出力され exit 0 する（原典 US-15 Acceptance Scenarios 1）。
+- **AC-103**: Given scope filter、when `gwtd search "<query>" --issues`（または `--specs` / `--files` / `--files-docs` / `--memory` / `--board` / `--discussions`）を実行する、then 指定 scope のみが検索される（複数指定時は merge）（原典 US-15 Acceptance Scenarios 2）。
+- **AC-104**: Given 厳密一致が必要、when `--match-mode all_terms` を付ける、then 全 term を含む strict 結果が返り、semantic suggestion は区別されて返る（原典 US-15 Acceptance Scenarios 3）。
+- **AC-105**: Given 対象インデックス未構築、when `gwtd search` を実行する、then 既存 runner の auto-build フォールバックが構築後に検索を実行する（原典 US-15 Acceptance Scenarios 4）。
+- **AC-106**: Given 未知 verb（例: `gwtd serach`）、when 実行される、then exit 2、stderr に usage と既知 verb への did-you-mean 候補を出力し、stdout には何も出さない（US-2 シナリオ 4 整合）（原典 US-15 Acceptance Scenarios 5）。
+- **AC-107**: Given 検索系 skill（gwt-search / gwt-spec-search / gwt-issue-search / gwt-project-search / gwt-memory-search）、when worktree に具現化される、then 正本手順は GWT_BIN 解決 → `"$GWT_BIN" search ...` であり、Python runner 手順は旧 binary（unknown command が返る場合）向け fallback として残る（原典 US-15 Acceptance Scenarios 6）。
+- **AC-108**: each read category passes and is accounted; each mutation category is denied with visible recovery guidance; executable variants agree; long polling remains denied; generated files contain the new guidance（原典 #4309 amendment Acceptance scenarios）。
+- **AC-109**: deny a tool for an Issue outside NeedsHuman while another Issue is parked; no false park assertion appears. Deny for the actual parked owner; its state is accurately reported. Trigger identity denial; the recovery fields remain visible and no stop instruction appears. A pending question handoff must not assert a completed park（原典 #4488 amendment Acceptance）。
+- **AC-110**: all six commands work in scratchpad/temp children (including quoted paths); a temporary root, traversal or symlink escape, and arbitrary external targets are denied; the refusal shows usable temp recovery（原典 #4319 amendment Acceptance scenarios）。
 
 ## 非機能要件
 
@@ -257,3 +341,4 @@ Primary execution owner は Issue #4319。file-operation hook は、任意の外
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1942 から転記。原典はコメント格納型（2026-11-14 再投稿）。FR-029 の argv 形式と現行 JSON-envelope 方針の乖離を差異注記として記録し、原文どおり転記した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1942 のコメント 6871073395・6871073636）と箇条単位で照合した。要約だった受け入れ基準 3 件（AC-029・AC-030・AC-034）の文面を原典のシナリオ全文へ差し替え、転記されていなかった受け入れシナリオ 74 件（US-1〜US-12 の 56 件、US-14 の 7 件と 2026-05-20 Amendment の新シナリオ 1・シナリオ 3'、US-15 の 6 件、#4309／#4488／#4319 amendment の各 1 件）を AC-037〜AC-110 として原文で追加した。「Edge Cases（原典）」の 2 項目は原典に無かったため原典の 12 項目へ置き換え、対象外に落ちていた項目（#4488 の index repair、#3693 の PM-only restrictions と Host bridge failure の修復）を追記した。

@@ -2,7 +2,7 @@
 id: intake-lane-removal
 title: Intake レーン廃止 — Issue/Execution 単一モデルへの移行
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -65,6 +65,7 @@ supersedes_issues:
 - owner 未リンクのセッションからも Issue 登録が完了し、登録テンプレート経由の新規 Issue は AC checkbox と auto-merge ラベルを持って Issue Monitor の適格判定を既定で通過する。
 - ephemeral worktree の作成・破棄（単発 Execution）は lane 機構なしで従来どおり動作する。分類・cleanup・prune の挙動は変えない。
 - 2026-08-05 Amendment の受け入れシナリオ：`lane_kind: intake` / `execution` / `unknown` を含む既存 workspace state を読み込むと対応する worktree forms になり、再 serialization でも legacy field/value が維持される。titlebar / Window List / Fleet Minimap は worktree-form labels と semantic DOM attributes を一貫して表示し、user-facing copy に Intake / Execution lane を出さない。active session がない restored Agent window は Branch-backed と推測せず Unknown とする。`.intake-*` basename を持つ branch-backed worktree は Ephemeral と誤分類しない。
+- 2026-08-05 Amendment の Edge Cases のうち上の項に含まれない 3 項目（原文）：worktree enumeration failure は既存の「path が消失済みの場合だけ ephemeral fallback」契約を維持する。long labels は narrow layout で window title、role/status、window actions を押し出さない。old gwt が新 gwt の保存後 state を読む downgrade path を壊さない。
 - 2026-08-29 Amendment（Stage E）の受け入れシナリオ：rail / palette / empty canvas / Add Window surfaces に Intake action や `intake-session` command は存在しない。frontend production code は `open_intake_session` を emit せず、backend は legacy event を未知イベントとして拒否する。汎用 ephemeral-worktree の作成・分類・cleanup と branch-backed `.intake-*` safety は GREEN を維持する。
 
 ## 機能要件
@@ -120,6 +121,9 @@ supersedes_issues:
 - **AC-015**: Regression contracts — frontend contract tests, embedded-web tests, protocol tests, and runtime tests assert the route's absence while preserving Workspace and generic Launch Wizard behavior（原典 AC-15）。
 - **AC-016**: Ephemeral compatibility — existing generic ephemeral-worktree creation, classification, cleanup, and branch-backed `.intake-*` safety tests remain GREEN（原典 AC-16）。
 - **AC-017**: Visual verification — a fresh isolated headed Chromium instance shows the updated rail and empty canvas in dark and light themes without layout regressions, console errors, or page errors（原典 AC-17）。
+- **AC-018**: legacy workspace/wire compatibility、runtime classification、frontend contract、embedded asset wiring、Playwright coverage が自動テストで固定される（2026-08-05 Amendment の Success Criteria。元は ID なし、転記時に付番）。
+- **AC-019**: frontend source の canonical presentation API と DOM/CSS が worktree-form 語彙になり、旧 action-lane meaning は adapter 外へ漏れない（2026-08-05 Amendment の Success Criteria。元は ID なし、転記時に付番）。
+- **AC-020**: browser-check の user verification result が記録されるまで Ready PR gate を開かない（2026-08-05 Amendment の Success Criteria。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -136,3 +140,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3245 から転記。受け入れ基準 AC-1〜AC-17 へ AC 番号を対応づけた。実装順序（#3393 の binding gate 削除・Stop 鎖再設計が先行し、Stage A はその直後が最小コンフリクト。Stage A/B/C は同一 PR でも段階 PR でもよい）は設計上の記録として原典に残る。本 SPEC は hooks/lane 機構の削除を含むため原典で auto-merge を付与しない運用だった。
+- v2 r1（2026-12-08、#8149）：原典（Issue #3245 のコメント 5454358837）と箇条単位で照合した。原典にあって本ファイルに無かった 2026-08-05 Amendment の Success Criteria 3 件を AC-018〜AC-020 として原文のまま追加し、同 Amendment の Edge Cases のうち落ちていた 3 項目を振る舞いに原文で追記した。差し替え 0 件、追加 3 件。

@@ -3348,7 +3348,9 @@ mod tests {
     fn frontend_timing_warns_for_receive_latency_without_logging_input() {
         use std::time::{Duration, Instant};
         let received = Instant::now();
+        // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
         let started = received + Duration::from_millis(50);
+        // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
         let completed = started + Duration::from_millis(5);
         let label = frontend_event_kind_label(&gwt::FrontendEvent::TerminalInput {
             id: "secret-window".to_string(),
@@ -3358,6 +3360,7 @@ mod tests {
             super::log_frontend_timing(label, received, started, completed, 9);
             super::log_frontend_timing(
                 label,
+                // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
                 received + Duration::from_millis(26),
                 started,
                 completed,
@@ -3365,6 +3368,7 @@ mod tests {
             );
             super::log_frontend_timing(
                 label,
+                // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
                 received + Duration::from_millis(25),
                 started,
                 completed,
@@ -5249,6 +5253,7 @@ mod tests {
                 Instant::now() < deadline,
                 "background Active Work projection did not commit before the deadline"
             );
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5648,6 +5653,7 @@ mod tests {
                     return;
                 }
             }
+            // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
             std::thread::sleep(Duration::from_millis(25));
         }
         let snapshot = events.lock().expect("event log").clone();

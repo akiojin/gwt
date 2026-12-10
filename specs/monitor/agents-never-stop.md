@@ -3,7 +3,7 @@ id: agents-never-stop
 title: "実装エージェントを止めない — queue に入れたものは必ず実行でき、依頼・再起動・更新・その他の操作で止まらない"
 area: monitor
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -81,6 +81,13 @@ Child owner Issue #6899 verifies disabled automatic drains do not block host lau
 
 （これ以外の機能要件は元の Issue 本文に FR 形式では置かれておらず、要件の中心は「振る舞い」の中心原則と「受け入れ基準」にある）
 
+次は、「振る舞い」の中心原則と上の記述から FR 形式に起こしたものである。
+
+- **FR-001**: queue に入れたものは、起動時に必ず実行できる。実行できるかは queue へ入れる時（admission）に判定する。起動に必要な前提（execution binding、Workspace identity、hook trust、spec の plan／tasks、hold、provider の枠、checkout）は、gwt が投入時と起動の直前に検証し、準備する。満たせないものは queue に入れず、理由を表示する。
+- **FR-002**: gwt が自分で解決できる理由（再起動、更新、フレーク、枠待ち、lease 待ち、記帳の不一致）では、窓を止めない。gwt の側で処理し、担当に blocked を宣言させない。
+- **FR-003**: 自動で解決できないものだけを、1 度だけ人に届ける。届けるときは、何をすればよいかを 1 つ添える。同じ理由で窓を繰り返し止めない。
+- **FR-004**: 常駐 PM の手動復旧の記録（`issue.monitor.recovery.record`）は、canonical detached PM Worktree、登録済みの Host Session 台帳、同一プロジェクトの照合によって、producing binding の無い常駐 PM にも認める。同じ Session が同じ復旧 ID と内容で再送した場合は、同じ Board 記録を返す。acknowledged 以外は、外側も失敗として返す。（Issue #7340）
+
 ## 受け入れ基準
 
 - AC-1: queue に入った Issue を起動した窓は、起動前提の不足（binding、Workspace identity、hook trust、plan/tasks 欠如、hold、checkout）を理由に停止・blocked しない。前提を満たせない Issue は admission で除外され、除外理由が monitor.status に出る
@@ -133,4 +140,5 @@ AC-13 is proven by the existing canonical native/model/Stop/fallback contrasts a
 
 ## 変更履歴
 
+- v1 r3（2026-12-08、#8149）：機能要件を FR-001〜FR-004 として起こした（原典に FR 形式の記述が無く、「振る舞い」の中心原則と機能要件の節の記述から起こした起草時の案。意味は足していない）。
 - v1 r1（2026-12-03）：Issue #5876 から移行（初版）。移行対象は本文の spec artifact のみで、plan／tasks artifact は移行していない。

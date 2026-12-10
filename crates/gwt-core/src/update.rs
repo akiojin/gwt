@@ -1309,7 +1309,7 @@ impl UpdateManager {
         // `GWT_UPDATE_API_BASE_URL`. Empty values fall back to the default so
         // an accidental `export GWT_UPDATE_API_BASE_URL=` does not break
         // production updates.
-        let api_base_url = std::env::var("GWT_UPDATE_API_BASE_URL")
+        let api_base_url = crate::env::var("GWT_UPDATE_API_BASE_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());

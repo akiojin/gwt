@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 1
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -39,6 +39,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - historical stopped window から失われた transcript の復元。
 - 自動承認・自動却下、PM input delegation、desktop notification backend、Board mirroring、durable manual-pane NeedsHuman、Monitor skip-permissions や timeout recovery の変更（#3504 addendum の対象外）。
 - wildcard / bulk close protocol、generic Active validator の緩和、pane backend supervisor、kill escalation、delivery settlement UI の実装（#3756 addendum の対象外）。
+- Issue #3758 の backend bridge reliability と Issue #3752 の repeated-close performance は独立 owner とする。（#3756 addendum の対象外）
 - Generic bulk pane cleanup、新規 public close protocol/store、Shell lifecycle 変更、診断 failure の自動 close、frontend 再設計、AGENTS.md/generated coordination guidance の変更（#3927 addendum の対象外）。
 
 ## 用語
@@ -87,7 +88,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-004**: Session は serde-defaulted な consecutive interruption count を保持する。最初の interruption は 1、二度目は 2 とし、2 以上では auto-resume しない。exact auto-resume successor は spawn 前に source count を継承する。completed Stop boundary と manual Restart / Resume success で 0 に reset する。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
-- **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。
+- **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-008**: terminal stop は Work を Done にせず Paused とし、window を `persist=false`、Session を Stopped / restore-disabled にする。
 - **FR-009**: app shutdown teardown は live Agent window の `persist=true` と Session の Running / Idle / Waiting を維持し、Stopped に書き換えず exact restore compatibility を保つ。
 - **FR-010**: 新規の current-session stopped window は `persist=false` により disk snapshot へ書かない。bootstrap、Open Project、Reopen Recent の Agent-family recovery は旧 snapshot / crash residue に対し、Session lifecycle classification → exact identity / retry budget decision → Stopped または unresumable placeholder prune → frontend snapshot の順で行う。Stopped、explicit/terminal evidence と整合する restore-disabled、missing/unparseable Session、missing exact provider id、missing worktree、duplicate loser は auto-run せず、frontend 初期 snapshot 前に canvas から除去する。
@@ -133,7 +134,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-4783-2**（2026-10-15）: Completed execution evidence が automatic window cleanup を授権するのは execution writer Session が current window Session と一致する場合のみである。前任者の completion が fresh な linked-owner launch を settle したり kill したりしてはならない。Unreadable identity は fail closed とする。
 - **FR-4783-3**（2026-10-15）: exact terminal delivery は retry を消費せず slot を解放する。次の candidate scan が owner open、unchecked acceptance criteria、active launch / hold なしを観測したら、その row を即座に queue へ戻す。Completed/closed owners と fully checked criteria は terminal protections を保持する。
 - **FR-4783-4**（2026-10-15）: Status は durable identity が除去されても daemon lifecycle state を保持する。tracking の欠落が queued daemon row を捏造してはならない。
-- **FR-054**（転記時付番、原典 #5495）: pane.close と GUI Close は、通常の hook metadata が in-memory cache snapshot 後に変化した場合でも、明示的に閉じられた同一の unbound Session について startup restore を durably 無効化しなければならない。Issue や execution binding のない Session も対象である。より新しい metadata は保持し、replacement Session や新たに取得された execution binding は拒否する。明示 Close のない app shutdown は既存の restore eligibility を保持する。AC-1..4 は Issue #5495 が所有し、本 SPEC を閉じる根拠にはしない。
+- **FR-054**（転記時付番、原典 #5495）: Clarifies AS-09/AS-11: pane.close and GUI Close must durably disable startup restore for the same explicitly closed unbound Session even when normal hook metadata changed after its in-memory cache snapshot. A Session without an Issue or execution binding is covered. Preserve newer metadata and reject a replacement Session or newly acquired execution binding. App shutdown without explicit Close preserves existing restore eligibility. AC-1..4 remain owned by Issue #5495; do not close this broader SPEC.
 - **FR-055**（転記時付番、原典 #6955）: terminal status event が explicit Close の dispatch 前に pane の physical writer を除去する場合がある。Writer の不在は captured runtime の exact teardown を妨げてはならない。既存の permission と lifecycle identity checks が権威であり続け、生存する replacement writer を revoke してはならない。既存の owner reconciliation が genuine teardown failures を扱い、第二の Close は不要である。
 - **FR-056**（転記時付番、原典 #7968「精算済み実行の PTY 後始末」）: gwt の後始末が終了させた対象 PTY は Stopped として投影し、エラーのトースト・デスクトップ通知および Monitor の AgentFailed を発生させない。自然な非ゼロ終了はエラーの詳細と末尾出力を保持する。
 
@@ -166,15 +167,15 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-017**（原典 AS-15）: 最初の連続 interruption で exact resume prerequisites が揃うとき、Interrupted を確定すると同一 window / conversation を一度 auto-resume する。
 - **AC-018**（原典 AS-16）: auto-resume 後に二度目の連続 interruption が発生し連続回数が 2 に達すると、それ以上 auto-resume せず INTR と detail を保持し、manual Resume 導線を示す。
 - **AC-019**（原典 AS-17）: exact provider id がない、worktree がない、または duplicate live conversation があるとき、Interrupted を確定しても auto-resume を試行せず、理由を表示して別 conversation を起動しない。
-- **AC-020**（原典 AS-18）: completed provider Stop boundary または user の manual Restart / Resume が成功すると、連続 interruption count は 0 に reset される。
+- **AC-020**（原典 AS-18）: Given completed provider Stop boundary または user の manual Restart / Resume が成功する、When interruption counter を更新する、Then連続 interruption count は 0 に reset される。
 - **AC-021**（原典 AS-19）: Issue Monitor 対象 Agent が interruption retry を使い切ると、terminal INTR が確定したとき Issue Monitor は agent failure として扱い、Issue / Work の完了にはせず、current app session では INTR window（input は有効のまま）、detail、Restart / Work Resume 導線を保持して自動 Close しない。
 - **AC-022**（原典 AS-20）: user が明示 STOP または Close を行った後に late PTY status event が到着しても、explicit intent が優先され、Interrupted auto-resume は発動しない。
-- **AC-023**（原典 AS-21、#3504）: live Claude Code または Codex Agent pane で supported tool-approval prompt が完全に描画されると、backend は window を `Waiting` に分類し、project-scoped `pane.list` は manual / Issue Monitor-launched のいずれの pane でも `waiting` を報告する。
+- **AC-023**（原典 AS-21、#3504）: Given a live Claude Code or Codex Agent pane, When a supported tool-approval prompt is fully rendered, Then the backend classifies the window as `Waiting` within the same rendered-output update and project-scoped `pane.list` reports `waiting` for either a manual or Issue Monitor-launched pane.
 - **AC-024**（原典 AS-22、#3504）: 分類された approval wait があるとき、operator が prompt を submit / cancel する、trusted provider progress hook が到着する、または PTY が terminal state に達すると、approval overlay は消去され、window は lifecycle と hook evidence が示す state へ戻る。
 - **AC-025**（原典 AS-23、#3504）: 一つの approval-wait episode で provider が同じ prompt を繰り返し再描画しても、clients は一つの effective transition を受け取り、既存の attention toast は繰り返されない。window が approval wait を離れて再び入った場合は新しい attention toast が許される。
 - **AC-026**（原典 AS-24、#3504）: 通常の長時間出力、approval 文言に言及する prose、部分的に描画された prompt、unsupported provider、non-Agent pane の出力は分類されても window を `Waiting` に変更しない。
 - **AC-027**（原典 AS-25、#3504）: PM が project を監督し `pane.list` が `waiting` を報告するとき、PM はそれを即時の human-attention signal として扱い、bounded context のために `pane.read` を使ってよい。manual pane に対して `issue.monitor.status=needs_human` を捏造しない。
-- **AC-028**（原典 AS-26、#3504）: approval wait があるとき、gwt は request を承認も却下もせず、self-only の `pane.send` 権限を変更せず、生の command や prompt text を Board/Work history へ永続化も投稿もしない。
+- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.
 - **AC-029**（原典 AS-27、#3756 addendum）: Work Done、delivery settlement clear、open obligations なしの Agent window だけが grace 後に自動 close される。
 - **AC-030**（原典 AS-28）: Error / Interrupted / Blocked / open obligation がある window は settlement auto-close されない。
 - **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）
@@ -186,7 +187,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-037**（原典 AS-35、#3756）: durable LaunchFailed acknowledgement が重複 delivery されるか、対象 window が既に absent のとき、cleanup は exact window identity に限定され、replacement / foreign window を閉じず、二重の Monitor control transition を生成しない。
 - **AC-038**（原典 AS-36、#3756 Phase 10 audit correction）: 非同期 Monitor launch が raw window id W で admit され、launch 完了前に W が close され successor が W を再利用したとき、旧 completion/failure は successor を mutate も close もしない。exact lifecycle generation は admission 時に捕捉され、pending context、completion delivery、timeout/restart replay、acknowledgement、cleanup を通じて付随する。
 - **AC-039**（原典 AS-37）: LaunchFailed acknowledgement が成功したが durable absence persistence/finalization が失敗または outcome unknown のとき、runtime は retryable な exact-generation cleanup obligation を保持するか pane を保持し、唯一の retry signal を消費しない。Restart recovery は元の具体的 failure reason を保持する。その reason を証明できない場合、pane は generic diagnostic へ置換されて close されるのではなく保持される。
-- **AC-040**（原典 AS-38）: autonomous `agent_failed` が PTY 確立後に acknowledged された場合、または pane が Error / Interrupted / Blocked / `needs_human` の場合、その acknowledgement は pane を auto-close しない。後続の authoritative disposition が既存の settlement/diagnostic contract を満たした場合にのみ exact cleanup の対象になり得る。
+- **AC-040**（原典 AS-38）: Given autonomous `agent_failed` is acknowledged after PTY/session establishment, or the pane is Error / Interrupted / Blocked / `needs_human`, then the acknowledgement does not auto-close the pane. Only a later authoritative disposition satisfying the existing settlement/diagnostic contract may make it eligible for exact cleanup.
 - **AC-041**（原典 AS-39）: pre-PTY cleanup が eligible になったとき、PTY termination、projection persistence、durable absence work は Tao event thread 上の同期 wait ではなく shared detached finalizer を通じて実行される。Late completion は捕捉された lifecycle generation へ fenced されたままである。
 - **AC-042**（原典 AS-40、#3927）: Issue-linked Agent window の ECR が Completed、binding が Terminal、settlement が clear、settlement/action obligation が open でないとき、configurable grace（既定 60 秒）経過後に runtime は PM や agent の協力なしにその exact window を close する。user interaction は取り消さない。
 - **AC-043**（原典 AS-41、#3927）: Issue-linked Agent window の Issue に durable Closed record がある、または durable Monitor launch tracking が failure/needs-human hold なしに revoked されたとき、grace 経過後に runtime は捕捉された window/session/lifecycle generation のみを close する。
@@ -204,6 +205,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-055**（原典 AC-3）: Regression tests が Interrupted の non-terminal classification と occupied-slot retention の双方を検証する。
 - **AC-056**（原典 #4783 acceptance scenarios）: restart 時に Completed/Blocked sessions はいずれも spawn されない。前任者の Completed record を持つ reopened owner は convergence grace の間その新しい window を保持し fresh generation を開始する。settled open/unfinished delivery は次の scan で戻る。inactive daemon Launched は daemon が遷移させるまで visibly Launched のままである。
 - **AC-057**（原典 #6955 AC-6955）: writer removal 後に captured runtime を Close すると成功し、その process/output/status resources を drain し、別の pane は responsive なままである。owner shutdown は第二の Close なしに drain する。
+- **AC-058**（原典 #4783 AC-R8 の Acceptance、転記時付番）: after cold intake, an orphan Issue-linked Work remains visible, its permitted Done action targets its exact Work id, and a live child is not closable. Existing backend close validation remains authoritative.
 
 ## 非機能要件
 
@@ -215,6 +217,8 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **NF-006**（#3504 addendum）: Deterministic な Claude Code と Codex fixtures が duplicate notification transitions なしに `waiting` へ入り、また離れる。manual Agent pane と Issue Monitor-launched Agent pane は新しい wire enum、Board post、Monitor state なしに同じ `pane.list` state を公開する。既存の WAITING strip/tab/minimap/toast の振る舞いが再利用され、English-only copy を示し、dark / light themes の headed Chromium checks を console / page errors なしで通過する。
 - **NF-007**（#3756）: Monitor-owned pre-PTY launch failure の positive test は durable commit event が exact close より先に並び、window が persisted workspace から消えることを固定する。durable commit 不成立、manual/non-Monitor、post-PTY failure の negative tests は window と診断を保持する。
 - **NF-008**（#3927）: Runtime scanning と ECR/prefs/session reads は GUI event loop を block しない。repeated observations と late completions は idempotent である。Pure and integration tests が ECR settlement、closed Issue、launch revocation、全 fail-closed exclusions、60 秒 default/config roundtrip、grace reset、exact generation、restore suppression、pre-PTY ordering、post-PTY retention をカバーする。
+- **NF-009**（#3504 addendum、原典 Success criteria 第 4 項、転記時付番）: Focused and full Rust/frontend tests, format, lint, build, and pre-PR verification pass, followed by confirmed user verification.
+- **NF-010**（#3927、原典 Success criteria 第 3 項、転記時付番）: Focused/full Rust tests, format, strict clippy, coverage gate, isolated headed Chromium in dark/light themes, and user verification pass before delivery.
 
 ## 依存仕様
 
@@ -250,3 +254,6 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 ## 変更履歴
 
 - 2026-12-04: Issue #3340 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：機能要件 0 行・受け入れ基準 2 行（計 2 行）の文面を、原典（Issue #3340 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3340 のコメント 5173567134）と照合し、翻訳で句・参照が落ちていた 3 行（AC-028＝AS-26、AC-040＝AS-38、FR-054＝#5495）を原典の全文に差し替えた。原典にあって仕様に無かった 3 件（#4783 AC-R8 の Acceptance を AC-058、#3504 addendum と #3927 の Success criteria の検証項目を NF-009・NF-010）と、#3756 addendum の Out of scope の 1 項目（#3758 / #3752 は独立 owner）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-007。文面は変えていない。

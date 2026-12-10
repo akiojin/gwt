@@ -2,8 +2,8 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - operator-design-system
@@ -37,7 +37,7 @@ Codex / Claude Code のサブスクリプション枠は「5 時間ローリン�
 
 この非対称性が consent 設計を規定する。ネットワーク・資格情報を伴うのは Claude のアカウント枠取得のみであり、per-session（ローカル transcript / rollout）は両プロバイダとも自動取得してよい。本 SPEC は新規ドメインの新設であり、`feat` として TDD で実装する。表示は gwt-discussion で「アカウント枠＝ステータスバーの pill + 詳細パネル」「per-session＝各 agent ペインの session footer（CLI フッターの上位版）」に確定済み（その後の正規化で status summary + hover popover へ集約 — 差異注記 1 を参照）。
 
-Phase 11（2026-11-01 追加）のユーザーストーリー US-11：利用者として、Codex / Claude Code の provider 区分を保ったまま、Claude Code の Fable 週次枠と Opus 週次枠をモデル名付きで同時に常時確認したい。hover、フォーカス移動、実行中モデルの変更や自動ローテーションで別の値へ切り替わる表示にはしない。
+Phase 11（2026-11-01 追加）のユーザーストーリー US-11：利用者として、Codex / Claude Code の provider 区分を保ったまま、Claude Code の Fable 週次枠と Opus 週次枠をモデル名付きで同時に常時確認したい。hover、フォーカス移動、実行中モデルの変更や自動ローテーションで別の値へ切り替わる表示にはしない。Fable は要求どおりの名称で扱う。
 
 ## 対象外
 
@@ -52,6 +52,7 @@ Phase 11（2026-11-01 追加）のユーザーストーリー US-11：利用者�
 - prepaid 残高 / bundles / auto-reload（`/api/oauth/organizations/:org/prepaid/*`）の取得・表示。（2026-07-09 follow-up）
 - messages API HTTP ヘッダ（`anthropic-ratelimit-unified-*`）由来の rate-limit 取得。（2026-07-09 follow-up）
 - Codex / Claude Code 以外の provider reader、backend enum、protocol field の追加。専用 Usage window / modal、通知、アラート配送の再導入。reset 時刻・consumption・session usage の backend 集計変更。（2026-08-30 follow-up）
+- new provider、authentication UI、session token aggregation。（Issue #4256）
 - provider pool ordering、quota release/reset policy、new providers、authentication UI、full Phase 8 Fable/credit rendering。（Issue #5037）
 - usage telemetry、quota policy changes、provider classifier weakening、GUI/frontend changes。（Issue #5178）
 
@@ -268,13 +269,16 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-4256-2**: Evidence exposes fingerprint and actual observation age; rereading an unchanged rollout does not advance freshness or a relative reset deadline.（Issue #4256、原典 ID を保持）
 - **AC-4256-3**: A newer usable observation releases the same-account hold; older/unknown observations and another provider do not do so.（Issue #4256、原典 ID を保持）
 - **AC-4256-4**: Relevant regression tests, cargo test -p gwt-core -p gwt --all-features, cargo clippy --all-targets --all-features -- -D warnings, and required headed UI verification pass.（Issue #4256、原典 ID を保持）
+- **AC-042**: Given account A has a provider quota hold, when local authentication changes to account B, the next usage poll / Monitor scan invalidates A usage/reset and records a durable release that also clears the matching Issue retry holds. A newer usable observation for the same account releases a contradicted hold through the same path.（Issue #4256 の User scenario、元は ID なし、転記時に付番）
 - **AC-5037-1**: Native refusal positives and the incident/tool/Board/code-block negatives pass at parser and runtime entrypoints.（Issue #5037、原典 ID を保持）
 - **AC-5037-2**: Correct the proven telemetry causes, preserve raw percentages, and record same-account observation/operation evidence. Historical Claude evidence is investigated independently rather than assuming the Codex cause applies.（Issue #5037、原典 ID を保持。2026-10-06 の PM 裁定により、実証済みの Codex 側原因の修正で充足し、Claude 側は一次証拠なしに推測で変更しない）
 - **AC-5037-3**: Evidence roundtrip and quota list projection expose window, region and pattern; legacy evidence parses without these new optional fields.（Issue #5037、原典 ID を保持）
 - **AC-5037-4**: This slice's requirements, plan, task state and delivery evidence are synchronized.（Issue #5037、原典 ID を保持）
+- **AC-043**: Given the Oct 5 Board quotation of "You've hit your weekly limit · resets Oct 8, 6am" appears in a Codex agent's output, even with full usage telemetry, no candidate or provider hold is created. A genuine CLI refusal in its own response/options region is still detected.（Issue #5037 の Acceptance scenario、元は ID なし、転記時に付番）
 - **AC-5178-1**: Record a local develop-based RED reproduction and establish whether the test or production contract is wrong.（Issue #5178、原典 ID を保持）
 - **AC-5178-2**: Correct only the proven side, preserving native-refusal authentication and existing assertions.（Issue #5178、原典 ID を保持）
 - **AC-5178-3**: The develop-based full Rust workspace nextest matrix is GREEN, with no additional combination regression.（Issue #5178、原典 ID を保持）
+- **AC-044**: Given a live PTY has rendered only the Claude weekly-limit heading, no quota candidate/hold forms. When the child is acknowledged and the complete usage-credits footer is rendered, the original settle-window and Waiting assertions pass.（Issue #5178 の Acceptance scenario、元は ID なし、転記時に付番）
 - **AC-029**: live T-080 で観測した raw limits[].weekly_scoped の Fable window/reset、および既存 SPEC の legacy/model_scoped 形を重複なく取り込み Fable weekly と表示する。（Phase 8、原典 ID を保持）
 - **AC-030**: optional extra_usage を保持し、enabled 時のバー・used/limit・currency、nullable 値と absent/null/disabled の表示を検証する。実アカウントの credits は disabled、enabled は確認済み schema の fixture で検証。（Phase 8、原典 ID を保持）
 - **AC-031**: claude-fable-5 / claude-mythos-5 は 1M、既存 explicit1M / Claude200k / unknown fallback は維持。（Phase 8、原典 ID を保持）
@@ -318,11 +322,19 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 - Reference code: `crates/gwt-agent/src/detect.rs`, `crates/gwt-agent/src/session.rs`（`agent_session_id`）, `crates/gwt/src/protocol.rs`, `crates/gwt/src/app_runtime/mod.rs`, `crates/gwt/web/{index.html,operator-shell.js,app.js,socket-receive-dispatcher.js,styles/components.css}`
 - External reference: Anthropic Rate limits / OAuth usage（未文書化 `/api/oauth/usage`）, OpenAI Codex config-reference（`rollout-*.jsonl` の `token_count.rate_limits` / `total_token_usage`）
-- Phase 11 と既存契約の優先関係（原典）：FR-029 / AC-029 の Fable weekly hover 表示は配送済みとして維持し、FR-043 の常時表示が追加される。FR-034 の CX / CC 識別は維持し、Fable / Opus を新 provider や新 account として扱わない。FR-035 の最大 window 代表値は Codex と対象外 provider では維持し、Claude Code の可視数値については FR-043〜FR-046 が優先する。FR-036 の閾値・Operator token・provider 全体の警告は維持する。FR-037 の 3+ 省略は実 provider 数で数え、2 モデルを provider 数へ加算しない。FR-011 / FR-021〜FR-023 の単一 popover は維持し、専用 Usage 窓や modal を再導入しない。FR-027 / FR-038〜FR-041 / FR-5037-* の stale・account 境界・provider refusal の意味は表示変更で変更しない。
+- Phase 11 と既存契約の優先関係（原典の表「既存契約／Phase 11での扱い」を行ごとに原文で転記）：
+  - FR-029 / AC-029: Fable weeklyを既存hoverカードへ表示 → 配送済みとして維持する。詳細は引き続きモデル枠とresetを示す。新FR-043が常時表示を追加するため、hoverで見られるだけでは新ACを充足しない。
+  - FR-034: CX / CCのprovider識別 → 維持する。Fable / Opusを新providerや新accountとして扱わない。
+  - FR-035 / 受け入れ12: provider内の最大windowを1代表値にする → Codexと対象外providerの従来集約は維持する。Claude Codeの可視数値については新FR-043〜FR-046が優先し、1つの最大値だけを2モデルの代わりに表示しない。既存の全windowに基づく警告評価は維持する。
+  - FR-036: 80% / 95% / limit_reached → 閾値・Operator token・provider全体の警告を維持する。モデル値のseverityと共通枠由来のprovider警告を区別し、他枠の100%をモデル値へ転記しない。
+  - FR-037 / 受け入れ13: 実provider数による3+省略 → 実provider数と既存selectionを維持する。2モデルをprovider数へ加算しない。CCが表示される場合はその中の両モデルを欠落させない。Codex / Claude Codeの通常2provider表示では両モデルが常時可視である。
+  - FR-011 / FR-021〜FR-023 / 受け入れ14 → 同一popover、既存全window・reset・消費・session表示と操作導線を維持する。専用Usage窓やmodalを再導入しない。
+  - FR-027 / FR-038〜FR-041 / FR-5037-* → stale・account境界・provider refusalの意味を維持する。表示の変更によってquota hold、admission、reset/release policyを変更しない。
 - 2026-08-30 follow-up の Edge Cases（原典）：`used_percent` は表示前に 0〜100 へ clamp し、非数値 window は代表値候補から除外する。provider の全 window が非数値または欠損の場合は劣化 token を表示し、warning / danger を付けない。ただし `limit_reached` は danger を優先する。3 provider 以上で省略した provider に danger がある場合、最も高い代表値または `limit_reached` の provider を status strip に残す。provider 名・window 名・reset 時刻は既存 popover の全件表示を維持し、status strip の省略で情報を失わせない。
-- Issue #5037 の AC-5037-2 scope ruling（PM Board、2026-10-06）：AC-5037-2 は実証済みの Codex 側原因（null provider refusal と利用可能 credits があるのに full subscription usage から refusal を合成していた）の修正で充足する。報告された 100% は保持し、account reader を per-session reader の明示 refusal signal に合わせる。Claude の 2026-10-05 raw response は入手不能であり、推論で Claude を変更しない。
+- Issue #5037 の AC-5037-2 scope ruling（PM Board、2026-10-06）：AC-5037-2 は実証済みの Codex 側原因（null provider refusal と利用可能 credits があるのに full subscription usage から refusal を合成していた）の修正で充足する。報告された 100% は保持し、account reader を per-session reader の明示 refusal signal に合わせる。Claude の 2026-10-05 raw response は入手不能であり、推論で Claude を変更しない。The current same-account live API and poller agree. Record the historical evidence limit and recurrence capture procedure in the PR/Issue; any recurrence with primary evidence is separate work.
 
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2970 から転記。シナリオと成功基準へ AC 番号を付番し（AC-001〜AC-023）、原典 ID の AC 群（AC-029〜AC-041、Issue 番号付き AC 群）はそのまま保持した。UI 正本の popover 集約（差異注記 1）、#6638 addendum による supersede（差異注記 2）、#3784 AC-6〜8 の対象外精算（差異注記 3）を記録した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B9 として、項目75（使用量の2種類の分離とアカウントの行への一元化）を統合し、FR-050・AC-024 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-08、#8149）：原典（Issue #2970 のコメント 6814524941・6814525264）と照合し直した。原典にあって仕様に無かった ID なしの受け入れシナリオ 3 件（Issue #4256 の User scenario、Issue #5037・#5178 の Acceptance scenario）を AC-042〜AC-044 として原文で足した。あわせて、対象外に Issue #4256 の 1 項目を足し、目的の US-11 に落ちていた 1 文を戻し、設計の「Phase 11 と既存契約の優先関係」を要約から原典の表 7 行の原文へ差し替え、AC-5037-2 scope ruling の末尾 2 文を足した。差し替えた要件・受け入れ基準は無い。

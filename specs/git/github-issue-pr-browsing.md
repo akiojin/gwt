@@ -2,7 +2,7 @@
 id: github-issue-pr-browsing
 title: GitHub Issue/PR 閲覧 — 検索・詳細・PR ダッシュボード・Agent 起動
 area: git
-version: 1
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -18,6 +18,13 @@ supersedes_issues:
 > 転記注記：出典は Issue #1938 の本文に格納された SPEC 本体（`artifact:spec`）であり、2026-04-15 Frontend Migration Note、2026-05-23 Follow-up、2026-06-16 Addendum、2026-06-20 Addendum を含む。本 SPEC は #1922（SPEC-4）の GITHUB 部分を分割したものである。原典の受け入れシナリオは AC-001〜AC-032 へ、成功基準 1〜7 は AC-033〜AC-039 へ対応づけた（対応は各行に原典番号を併記）。NFR-001 は NF-001 へ対応づけた。FR-001〜FR-025 は原典 ID を保持する（原典で FR-003・FR-004 は欠番）。
 >
 > 差異注記（2026-07-28 の棚卸しコメント）：(1) PR サーフェスが develop で恒久的に無効化されている。US-3（AC-011〜AC-015）/ FR-005 / FR-006 / FR-007 / AC-033（原典 成功基準 1）は「実装済み」と記録されているが、現行 develop の `crates/gwt/src/knowledge_bridge.rs` は `disabled_pr_view()` を返し、PR Bridge は cache-backed PR listing 待ちの空表示である。再有効化を別 Issue として起票するか、要件を取り下げるかの判断は未了。(2) 2026-06-16 Addendum の「SPEC lifecycle phases は SPEC Bridge が所有し Issue の列として表示しない」および 2026-05-23 Follow-up の「Issue / SPEC Bridge」表記（FR-019 / FR-020）は、#3273 FR-008（2ビュー分割の廃止と単一 Work Item ビューへの統合）と矛盾し、#3273 FR-008 が正本である。(3) 2026-06-20 Addendum の US-6 冒頭および FR-024 の前提で使われた「Workspace」語彙は、#3214 FR-036 によりユーザー向け概念が Intake / Issue / Execution に限定されたことで撤回済み。内容は原文どおり転記し、これらの食い違いを注記するに留める。
+>
+> 変更注記（v2、2026-12-07、変更要求ドラフト。未整理の点あり）：GUI 内の PR 一覧・詳細の閲覧経路は file-tree-console-surface-removal（#4174）の FR-009 で撤去済みである。これと食い違う PR ダッシュボードの受け入れ基準 AC-011〜AC-015 を欠番にした。PR の確認は GitHub Web に委ね、`pr.*` の JSON operation と PM／agent の PR 運用は維持される（#4174）。根拠：再構築計画 §9.2（#8149 の作業指示に転記された文面）の 5 番。
+> 未整理の点（本ドラフトでは変更していない）：
+> (1) US-3、FR-005・FR-006・FR-007、AC-033 も同じ PR ダッシュボードを指すが、§9.2 が名指ししたのは AC-011〜AC-015 だけである。同じ扱い（欠番）にするかを決める必要がある。FR-007（`PrStatus`）は `pr.*` 側でも使われ得る。
+> (2) 課題詳細へ PR 情報を出す機能（計画 §9.3 の機能不足 B1）との関係。#4174 FR-009 は「Issue／SPEC の PR 番号は GitHub Web リンクとして残せる」とするのみで、課題詳細に何を出すか（番号とリンクだけか、状態・CI の要約までか）は決まっていない。決まれば新しい FR／AC として本仕様か課題詳細を所有する仕様へ追加する。
+> (3) FR-010 と設計の節には PR ダッシュボードを描画経路の例として挙げた記述が残る。
+> (4) v1 の差異注記 (1)（PR サーフェスが develop で無効化されている）は、本変更で「撤去済み」に置き換わる。
 
 ## 目的と対象範囲
 
@@ -60,7 +67,7 @@ gwt は GitHub と連携し、Issue 管理、PR 追跡、ブランチ連携を�
 - Esc キー押下で Issue 一覧へ戻る。
 - Issue 詳細に `Linked branches` セクションが表示され、branch が無ければ `None`、存在すれば branch 名一覧が表示される。
 
-### US-3 (P1): PR ステータス、CI チェック、マージ状態の表示 — 実装済み（差異注記参照）
+### US-3 (P1): PR ステータス、CI チェック、マージ状態の表示 — GUI からは撤去済み（v2 の変更注記参照）
 
 開発者として、PR の進捗を把握できるよう、CI ステータスやマージ準備状況とともに自分の PR を表示する PR ダッシュボードタブが欲しい。
 
@@ -116,7 +123,7 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 
 - **FR-001**: 検索/フィルタ機能を備えた Issue 一覧。
 - **FR-002**: Markdown レンダリング付きの Issue 詳細。
-- **FR-005**: 独立した管理タブとしての PR ダッシュボード: PR 一覧、CI チェックステータス、マージ状態、レビュー状態。（差異注記参照）
+- **FR-005**: 独立した管理タブとしての PR ダッシュボード: PR 一覧、CI チェックステータス、マージ状態、レビュー状態。（差異注記参照）（廃止済み：設計正本 #7007 項目 202 の決定「PR・チェック・レビューは、独立画面を作らず」により、この行のうち「PR・チェック・レビューの独立画面」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-006**: CI チェックバッジ付きの PR 詳細。（差異注記参照）
 - **FR-007**: gwt-core::git::pr_status からの PR ステータス（PrStatus 構造体）。（差異注記参照）
 - **FR-008**: GitHub integration の内部実装は GraphQL を主、REST をフォールバックとする。
@@ -150,11 +157,11 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - **AC-008**: ラベルが詳細ヘッダに表示される（原典 AC-2.2）。
 - **AC-009**: Esc キー押下で Issue 一覧へ戻る（原典 AC-2.3）。
 - **AC-010**: Issue 詳細に `Linked branches` セクションが表示され、branch が無ければ `None`、存在すれば branch 名一覧が表示される（原典 AC-2.4）。
-- **AC-011**: 管理パネルのタブバーに PR ダッシュボードタブが現れる（原典 AC-3.1。差異注記参照）。
-- **AC-012**: PR 一覧にタイトル、番号、状態、CI ステータスアイコン、マージ状態が表示される（原典 AC-3.2。差異注記参照）。
-- **AC-013**: PR を選択すると CI チェックバッジ付きの詳細が表示される（原典 AC-3.3。差異注記参照）。
-- **AC-014**: PR 詳細にレビュー状態（承認済み、変更要求、保留中）が表示される（原典 AC-3.4。差異注記参照）。
-- **AC-015**: タブにフォーカスすると PR データが再読み込みされる（原典 AC-3.5。差異注記参照）。
+- **AC-011**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：管理パネルのタブバーに PR ダッシュボードタブが現れる（原典 AC-3.1。差異注記参照）。
+- **AC-012**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：PR 一覧にタイトル、番号、状態、CI ステータスアイコン、マージ状態が表示される（原典 AC-3.2。差異注記参照）。
+- **AC-013**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：PR を選択すると CI チェックバッジ付きの詳細が表示される（原典 AC-3.3。差異注記参照）。
+- **AC-014**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：PR 詳細にレビュー状態（承認済み、変更要求、保留中）が表示される（原典 AC-3.4。差異注記参照）。
+- **AC-015**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：タブにフォーカスすると PR データが再読み込みされる（原典 AC-3.5。差異注記参照）。
 - **AC-016**: Issue 詳細で Shift+Enter を押すとエージェント起動ウィザードが開く（原典 AC-4.1）。
 - **AC-017**: エージェント起動時に Issue コンテキストが事前入力される（原典 AC-4.2）。
 - **AC-018**: Issue 起点での起動は標準の新規ブランチウィザードフローの `BranchTypeSelect` に入り、`IssueSelect` に Issue 番号を事前入力した状態を維持し、手動ブランチ入力に進むのに AI 設定を必要としない（原典 AC-4.3）。
@@ -164,15 +171,15 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - **AC-022**: workspace home に child bare repo と worktree がある状態で Issue Bridge の Refresh を実行すると、cache sync は child bare repo または有効な worktree を cwd として使い、Issue 一覧を cache 経由で再描画する（原典 2026-05-23 Follow-up 受け入れシナリオ 1）。
 - **AC-023**: workspace home を project root とする Issue / SPEC Bridge で semantic search が runner auto-build を伴って実行されると、runner は repo identity と検索 cwd を Git 管理ディレクトリから解決し、`gh issue list` の git root error を返さない（同シナリオ 2）。
 - **AC-024**: direct worktree を project root とする既存利用で refresh、search、phase label update を実行すると、既存と同じ repo-scoped cache / linkage store を使い、挙動は変わらない（同シナリオ 3）。
-- **AC-025**: GUI Issue Bridge が cached Issue data から開くと、Issue rows（number, title, state, labels, branch count, update/search metadata）が見える（原典 2026-06-16 Addendum シナリオ 1）。
+- **AC-025**: Given the GUI Issue Bridge opens from cached Issue data, then the user sees Issue rows with number, title, state, labels, branch count, and update/search metadata where available（原典 2026-06-16 Addendum シナリオ 1）。
 - **AC-026**: Issue row を選択すると、右 detail pane が cached Markdown detail と Launch Agent action を描画する（同シナリオ 2）。
-- **AC-027**: 完了した作業が必要な場合、Closed と All filters が closed Issues を明らかにし、Done lifecycle column は使わない（同シナリオ 3）。
+- **AC-027**: 完了した作業が必要な場合、Closed と All filters が closed Issues を明らかにし、Done lifecycle column は使わない（同シナリオ 3）。（廃止済み：設計正本 #7007 項目 117,154,218 の決定「課題画面に Close 済みの課題を出す切り替えは作らない」により、この行のうち「Closed 課題の表示切り替え・キャッシュ保持」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-028**: Issue detail からの successful launch は `Session.linked_issue_number`、repo-scoped issue-link store、Work start event を保存し、Work owner は `Issue #N` として復元できる（原典 AC-6.1）。
 - **AC-029**: Issue 一覧は cache-backed render path のまま、local session ledger / WorkItems / issue-link store から related Work count と related Session count を表示できる（原典 AC-6.2）。
 - **AC-030**: Issue detail は direct `linked_issue_number`、branch linkage、parseable Work owner のいずれかで関連 Work / Agent / Session を復元し、重複排除して新しい順に表示する（原典 AC-6.3）。
 - **AC-031**: Issue detail の関連 Work / Agent / Session 表示は v1 では display-only とし、Resume / Open Work 操作ボタンを追加しない（原典 AC-6.4）。
 - **AC-032**: failed / cancelled launch は Issue session history を作成せず、既存の UI error と structured launch log 経路で扱う（原典 AC-6.5）。
-- **AC-033**: PR ダッシュボードタブが PR を CI ステータス、マージ状態、レビュー状態とともに一覧表示する（原典 成功基準 1。差異注記参照）。
+- **AC-033**: PR ダッシュボードタブが PR を CI ステータス、マージ状態、レビュー状態とともに一覧表示する（原典 成功基準 1。差異注記参照）。（廃止済み：設計正本 #7007 項目 202 の決定「PR・チェック・レビューは、独立画面を作らず」により、この行のうち「PR・チェック・レビューの独立画面」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-034**: 既存の Issue 機能（US-1、US-2、US-4）すべてがリグレッションなく動作し続ける（原典 成功基準 2）。
 - **AC-035**: Issues 一覧が cache から初期表示され、`r` で再読み込みされる（原典 成功基準 3）。
 - **AC-036**: linked branch がある Issue は一覧で件数が見え、詳細で branch 名一覧を確認できる（原典 成功基準 4）。
@@ -200,5 +207,8 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 
 ## 変更履歴
 
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-027、FR-005、AC-033。文面は変えていない。
+- v3 r1（2026-12-09、#8149）：原典（Issue #1938 本文の `artifact:spec`）と箇条単位で照合し、切り詰めのあった受け入れ基準 1 件（AC-025：和訳で原典の条件「where available」が落ちていた）を原典の全文（英語）に差し替えた。追加 0 件。ほかの行は原典と同文、欠落のない翻訳・書き換え、または差異注記どおりで変更なし。
+- v2 r1（2026-12-07、#8149）：GUI 内の PR 閲覧の撤去（#4174 FR-009）に合わせ、PR ダッシュボードの AC-011〜AC-015 を欠番にした。US-3・FR-005〜FR-007・AC-033 の扱いと、課題詳細へ出す PR 情報（計画 §9.3 B1）は未整理（変更注記）。
 - v1（2026-12-04、#8148）：Issue #1938 から転記。原典は本文格納型で、複数の Follow-up / Addendum を含む。2026-07-28 の棚卸しによる食い違い3件を差異注記として記録し、内容は原文どおりとした。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1922（SPEC-4: GitHub 統合 — Issue・PR・Git ビュー・ブランチ連携）を本仕様と git-view-branch-linkage（#1937）へ束ねた。根拠は #1922 自身のドメイン分割コメント（constitution.md の「各 SPEC は厳密に 1 カテゴリに属する」原則による分割の事後通知）で、US 単位の配分が明示されている。照合結果: #1922 の US-1（Issue の閲覧と検索）・US-2（Markdown 付きの Issue 詳細表示）・US-5（PR ステータス、CI チェック、マージ状態の表示）・US-6（Issue 詳細からのエージェント起動）と、FR-001（Issue 一覧）・FR-002（Markdown 詳細）・FR-005（PR ダッシュボード）・FR-006（PR 詳細）・FR-007（PrStatus）・FR-008（GraphQL 主／REST フォールバック）・FR-009（Issue 詳細からの起動）は本仕様（GITHUB ドメイン）が引き継ぐ。US-3・US-4 と FR-003・FR-004 は git-view-branch-linkage が引き継ぐ。#1922 は実装完了のうえ分割先 2 件の確定をもって COMPLETED クローズされたもので、不採用ではない。

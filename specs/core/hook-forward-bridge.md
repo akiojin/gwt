@@ -2,7 +2,7 @@
 id: hook-forward-bridge
 title: Hook Forward Bridge — CLI hook relay・session mapping・runtime event 変換
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -16,111 +16,129 @@ supersedes_issues:
 
 # Hook Forward Bridge — CLI hook relay・session mapping・runtime event 変換
 
-> 転記注記：出典は Issue #2022 の本文に格納された SPEC 本体（`artifact:spec`、ステータス completed、実装 PR #2609）。原典の成功基準 SC-001〜SC-005 は AC-001〜AC-005 へ、NFR-001〜NFR-003 は NF-001〜NF-003 へ対応づけた。FR-001〜FR-010 は原典 ID を保持する。原典の tasks 節と、コメント側の plan / research / data-model / contracts / quickstart は転記対象外（data-model / contracts の有効な内容は設計節へ取り込んだ）。原典は 2026-04-20 update で FR-009 / FR-010 の runtime 実装責務を SPEC-2077 へ移管しており、その旨を該当 FR に注記する。親 SPEC は #1784。
+> 転記注記: 原典は Issue #2022 の本文格納型 SPEC（spec=本文、tasks=本文、plan=コメント ID 4414022962、data-model=コメント ID 4414023082、research=コメント ID 4414023022、quickstart=コメント ID 4414023152。Issue 作成 2026-04-15、最終更新 2026-05-10、コメントはいずれも 2026-05-10 投稿）。原典の題名は「SPEC: gwt hook forward のローカル転送先と登録契約」。FR-001〜FR-010 は原典の ID と文面を保持する（FR-009・FR-010 は原典の「2026-04-20 更新: Runtime owner の切り出し先」の追加機能要件）。原典に ID 付きの受け入れ基準（AC）の節はないため、成功基準 SC-001〜SC-005 を番号順に AC-001〜AC-005 へ対応づけて原典の文面で転記した（SC-005 は 2026-04-20 更新の追加成功基準）。原典の NFR-001〜NFR-003 は NF-001〜NF-003 へ対応づけて原典の文面で転記した。原典の成功基準にチェック欄はない。原典の「Background」と「2026-04-20 更新」の背景は目的と対象範囲へ、「User Stories」（US-1〜US-3 と各 Acceptance Scenarios）と「Edge Cases」は振る舞いへ、plan の「Architecture Design」と data-model は設計へ転記した。原典に独立した対象外の節と用語の節はないため「なし」と明記する。原典の tasks、research、quickstart、plan の設計以外の節は転記対象外。状態注記: Issue は completed でクローズ（2026-05-10）。原典の tasks は全件チェック済みで、完了コメント（ID 4414832121）は PR #2609 の develop へのマージを記録している。
 
 ## 目的と対象範囲
 
-gwt では、Agent ウィンドウ内の Claude Code / Codex の進捗把握に使う Hook イベントの受け取り方法が複数存在していた。Claude Code の Hook は本来 gwt GUI に届く一方、Codex は Hook protocol 自体を持たず、gwt は通知ファイルや runtime 連携を補助的に使ってきた。そのため、同一のライフサイクルイベントをどの経路から受けるかが曖昧で、重複処理や欠落が起きやすい状態だった。
+SPEC-1942 では `gwt hook forward` を enum と stub handler だけ実装し、managed hook registration table には登録しない状態で止めている。そのため forward は現時点では dead code であり、registration target を定義する owner SPEC が別途必要である。
 
-本仕様は、その状態を収束させるために、**CLI が共通エントリポイントとなり、runtime daemon に HTTP forward し、daemon が GUI に runtime event を配信する** 形を定義する。
+現行の gwt GUI は loopback 上の embedded axum server と `/ws` を使って native WebView と browser access の両方へ同じ backend event を配信している。forward hook の follow-up では、この既存 backend を再利用し、hook 側から arbitrary remote endpoint へ直接送る設計は取らない。
 
-- Hook の一次窓口は **CLI** とする。
-- `gwt hook <agent>` は CLI の hidden subcommand とする。
-- CLI は受け取った payload を **runtime daemon (gwtd)** へ HTTP forward する。
-- daemon は session 解決、state 管理、event 変換を担い、GUI には runtime event として配信する。
-- Hook 以外の通知ファイル監視は **主経路ではなく補完経路** とする。
+本 follow-up SPEC の目的は、`gwt hook forward` をどの hook event に登録するか、どの local transport で backend へ渡すか、失敗時にどこまで fail-open にするかを固定し、settings regeneration・migration・GUI live bridge を同じ owner で扱えるようにすることにある。
+
+2026-04-20 更新（Runtime owner の切り出し先）: `SPEC-2077` を新設し、`gwtd` 常駐プロセス、daemon bootstrap、runtime owner、bundle update との接続を統合 owner とした。`SPEC-2022` は forward payload、registration、loopback-only / fail-open 契約を引き続き持つが、runtime 実行 owner 自体は `SPEC-2077` に委譲する。
 
 ## 対象外
 
-- runtime daemon の session state 管理・event 配信そのもの（#2077 の範囲。本仕様は FR-009 / FR-010 の runtime 実装責務を #2077 へ移管する）。
-- GUI 側の表示責務（#1921 の範囲）。
+なし（原典に独立した対象外の節はない。対象外に当たる内容は、原典では FR-001 と FR-010 が要件として定めている）。
 
 ## 用語
 
-- **hook forward**：CLI が受け取った hook payload を daemon へ転送すること。
-- **runtime event**：daemon が GUI へ配信する正規化されたイベント（`hook_event`）。
-- **direct HTTP route**：daemon の `/runtime/hook-events` エンドポイント。
-- **stdin fallback route**：pane 内で動作する CLI プロセスが daemon の stdin pipe へ書き込む経路。runtime が PTY を所有していない場合の fallback。
+なし（原典に用語の節はない）。
 
 ## 振る舞い
 
-### US-1: CLI を Hook の一次窓口として統一できる (P0) -- completed
+### US-1: GUI/browser client が hook event を同じ live source として受け取れる (P0)
 
-1. Claude Code の settings に `gwt hook claude` を設定してセッションを開始すると、Hook イベントは CLI が受け取り、daemon 経由で GUI に届く。
-2. Codex 側で `gwt hook codex` が利用可能な環境で Hook を有効化すると、CLI 経由で daemon に届く。
+As a GUI/browser user, I want hook events from gwt-launched Claude/Codex sessions to reach the embedded backend in real time, so that native WebView and browser clients observe the same live session events without polling files.
 
-### US-2: セッションに紐付いた Hook イベントだけを GUI に届けられる (P0) -- completed
+Acceptance Scenarios:
 
-1. runtime session が active な状態で Hook イベントが届くと、daemon は session を解決して GUI へ runtime event を配信する。
-2. session 解決に失敗した Hook イベントは daemon が破棄し、GUI には届かない。
+1. Given gwt から起動した Claude/Codex session がある, when SessionStart または Bash tool call が発生する, then backend は forward event を受理し既存 `/ws` channel で frontend clients へ配信する。
+2. Given 同じ project を native app と browser で同時に開いている, when hook event が届く, then 両方の client は同じ backend-originated event stream を受け取る。
 
-### US-3: Hook 未対応でも補完経路で進捗を拾える (P1) -- completed
+### US-2: forward bridge は local-only かつ fail-open である (P0)
 
-1. Hook が未設定でも通知ファイルの更新が検知されると、進捗が補助的に GUI に反映される。
+As a maintainer, I want `gwt hook forward` to use a loopback-only authenticated transport and to fail open on delivery problems, so that hook execution never depends on arbitrary remote network reachability.
 
-### エッジケース
+Acceptance Scenarios:
 
-- daemon 未起動時は CLI がエラーを返し、Hook payload は破棄される。
-- 不正な JSON payload が届いた場合は CLI/daemon が検証エラーとして扱う。
-- session が終了した後の Hook イベントは破棄される。
-- 同一イベントが Hook と補完経路の両方から届いた場合は daemon 側で重複排除する。
+1. Given forward target が未設定または stale である, when `gwt hook forward` が呼ばれる, then hook は tool call を block せず exit 0 で終了し、backend delivery failure は診断ログだけに残る。
+2. Given forward target が loopback 以外の host を指す, when gwt が registration または delivery を評価する, then その target は無効として扱われ remote egress は発生しない。
+
+### US-3: managed hook registration と migration を一つの契約に揃える (P1)
+
+As a maintainer, I want the registration table, settings regeneration, and managed-command migration rules for `hook forward` to be defined together, so that enabling forward does not create duplicate or drifting hook entries across Claude/Codex configs.
+
+Acceptance Scenarios:
+
+1. Given follow-up implementation が `hook forward` rows を managed registration table に追加する, when settings を再生成する, then `.claude/settings.local.json` と `.codex/hooks.json` は forward entry を一貫した command 形状で持つ。
+2. Given 既存 worktree の hook 設定に旧 managed shape または forward 未登録状態がある, when regeneration が走る, then gwt-managed entries は重複せず現在の registration contract に収束する。
+
+### Edge Cases
+
+- embedded server の port/token が GUI restart で変わり、agent session 側が stale な forward target を持つ。
+- 複数の GUI/browser client が同じ project を監視しており、backend が 1 回の hook event を fan-out する必要がある。
+- Claude/Codex が gwt 外から起動され、`GWT_HOOK_FORWARD_URL` などの registration env を持たない。
+- hook payload に command text や tool input が含まれるため、forward endpoint 側でサイズ制限と redaction 境界が必要になる。
+- PreToolUse / PostToolUse / Stop が短時間に連続し、到着順と観測順が厳密一致しない可能性がある。
 
 ## 機能要件
 
-- **FR-001**: CLI は hidden subcommand `gwt hook <agent>` を提供し、Claude Code / Codex の Hook イベントを受け取る。
-- **FR-002**: CLI は受け取った Hook payload を runtime daemon へ HTTP forward する。
-- **FR-003**: daemon は Hook イベントを `runtime event` に変換し、GUI へ配信する。
-- **FR-004**: daemon は session 解決に失敗した Hook イベントを破棄し、GUI に届けない。
-- **FR-005**: Hook の主経路は CLI → daemon とし、通知ファイル監視は補完経路に限定する。
-- **FR-006**: CLI は Hook イベントの送信元 agent (`claude` / `codex`) を明示的に保持する。
-- **FR-007**: daemon は Hook payload を検証し、不正な入力を GUI へ伝播させない。
-- **FR-008**: GUI は Hook イベントを直接受け取らず、runtime event 経由でのみ受け取る。
-- **FR-009**: daemon は Hook イベントを session state に反映し、必要に応じて状態遷移を発生させる（注記：2026-04-20 update で runtime 実装責務は SPEC-2077 へ移管。本仕様は hook relay と変換契約のみを所有する）。
-- **FR-010**: daemon は Hook と補完経路の重複イベントを排除し、二重表示を防ぐ（注記：FR-009 と同じく runtime 実装責務は SPEC-2077）。
+- **FR-001**: forward registration target は gwt embedded server が提供する loopback-only HTTP POST endpoint とし、arbitrary remote URL、raw WebSocket target、named pipe / unix socket は本 SPEC の対象外とする。
+- **FR-002**: gwt launcher は gwt 管理 session に対して `GWT_HOOK_FORWARD_URL` と `GWT_HOOK_FORWARD_TOKEN` を注入し、これらが存在しない session では `gwt hook forward` は silent no-op を維持する。
+- **FR-003**: managed hook registration table は `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop` に対する `hook forward` row を owner contract として定義し、`settings_local::managed_hooks` と同一 change set で更新されなければならない。
+- **FR-004**: forward payload は少なくとも hook event 名、session ID、発生時刻、source runtime、元の hook input から UI 判断に必要な情報を保持し、backend はその payload を internal backend event に正規化する。
+- **FR-005**: backend endpoint は loopback listener 上で bearer token を検証し、受理した forward payload を既存 `/ws` fan-out 経路へ橋渡しする。forward のためだけに第二の browser transport を導入してはならない。
+- **FR-006**: delivery failure、timeout、connection refusal、4xx/5xx、payload validation error は fail-open とし、hook process は exit 0 を返す。retry は行わず、診断情報はローカルログへ出す。
+- **FR-007**: managed command 検出と migration gate は新しい `hook forward` command 形状を gwt-managed と認識し、再生成時に duplicate entry や stale entry を残してはならない。
+- **FR-008**: README と operator-facing docs では、forward bridge が gwt-launched GUI session でのみ自動有効化されること、非 gwt session では no-op のままであることを明記しなければならない。
+- **FR-009**: `gwt hook forward` の daemon lifecycle、runtime owner、single live source への統合は `SPEC-2077` の owner boundary に従わなければならない。
+- **FR-010**: 本 SPEC は forward payload shape、registration table、fail-open transport 契約に集中し、bundle update や daemon bootstrap を own してはならない。
 
 ## 受け入れ基準
 
-- **AC-001**: `gwt hook claude` / `gwt hook codex` が CLI から実行できる（原典 SC-001）。
-- **AC-002**: Hook イベントが daemon 経由で GUI の runtime event として届く（原典 SC-002）。
-- **AC-003**: session 未解決の Hook イベントが GUI に表示されない（原典 SC-003）。
-- **AC-004**: Hook 未設定時でも補完経路で基本的な進捗が表示される（原典 SC-004）。
-- **AC-005**: 重複イベントが二重に表示されない（原典 SC-005）。
+- **AC-001**: gwt から起動した Claude/Codex session で hook event が発生すると、frontend は filesystem polling なしで backend-originated live event を観測できる（検証方法：原典 SC-001）。
+- **AC-002**: forward target が未設定または無効でも、Claude/Codex の tool call は hook failure で中断されない（検証方法：原典 SC-002）。
+- **AC-003**: Claude/Codex hook config の再生成は `hook forward` entry を重複なく維持し、managed migration と registration table が一致する（検証方法：原典 SC-003）。
+- **AC-004**: SPEC-1942 の Hook Registration Table は、この follow-up 実装で `hook forward` row を追加する owner SPEC 参照先として置き換えられる（検証方法：原典 SC-004）。
+- **AC-005**: `SPEC-2022` と `SPEC-2077` の責務分界が artifact 上で明示され、forward bridge の runtime owner が曖昧でない（検証方法：原典 SC-005）。
 
 ## 非機能要件
 
-- **NF-001**: Hook イベントの forward は Agent 操作をブロックしない（原典 NFR-001）。
-- **NF-002**: Hook の主経路と補完経路は責務が明確に分離され、重複実装を持たない（原典 NFR-002）。
-- **NF-003**: daemon 未起動時でも CLI 側が明示的なエラーを返し、無言で失敗しない（原典 NFR-003）。
+- **NF-001**: forward delivery attempt は short-lived hook で扱えるレイテンシに収め、既定 timeout は 100ms 以下を目標とする（原典 NFR-001）。
+- **NF-002**: forward bridge は loopback-only とし、remote network egress を既定動作に含めてはならない（原典 NFR-002）。
+- **NF-003**: native WebView と browser access は同じ backend event source を共有し、forward bridge の有無で client 間のイベント整合性が分岐してはならない（原典 NFR-003）。
 
 ## 依存仕様
 
-- gwt CLI（`gwt-cli`、#1942）：`gwt hook` のエントリポイントと Agent session metadata の owner。
-- ランタイムデーモン（`runtime-daemon`、#2077）：session state 管理と event 配信の owner（FR-009 / FR-010 の移管先）。
-- エージェント管理（#1921、未転記）：GUI 表示の owner。
+- gwt CLI（`gwt-cli`、Issue #1942）: 原典の SPEC-1942。`gwt hook forward` を enum と stub handler だけ実装した先行 SPEC で、その Hook Registration Table は本仕様を `hook forward` row の owner SPEC 参照先とする（AC-004）。
+- ランタイムデーモン（`runtime-daemon`、Issue #2077）: 原典の SPEC-2077。`gwtd` 常駐プロセス、daemon bootstrap、runtime owner、bundle update との接続の統合 owner（FR-009、FR-010、AC-005）。
 
 ## 設計
 
-原典の data-model / contracts に基づく契約（有効な内容のみ取り込み）：
+原典の plan（コメント ID 4414022962）の「Architecture Design」と、data-model（コメント ID 4414023082）を転記する。
 
-### Forward request の契約
+### Components
 
-- CLI は hook payload を JSON で受け取り、daemon へそのまま転送する。CLI 側で hook payload の意味解釈は行わない。
-- forward 先は次の 2 経路のいずれか：
-  - **direct HTTP route**：daemon の `/runtime/hook-events` エンドポイント（`runtime-event.v1`）。
-  - **stdin fallback route**：pane 内で動作する CLI プロセスが daemon の stdin pipe へ書き込む（runtime が PTY を所有していない場合の fallback）。
+- Forward hook command: drains hook stdin, parses opportunistically, and returns success for malformed or missing payloads.
+- Event dispatcher: invokes runtime-state, forward, coordination-event, policy, reminder, and skill stop-check handlers in a predictable order per hook event.
+- Runtime bridge: normalizes hook input into a `RuntimeHookEvent` and delivers it to the configured target when present.
+- Embedded server endpoint: accepts `POST /internal/hook-live` on loopback and authorizes with bearer token.
+- Managed hook generator: adds and migrates `hook forward` rows for Claude/Codex hook events.
 
-### Session mapping
+### Interfaces
 
-- daemon は受信した hook event を session へ解決する。解決キーは agent 種別と session 識別子であり、解決できない event は破棄する。
+- `gwt hook forward` and `gwtd hook forward` remain outward-facing commands and exit 0 on delivery failure.
+- `GWT_HOOK_FORWARD_URL` and `GWT_HOOK_FORWARD_TOKEN` are injected only for gwt-launched sessions with a live endpoint.
+- `POST /internal/hook-live` accepts normalized runtime hook events and fans out through the existing backend-originated event stream.
+- Managed hook settings must not embed the endpoint URL or token in static config; they are runtime environment values.
 
-### Runtime event 変換
+### Sequences
 
-- daemon は hook event を runtime event（`hook_event`）へ変換し、session state へ反映したうえで GUI へ配信する。GUI は hook payload の生形式を知らない。
+- Managed launch: gwt starts embedded server -> creates loopback URL/token -> injects env vars into the agent session -> managed hooks call `gwt hook forward`.
+- Hook event: runtime invokes hook -> dispatcher calls forward -> forward normalizes payload -> delivery to loopback endpoint succeeds or fails open -> backend broadcasts to `/ws` clients.
+- Stale target: endpoint is missing, unreachable, non-loopback, or unauthorized -> diagnostics record failure -> hook command still exits 0.
+- Migration: settings regeneration recognizes legacy/missing forward rows and converges to the current managed command shape without duplicates.
 
-### 補完経路
+### Data Model
 
-- 通知ファイル監視は hook の代替ではなく補完であり、hook と同じ進捗を重複表示しないよう daemon 側で排除する。
+- **HookForwardTarget**: Runtime-only target containing a loopback HTTP URL and bearer token. Invariants: The URL must point to a local gwt-controlled endpoint. The token is injected through environment variables and is not persisted in hook settings.
+- **ForwardHookPayload**: The original hook input plus normalized event metadata such as event kind, session ID, source runtime, timestamp, and sanitized context needed by the UI. Invariants: Malformed payloads must not cause blocking hook failure. Payload normalization must preserve enough context for backend-originated live events.
+- **RuntimeHookEvent**: The backend event shape delivered to the embedded server and fanned out to GUI/browser clients. Invariants: The event is emitted through the existing backend live stream. Event delivery failure is diagnostic-only for the hook process.
+- **ManagedForwardHookEntry**: A generated Claude/Codex hook row that invokes `gwt hook forward` through the configured gwt binary path. Invariants: The command shape is recognized as gwt-managed. Regeneration converges missing or legacy entries without duplicates.
 
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2022 から転記。2026-05-10 の completion reconciliation で CLI hook entry・daemon forward・session 解決と破棄・runtime event 変換・GUI 表示・重複排除・通知ファイル補完経路・契約テストが検証済み。2026-04-20 の runtime 分割（#2077）で FR-009 / FR-010 の実装責務が移管された旨を注記した。
+- v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #2022 の本文。設計は plan のコメント 4414022962 と data-model のコメント 4414023082）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-010、AC-001〜AC-005、NF-001〜NF-003 の全件と、目的と対象範囲・対象外・用語・振る舞い・依存仕様・設計）。

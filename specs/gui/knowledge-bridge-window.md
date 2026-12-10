@@ -2,7 +2,7 @@
 id: knowledge-bridge-window
 title: ナレッジブリッジウィンドウ — SPEC/Issue Kanban View 刷新
 area: gui
-version: 1
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -22,6 +22,11 @@ supersedes_issues:
 > 原典に本文が残っていない範囲：FR-001〜FR-012、NFR-001〜NFR-003、SC-001〜SC-010 は原典が「既存仕様を維持」とのみ記し、更新前の本文は現行 artifact に保持されていない（#1974 の転記注記と同型）。US-1〜US-3 も「旧 / 維持」として要約のみが残る。これらは ID と維持の旨をそのまま転記し、本文の復元は旧版 artifact の確定が別途必要である。
 >
 > 差異注記：2026-07-28 の棚卸しコメント（issuecomment-5101154136）により、FR-036／FR-037 と AC-025〜AC-027（原典 SC-025〜SC-027）は #3273 FR-008 へ supersede され、実装は既に #3273 に従っていることが記録されている。内容は原文どおり転記し、各所に注記を付けた。
+>
+> 変更注記（v2、2026-12-07、変更要求ドラフト）：カードのドラッグによる段階（phase）の変更を取り下げ、SPEC の閲覧を読み取り専用にする。仕様の確定は仕様 PR のマージで行う方式（spec-management FR-006）で、画面から段階を書き換える操作はこれと食い違うためである。根拠：再構築計画 §9.2（#8149 の作業指示に転記された文面）の 8 番。
+> 本ドラフトで変えた箇所：US-8 を取り下げ、FR-017・FR-018・FR-024・FR-035、AC-012、NF-004 を欠番にし、FR-040 と AC-028 を追加した。設計の節の Drag and Drop API と WebSocket 拡張の 2 項目も取り下げた。
+> 読み替え：本文のほかの箇所に残る D&D・drop・phase の書き戻しへの言及（US-10 のシナリオ 3、Stale phase synchronization のシナリオ 2、2026-06-16 Addendum のシナリオ 5、エッジケースの「Kanban / D&D 系」）は、v2 では取り下げ済みの操作を指す。FR-025 と AC-016 の「プレーン Issue は D&D 不可」は、D&D そのものが無くなるため意味を持たなくなるが、文面は変えていない。
+> 未整理の点：Kanban の列は `gwt-spec` ラベル付き Issue の `phase/*` ラベルで分類する前提で書かれている。仕様の正本が specs/ のファイルに移ったあと、SPEC の閲覧画面が何を一覧し、列を何で分けるかは決まっていない。本ドラフトは操作の取り下げだけを行い、表示の前提は変えていない。
 
 ## 目的と対象範囲
 
@@ -70,16 +75,9 @@ PR ウィンドウは cache-backed PR source が整うまで disabled state を�
 6. 各カラムのヘッダにはカード件数と phase 名が表示される。
 7. リスト用 `listScope` トグル（open/closed）は廃止される。
 
-### US-8（新）: D&D で phase 遷移
+### US-8（新）: D&D で phase 遷移 — v2 で取り下げ
 
-1. カードを別カラムにドラッグ開始すると、ドロップ可能なカラムが視覚的にハイライトされる。
-2. ドロップしたとき、カードは即座に新カラムに移動する（楽観的 UI）。
-3. 背景で `gwtd issue spec <n> --set-phase <phase>` 相当のコマンドが実行され、内部で `gh api PATCH /repos/.../issues/<n>/labels` を呼び出して phase ラベルが付け替えられる。
-4. 成功したら cache が更新され、UI 上の状態が確定する（カードが「pending」表示から通常表示に戻る）。
-5. 失敗したら UI が元のカラムに rollback され、トースト形式のエラー UI が表示される。
-6. 競合（同時に他のクライアントが phase を変更）した場合、最新の cache を再取得して再表示する。
-7. Backlog カラムへの drop は phase ラベルを **削除** する（phase なしに戻す）。
-8. プレーン Issue（gwt-spec ラベル無し）は D&D 不可（カードに lock indicator を表示）。
+v2 で取り下げた。段階の変更は画面から行わず、SPEC の閲覧は読み取り専用とする（FR-040）。v1 のシナリオ 1〜8（ドラッグ開始時のハイライト、楽観的 UI、phase ラベルの書き戻し、失敗時の rollback、競合時の再取得、Backlog への drop、プレーン Issue の D&D 不可）は git 履歴を参照。
 
 ### US-9（新）: Drawer で詳細閲覧
 
@@ -163,14 +161,14 @@ Kanban / D&D 系（新）：
 - **FR-014**: phase ラベル抽出ロジックは labels 配列から `phase/*` プレフィックスを取り出し、正規セット外のものは warning indicator 付きで Backlog に分類する。
 - **FR-015**: gwt-spec ラベル無しの Issue は Backlog カラムに集約され、type indicator「(plain)」が付与される。
 - **FR-016**: closed Issue と phase/done ラベル付き open Issue は Done カラムに統合表示される。主表示は `Done` lifecycle label に統一し、`CLOSED` / raw `phase/*` label は primary chip に使わない。
-- **FR-017**: D&D による phase 変更は楽観的 UI で即時反映され、失敗時は rollback + エラートーストが出る。
-- **FR-018**: phase 書き戻し API は `gwtd` CLI の subcommand 経由で実行され、内部で gh API を呼ぶ。新規認証スコープは追加しない。
+- **FR-017**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：D&D による phase 変更は楽観的 UI で即時反映され、失敗時は rollback + エラートーストが出る。
+- **FR-018**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：phase 書き戻し API は `gwtd` CLI の subcommand 経由で実行され、内部で gh API を呼ぶ。新規認証スコープは追加しない。
 - **FR-019**: カードクリック → Drawer で詳細表示。SPEC-2356 Drawer パターンと `focus-trap.js` を再利用。
 - **FR-020**: Hide done トグルで Done カラムを非表示にでき、localStorage で永続化される。
 - **FR-021**: Kanban カラム / カード / state chip / focus ring は WCAG 2.1 AA contrast を満たす（Operator Design System トークン経由）。
 - **FR-022**: 検索結果は既存 `knowledge_search_results` イベントの結果を Kanban 上に強調表示し、ヒットしないカードは半透明化される。
 - **FR-023**: Drawer は keyboard-only ナビゲーション（Tab cycling / Esc-close / focus 復元）を満たす。
-- **FR-024**: Backlog カラムへの drop は phase ラベルの **削除**（無 phase 状態への遷移）として扱う。
+- **FR-024**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：Backlog カラムへの drop は phase ラベルの **削除**（無 phase 状態への遷移）として扱う。
 - **FR-025**: プレーン Issue（gwt-spec ラベル無し）は D&D 不可で、カード上に lock indicator を表示する。
 - **FR-026**: 楽観的 UI 中のカードには「pending」状態を示すスピナーまたは半透明化を適用する。
 - **FR-027**: 競合検出時、最新の cache を再取得して全カードを再描画する。
@@ -181,17 +179,18 @@ Kanban / D&D 系（新）：
 - **FR-032**: `body_html` が無い場合、frontend は raw `body` を textContent で表示する（2026-05-13 Update）。
 - **FR-033**: Knowledge Bridge state must track a low-frequency auto-refresh timer per window and request `refresh=true` so external GitHub/SPEC changes are fetched even when the cache TTL has not expired（2026-05-13 Addendum）。
 - **FR-034**: Auto-refresh must be skipped while the window is already loading, refreshing, searching, or has an in-flight search to avoid fighting active user operations（2026-05-13 Addendum）。
-- **FR-035**: `knowledge_bridge_phase_updated` success handling must update both `entries` and `baseEntries` for the returned `fresh_entry`（2026-05-13 Addendum）。
+- **FR-035**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：`knowledge_bridge_phase_updated` success handling must update both `entries` and `baseEntries` for the returned `fresh_entry`（2026-05-13 Addendum）。
 - **FR-036**: Knowledge Bridge rendering must branch by knowledge kind: `spec` uses the lifecycle Kanban, `issue` uses a dense list plus right detail pane, and `pr` remains outside this change（2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
 - **FR-037**: Issue Bridge must not expose SPEC lifecycle columns, phase D&D, Hide done, or `(plain)` type indicators as primary Issue UI（2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
-- **FR-038**: Issue Bridge must default to Open Issues and provide Open / Closed / All filtering without changing the backend cache schema（2026-06-16 Addendum）。
+- **FR-038**: Issue Bridge must default to Open Issues and provide Open / Closed / All filtering without changing the backend cache schema（2026-06-16 Addendum）。（廃止済み：設計正本 #7007 項目 117,154,218 の決定「課題画面に Close 済みの課題を出す切り替えは作らない」により、この行のうち「Closed 課題の表示切り替え・キャッシュ保持」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-039**: Issue Bridge search, refresh, detail rendering, linked branch visibility, Launch Agent, and load recovery must continue to use the existing cache-backed Knowledge Bridge events（2026-06-16 Addendum）。
+- **FR-040**: SPEC の閲覧は読み取り専用とする。段階（phase）を変更する操作（カードのドラッグ、Backlog への drop を含む）を画面に置かない。段階は仕様 PR のマージで確定する（v2 で追加）。
 
 ## 受け入れ基準
 
 - **AC-001〜AC-010**: 既存仕様を維持（本文は現行 artifact に残っていない。転記注記を参照）。
 - **AC-011**: Knowledge Bridge を開いたとき、6 カラム Kanban に phase ラベル分類で SPEC/Issue が表示される（原典 SC-011）。
-- **AC-012**: カードを別カラムに D&D したとき、phase ラベルが GitHub Issue に書き戻され、cache が更新される（原典 SC-012）。
+- **AC-012**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：カードを別カラムに D&D したとき、phase ラベルが GitHub Issue に書き戻され、cache が更新される（原典 SC-012）。
 - **AC-013**: 失敗時に UI が rollback され、エラー UI が表示される（原典 SC-013）。
 - **AC-014**: カードクリック → Drawer で詳細閲覧、Esc で閉じる、Tab cycling が trap される（原典 SC-014）。
 - **AC-015**: Hide done トグルで Done カラムが非表示になり、reload しても状態が保持される（原典 SC-015）。
@@ -207,11 +206,12 @@ Kanban / D&D 系（新）：
 - **AC-025**: Issue Bridge no longer shows Planning / Implementation columns for plain GitHub Issues（原典 SC-025、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
 - **AC-026**: Issue Bridge shows an Open-only list by default and can switch to Closed / All（原典 SC-026、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
 - **AC-027**: SPEC Bridge Kanban visual and behavioral coverage remains green（原典 SC-027、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
+- **AC-028**: SPEC の閲覧画面に段階を変更する操作が無く、カードをドラッグしても段階が変わらない。画面からの操作で phase ラベルの書き戻しが発生しない（v2 で追加）。
 
 ## 非機能要件
 
 - **NF-001〜NF-003**: 既存仕様を維持（本文は現行 artifact に残っていない。転記注記を参照。原典 NFR-001〜NFR-003）。
-- **NF-004**: D&D の楽観的 UI は drop から **100ms 以内** に視覚反映する（原典 NFR-004）。
+- **NF-004**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：D&D の楽観的 UI は drop から **100ms 以内** に視覚反映する（原典 NFR-004）。
 - **NF-005**: Drawer のスライドアニメーションは `prefers-reduced-motion: reduce` で **縮退**（または静止）する（原典 NFR-005）。
 - **NF-006**: Kanban の初期描画は cache 読み込み完了後 **200ms 以内**（原典 NFR-006）。
 - **NF-007**: 楽観的 UI の rollback は失敗検出から **300ms 以内**（原典 NFR-007）。
@@ -230,10 +230,12 @@ Kanban / D&D 系（新）：
 - **Drawer パターン**：SPEC-2356 で確立済の `crates/gwt/web/styles/components.css` の `.op-drawer` セクション、`crates/gwt/web/focus-trap.js` を再利用。
 - **WCAG コントラスト**：SPEC-2356 で確立済の Operator tokens（`crates/gwt/web/styles/tokens.css`）を Kanban カードと state chip に流用。
 - **CSS Grid**：6 カラムは `grid-template-columns: repeat(6, minmax(220px, 1fr))` で flex shrink 抑制、横スクロール許容。
-- **HTML5 Drag and Drop API**：dragstart / dragover / drop イベントで phase 遷移をハンドリング、`dataTransfer.setData('text/plain', issueNumber)` で受け渡し。
-- **WebSocket 拡張**：新規 request `update_knowledge_phase`（issue number, target phase）と response `knowledge_phase_updated`（success / failure + reason）。
+- （v2 で取り下げ）**HTML5 Drag and Drop API**：dragstart / dragover / drop イベントで phase 遷移をハンドリング、`dataTransfer.setData('text/plain', issueNumber)` で受け渡し。
+- （v2 で取り下げ）**WebSocket 拡張**：新規 request `update_knowledge_phase`（issue number, target phase）と response `knowledge_phase_updated`（success / failure + reason）。
 
 ## 変更履歴
 
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-038。文面は変えていない。
+- v2 r1（2026-12-07、#8149）：ドラッグによる段階の変更を取り下げ、SPEC の閲覧を読み取り専用にした。US-8 を取り下げ、FR-017・FR-018・FR-024・FR-035・AC-012・NF-004 を欠番にし、FR-040・AC-028 を追加。
 - v1（2026-12-04、#8148）：Issue #2017 から転記。本体（Kanban 刷新）に 2026-05-13 の2つの追補と 2026-06-16 Addendum を含む。FR-001〜FR-012 等の既存維持範囲は本文が現行 artifact に残っていないことを転記注記に記録し、FR-036／FR-037／AC-025〜AC-027 の #3273 FR-008 への supersession を差異注記として記録した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と profile-window（#2015）・memo-window（#2016）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Knowledge Bridge ウィンドウ分（ドメイン所有 #1938・#1930）は本仕様が引き継ぎ、#2010 の plan が定めた原則（refresh／save semantics を GitHub API -> cache -> GUI に統一し、GUI に parallel storage や direct GitHub render path を追加しない）は本仕様の cache-backed 契約が担う。

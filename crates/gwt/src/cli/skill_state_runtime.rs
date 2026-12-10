@@ -19,7 +19,7 @@ use gwt_github::SpecOpsError;
 use super::{CliEnv, SkillStateAction};
 
 fn current_session_id() -> String {
-    std::env::var(GWT_SESSION_ID_ENV).unwrap_or_default()
+    gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap_or_default()
 }
 
 pub fn run<E: CliEnv>(

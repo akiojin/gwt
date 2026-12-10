@@ -199,25 +199,35 @@ impl SpawnOptions {
         self
     }
 
-    fn with_scoped_path(self) -> Self {
-        let names_path = |key: &OsString| {
-            if cfg!(windows) {
-                key.to_string_lossy().eq_ignore_ascii_case("PATH")
-            } else {
-                key.as_os_str() == "PATH"
-            }
-        };
-        if !self.inherit_env
-            || self.envs.iter().any(|(key, _)| names_path(key))
-            || self.remove_env.iter().any(names_path)
-        {
+    /// Hands the caller thread's environment overrides (SPEC #4072) to the
+    /// child, which would otherwise inherit only the process environment.
+    /// Explicit `env` / `env_remove` entries win. HOME stays with the readers
+    /// that resolve it through `gwt_home()`: a child receives it only when
+    /// the caller passes it explicitly.
+    fn with_scoped_env(mut self) -> Self {
+        if !self.inherit_env {
             return self;
         }
-        match crate::env::override_for("PATH") {
-            Some(Some(path)) => self.env("PATH", path),
-            Some(None) => self.env_remove("PATH"),
-            None => self,
+        let same_name = |left: &std::ffi::OsStr, right: &str| {
+            if cfg!(windows) {
+                left.to_string_lossy().eq_ignore_ascii_case(right)
+            } else {
+                left == right
+            }
+        };
+        for (key, value) in crate::env::overrides().iter() {
+            if same_name(std::ffi::OsStr::new("HOME"), key)
+                || self.envs.iter().any(|(named, _)| same_name(named, key))
+                || self.remove_env.iter().any(|named| same_name(named, key))
+            {
+                continue;
+            }
+            self = match value {
+                Some(value) => self.env(key, value),
+                None => self.env_remove(key),
+            };
         }
+        self
     }
 
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
@@ -291,7 +301,7 @@ pub fn spawn_logged_blocking(
         kind,
         program,
         &args,
-        options.with_scoped_path(),
+        options.with_scoped_env(),
     ))
 }
 
@@ -313,7 +323,7 @@ pub fn capture_gh_blocking(
         ProcessKind::Gh,
         program,
         &args,
-        options.forward_output(false),
+        options.forward_output(false).with_scoped_env(),
         crate::operation_deadline::current(),
         false,
     ))
@@ -335,7 +345,7 @@ pub fn spawn_logged_blocking_with_deadline(
         kind,
         program,
         &args,
-        options.with_scoped_path(),
+        options.with_scoped_env(),
         deadline,
     ))
 }
@@ -357,8 +367,7 @@ fn block_on_spawn(
     let deadline = crate::operation_deadline::current();
     let span = tracing::Span::current();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    #[cfg(any(test, feature = "test-support"))]
-    let home = crate::test_support::gwt_home_override();
+    let env_overrides = crate::env::overrides();
     #[cfg(any(test, feature = "test-support"))]
     let mut ready = TEST_SPAWN_READY.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
@@ -371,8 +380,7 @@ fn block_on_spawn(
                     let _span = span.enter();
                     let _deadline =
                         deadline.map(crate::operation_deadline::ScopedOperationDeadline::enter);
-                    #[cfg(any(test, feature = "test-support"))]
-                    let _home = home.as_ref().map(crate::test_support::ScopedGwtHome::set);
+                    let _env_overrides = env_overrides.install();
                     #[cfg(any(test, feature = "test-support"))]
                     TEST_SPAWN_READY.with(|slot| *slot.borrow_mut() = ready.take());
                     #[cfg(test)]
@@ -2057,6 +2065,40 @@ mod tests {
         assert!(
             !output.stdout.lines().any(|line| line.starts_with("PATH=")),
             "removed PATH must not reach the child: {}",
+            output.stdout
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_blocking_spawn_hands_the_thread_overrides_to_the_child() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let _pin =
+            crate::test_support::ScopedEnvOverride::set("GWT_SPEC_4072_CHILD_PROBE", "pinned");
+        let _hidden = crate::test_support::ScopedEnvOverride::unset("USER");
+        let _explicit =
+            crate::test_support::ScopedEnvOverride::set("GWT_SPEC_4072_EXPLICIT", "pin");
+        let output = spawn_logged_blocking(
+            &ProcessConsoleHub::new(),
+            ProcessKind::Git,
+            "/usr/bin/env",
+            &[] as &[&str],
+            SpawnOptions::new("scoped environment").env("GWT_SPEC_4072_EXPLICIT", "caller"),
+        )
+        .expect("spawn env with thread overrides");
+
+        let has = |line: &str| output.stdout.lines().any(|seen| seen == line);
+        assert!(has("GWT_SPEC_4072_CHILD_PROBE=pinned"), "{}", output.stdout);
+        assert!(has("GWT_SPEC_4072_EXPLICIT=caller"), "{}", output.stdout);
+        assert!(
+            !output.stdout.lines().any(|line| line.starts_with("USER=")),
+            "a hidden variable must not reach the child: {}",
+            output.stdout
+        );
+        assert!(
+            !has(&format!("HOME={}", home.path().display())),
+            "the HOME pin is not handed to a child implicitly: {}",
             output.stdout
         );
     }

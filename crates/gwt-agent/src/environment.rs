@@ -48,7 +48,7 @@ pub fn host_process_env() -> HashMap<String, String> {
 }
 
 fn process_env_lossy() -> impl Iterator<Item = (String, String)> {
-    std::env::vars_os().map(|(key, value)| {
+    gwt_core::env::vars_os().into_iter().map(|(key, value)| {
         (
             key.to_string_lossy().into_owned(),
             value.to_string_lossy().into_owned(),

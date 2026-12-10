@@ -18739,7 +18739,9 @@ fn run_impl<E: CliEnv>(
                 .as_ref()
                 .and_then(|context| context.as_ref().ok())
                 .filter(|context| recovery_context_has_prepared_binding(context))
-                .and_then(|_| std::env::var(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV).ok()),
+                .and_then(|_| {
+                    gwt_core::env::var(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV).ok()
+                }),
             schema_version: crate::AGENT_EXECUTION_CONTINUATION_SCHEMA_VERSION,
             operation_id: operation_id.clone(),
         };
@@ -19930,7 +19932,7 @@ fn run_adopt_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     #[test]
     fn execution_owner_key_generates_the_canonical_work_owner_label() {
@@ -25949,13 +25951,13 @@ mod tests {
         session
     }
 
-    pub(super) fn unset_live_session_env() -> Vec<ScopedEnvVar> {
+    pub(super) fn unset_live_session_env() -> Vec<ScopedEnvOverride> {
         vec![
-            ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
-            ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
-            ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV),
         ]
     }
 
@@ -25966,7 +25968,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_owner();
@@ -26100,7 +26102,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_owner();
@@ -28691,6 +28693,7 @@ mod tests {
         let error = with_current_active_execution_binding_lease_wait(
             &gwt_core::paths::gwt_sessions_dir(),
             &expected,
+            // test-hygiene: allow-short-duration Wait the call exhausts against a Session lease held until release; a longer value only slows the test.
             std::time::Duration::from_millis(25),
             || "must-not-run",
         )
@@ -31344,12 +31347,12 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-adopting";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             // This exercises the local adopt path. An ambient Host bridge — the
             // agent session running the suite has one — would route adopt
             // through the Host instead and never reach the race under test.
-            let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-            let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -31439,7 +31442,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopening";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -31815,7 +31818,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-repairing";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -31908,7 +31911,7 @@ exit 1
                 number: 3280,
             };
             let session_id = "session-repair-binding-cas";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let mut active = active_record(session_id);
             active.owner_number = owner.number;
             save(repo.path(), &active).unwrap();
@@ -32701,13 +32704,13 @@ exit 1
                 .unwrap()
                 .unwrap();
             persist_generation_session_binding(dir.path(), owner, "sess-status", binding);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-status");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-status");
             let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 dir.path().join("runtime.json"),
             );
-            let _url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-            let _token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
 
             let snapshot = diagnose(dir.path(), Some("sess-status"));
 
@@ -32847,7 +32850,7 @@ exit 1
                 number: 3248,
             };
             persist_recovery_session_snapshot(repo.path(), owner, "blocked-session");
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "blocked-session");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "blocked-session");
             let diagnosis = diagnose(repo.path(), Some("blocked-session"));
             let adopt_probe = diagnosis
                 .recovery_probes
@@ -35104,7 +35107,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
             let dir = tempfile::tempdir().unwrap();
             delivered_repo(dir.path());
             let owner = ExecutionOwnerKey {
@@ -35143,7 +35146,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -35247,7 +35250,7 @@ exit 1
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let cases = tempfile::tempdir().unwrap();
             for (index, reason) in [
                 "ledger_only",
@@ -35388,7 +35391,7 @@ exit 1
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             let worktree = dir.path().to_path_buf();
             crate::cli::trusted_store::init_git_repo_with_origin(&worktree);
@@ -35496,7 +35499,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -35900,7 +35903,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let session_id = "session-reopen-work";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for (terminal, canonical) in [
                 (Some(WorkEventKind::Done), true),
@@ -36044,10 +36047,10 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-usable-work";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-            let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-            let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
             let repo = tempfile::tempdir().unwrap();
             let owner = prepare_generation_bound_execution(
                 repo.path(),
@@ -36243,7 +36246,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedEnvVar::set("HOME", home.path());
             let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-reopen")).unwrap();
@@ -36364,7 +36367,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             use crate::cli::verification_record as vr;
 
             let failing = tempfile::tempdir().unwrap();
@@ -36612,7 +36615,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-4544");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-4544");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-4544")).unwrap();
 
@@ -36673,7 +36676,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-4544");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-4544");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-4544")).unwrap();
             crate::cli::permission_readiness::record_prompt_regression(
@@ -36941,7 +36944,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-b");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-b");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -37031,7 +37034,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session_env = unset_live_session_env();
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             for owner_kind in [ExecutionOwnerKind::Issue, ExecutionOwnerKind::Spec] {
                 // Owner ledgers are repo-scoped, so each owner-kind case
                 // needs a separate trusted HOME even with distinct worktrees.
@@ -37230,7 +37233,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let _session_env = unset_live_session_env();
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             for read_failure in [true, false] {
                 let dir = tempfile::tempdir().unwrap();
                 save(dir.path(), &active_record("sess-op")).unwrap();
@@ -37296,7 +37299,7 @@ exit 1
                     );
                     {
                         let _foreign =
-                            ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-foreign");
+                            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-foreign");
                         assert!(
                             complete_build(3248).is_err(),
                             "another Session stays protected"
@@ -37401,7 +37404,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-op")).unwrap();
 
@@ -37517,7 +37520,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-op")).unwrap();
@@ -37564,7 +37567,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -37605,7 +37608,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
 
             for (case, expected_reason) in [
                 ("missing", "verification_missing_record"),
@@ -37675,7 +37678,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
 
             for (reason, recoverable, cause, kind, action) in [
                 (
@@ -37748,7 +37751,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-healthy-repair";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record(session_id)).unwrap();
@@ -37786,7 +37789,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-positive";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             let terminal = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(terminal.path());
@@ -38000,7 +38003,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record("sess-op")).unwrap();
@@ -38049,7 +38052,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-repairable";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record(session_id)).unwrap();
@@ -38103,7 +38106,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record("sess-owner")).unwrap();
@@ -38159,7 +38162,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-terminal";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record(session_id)).unwrap();
@@ -38218,7 +38221,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-op")).unwrap();
             crate::cli::verification_record::run_verification(
@@ -38252,7 +38255,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-op")).unwrap();
 
@@ -38301,7 +38304,8 @@ exit 1
 
             // Terminal replay still checks ownership and integrity first.
             {
-                let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-foreign");
+                let _foreign =
+                    ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-foreign");
                 let (code, out) = run_cmd(dir.path(), retry()).unwrap();
                 assert_eq!(code, 2, "{out}");
                 assert!(out.contains("settlement refused"), "{out}");
@@ -38365,7 +38369,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-owner")).unwrap();
             save_covering_evidence(dir.path(), "sess-op", false);
@@ -38397,10 +38401,10 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
-            let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-            let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             let mut record = active_record("sess-op");
             record.owner_number = 3248;
@@ -38542,7 +38546,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -38580,10 +38584,10 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-            let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-            let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -38639,8 +38643,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-            let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
-            let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
+            let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+            let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             // Adopted authority is independent of the host's free disk space.
@@ -38651,8 +38655,8 @@ exit 1
                 Ok(())
             })
             .expect("fixture disk admission");
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-handoff");
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-handoff");
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             // Establish the no-UI integration baseline before recording verification.
@@ -38801,7 +38805,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             inherited_terminal_blocked_worktree(dir.path(), "sess-reaped", "sess-relaunched");
 
@@ -38848,7 +38852,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path();
             let owner = ExecutionOwnerKey {
@@ -38928,7 +38932,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let repo = tempfile::tempdir().unwrap();
             let session_id = "session-work-reopen-probe";
             let owner = prepare_generation_bound_execution(
@@ -38943,7 +38947,7 @@ exit 1
             let mut session = gwt_agent::Session::load(&session_path).unwrap();
             session.agent_session_id = Some("private-reopen-primary".into());
             session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-            let _native = ScopedEnvVar::set("CODEX_THREAD_ID", "private-reopen-primary");
+            let _native = ScopedEnvOverride::set("CODEX_THREAD_ID", "private-reopen-primary");
             let advertised = |snapshot: &serde_json::Value| {
                 snapshot["available_recoveries"]
                     .as_array()
@@ -38972,7 +38976,7 @@ exit 1
                 Some(session_id),
             ));
             {
-                let _helper = ScopedEnvVar::set("CODEX_THREAD_ID", "private-helper-thread");
+                let _helper = ScopedEnvOverride::set("CODEX_THREAD_ID", "private-helper-thread");
                 assert!(!advertised(&status_snapshot(repo.path(), session_id)));
             }
             replace_current_generation_authority(
@@ -38995,8 +38999,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-            let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
-            let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
+            let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+            let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             // Terminal recovery evidence is independent of the host's free disk space.
@@ -39007,8 +39011,8 @@ exit 1
                 Ok(())
             })
             .expect("fixture disk admission");
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-relaunched");
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-relaunched");
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             inherited_terminal_blocked_worktree(dir.path(), "sess-reaped", "sess-relaunched");
 
@@ -39127,8 +39131,8 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-relaunched");
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-relaunched");
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             let owner = inherited_terminal_blocked_worktree(
                 dir.path(),
@@ -39214,8 +39218,8 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -39282,7 +39286,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
 
             for (index, failure_point) in [
                 GenerationWriteFailurePoint::AfterLedger,
@@ -39293,7 +39297,8 @@ exit 1
             {
                 let old_session_id = format!("sess-old-partial-{index}");
                 let new_session_id = format!("sess-new-partial-{index}");
-                let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &new_session_id);
+                let _session =
+                    ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &new_session_id);
                 let dir = tempfile::tempdir().unwrap();
                 crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
                 let owner = ExecutionOwnerKey {
@@ -39368,7 +39373,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
 
             for (index, authority_file) in ["execution-control.json", GENERATION_POINTER_FILE]
                 .into_iter()
@@ -39376,7 +39381,8 @@ exit 1
             {
                 let old_session_id = format!("sess-old-tamper-{index}");
                 let new_session_id = format!("sess-new-tamper-{index}");
-                let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &new_session_id);
+                let _session =
+                    ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &new_session_id);
                 let dir = tempfile::tempdir().unwrap();
                 crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
                 let owner = ExecutionOwnerKey {
@@ -39437,7 +39443,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-old")).unwrap();

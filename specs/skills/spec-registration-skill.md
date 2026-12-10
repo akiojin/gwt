@@ -2,13 +2,15 @@
 id: spec-registration-skill
 title: gwt-register-spec スキル — SPEC 登録の検証・ライフサイクル・hard fail 契約
 area: skills
-version: 1
+version: 3
 revision: 1
 status: current
 depends_on:
   - skill-system-and-hooks
+  - spec-management
 issues:
   - 2784
+  - 8148
 supersedes_issues:
   - 2784
 ---
@@ -18,6 +20,8 @@ supersedes_issues:
 > 転記注記：出典は Issue #2784 の本文に格納された SPEC 本体（`artifact:spec`）。原典の受け入れシナリオ 1〜5 は AC-001〜AC-005 へ対応づけた。FR-001〜FR-014 は原典 ID を保持する。原典の tasks 節（Phase A〜E）は転記対象外。
 >
 > 差異注記（2026-07-28 コメント）：原典 FR-013 の hard fail 契約は、その後の `spec_validate` 配線に伴い扱いが変更された。`issue.spec.edit` 経路では検証失敗は warn-only（警告のみで編集は通る）に緩和され、「検証失敗時に Issue を作成しない」契約は skill の create 前段でのみ維持される。検証ルール本体（FR-003 / FR-005 のルール集合）自体は保全される。本ファイルは FR-013 を原典どおり転記し、この変更を差異として記録する。
+>
+> 変更注記（v2、2026-12-07）：登録先に「仕様ファイル」を加えた（オーナー決定 2026-12-07：登録スキルは廃止せず、ファイル方式へ書き換える）。仕様をファイルで持つプロジェクトでは、登録は `specs/<領域>/<仕様ID>.md` の起草と PR の作成になる（FR-015〜FR-020、AC-006〜AC-008）。Issue 方式の契約（FR-001〜FR-014）は、仕様を Issue で持つプロジェクト向けに残す。現行の配置との差異：スキル名 `gwt-register-spec` は配布物から撤去済みで、登録手順は `gwt-register-issue` の設計が要る登録が持つ（`crates/gwt-skills/tests/managed_assets_contract_test.rs` が別名の不在を固定）。FR-001〜FR-004・FR-009〜FR-012 が指すファイル名はこの点で現行と食い違うが、原典の記録として文面を変えていない。CI の仕様検査（spec-validate）は本版の時点で未実装である。
 
 ## 目的と対象範囲
 
@@ -27,6 +31,12 @@ SPEC（仕様 Issue）の登録を、検証付きの決まった手順で行う�
 
 - SPEC が不要な通常 Issue の登録（gwt-register-issue の範囲。FR-011）。
 - 検証ルール自体の変更（ルール本体は保全対象。差異注記を参照）。
+- 既存 SPEC (#1932, #2133, #2780 等) の bulk 再 validation または migration（既存 SPEC は legacy 形式として共存）（原典 Out of Scope (v1)）
+- SPEC body の自動翻訳 / 言語切替（原典 Out of Scope (v1)）
+- `.gwt/discussion.md` からの全自動 SPEC body 生成（agent が body を作る現契約を維持）（原典 Out of Scope (v1)）
+- `gwt-fix-issue` の SPEC routing 統合（v2 候補）（原典 Out of Scope (v1)）
+- web UI 経由の SPEC 作成（CLI 中心、UI は v2 候補）（原典 Out of Scope (v1)）
+- SPEC body 内のリンク / 引用の自動 validation（FR / Acceptance numbering 以外の semantic check）（原典 Out of Scope (v1)）
 
 ## 用語
 
@@ -42,11 +52,11 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 
 ### シナリオ
 
-1. 正常系：検証を通過した本文で `gwtd register` ライフサイクルが完了し、SPEC Issue が作成される。
-2. 検証失敗：ValidationIssue 一覧が返され、Issue は作成されず lifecycle は abort される。
-3. Stop-block：`register-spec.json` が active の間、Stop hook がセッション終了を block する。
-4. 半完成状態の recovery：create 成功 / edit 失敗の場合は Issue 番号が報告され、手動再投入手順（`gwtd issue spec <n> --edit spec -f <body>`）で復旧する。
-5. roundtrip 検証失敗：`--section spec` が空または必須 section 欠損の場合、recovery 手順を示して abort する（silent success させない）。
+1. **正常系 (Happy path)**: agent が gwt-discussion の Action Bundle "Register Spec" を選択し、title と body file を渡す。skill は validation を全 PASS して `gwtd issue spec create` で器を作成、続けて `gwtd issue spec <n> --edit spec -f <body>` で content を投入、最後に `gwtd issue spec <n> --section spec` で非空確認まで完了する。返り値として作成された Issue 番号と URL を agent に返す。
+2. **Structural validation 失敗**: title が `SPEC:` で始まらない / 7 sections のいずれかが欠損 / FR-* 行が 0 件 / `[NEEDS CLARIFICATION]` マーカーを含む場合、skill は GitHub Issue を一切作成せず、validation issue 一覧を agent に差し戻す。orphan Issue は作られない。
+3. **Format-quality validation 失敗**: H1 が title と一致しない / FR ID が連続していない場合、skill は同様に Issue 作成を中止し format-quality issue を差し戻す。
+4. **create 成功 / edit 失敗 (部分成功 = recovery 必要)**: `gwtd issue spec create` は成功したが `--edit spec` が GitHub API 失敗等で失敗した場合、skill は作成された Issue 番号と再投入手順を含む recovery 報告を返す。完全な ABORT 状態にせず agent が次に取るべき action を明示する。
+5. **Lifecycle 連動**: skill 起動時 `gwtd register start --spec-title <t>`、各 milestone で `gwtd register phase --label <validation|create|edit|roundtrip>`、完了時 `gwtd register complete --spec <n>`、中断時 `gwtd register abort --spec <n|null> --reason <text>` を呼び、Stop-block hook がアクティブ中の Stop を block する。
 
 ## 機能要件
 
@@ -64,14 +74,31 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 - **FR-012**: `AGENTS.md` の「開発ワークフロー > 実装前ワークフロー > 仕様策定 Step 3」に「SPEC 作成は gwt-register-spec を経由する」を追記する
 - **FR-013**: validation 失敗時、skill は GitHub Issue 作成を一切行わず、ValidationIssue 一覧 + 修正ポイントを caller に返して abort する (FR-005 と連動する hard fail policy)。※ 2026-07-28 の変更で `issue.spec.edit` 経路は warn-only に緩和された（転記注記の差異注記を参照）。create 前段の hard fail は維持される
 - **FR-014**: roundtrip 検証で `--section spec` が空または期待 section が欠損していた場合、skill は recovery 手順を示して `gwtd register abort` で lifecycle を終了する。silent success させない
+- **FR-015**: 登録先（SPEC の置き場）はリポジトリから決める。`specs/<領域>/<仕様ID>.md` の仕様ファイルを持つプロジェクトでは仕様ファイルへ、それ以外のプロジェクトでは `gwt-spec` Issue へ登録する。同じ設計を両方へ登録しない（v2 で追加）。
+- **FR-016**: 仕様ファイルへの登録では、仕様 ID と領域を登録時に決め、フロントマターと固定見出しを持つ 1 ファイルを起草する。形式の正本はそのプロジェクトの仕様管理の仕様（gwt では spec-management）とする。新規の仕様は v1 r1 から始める（v2 で追加）。
+- **FR-017**: 仕様ファイルへの登録では、PR を作る前に登録時チェックを行う。チェックは、パスとフロントマターの一致、仕様 ID の一意、フロントマターの必須項目、depends_on の参照先の実在、固定見出しの有無と順序、FR 行の存在と基準 ID の一意、受け入れ基準にチェック欄が無いこと、非機能要件の記載、変更履歴の記載、`[NEEDS CLARIFICATION]` の不在を対象にする。チェックに通らないファイルの PR を作らない（v2 で追加）。
+- **FR-018**: 仕様ファイルの検証は、登録時チェックと CI の仕様検査の併用とする。CI の検査がマージの関門であり、登録時チェックはそれを置き換えない（v2 で追加）。
+- **FR-019**: 仕様ファイルの登録は PR で届ける。その PR は自動マージの対象にせず、実装の変更を混ぜない。登録の確定は PR のマージ時点とする（v2 で追加）。
+- **FR-020**: 仕様ファイルへの登録の完了時、skill は仕様 ID、ファイルのパス、PR 番号、次の手順を返す（v2 で追加）。
 
 ## 受け入れ基準
 
-- **AC-001**: シナリオ 1（正常系）のとおり、検証通過した本文でのみ SPEC Issue が作成され lifecycle が完了する。
-- **AC-002**: シナリオ 2（検証失敗）のとおり、Issue は作成されず ValidationIssue 一覧が返って abort される。
-- **AC-003**: シナリオ 3（Stop-block）のとおり、lifecycle active 中は Stop が block される。
-- **AC-004**: シナリオ 4（半完成状態の recovery）のとおり、Issue 番号報告と手動再投入で復旧できる。
-- **AC-005**: シナリオ 5（roundtrip 検証失敗）のとおり、recovery 手順提示つきで abort され silent success しない。
+- **AC-001**: **正常系 (Happy path)**: agent が gwt-discussion の Action Bundle "Register Spec" を選択し、title と body file を渡す。skill は validation を全 PASS して `gwtd issue spec create` で器を作成、続けて `gwtd issue spec <n> --edit spec -f <body>` で content を投入、最後に `gwtd issue spec <n> --section spec` で非空確認まで完了する。返り値として作成された Issue 番号と URL を agent に返す。
+- **AC-002**: **Structural validation 失敗**: title が `SPEC:` で始まらない / 7 sections のいずれかが欠損 / FR-* 行が 0 件 / `[NEEDS CLARIFICATION]` マーカーを含む場合、skill は GitHub Issue を一切作成せず、validation issue 一覧を agent に差し戻す。orphan Issue は作られない。
+- **AC-003**: **Format-quality validation 失敗**: H1 が title と一致しない / FR ID が連続していない場合、skill は同様に Issue 作成を中止し format-quality issue を差し戻す。
+- **AC-004**: **create 成功 / edit 失敗 (部分成功 = recovery 必要)**: `gwtd issue spec create` は成功したが `--edit spec` が GitHub API 失敗等で失敗した場合、skill は作成された Issue 番号と再投入手順を含む recovery 報告を返す。完全な ABORT 状態にせず agent が次に取るべき action を明示する。
+- **AC-005**: **Lifecycle 連動**: skill 起動時 `gwtd register start --spec-title <t>`、各 milestone で `gwtd register phase --label <validation|create|edit|roundtrip>`、完了時 `gwtd register complete --spec <n>`、中断時 `gwtd register abort --spec <n|null> --reason <text>` を呼び、Stop-block hook がアクティブ中の Stop を block する。
+- **AC-006**: 仕様ファイルを持つリポジトリで設計を登録すると、`specs/<領域>/<仕様ID>.md` が 1 つ増えた PR ができ、`gwt-spec` Issue は作られない（検証方法：登録の試行の記録と PR の差分の確認）（v2 で追加）。
+- **AC-007**: 登録時チェックに通らない仕様ファイルでは PR が作られず、通らなかった項目が返る（検証方法：必須見出しを欠いたファイルでの登録の試行）（v2 で追加）。
+- **AC-008**: 仕様ファイルを持たないリポジトリでは、登録は従来どおり `gwt-spec` Issue になる（検証方法：`specs/` の無いリポジトリでの登録の試行）（v2 で追加）。
+- **AC-009**: `cargo test -p gwt-github spec_validate::` または `gwt-skills spec_format::` が GREEN (5+ unit tests: 正常 / title 不正 / 欠損 section / FR 不在 / `[NEEDS CLARIFICATION]` 含有)（原典の成功基準 1。元は ID なし、転記時に付番）
+- **AC-010**: `cargo test -p gwt --test skill_register_spec_lifecycle_test` が GREEN (state file 書き込み + Stop-block 連動)（原典の成功基準 2。元は ID なし、転記時に付番）
+- **AC-011**: `cargo clippy --all-targets --all-features -- -D warnings` が CLEAN（原典の成功基準 3。元は ID なし、転記時に付番）
+- **AC-012**: `cargo fmt --check` が CLEAN（原典の成功基準 4。元は ID なし、転記時に付番）
+- **AC-013**: `pnpm lint:skills` が新 SKILL.md frontmatter で通過（原典の成功基準 5。元は ID なし、転記時に付番）
+- **AC-014**: 手動 E2E: dummy SPEC body を register-spec 経由で作成 → `gwtd issue spec <n>` で 7 section が読める → Issue close で完結（原典の成功基準 6。元は ID なし、転記時に付番）
+- **AC-015**: gwt-discussion の Action Bundle から "Register Spec" を選択して end-to-end フローが回ること（原典の成功基準 7。元は ID なし、転記時に付番）
+- **AC-016**: markdownlint / commitlint クリーン（原典の成功基準 8。元は ID なし、転記時に付番）
 
 ## 非機能要件
 
@@ -80,6 +107,7 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 ## 依存仕様
 
 - スキルシステムとフック（`skill-system-and-hooks`、#1935）：lifecycle CLI pattern（FR-014p/q/r）と skill 配布機構の owner。FR-006 / FR-009 はその上に構築される。
+- 仕様のファイル管理（`spec-management`、#8148）：仕様ファイルの置き場・形式・変更手続きの owner。FR-015〜FR-019 はこの仕様の形式と手続きに従う（v2 で追加）。
 
 ## 設計
 
@@ -92,3 +120,5 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2784 から転記。2026-07-28 コメントによる FR-013 の経路別扱い（edit は warn-only、create 前段は hard fail 維持）を差異注記として記録した。
+- v2 r1（2026-12-07）：登録先に仕様ファイルを追加（FR-015〜FR-020、AC-006〜AC-008）。依存に spec-management を追加。根拠：オーナー決定（2026-12-07、登録スキルをファイル方式へ書き換える）、spec-management（#8148）。Issue 方式の契約は他プロジェクト向けに残した。
+- v3 r1（2026-12-09、#8149）：原典（Issue #2784 の本文の spec）と箇条単位で照合した。AC-001〜AC-005 は原典の受け入れシナリオ 1〜5 と内容が合っていなかった（シナリオ 3「Format-quality validation 失敗」とシナリオ 5「Lifecycle 連動」が別の内容に置き換わっていた）ため、原典の文面へ差し替えた（5 件）。振る舞いの節のシナリオ 1〜5 も同じ理由で原典の文面にした。原典の成功基準 8 件を AC-009〜AC-016 として、原典の Out of Scope (v1) の 6 項目を対象外へ、原文のまま追加した。FR と v2 の行は変更なし。

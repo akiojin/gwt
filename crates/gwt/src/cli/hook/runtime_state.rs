@@ -1309,6 +1309,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("env lock probe thread started");
         assert!(
+            // test-hygiene: allow-short-duration Negative observation window while this thread holds the lock; the probe cannot acquire it, so a longer window only slows the test.
             rx.recv_timeout(Duration::from_millis(50)).is_err(),
             "runtime_state tests must wait on the crate-wide env lock"
         );
@@ -1572,6 +1573,11 @@ mod tests {
                         env: [
                             ("HOME".into(), home.to_string_lossy().into_owned()),
                             ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+                            (GWT_SESSION_ID_ENV.into(), session.id.clone()),
+                            (
+                                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV.into(),
+                                path.to_string_lossy().into_owned(),
+                            ),
                             (
                                 "GWT_TEST_RAW_MONITOR_HOOK_ACTOR".into(),
                                 directory.to_string_lossy().into_owned(),
@@ -2760,6 +2766,7 @@ mod tests {
         // keeps the lease is what proves the hook cannot have waited the
         // contended lease out — and it stays true on a loaded runner.
         assert!(
+            // test-hygiene: allow-short-duration Upper bound the production constant is compared against; nothing waits on it.
             HOOK_SESSION_METADATA_LEASE_WAIT <= Duration::from_millis(25),
             "the Session lease wait must stay clamped well under the contended \
              hold, otherwise UserPromptSubmit blocks on it: \

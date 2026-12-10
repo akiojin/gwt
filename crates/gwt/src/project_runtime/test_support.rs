@@ -402,7 +402,7 @@ impl ProjectOwnerHarness {
         let home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
-        let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+        let wake_budget = fixture_wake_budget();
         let fixture_env = capture_owner_fixture_env();
         let mut fixture = tokio::task::spawn_blocking(move || {
             let _dispatch = tracing::dispatcher::set_default(&dispatch);
@@ -467,8 +467,9 @@ impl ProjectOwnerHarness {
         if endpoint_path.exists() {
             return Err("fixture project already has an owner endpoint".into());
         }
-        let executor = build_fixture_runtime_with_wake_budget(
+        let executor = build_fixture_runtime_with_budgets(
             tokio::runtime::Builder::new_multi_thread().worker_threads(2),
+            control_budget,
             wake_budget,
         )?;
         let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
@@ -691,14 +692,34 @@ impl ProjectOwnerHarness {
 pub fn build_fixture_runtime(
     builder: &mut tokio::runtime::Builder,
 ) -> Result<tokio::runtime::Runtime, String> {
-    build_fixture_runtime_with_wake_budget(
+    build_fixture_runtime_with_budgets(
         builder,
-        super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve(),
+        crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+        fixture_wake_budget(),
     )
 }
 
-fn build_fixture_runtime_with_wake_budget(
+/// SPEC #4740: the wake delivery budget an owner fixture carries to its own
+/// threads, where the owner delivers a wake. A test about the deadline pins
+/// the value it asserts on, and the fixture hands that over.
+///
+/// Otherwise the fixture states the production value instead of resolving it.
+/// A fixture PM never acknowledges a wake, so the delivery waits its budget
+/// out and that expiry is part of the outcome: a hang guard would never
+/// settle. Load mode's spent budget is not that outcome either, because the
+/// same budget bounds the PM prefs lock the delivery takes first. No event
+/// marks "the unacknowledged delivery is over" short of the expiry itself.
+pub fn fixture_wake_budget() -> std::time::Duration {
+    let budget = &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET;
+    budget.pinned().unwrap_or(budget.default_value())
+}
+
+/// SPEC #4740: a thread pin does not cross threads, so each executor thread
+/// takes the budgets the fixture was started with. The daemon commits accepted
+/// controls and takes the prefs lock on these threads.
+fn build_fixture_runtime_with_budgets(
     builder: &mut tokio::runtime::Builder,
+    control_budget: std::time::Duration,
     wake_budget: std::time::Duration,
 ) -> Result<tokio::runtime::Runtime, String> {
     let fixture_home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
@@ -714,8 +735,14 @@ fn build_fixture_runtime_with_wake_budget(
                 &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
                 wake_budget,
             );
+            let control = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                control_budget,
+            );
+            let prefs = crate::cli::daemon::server::OwnerDaemonFixture::prefs_budget_pin();
             let env = pin_owner_fixture_env(&fixture_env);
-            FIXTURE_THREAD_GUARDS.with(|guard| *guard.borrow_mut() = Some((home, wake, env)));
+            FIXTURE_THREAD_GUARDS
+                .with(|guard| *guard.borrow_mut() = Some((home, wake, control, prefs, env)));
         })
         .on_thread_stop(|| {
             FIXTURE_THREAD_GUARDS.with(|guard| {
@@ -758,6 +785,8 @@ pub fn pin_owner_fixture_env(
 type FixtureThreadGuards = (
     gwt_core::test_support::ScopedGwtHome,
     gwt_core::deadline_budget::ScopedDeadlineBudget,
+    gwt_core::deadline_budget::ScopedDeadlineBudget,
+    Option<gwt_core::deadline_budget::ScopedDeadlineBudget>,
     Vec<gwt_core::test_support::ScopedEnvOverride>,
 );
 
@@ -818,15 +847,19 @@ impl OwnerRuntimeProbe {
             .capability_token
             .as_ref()
             .expect("captured agent bearer");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let _url = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let _url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             self.issuer.hook_forward_url(),
         );
-        let _token =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, token);
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            token,
+        );
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             gwt_agent::runtime_state_path(&gwt_core::paths::gwt_sessions_dir(), &session.id),
         );

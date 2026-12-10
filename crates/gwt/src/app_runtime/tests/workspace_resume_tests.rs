@@ -2060,7 +2060,7 @@ fn app_runtime_active_work_projection_does_not_spawn_git_for_cleanup_candidate()
     let fake_git = write_fake_git_recorder(&fake_bin);
     let git_log = temp.path().join("git-invocations.log");
     let _path = prepend_tool_parent_to_path(&fake_git);
-    let _git_log = ScopedEnvVar::set("GWT_FAKE_GIT_LOG", &git_log);
+    let _git_log = ScopedEnvOverride::set("GWT_FAKE_GIT_LOG", &git_log);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2155,7 +2155,7 @@ fn active_work_projection_many_workspaces_does_not_probe_dirty_worktrees() {
     let fake_git = write_fake_git_recorder(&fake_bin);
     let git_log = temp.path().join("git-invocations.log");
     let _path = prepend_tool_parent_to_path(&fake_git);
-    let _git_log = ScopedEnvVar::set("GWT_FAKE_GIT_LOG", &git_log);
+    let _git_log = ScopedEnvOverride::set("GWT_FAKE_GIT_LOG", &git_log);
 
     let view = runtime
         .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
@@ -2450,7 +2450,7 @@ fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session(
     let fake_git = write_fake_git_recorder(&fake_bin);
     let git_log = temp.path().join("git-invocations.log");
     let _path = prepend_tool_parent_to_path(&fake_git);
-    let _git_log = ScopedEnvVar::set("GWT_FAKE_GIT_LOG", &git_log);
+    let _git_log = ScopedEnvOverride::set("GWT_FAKE_GIT_LOG", &git_log);
 
     let loads_before = workspace_views::active_work_projection_shared_loads();
     let builds_before = workspace_views::full_active_work_projection_builds();
