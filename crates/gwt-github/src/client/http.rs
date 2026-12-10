@@ -2826,7 +2826,7 @@ mod transport_tests {
     }
 
     use std::{
-        io::Write,
+        io::Read,
         net::TcpListener,
         sync::Arc,
         thread,
@@ -2873,7 +2873,10 @@ mod transport_tests {
         assert!(matches!(error, OwnerMutationError::RemoteOutcomeUnknown(_)));
     }
 
-    fn delayed_loopback_request(delay: Duration) -> (HttpRequest, thread::JoinHandle<()>) {
+    /// A loopback endpoint that accepts the request and never answers it. The
+    /// server thread ends when the client hangs up, so no response can race
+    /// the client's deadline and the test never waits out a fixed delay.
+    fn unanswered_loopback_request() -> (HttpRequest, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
         let address = listener.local_addr().expect("loopback address");
         let server = thread::spawn(move || {
@@ -2896,13 +2899,20 @@ mod transport_tests {
                     Err(error) => panic!("loopback request failed: {error}"),
                 }
             };
-            thread::sleep(delay);
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            // BSD-derived hosts hand the listener's nonblocking mode to the
+            // accepted socket; the hangup below is observed with blocking reads.
+            stream
+                .set_nonblocking(false)
+                .expect("blocking loopback stream");
+            stream
+                .set_read_timeout(Some(gwt_core::deadline_budget::HANG_GUARD))
+                .expect("loopback hang guard");
+            let mut request = [0_u8; 1024];
+            while matches!(stream.read(&mut request), Ok(read) if read > 0) {}
         });
         let request = HttpRequest {
             method: HttpMethod::Get,
-            url: format!("http://{address}/delayed"),
+            url: format!("http://{address}/unanswered"),
             headers: Vec::new(),
             body: None,
         };
@@ -2967,7 +2977,7 @@ mod transport_tests {
 
     #[test]
     fn reqwest_execute_stops_delayed_loopback_response_at_scoped_deadline() {
-        let (request, server) = delayed_loopback_request(Duration::from_secs(1));
+        let (request, server) = unanswered_loopback_request();
         let transport = ReqwestTransport::new().expect("transport");
         let started = Instant::now();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
@@ -2976,13 +2986,14 @@ mod transport_tests {
 
         let result = transport.execute(request);
         let elapsed = started.elapsed();
-        server.join().expect("delayed loopback server");
-        let error = result.expect_err("scoped deadline must stop a delayed response");
+        server.join().expect("unanswered loopback server");
+        let error = result.expect_err("scoped deadline must stop an unanswered request");
 
         assert!(matches!(error, HttpError::Timeout(_)), "{error:?}");
         assert!(
-            elapsed < Duration::from_millis(750),
-            "delayed response outlived the scoped deadline: {elapsed:?}"
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a request that ignores the scoped 200ms deadline also times out, but only at reqwest's 30s default; both report Timeout and no event exposes which fired.
+            elapsed < Duration::from_secs(15),
+            "request outlived the scoped deadline: {elapsed:?}"
         );
     }
 
@@ -3008,9 +3019,9 @@ mod transport_tests {
 
     #[test]
     fn reqwest_execute_with_deadline_uses_earlier_scoped_deadline() {
-        let (request, server) = delayed_loopback_request(Duration::from_secs(1));
+        let (request, server) = unanswered_loopback_request();
         let transport = ReqwestTransport::new().expect("transport");
-        let explicit = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(2));
+        let explicit = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(60));
         let started = Instant::now();
         let _ambient = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             started + Duration::from_millis(200),
@@ -3018,13 +3029,14 @@ mod transport_tests {
 
         let error = transport
             .execute_with_deadline(request, &explicit)
-            .expect_err("earlier scoped deadline must stop a delayed response");
+            .expect_err("earlier scoped deadline must stop an unanswered request");
         let elapsed = started.elapsed();
-        server.join().expect("delayed loopback server");
+        server.join().expect("unanswered loopback server");
 
         assert!(matches!(error, HttpError::Timeout(_)), "{error:?}");
         assert!(
-            elapsed < Duration::from_millis(750),
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a request that follows the explicit 60s deadline instead of the earlier scoped 200ms one also reports Timeout; no event exposes which fired.
+            elapsed < Duration::from_secs(15),
             "explicit deadline outlived the earlier scoped deadline: {elapsed:?}"
         );
     }
@@ -3052,7 +3064,7 @@ mod transport_tests {
         let executable = directory.path().join("gh");
         std::fs::write(
             &executable,
-            "#!/bin/sh\n/bin/sleep 30\nprintf 'late-token\\n'\n",
+            "#!/bin/sh\n/bin/sleep 60\nprintf 'late-token\\n'\n",
         )
         .expect("fake gh script");
         let mut permissions = std::fs::metadata(&executable)
@@ -3071,7 +3083,8 @@ mod transport_tests {
             Ok(_) => panic!("stalled auth must fail"),
         };
         assert!(matches!(error, super::ApiError::Timeout { .. }));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a wait that reports Timeout only after the stalled child's own 60s exit cannot return before 30s; no event exposes which happened.
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[cfg(unix)]
