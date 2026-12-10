@@ -103,8 +103,15 @@ fn pr_coverage_and_lint_run_independently_under_stable_check_names() {
         .get("continue-on-error")
         .is_none());
     assert_eq!(coverage["jobs"]["rust-coverage"]["name"], "Rust Coverage");
-    assert_eq!(coverage["jobs"]["rust-coverage"]["needs"], "coverage-shard");
-    assert_eq!(coverage["jobs"]["rust-coverage"]["if"], "${{ always() }}");
+    // Issue #5170: a specs-only change is the one case that skips it.
+    assert_eq!(
+        coverage["jobs"]["rust-coverage"]["needs"],
+        serde_yaml::from_str::<Value>("[coverage-shard, specs-only]").unwrap()
+    );
+    assert_eq!(
+        coverage["jobs"]["rust-coverage"]["if"],
+        "${{ always() && needs.specs-only.outputs.specs_only != 'true' }}"
+    );
     assert!(coverage["jobs"]["rust-coverage"]
         .get("continue-on-error")
         .is_none());
@@ -404,11 +411,20 @@ fn unused_dependency_check_blocks_the_required_lint_job() {
         .iter()
         .find(|step| step["run"].as_str() == Some("cargo machete --with-metadata crates"))
         .expect("check unused dependencies with Cargo metadata");
-    for entry in [job, install, check] {
-        assert!(
-            entry.get("if").is_none(),
-            "the dependency gate must always run"
+    assert!(
+        job.get("if").is_none(),
+        "the required lint job must always run"
+    );
+    // Issue #5170: a change whose files are all spec Markdown cannot change a
+    // dependency, so that exact decision is the one condition allowed.
+    for step in [install, check] {
+        assert_eq!(
+            step["if"].as_str(),
+            Some("${{ steps.specs.outputs.specs_only != 'true' }}"),
+            "the dependency gate must run for every change but a specs-only one"
         );
+    }
+    for entry in [job, install, check] {
         assert!(
             entry.get("continue-on-error").is_none(),
             "unused dependencies must fail the required lint job"

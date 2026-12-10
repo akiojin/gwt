@@ -5532,8 +5532,8 @@ fn codex_auth_state_from_body(body: &str) -> ProviderAuthState {
 pub fn provider_auth_state_from_env(agent_id: &str) -> ProviderAuthState {
     let codex_home = gwt_core::usage::codex::codex_home();
     let claude_home = gwt_core::usage::claude::claude_home();
-    let openai_api_key = std::env::var("OPENAI_API_KEY").ok();
-    let anthropic_api_key = std::env::var("ANTHROPIC_API_KEY").ok();
+    let openai_api_key = gwt_core::env::var("OPENAI_API_KEY").ok();
+    let anthropic_api_key = gwt_core::env::var("ANTHROPIC_API_KEY").ok();
     provider_auth_state(
         agent_id,
         &ProviderAuthProbe {

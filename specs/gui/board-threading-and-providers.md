@@ -2,7 +2,7 @@
 id: board-threading-and-providers
 title: Board スレッド化 — スレッド形式（深さ1）と正本 GitHub Discussions
 area: gui
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -101,9 +101,9 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - **FR-003**: 既存の coordination free function は `LocalProvider` への委譲として残し、後方互換を維持する。
 - **FR-004**: provider は設定値に基づき factory で解決する。未設定または未知値の場合は `local` にフォールバックする。
 - **FR-005**: GUI・CLI・hook・index の全 coordination 呼び出しを provider 経由に統一し、`local` 選択時の挙動を変更前と同一に保つ。
-- **FR-006**: `~/.gwt/config.toml`（`Settings`）に Board provider 設定（`local` | `slack` | `teams`、既定 `local`）を追加する。
-- **FR-007**: 設定 UI（System タブ）に Board provider selector を表示し、`local` を選択可能とする。`slack` / `teams` は「coming soon」として表示し選択不可とする。
-- **FR-008**: Board provider 設定の変更は config に永続化され、再起動後も保持される。
+- **FR-006**: `~/.gwt/config.toml`（`Settings`）に Board provider 設定（`local` | `slack` | `teams`、既定 `local`）を追加する。（2026-12-10 のオーナー裁定で置き換え：Board の元は GitHub Discussions のみ。Slack・Teams は Board の元から外す（通知は別）。この行のうち食い違う部分は廃止済み。後継は board-remote-discussion-sync FR-017・FR-018。削除せず明記して残す）
+- **FR-007**: 設定 UI（System タブ）に Board provider selector を表示し、`local` を選択可能とする。`slack` / `teams` は「coming soon」として表示し選択不可とする。（2026-12-10 のオーナー裁定で置き換え：Board の元は GitHub Discussions のみ。Slack・Teams は Board の元から外す（通知は別）。この行のうち食い違う部分は廃止済み。後継は board-remote-discussion-sync FR-017・FR-018。削除せず明記して残す）
+- **FR-008**: Board provider 設定の変更は config に永続化され、再起動後も保持される。（2026-12-10 のオーナー裁定で置き換え：Board の元は GitHub Discussions のみ。Slack・Teams は Board の元から外す（通知は別）。この行のうち食い違う部分は廃止済み。後継は board-remote-discussion-sync FR-017・FR-018。削除せず明記して残す）
 - **FR-009**: Board timeline をフラット時系列ではなく Work 単位レーンにグルーピングして表示する。
 - **FR-010**: レーン grouping key は entry の audience(workspace_id) を第一とし、audience が空の場合は `origin_branch` を workspace projection で解決し、いずれも解決できない場合は General レーンに割り当てる。
 - **FR-011**: audience を持たない broadcast 投稿および帰属不能投稿は General レーンに表示する。
@@ -173,3 +173,4 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - v1（2026-12-04、#8148）：Issue #2959 から転記。受け入れシナリオと成功基準へ AC 番号を付番した。FR-011 は原典の一部文字が文字化けしていたため、文意（audience を持たない）から復元して転記した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B13 として、項目152 を統合し、FR-025〜FR-029・AC-018〜AC-020 を追記した。既存部（provider のグローバル設定・プロジェクト単位オーバーライド対象外）と転記分（実体はプロジェクトごとに選択）の読みの確定は、意味変更表 D4 としてバッチ B30 で行う。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-05）：意味変更（変換計画の別表 D4）。#7007 設計項目の変換バッチ B30 として、掲示板の実体と表示形式を確定した。根拠はオーナー決定（2026-12-04 15:09、DECISIONS.md「掲示板の正本」：正本は GitHub Discussions、置き場はプロジェクトのリポの Discussions）。確定内容：(1) 実体（正本）は GitHub Discussions とし、項目152の実体選択（Slack／Teams／GitHub Discussions／ローカルからプロジェクトごとに選択し、既定はローカル）は置き換えとして本履歴に残す（FR-027 を確定形に書き換え、AC-019 も合わせた）。(2) 表示形式は項目152のスレッド形式（深さ1）を正とし、既存部（#2959 由来）の Work 単位レーン表示は置き換えとする（FR-030 を追加し、置き換え対象の FR を明示した）。根拠は、項目152が #7007 刷新側の後の確定であり前提の置き換えを自ら宣言していることと、正本が Discussions である以上は表示が正本の形（スレッド）に従うこと。(3) 項目95（Board の正本はプロジェクト画面の中）は、置き場（プロジェクト画面の中・プロジェクト単位）の点では維持し、実体の点は本確定で置き換えたものとして確定した。題名も確定形に合わせて改めた。対応表は specs/MIGRATION.md を参照。
+- v3 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う 3 行（FR-006、FR-007、FR-008）に「置き換え」と後継の仕様を明記した。文面は変えていない。

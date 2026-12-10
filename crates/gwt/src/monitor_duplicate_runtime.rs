@@ -1605,7 +1605,7 @@ mod stop_tests {
     use super::*;
     use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
     use gwt_agent::{AgentStatus, Session, SessionExecutionBinding, SessionExecutionIdentity};
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
     struct StopFixture {
         project: tempfile::TempDir,
@@ -1644,9 +1644,8 @@ mod stop_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _session_env = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session_env = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();

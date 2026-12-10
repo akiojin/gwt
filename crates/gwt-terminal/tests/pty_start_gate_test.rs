@@ -5,7 +5,7 @@ use std::{
     process::Command,
     sync::{Mutex, OnceLock},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gwt_terminal::{
@@ -61,16 +61,43 @@ fn target_config(sentinel: &Path) -> SpawnConfig {
     }
 }
 
-fn wait_for_path(path: &Path, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if path.exists() {
-            return true;
+/// Waits for what a released target writes to `path`. `producer_exit` reports
+/// the PTY child's exit once it has one: a child that exits without the
+/// product fails here with that exit, instead of holding the PTY test lock
+/// until the runner's per-test limit.
+fn wait_for_product<T>(
+    path: &Path,
+    mut read: impl FnMut() -> Option<T>,
+    mut producer_exit: impl FnMut() -> Option<String>,
+) -> T {
+    loop {
+        if let Some(product) = read() {
+            return product;
         }
-        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
-        thread::sleep(Duration::from_millis(10));
+        if let Some(exit) = producer_exit() {
+            // The child may have written between the read above and its exit.
+            if let Some(product) = read() {
+                return product;
+            }
+            panic!(
+                "PTY child exited ({exit}) without producing {}",
+                path.display()
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
     }
-    false
+}
+
+fn pty_exit(handle: &PtyHandle) -> Option<String> {
+    handle
+        .try_wait()
+        .expect("inspect PTY child")
+        .map(|status| format!("{status:?}"))
+}
+
+/// Waits for a file a released target creates.
+fn wait_for_path(path: &Path, producer_exit: impl FnMut() -> Option<String>) {
+    wait_for_product(path, || path.exists().then_some(()), producer_exit);
 }
 
 #[test]
@@ -145,8 +172,39 @@ fn pending_pty_does_not_run_target_until_release() {
     assert!(!sentinel.exists(), "target ran before release");
 
     let handle = pending.release().expect("release pending PTY");
-    assert!(wait_for_path(&sentinel, Duration::from_secs(5)));
+    wait_for_path(&sentinel, || pty_exit(&handle));
     drop(handle);
+}
+
+#[test]
+fn waiting_for_a_target_product_fails_when_the_child_exits_without_it() {
+    let _guard = pty_test_lock();
+    let temp = tempfile::tempdir().expect("tempdir");
+    // The target cannot create its sentinel under a directory that does not
+    // exist, so it exits without the product.
+    let sentinel = temp.path().join("missing-directory").join("target-ran");
+
+    let handle = PtyHandle::spawn_pending(
+        target_config(&sentinel),
+        current_test_exe(),
+        gate_args_prefix(),
+        "exit-without-product-nonce",
+    )
+    .expect("spawn pending PTY")
+    .release()
+    .expect("release pending PTY");
+
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for_path(&sentinel, || pty_exit(&handle));
+    }))
+    .expect_err("a child that exits without the product must fail the wait");
+    let message = failure
+        .downcast_ref::<String>()
+        .expect("wait failure message");
+    assert!(
+        message.contains("without producing") && message.contains("target-ran"),
+        "wait failure must name the missing product: {message}"
+    );
 }
 
 #[test]
@@ -225,10 +283,27 @@ fn pending_pane_materializes_only_after_release() {
     assert!(pending.process_id().is_some());
     assert!(!sentinel.exists());
 
-    let pane = pending.release().expect("release pending pane");
+    let mut pane = pending.release().expect("release pending pane");
     assert_eq!(pane.status(), &PaneStatus::Running);
-    assert!(wait_for_path(&sentinel, Duration::from_secs(5)));
+    wait_for_path(&sentinel, || {
+        pane.check_status().expect("inspect pane child");
+        pane.last_exit().map(|exit| format!("{exit:?}"))
+    });
     drop(pane);
+}
+
+/// Waits for a priority report and returns it. A report may be observed
+/// between its create and its single write, so an empty one is not yet
+/// written.
+fn wait_for_report(path: &Path, producer_exit: impl FnMut() -> Option<String>) -> String {
+    wait_for_product(
+        path,
+        || {
+            let report = fs::read_to_string(path).unwrap_or_default();
+            (!report.trim().is_empty()).then_some(report)
+        },
+        producer_exit,
+    )
 }
 
 /// Report the scheduling priority of the current process in the platform's
@@ -331,24 +406,14 @@ fn start_gate_policy_lowers_target_and_grandchild_priority() {
     assert!(!target_report.exists(), "target ran before release");
 
     let handle = pending.release().expect("release pending PTY");
-    assert!(wait_for_path(&target_report, Duration::from_secs(10)));
-    assert!(wait_for_path(&grandchild_report, Duration::from_secs(10)));
     let expected = expected_priority_report(ProcessPriority::BelowNormal);
-    // The report file may be observed between create and write; poll briefly.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let target = fs::read_to_string(&target_report).unwrap_or_default();
-        let grandchild = fs::read_to_string(&grandchild_report).unwrap_or_default();
-        if target.trim() == expected && grandchild.trim() == expected {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "target priority {target:?} / grandchild priority {grandchild:?}, expected {expected:?}"
-        );
-        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
-        thread::sleep(Duration::from_millis(20));
-    }
+    let target = wait_for_report(&target_report, || pty_exit(&handle));
+    let grandchild = wait_for_report(&grandchild_report, || pty_exit(&handle));
+    assert_eq!(
+        (target.trim(), grandchild.trim()),
+        (expected.as_str(), expected.as_str()),
+        "target and grandchild priority"
+    );
     drop(handle);
 }
 
@@ -427,7 +492,7 @@ fn pending_pty_waits_for_a_delayed_helper_hello() {
 #[cfg(windows)]
 mod lifecycle {
     use super::*;
-    use std::{io, sync::mpsc};
+    use std::{io, sync::mpsc, time::Instant};
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},

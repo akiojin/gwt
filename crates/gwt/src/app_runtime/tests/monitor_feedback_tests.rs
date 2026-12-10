@@ -979,7 +979,7 @@ fn issue5596_durable_facts_prefetch_is_bounded_and_keeps_claims_fifo() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
-    let _api_key = ScopedEnvVar::unset("OPENAI_API_KEY");
+    let _api_key = ScopedEnvOverride::unset("OPENAI_API_KEY");
     let mut fixture = monitor_relaunch_fixture_with_settlement(
         temp.path(),
         "facts-prefetch",
@@ -3609,11 +3609,11 @@ fn runtime_factory_override_gui_rejects_partial_configuration() {
     let _lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only-token");
-    let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-    let _rest = ScopedEnvVar::unset("GWT_OWNER_GITHUB_REST_BASE");
-    let _graphql = ScopedEnvVar::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
-    let _owner_token = ScopedEnvVar::unset("GWT_OWNER_GITHUB_TOKEN");
+    let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only-token");
+    let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+    let _rest = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_REST_BASE");
+    let _graphql = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
+    let _owner_token = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_TOKEN");
     assert!(matches!(
         super::super::default_issue_client_factory()("fixture", "repo"),
         Err(gwt_github::client::ApiError::TestOverrideRejected { .. })
@@ -3823,8 +3823,9 @@ fn issue5596_answer_worker_uses_current_autonomous_mode() {
     let _home = ScopedGwtHome::set(temp.path());
     let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
     let _autonomous_execution =
-        ScopedEnvVar::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
-    let _autonomous_issue = ScopedEnvVar::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
+        ScopedEnvOverride::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+    let _autonomous_issue =
+        ScopedEnvOverride::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "answer-current-autonomous-mode",

@@ -474,13 +474,11 @@ mod tests {
         assert!(!rebuild_actions(IndexScope::All)
             .iter()
             .any(|action| action.label == "specs"));
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", tmp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", tmp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
         let context = IndexContext {
             project_root: tmp.path().to_path_buf(),
             repo_hash: gwt_core::repo_hash::compute_repo_hash(

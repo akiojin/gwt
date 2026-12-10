@@ -628,7 +628,6 @@ pub(crate) fn init_cargo_repo_with_origin(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
 
     // T-149: two concurrent writers serialize — the second waits for the
     // first and both complete, in order.
@@ -732,8 +731,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(dir.path());
         write(dir.path(), "own.json", b"{}").unwrap();
@@ -805,8 +803,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(dir.path());
 

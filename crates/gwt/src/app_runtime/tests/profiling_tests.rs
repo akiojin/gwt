@@ -326,8 +326,7 @@ fn issue_5404_unchanged_projection_inputs_skip_rebuild_and_changed_work_refreshe
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     // Hook discovery is fingerprinted from HOME as well as GWT HOME.
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");

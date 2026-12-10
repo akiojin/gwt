@@ -1675,8 +1675,7 @@ fn manual_launch_completed_and_blocked_use_typed_successor_routes_without_holder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempdir().expect("home tempdir");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+    let _home = ScopedGwtHome::set(home.path());
     for (suffix, settlement, expected_kind) in [
         (
             "completed",
@@ -1832,8 +1831,7 @@ fn manual_launch_replays_existing_prepared_owner_successor_after_response_loss()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2104,7 +2102,7 @@ fn manual_update_check_coalesces_and_publishes_without_staging() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _api = ScopedEnvVar::set("GWT_UPDATE_API_BASE_URL", "http://127.0.0.1:1");
+    let _api = ScopedEnvOverride::set("GWT_UPDATE_API_BASE_URL", "http://127.0.0.1:1");
     let cache = gwt_core::paths::gwt_update_cache_path();
     fs::create_dir_all(cache.parent().unwrap()).unwrap();
     fs::write(
@@ -3016,8 +3014,7 @@ fn app_runtime_open_agent_kanban_launch_wizard_records_launch_target() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -3082,8 +3079,7 @@ fn app_runtime_spawn_agent_window_in_agent_kanban_places_new_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3138,8 +3134,7 @@ fn app_runtime_spawn_agent_window_in_agent_kanban_falls_back_to_canvas_when_boar
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3188,8 +3183,7 @@ fn app_runtime_issue_monitor_launch_places_agent_window_in_issue_preview() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3246,8 +3240,7 @@ fn app_runtime_issue_monitor_launch_falls_back_to_canvas_without_issue_window() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3289,8 +3282,7 @@ fn app_runtime_manual_launch_keeps_canvas_placement_with_issue_window_open() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3373,8 +3365,7 @@ fn app_runtime_issue_monitor_tracks_launched_window_id_for_issue_preview() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);

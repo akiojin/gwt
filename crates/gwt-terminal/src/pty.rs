@@ -2743,7 +2743,7 @@ mod tests {
                     thread::spawn(move || completed.send(child.wait()).unwrap())
                 })
                 .collect();
-            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            gwt_core::test_support::recv_event(&entered_rx, "the child to enter its OS wait");
 
             let (control, control_rx) = mpsc::channel();
             let control_child = child.clone();
@@ -2754,6 +2754,7 @@ mod tests {
             });
             // The child explicitly acknowledged OS-wait entry; this probe
             // must complete before the test permits that wait to finish.
+            // test-hygiene: allow-wall-clock-deadline Contract under test: control completes while the OS wait is still blocked. A controller stuck behind that wait cannot signal anything, so only expiry reveals it; the wait is released below either way.
             let control_result = control_rx.recv_timeout(Duration::from_secs(5));
             exit.send(if fail_wait {
                 Err(std::io::Error::other("controlled wait failure"))
@@ -2766,7 +2767,10 @@ mod tests {
             assert!(!already_exited);
             controller.join().unwrap();
             for _ in 0..2 {
-                let result = completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let result = gwt_core::test_support::recv_event(
+                    &completed_rx,
+                    "a waiter to publish the shared wait result",
+                );
                 if fail_wait {
                     assert!(result
                         .unwrap_err()
@@ -3130,8 +3134,9 @@ mod tests {
         let waiter = thread::spawn(move || exited.send(waiter_handle.wait()).unwrap());
         handle.kill().expect("kill should succeed");
 
-        exited_rx
-            .recv_timeout(Duration::from_secs(5))
+        // test-hygiene: allow-wall-clock-deadline Contract under test: kill ends the wait. The sleeper exits on its own after 60 seconds, so without the bound a kill that did nothing would still pass.
+        let exited = exited_rx.recv_timeout(Duration::from_secs(5));
+        exited
             .expect("kill must release the OS waiter")
             .expect("wait after kill");
         waiter.join().unwrap();
@@ -3156,12 +3161,9 @@ mod tests {
             cwd: None,
         })
         .expect("spawn");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // The child always writes the marker after its output, so only the
+        // marker ends the wait.
         while !ready.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "child must acknowledge its output"
-            );
             thread::sleep(Duration::from_millis(100));
         }
         (handle, temp)
@@ -3185,9 +3187,11 @@ mod tests {
             unsafe { libc::fcntl(fd, libc::F_GETFL) }
         };
         handle.kill().expect("kill");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: kill reaps the child despite its unread output. The sleeper exits on its own after 60 seconds, so without the bound a kill that reaped nothing would still pass.
         let deadline = Instant::now() + Duration::from_secs(2);
         while handle.try_wait().expect("try_wait").is_none() {
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Reads the reap bound declared above.
                 Instant::now() < deadline,
                 "unread output must not prevent reap"
             );
@@ -3337,9 +3341,9 @@ mod tests {
         }
         assert!(reaped, "killed child must be reaped");
         handle.release_descriptors();
-        assert!(
-            done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
-            "reader must observe EOF once the master is closed"
+        gwt_core::test_support::recv_event(
+            &done_rx,
+            "the reader to observe EOF once the master is closed",
         );
         // Issue #4142 hands a released handle an already-drained reader rather
         // than an error, so a reader thread that arrives after the release
@@ -4049,6 +4053,7 @@ mod tests {
 
         assert!(
             invalidated_rx
+                // test-hygiene: allow-wall-clock-deadline Negative check: a blocked invalidator cannot signal that it is waiting. Load only delays a wrongly early completion, so a correct implementation never fails here.
                 .recv_timeout(Duration::from_millis(100))
                 .is_err(),
             "invalidation must wait behind an already-authorized physical write"
@@ -4058,9 +4063,10 @@ mod tests {
             .join()
             .unwrap()
             .expect("an already admitted typed write may finish");
-        invalidated_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("invalidation completes after the physical write commit point");
+        gwt_core::test_support::recv_event(
+            &invalidated_rx,
+            "invalidation to complete after the physical write commit point",
+        );
         invalidator.join().expect("invalidation thread");
 
         assert!(handle.write_input(b"late input").is_err());

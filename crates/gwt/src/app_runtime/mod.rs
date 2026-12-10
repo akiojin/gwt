@@ -3436,8 +3436,7 @@ mod claim_renewal_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         // The success contract concerns durable state, not host filesystem latency.
         let start = gwt_core::operation_deadline::now();
         let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(start);

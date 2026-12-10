@@ -772,7 +772,7 @@ fn is_spec_issue(snapshot: &IssueSnapshot) -> bool {
 }
 
 fn gh_executable() -> std::ffi::OsString {
-    if let Some(path) = std::env::var_os("GWT_TEST_GH") {
+    if let Some(path) = gwt_core::env::var_os("GWT_TEST_GH") {
         return path;
     }
     std::ffi::OsString::from("gh")
@@ -1263,8 +1263,6 @@ fn issue_list_snapshots(rows: &[Value]) -> Vec<IssueSnapshot> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(target_os = "windows", unix))]
-    use std::env;
     use std::fs;
 
     use super::*;
@@ -1355,7 +1353,7 @@ mod tests {
         );
     }
 
-    fn clear_gh_sandbox_markers() -> Vec<gwt_core::test_support::ScopedEnvVar> {
+    fn clear_gh_sandbox_markers() -> Vec<gwt_core::test_support::ScopedEnvOverride> {
         [
             "GWT_TEST_GH_SANDBOX",
             "GWT_TEST_GH",
@@ -1363,7 +1361,7 @@ mod tests {
             "GWT_ALLOW_REAL_GH",
         ]
         .into_iter()
-        .map(gwt_core::test_support::ScopedEnvVar::unset)
+        .map(gwt_core::test_support::ScopedEnvOverride::unset)
         .collect()
     }
 
@@ -1558,9 +1556,9 @@ echo [{"number":8,"title":"older open issue","state":"open","updated_at":"2026-1
 "#,
         )
         .unwrap();
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", &fake);
-        let _log = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_CALLS", &log);
-        let _mode = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_MODE", "fail");
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake);
+        let _log = gwt_core::test_support::ScopedEnvOverride::set("GWT_5730_CALLS", &log);
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("GWT_5730_MODE", "fail");
         for refresh in [
             sync_issue_cache_from_remote_for_monitor(temp.path(), &cache_root),
             sync_issue_cache_from_remote_if_stale(temp.path(), &cache_root, ISSUE_CACHE_TTL)
@@ -1583,7 +1581,7 @@ echo [{"number":8,"title":"older open issue","state":"open","updated_at":"2026-1
         Cache::new(cache_root.clone())
             .write_snapshot(&authoritative)
             .unwrap();
-        let _success = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_MODE", "ok");
+        let _success = gwt_core::test_support::ScopedEnvOverride::set("GWT_5730_MODE", "ok");
         assert!(
             sync_issue_cache_from_remote_if_stale(temp.path(), &cache_root, ISSUE_CACHE_TTL)
                 .unwrap()
@@ -1679,10 +1677,9 @@ exit /b 0\r\n",
             .status()
             .expect("git init");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
-        env::set_var("FAKE_GH_MODE", "ok");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("FAKE_GH_MODE", "ok");
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("sync success");
         let cache = Cache::new(cache_root.clone());
         let entry = cache
@@ -1692,7 +1689,7 @@ exit /b 0\r\n",
         assert_eq!(entry.snapshot.body, "Body");
         assert_eq!(entry.snapshot.labels, vec!["bug".to_string()]);
 
-        env::set_var("FAKE_GH_MODE", "empty");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("FAKE_GH_MODE", "empty");
         sync_issue_cache_from_remote(&repo_path, &empty_cache_root).expect("empty sync succeeds");
         assert!(empty_cache_root.is_dir());
         let entries = fs::read_dir(&empty_cache_root)
@@ -1705,15 +1702,9 @@ exit /b 0\r\n",
             ISSUE_CACHE_REFRESH_META_FILE
         );
 
-        env::set_var("FAKE_GH_MODE", "fail");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("FAKE_GH_MODE", "fail");
         let err = sync_issue_cache_from_remote(&repo_path, &cache_root).unwrap_err();
         assert!(err.contains("gh api issues: gh api down"), "{err}");
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
-        env::remove_var("FAKE_GH_MODE");
     }
 
     #[cfg(target_os = "windows")]
@@ -1760,8 +1751,7 @@ exit /b 1\r\n",
             .status()
             .expect("git init");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("sync success");
         let cache = Cache::new(cache_root);
@@ -1777,11 +1767,6 @@ exit /b 1\r\n",
         );
         assert_eq!(entry.snapshot.comments.len(), 1);
         assert_eq!(entry.snapshot.comments[0].id, gwt_github::CommentId(700));
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
     }
 
     #[cfg(unix)]
@@ -1841,15 +1826,9 @@ exit 1\n",
             .status()
             .expect("git init");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let result = sync_issue_cache_from_remote(&repo_path, &cache_root);
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("sync should succeed when body header marks the issue as a spec");
 
@@ -1919,14 +1898,9 @@ exit /b 1\r\n"
         )
         .expect("write fake gh");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let result =
             refresh_issue_cache_entry_from_remote(&repo_path, &cache_root, IssueNumber(42));
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("targeted refresh succeeds");
         assert_eq!(
@@ -2009,14 +1983,9 @@ exit 1\n",
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let result =
             refresh_issue_cache_entry_from_remote(&repo_path, &cache_root, IssueNumber(42));
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("targeted refresh succeeds");
         assert_eq!(
@@ -2115,15 +2084,9 @@ exit 1\n",
         )
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let result = sync_issue_cache_from_remote(&workspace_home, &cache_root);
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("workspace home sync should use child bare repo cwd");
         assert_eq!(
@@ -2350,7 +2313,7 @@ exit 1\n",
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The quota-gate refusal under test sits behind the unsandboxed-gh
         // guard (Issue #3675); mark a sandbox so the gate stays reachable.
-        let _sandbox = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let temp = tempdir().expect("tempdir");
         let gate = exhausted_graphql_gate();
 
@@ -2411,8 +2374,7 @@ exit 1
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let gate = gwt_core::github_quota::QuotaGate::default();
         let error = run_gh_issue_command_with_gate(
@@ -2422,11 +2384,6 @@ exit 1
             "gh issue list",
         )
         .expect_err("a rate-limited gh call must fail");
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         // AC-1: identified as rate limiting, not as an opaque transport error.
         assert!(
@@ -2461,7 +2418,7 @@ mod rate_limit_tests {
 
     use gwt_core::github_budget::{BudgetLedger, ThrottlePolicy};
     use gwt_core::github_quota::{GitHubQuota, QuotaGate, RateLimitBlock, RATE_LIMITED_ERROR_CODE};
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use gwt_github::{Cache, IssueNumber};
     use tempfile::tempdir;
 
@@ -2598,7 +2555,8 @@ esac
         let repo = temp.path().join("repo");
         git_init(&repo);
         let cache_root = temp.path().join("cache");
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), false));
+        let _gh =
+            ScopedEnvOverride::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), false));
         let cache = Cache::new(cache_root.clone());
         for (number, labels, updated_at) in [
             (7, vec!["bug", "gwt-spec", "gwt-queued"], UPDATED_V1),
@@ -2686,7 +2644,8 @@ esac
         let meta = cache_root.join(ISSUE_CACHE_REFRESH_META_FILE);
         let old = r#"{"last_full_refresh":"2020-01-01T00:00:00Z","ttl_minutes":15}"#;
         fs::write(&meta, old).unwrap();
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), true));
+        let _gh =
+            ScopedEnvOverride::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), true));
 
         let error = sync_issue_cache_from_remote(&repo, &cache_root).unwrap_err();
 
@@ -2727,7 +2686,7 @@ esac
             "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]'\n",
         )
         .unwrap();
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
 
@@ -2745,7 +2704,7 @@ esac
         git_init(&repo);
         let log = temp.path().join("gh.log");
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let ledger = BudgetLedger::global();
         for _ in 0..ThrottlePolicy::default().burst_calls_per_minute {
             ledger.record_spawn(GitHubQuota::GraphQl, UtcTimestamp::now());
@@ -2786,7 +2745,7 @@ esac
             "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
             pid_file.display(), release.display(),
         )).expect("fake child");
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
         let ready_pid = pid_file.clone();
@@ -2850,7 +2809,7 @@ esac
         let _home = ScopedGwtHome::set(temp.path().join("home"));
         let log = temp.path().join("gh.log");
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
         let read = run_gh_issue_command_with_gate(
@@ -2881,8 +2840,8 @@ esac
         let log = temp.path().join("gh.log");
         git_init(&repo_path);
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _updated = ScopedEnvVar::unset("FAKE_UPDATED_43");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _updated = ScopedEnvOverride::unset("FAKE_UPDATED_43");
 
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("first sync");
         assert_eq!(
@@ -2941,7 +2900,7 @@ esac
         );
 
         fs::remove_file(&log).expect("reset log");
-        let _moved = ScopedEnvVar::set("FAKE_UPDATED_43", UPDATED_V2);
+        let _moved = ScopedEnvOverride::set("FAKE_UPDATED_43", UPDATED_V2);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             std::time::Instant::now() + Duration::from_secs(30),
         );
@@ -2967,8 +2926,8 @@ esac
         let log = temp.path().join("gh.log");
         git_init(&repo_path);
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _updated = ScopedEnvVar::unset("FAKE_UPDATED_43");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _updated = ScopedEnvOverride::unset("FAKE_UPDATED_43");
         // The Monitor scan (another process) just spent the whole per-minute
         // burst on the shared ledger.
         let ledger = BudgetLedger::global();
@@ -3014,7 +2973,7 @@ esac
         let _home = ScopedGwtHome::set(temp.path().join("home"));
         let log = temp.path().join("gh.log");
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
 
@@ -3039,7 +2998,7 @@ esac
         let log = temp.path().join("gh.log");
         git_init(&repo_path);
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let ledger = BudgetLedger::global();
         let now = UtcTimestamp::now();
         for _ in 0..ThrottlePolicy::current().burst_calls_per_minute {
@@ -3069,7 +3028,7 @@ esac
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _sandbox = ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let temp = tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
         let now = gwt_core::timestamp::UtcTimestamp::now();

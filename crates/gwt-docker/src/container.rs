@@ -643,19 +643,20 @@ where
         .iter()
         .filter_map(|file| std::fs::read_to_string(file).ok())
         .collect();
-    let dotenv = std::fs::read_to_string(compose_parent_dir_for_files(compose_files).join(".env"))
-        .unwrap_or_default();
+    let dotenv = compose_interpolation_env(compose_parent_dir_for_files(compose_files));
+    let reserved = crate::port::published_host_ports(&contents, service);
     let allocator = crate::port::PortAllocator::new();
     let mut search_from = 0;
     let mut overrides = Vec::new();
     for port in crate::port::variable_host_ports(&contents, service) {
         if port_variable_is_pinned(&port.variable, &dotenv)
-            || crate::port::check_port_available(port.default_port)
+            || crate::port::check_port_available_for(port.default_port, port.protocol)
             || compose_project_publishes(compose_files, &port)
         {
             continue;
         }
-        let Some(free_port) = allocator.find_available(search_from) else {
+        let Some(free_port) = allocator.find_available_for(search_from, port.protocol, &reserved)
+        else {
             continue;
         };
         search_from = free_port.saturating_add(1);
@@ -675,6 +676,28 @@ where
     overrides
 }
 
+/// The interpolation files Compose reads for this project: those named by
+/// `COMPOSE_ENV_FILES` (comma-separated, relative to the project directory),
+/// otherwise the project `.env`.
+fn compose_interpolation_env(project_dir: &Path) -> String {
+    let selected = gwt_core::env::var("COMPOSE_ENV_FILES").unwrap_or_default();
+    let files: Vec<&str> = selected
+        .split(',')
+        .map(str::trim)
+        .filter(|file| !file.is_empty())
+        .collect();
+    let files = if files.is_empty() {
+        vec![".env"]
+    } else {
+        files
+    };
+    files
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(project_dir.join(file)).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn port_variable_is_pinned(variable: &str, dotenv: &str) -> bool {
     gwt_core::env::var(variable).is_ok()
         || dotenv.lines().any(|line| {
@@ -683,7 +706,8 @@ fn port_variable_is_pinned(variable: &str, dotenv: &str) -> bool {
                 .unwrap_or(line)
                 .trim_start()
                 .strip_prefix(variable)
-                .is_some_and(|rest| rest.trim_start().starts_with('='))
+                // Compose accepts both `KEY=value` and `KEY: value`.
+                .is_some_and(|rest| rest.trim_start().starts_with(['=', ':']))
         })
 }
 
@@ -695,11 +719,11 @@ fn compose_project_publishes(
 ) -> bool {
     let mut args = vec!["compose".to_string()];
     args.extend(compose_file_args(compose_files));
-    args.extend([
-        "port".to_string(),
-        port.service.clone(),
-        port.container_port.to_string(),
-    ]);
+    args.push("port".to_string());
+    if port.protocol == crate::port::PortProtocol::Udp {
+        args.extend(["--protocol".to_string(), "udp".to_string()]);
+    }
+    args.extend([port.service.clone(), port.container_port.to_string()]);
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
     run_docker_with_timeout_in_dir_and_timeout(
         &arg_refs,
@@ -1933,15 +1957,22 @@ mod tests {
         dotenv: Option<&str>,
         port_reply: &str,
     ) -> String {
+        compose_up_port_mapping(
+            &format!("${{{PORT_VARIABLE}:-{default_port}}}:80"),
+            dotenv,
+            port_reply,
+        )
+    }
+
+    /// `mapping` is the first `ports:` entry; it may carry further entries.
+    fn compose_up_port_mapping(mapping: &str, dotenv: Option<&str>, port_reply: &str) -> String {
         let log_dir = tempfile::tempdir().expect("temp log dir");
         let log_path = log_dir.path().join("port.txt");
         let compose_dir = tempfile::tempdir().expect("temp compose dir");
         let compose_path = compose_dir.path().join("docker-compose.yml");
         fs::write(
             &compose_path,
-            format!(
-                "services:\n  app:\n    image: nginx:latest\n    ports:\n      - ${{{PORT_VARIABLE}:-{default_port}}}:80\n"
-            ),
+            format!("services:\n  app:\n    image: nginx:latest\n    ports:\n      - {mapping}\n"),
         )
         .expect("compose");
         if let Some(dotenv) = dotenv {
@@ -1990,6 +2021,59 @@ mod tests {
         let dotenv = format!("{PORT_VARIABLE}={port}\n");
 
         assert_eq!(compose_up_port_variable(port, Some(&dotenv), ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_respects_a_colon_delimited_dotenv_assignment() {
+        let (_listener, port) = occupied_port();
+        let dotenv = format!("{PORT_VARIABLE}: {port}\n");
+
+        assert_eq!(compose_up_port_variable(port, Some(&dotenv), ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_respects_a_port_variable_pinned_through_compose_env_files() {
+        let (_listener, port) = occupied_port();
+        let env_dir = tempfile::tempdir().expect("temp env dir");
+        let custom = env_dir.path().join("custom.env");
+        fs::write(&custom, format!("{PORT_VARIABLE}={port}\n")).expect("custom env");
+        let _env_files = gwt_core::env::ScopedEnvOverride::set("COMPOSE_ENV_FILES", &custom);
+
+        assert_eq!(compose_up_port_variable(port, None, ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_leaves_a_udp_port_alone_when_only_tcp_is_occupied() {
+        let (_listener, port) = occupied_port();
+        if std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() {
+            // The UDP port of the same number is busy too; nothing to prove.
+            return;
+        }
+
+        assert_eq!(
+            compose_up_port_mapping(&format!("${{{PORT_VARIABLE}:-{port}}}:80/udp"), None, ""),
+            "unset"
+        );
+    }
+
+    #[test]
+    fn compose_up_does_not_move_a_port_onto_one_the_launch_publishes() {
+        let (_listener, port) = occupied_port();
+        let taken = crate::port::PortAllocator::new()
+            .find_available(0)
+            .expect("free port");
+
+        let published = compose_up_port_mapping(
+            &format!("${{{PORT_VARIABLE}:-{port}}}:80\n      - {taken}:81"),
+            None,
+            "",
+        );
+
+        let published: u16 = published
+            .parse()
+            .unwrap_or_else(|_| panic!("expected an injected port, got {published:?}"));
+        assert_ne!(published, taken);
+        assert_ne!(published, port);
     }
 
     #[test]

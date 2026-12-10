@@ -274,8 +274,7 @@ fn app_runtime_work_singleton_preserves_historical_duplicates() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -428,8 +427,7 @@ fn start_work_launch_uses_repo_global_work_items_and_worktree_local_event() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let project_root = temp.path().join("workspace-home");
     let (bare, _develop_worktree) = init_managed_workspace_with_develop_worktree(&project_root);
     let worktree = project_root.join("work").join("issue-3412");

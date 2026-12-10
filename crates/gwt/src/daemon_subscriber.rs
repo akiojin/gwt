@@ -374,8 +374,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let home = TempDir::new().expect("fixture home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Stop detached tasks and finish blocking scans before restoring HOME,
         // including when the fixture unwinds. A tokio::test body ends too early.
         let runtime = tokio::runtime::Builder::new_multi_thread()

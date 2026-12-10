@@ -3567,6 +3567,18 @@ pub fn update_workspace_projection_with_journal_for_resolved_work_target_with_pr
             false,
         )?;
         revalidate(&projection, &work_items)?;
+        // The revalidation may judge the Session assignment from the snapshot
+        // above instead of reading current.json again. A writer that bypassed
+        // the Work locks since then must stop the commit here, before the
+        // pre-persist hook reserves anything.
+        if !workspace_state_snapshot_matches_precondition(
+            &current_path,
+            Some(&current_precondition),
+        )? {
+            return Err(GwtError::Other(
+                "Session-bound workspace current assignment changed before commit".to_string(),
+            ));
+        }
 
         let updated_at = UtcTimestamp::now();
         let mut entry = apply_sparse_update_to_locked_projection(
@@ -4827,7 +4839,7 @@ fn decode_workspace_work_items(
 
 #[cfg(debug_assertions)]
 fn mark_playwright_work_items_decode_started(path: &Path) {
-    if std::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
+    if crate::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
         return;
     }
     let directory = crate::paths::gwt_home().join("issue-3777-active-work-rendezvous");

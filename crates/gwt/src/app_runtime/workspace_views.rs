@@ -3872,7 +3872,7 @@ where
 
 #[cfg(debug_assertions)]
 fn complete_active_work_projection_playwright_rendezvous(project_root: &Path) {
-    if std::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
+    if gwt_core::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
         return;
     }
     let directory = gwt_core::paths::gwt_home().join("issue-3777-active-work-rendezvous");

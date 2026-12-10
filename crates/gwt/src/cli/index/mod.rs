@@ -444,13 +444,11 @@ mod tests {
 
     #[test]
     fn cancel_issues_records_request_without_bootstrapping_python() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", tmp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", tmp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
         let repo = make_bare_workspace_with_worktree(&tmp.path().join("workspace"));
         let context = resolve_index_context(&repo).unwrap();
         let mut env = crate::cli::env::TestEnv::new(tmp.path().join("cache"));

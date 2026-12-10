@@ -19094,7 +19094,9 @@ fn run_impl<E: CliEnv>(
                 .as_ref()
                 .and_then(|context| context.as_ref().ok())
                 .filter(|context| recovery_context_has_prepared_binding(context))
-                .and_then(|_| std::env::var(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV).ok()),
+                .and_then(|_| {
+                    gwt_core::env::var(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV).ok()
+                }),
             schema_version: crate::AGENT_EXECUTION_CONTINUATION_SCHEMA_VERSION,
             operation_id: operation_id.clone(),
         };

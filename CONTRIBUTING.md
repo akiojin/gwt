@@ -64,16 +64,15 @@ gwt/
 > **エージェント向け注意**: この手順は人間の開発者が手動で実行することを前提としています。エージェントは、ユーザーから明確で具体的な指示がない限り、ブランチの作成や削除を実行してはいけません。
 
 ```bash
-git checkout -b feature/your-feature-name
+git checkout -b work/issue-1234
 ```
 
-ブランチ命名規則:
+ブランチ命名規則（番号方式。変更の種類はブランチ名ではなくコミットの種別で表す）:
 
-- `feature/` - 新機能
-- `fix/` - バグ修正
-- `docs/` - ドキュメント更新
-- `refactor/` - リファクタリング
-- `test/` - テスト追加
+- `work/issue-<番号>` - Issue に対応する作業（新機能・バグ修正・リファクタリングなど、種類を問わない）
+- `work/<名前>` - 番号のない作業（PM 自身の作業、手動起動のセッションを含む）
+- `specs/<番号>-<名前>` - 仕様ファイル（`specs/`）の変更
+- `hotfix/<番号>-<名前>` - 緊急の修正
 
 ### 2. 開発
 
@@ -137,7 +136,7 @@ commitlintが自動的にメッセージを検証します。
 ### 5. プッシュしてPRを作成
 
 ```bash
-git push origin feature/your-feature-name
+git push origin work/issue-1234
 ```
 
 GitHubでPull Requestを作成してください。

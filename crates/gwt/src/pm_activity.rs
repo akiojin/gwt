@@ -304,15 +304,15 @@ mod tests {
 
     #[test]
     fn pm_title_activity_dispatch_records_success_only_for_the_registered_pm() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident-pm");
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "resident-pm");
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let path = pm_registry::pm_prefs_path_for_repo_path(&repo);
@@ -353,7 +353,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), recorded);
 
-        let _worker = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "worker");
+        let _worker = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "worker");
         assert_eq!(
             crate::cli::dispatch_json_input(
                 &mut env,

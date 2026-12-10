@@ -2605,9 +2605,10 @@ pub fn local_issue_monitor_fallback_commit_count() -> usize {
 }
 pub fn local_issue_monitor_fallback_projection_timeout() -> std::time::Duration {
     #[cfg(any(test, feature = "test-gh-guard"))]
-    if let Some(timeout) = std::env::var_os("GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS")
-        .and_then(|value| value.to_string_lossy().parse::<u64>().ok())
-        .filter(|timeout| *timeout <= 60_000)
+    if let Some(timeout) =
+        gwt_core::env::var_os("GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS")
+            .and_then(|value| value.to_string_lossy().parse::<u64>().ok())
+            .filter(|timeout| *timeout <= 60_000)
     {
         return std::time::Duration::from_millis(timeout);
     }
@@ -4943,7 +4944,7 @@ pub(super) fn issue_monitor_delivery_marker_matches(
 #[cfg(test)]
 mod owner_admission_tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
 
     #[test]
     fn automatic_pm_restore_waits_for_census_before_retrying_the_same_reservation() {
@@ -5777,8 +5778,6 @@ mod owner_admission_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
         let _gwt_home = ScopedGwtHome::set(temp.path());
         let _clock =
             gwt_core::operation_deadline::ScopedOperationClock::set(std::time::Instant::now());
