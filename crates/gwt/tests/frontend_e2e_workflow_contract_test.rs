@@ -164,6 +164,36 @@ fn the_frontend_job_runs_the_embedded_e2e_suite() {
     );
 }
 
+/// Issue #5170: the two themes overlap, each in its own container. Each
+/// container starts its own Xvfb, so a single worker still owns its display.
+#[test]
+fn the_embedded_e2e_themes_overlap_on_separate_displays() {
+    let step = frontend_step(HEADED_WEBVIEW_STEP);
+    assert_eq!(
+        step.matches("docker run --rm").count(),
+        1,
+        "one container definition must serve both themes:\n{step}"
+    );
+    for required in [
+        "for theme in dark light; do",
+        "--project=\"chromium-$theme\" --workers=1 --retries=0 --headed",
+        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$theme.json\"",
+        "--output=\"/workspace/$evidence/browser/$theme\"",
+        // Both themes finish before either result fails the step, so the
+        // surviving theme's evidence is retained.
+        "for pid in \"${pids[@]}\"; do wait \"$pid\" || failed=1; done",
+        "test \"$failed\" -eq 0",
+    ] {
+        assert!(step.contains(required), "missing `{required}`:\n{step}");
+    }
+    let launch = step.find("docker run --rm").unwrap();
+    let join = step.find("wait \"$pid\"").unwrap();
+    let verdict = step.find("a.equal(r.status, \"passed\")").unwrap();
+    assert!(launch < join && join < verdict);
+    // The artifact keeps the combined report the visual review reads.
+    assert!(step.contains("/report.json`, JSON.stringify(total)"));
+}
+
 /// The serial two-theme suite measured 14.7 minutes before image/bootstrap
 /// overhead. Keep a finite deadline with headroom for the full suite and retries.
 #[test]
