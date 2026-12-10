@@ -764,12 +764,16 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
             && lint_gate.get("if").is_none(),
         "independent Clippy & Rustfmt job",
     )?;
+    // Issue #5170 (pr-ci-throughput FR-021): the job always runs, and on a
+    // specs-only pull request it skips its Rust steps, which read no spec
+    // file. Only that exact decision is accepted as a step condition.
+    let lint_specs_skip = "${{ steps.specs.outputs.specs_only != 'true' }}";
+    let lint_step = |command: &str| {
+        contains(lint_gate, command) || contains_guarded(lint_gate, command, Some(lint_specs_skip))
+    };
     require(
-        contains(lint_gate, CI_CLIPPY_GATE)
-            && contains(
-                lint_gate,
-                "cargo doc --workspace --no-deps --document-private-items",
-            ),
+        lint_step(CI_CLIPPY_GATE)
+            && lint_step("cargo doc --workspace --no-deps --document-private-items"),
         "required clippy/rustdoc",
     )?;
     require(
@@ -789,6 +793,8 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                     .as_str()
                     .is_some_and(|u| u.starts_with("nosborn/github-action-markdown-cli@"))
                     && s["with"]["files"].as_str() == Some(".")
+                    // A specs-only change is exactly what this step checks.
+                    && s.get("if").is_none()
             })
         }),
         "required markdown lint",
@@ -892,6 +898,21 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         _ => None,
     }
     };
+    // Issue #5170: the lint job classifies a spec-titled pull request inside
+    // itself. A failed classification leaves the output unset, so the Rust
+    // steps, which skip only on the literal `true`, still run.
+    let lint_specs_decision = |s: &Value| {
+        s["id"].as_str() == Some("specs")
+            && s["if"].as_str()
+                == Some("${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}")
+            && s["continue-on-error"].as_bool() == Some(true)
+            && s["run"].as_str().is_some_and(|run| {
+                run.lines().last().map(str::trim)
+                    == Some(
+                        "python3 scripts/ci_specs_only.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\"",
+                    )
+            })
+    };
     for (job, is_coverage) in [
         (&test["jobs"]["test"], false),
         (rust_gate, false),
@@ -911,9 +932,14 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                                     .is_some_and(|u| u.starts_with("nosborn/"))
                         })
                         .all(|s| {
+                            let is_lint = std::ptr::eq(job, lint_gate);
+                            if is_lint && lint_specs_decision(s) {
+                                return true;
+                            }
                             s.get("continue-on-error").is_none()
                                 && s.get("if").is_none_or(|_| {
-                                    home_guard_condition(s).is_some_and(|condition| {
+                                    (is_lint && s["if"].as_str() == Some(lint_specs_skip))
+                                        || home_guard_condition(s).is_some_and(|condition| {
                                         s["if"].as_str() == Some(condition)
                                     }) || (is_coverage
                                         && coverage_condition(s).is_some_and(|condition| {
@@ -1463,6 +1489,16 @@ mod tests {
                 "    name: Clippy & Rustfmt\n    needs: coverage\n",
             ),
             original.replace("Clippy & Rustfmt", "Optional lint"),
+            // Issue #5170: a Rust step may skip only on the exact decision.
+            original.replace(
+                "      - name: Run Clippy\n        if: ${{ steps.specs.outputs.specs_only != 'true' }}\n",
+                "      - name: Run Clippy\n        if: ${{ steps.specs.outputs.specs_only == 'false' }}\n",
+            ),
+            // The Markdown check must not skip on the change it exists for.
+            original.replace(
+                "      - name: Run Markdownlint\n",
+                "      - name: Run Markdownlint\n        if: ${{ steps.specs.outputs.specs_only != 'true' }}\n",
+            ),
         ] {
             write(dir.path(), ".github/workflows/lint.yml", &mutation);
             assert!(derive_pre_pr_for_host(
@@ -2561,8 +2597,12 @@ mod tests {
     fn derived_rustdoc_gate_tracks_the_ci_rustdoc_gate() {
         let ci_gate = workflow_job_steps("lint.yml", "lint")
             .iter()
-            .filter_map(workflow_env_prefixed_run)
-            .find(|run| run.contains("cargo doc"))
+            .filter(|step| {
+                step.get("run")
+                    .and_then(|run| run.as_str())
+                    .is_some_and(|run| run.contains("cargo doc"))
+            })
+            .find_map(workflow_env_prefixed_run)
             .expect("CI's lint gate no longer runs `cargo doc` — update derivation (#3698)");
         assert_eq!(
             ci_gate, CI_RUSTDOC_GATE,
