@@ -22,11 +22,6 @@ crates/gwt-core/src/process_console/spawn.rs|spawn_logged_blocking_stops_finite_
 crates/gwt-core/src/process_console/spawn.rs|spawn_logged_inner|Some(Instant::now()+budget)|1
 crates/gwt-core/src/runtime.rs|runtime_command_obeys_ambient_operation_deadline|letstart=std::time::Instant::now()+std::time::Duration::from_secs(3600)|1
 crates/gwt-core/src/update.rs|pending_manifest_staging_waits_for_writer_while_defer_and_clear_refuse|assert!(matches!(finished_rx.recv_timeout(std::time::Duration::from_secs(1)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)))|1
-crates/gwt-core/tests/index_coordinator.rs|poll_until|whilestart.elapsed()<deadline|1
-crates/gwt-core/tests/index_coordinator.rs|read_when_published|assert!(start.elapsed()<deadline,,path.display())|1
-crates/gwt-core/tests/index_coordinator.rs|run_helper_role|letdeadline=Instant::now()+Duration::from_secs(20)|1
-crates/gwt-core/tests/index_coordinator.rs|run_helper_role|while!stop.exists()&&Instant::now()<deadline|1
-crates/gwt-core/tests/index_coordinator.rs|wait_success|Noneifstart.elapsed()>=deadline=>|1
 crates/gwt-core/tests/watcher_native.rs|native_watcher_delivers_fifty_files|letbatch=tokio::time::timeout(Duration::from_secs(30),handle.recv_batch()).await.expect().expect()|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_does_not_wait_for_lingering_descendant_pipes|assert!(elapsed<Duration::from_secs(LINGERING_DESCENDANT_SECS),)|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_kills_descendants_when_job_is_unavailable|letdeadline=Instant::now()+Duration::from_secs(30)|1
