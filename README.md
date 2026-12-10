@@ -3325,6 +3325,17 @@ window; queue reads and explicit refreshes still fetch live data.
 
 ### Releasing
 
+Every push to `develop` that changes what is distributed publishes a release
+candidate: the **Release** workflow tags the commit `vX.Y.Z-rc.N` and uploads
+the same assets as a formal release to a GitHub prerelease. `X.Y.Z` is the
+version the next formal release would get and `N` counts the candidates of
+that version. A push that changes only spec files publishes none.
+
+A formal release is the promotion of the newest candidate. Prepare Release
+refuses to start until that candidate is published and covers `develop`; when
+it refuses, wait for the Release run of the latest `develop` push and run it
+again.
+
 To cut a release, trigger the **Prepare Release** workflow from GitHub
 Actions (Actions → `Prepare Release` → `Run workflow`). It runs on `develop`
 and bumps the version, regenerates the `CHANGELOG`, and opens a

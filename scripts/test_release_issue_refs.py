@@ -656,6 +656,19 @@ None
         }
         self.assertEqual("v1.2.1..v1.2.3", release_issue_refs.feedback_release_range("v1.2.3", FakeRunner(outputs)))
 
+    def test_release_range_skips_release_candidates(self):
+        # Issue #8213: candidates are published prereleases on the release's
+        # own history. The range still starts at the previous formal release.
+        outputs = {
+            ("gh", "api", "--hostname", "github.com", "--method", "GET", "repos/akiojin/gwt/releases?per_page=100&page=1"): json.dumps([
+                {"id": 3, "tag_name": "v1.2.3", "draft": False, "prerelease": False, "published_at": "now"},
+                {"id": 2, "tag_name": "v1.2.3-rc.2", "draft": False, "prerelease": True, "published_at": "earlier"},
+                {"id": 1, "tag_name": "v1.2.2", "draft": False, "prerelease": False, "published_at": "earlier"}]),
+            ("git", "tag", "--merged", "v1.2.3"): "v1.2.2\nv1.2.3-rc.2\nv1.2.3\n",
+            ("git", "describe", "--tags", "--abbrev=0", "--match", "v1.2.2", "v1.2.3"): "v1.2.2\n",
+        }
+        self.assertEqual("v1.2.2..v1.2.3", release_issue_refs.feedback_release_range("v1.2.3", FakeRunner(outputs)))
+
     def test_release_range_requires_complete_release_pagination(self):
         calls = []
         def runner(args):

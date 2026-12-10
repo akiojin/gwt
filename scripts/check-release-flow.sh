@@ -89,6 +89,29 @@ else
   fi
 fi
 
+# Issue #8213: a develop push publishes a release candidate and a formal
+# release is the promotion of one (the release-flow spec).
+if ! grep -q "branches: \[main, develop\]" "$RELEASE"; then
+  echo "[FAIL] release.yml does not run on develop pushes; release candidates would never be published"
+  fail=1
+fi
+if ! grep -q "release_candidate.py next" "$RELEASE" || ! grep -q -- "--prerelease" "$RELEASE"; then
+  echo "[FAIL] release.yml does not number release candidates with scripts/release_candidate.py or does not publish them as prereleases"
+  fail=1
+fi
+if [ -f "$PREPARE" ] && ! grep -q "release_candidate.py promotable" "$PREPARE"; then
+  echo "[FAIL] prepare-release.yml does not require a release candidate that covers develop"
+  fail=1
+fi
+if ! grep -qF 'tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"' "$CLIFF"; then
+  echo "[FAIL] cliff.toml tag_pattern must match formal tags only; a release candidate tag is not a CHANGELOG boundary"
+  fail=1
+fi
+if ! (cd "$ROOT/scripts" && python3 test_release_candidate.py >/dev/null 2>&1); then
+  echo "[FAIL] release_candidate unit tests failed"
+  fail=1
+fi
+
 if ! grep -q "release_close_guard.py" "$RELEASE"; then
   echo "[FAIL] release.yml does not run scripts/release_close_guard.py after the merge (Issue #3545)"
   fail=1

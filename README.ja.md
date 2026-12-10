@@ -3052,6 +3052,16 @@ source 内訳には、継続ページも含めて `issue-cache.refresh` や
 
 ### リリース手順
 
+配布物が変わる `develop` への push ごとに、RC（リリース候補）が公開されます。
+**Release** ワークフローがそのコミットに `vX.Y.Z-rc.N` のタグを付け、正式
+リリースと同じ資産を GitHub のプレリリースへ上げます。`X.Y.Z` は次の正式
+リリースの版番号、`N` はその版番号の RC の連番です。仕様ファイルだけを変える
+push では RC を出しません。
+
+正式リリースは、最新の RC の昇格として作ります。Prepare Release は、その RC が
+公開済みで `develop` を覆っているときだけ始まります。拒否された場合は、最新の
+`develop` push の Release 実行が終わるのを待って、もう一度起動します。
+
 リリースは GitHub Actions の **Prepare Release** ワークフロー（Actions →
 `Prepare Release` → `Run workflow`）で起動します。CI が `develop` を対象に
 バージョン更新・`CHANGELOG` 再生成後、その develop commit を固定した
