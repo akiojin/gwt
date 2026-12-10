@@ -2398,8 +2398,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _flag = gwt_core::test_support::ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _mode = gwt_core::test_support::ScopedEnvVar::set("GWT_AUTONOMOUS_MODE", "true");
+        let _flag = gwt_core::test_support::ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("GWT_AUTONOMOUS_MODE", "true");
         let (dir, _, sample) = report("https://github.com/acme/private.git");
         std::fs::create_dir(dir.path().join(".gwt")).unwrap();
         std::fs::write(

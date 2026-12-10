@@ -262,7 +262,9 @@ fn remote_fixture_keeps_its_store_when_the_process_home_changes() {
     let _fixture = RemoteFixture::new();
     let home = gwt_core::paths::gwt_home();
     let moved = tempfile::tempdir().unwrap();
+    // test-hygiene: allow-process-env #4072 asserts the fixture store pin survives a process HOME change
     let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", moved.path());
+    // test-hygiene: allow-process-env #4072 asserts the fixture store pin survives a process HOME change
     let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", moved.path());
     assert_eq!(gwt_core::paths::gwt_home(), home);
 }
