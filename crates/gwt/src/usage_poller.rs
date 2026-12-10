@@ -456,7 +456,11 @@ impl Poller {
         project_roots: Vec<PathBuf>,
     ) -> Result<(Self, UsageSnapshot), tokio::task::JoinError> {
         let runtime = tokio::runtime::Handle::current();
+        // The worker reads the same settings as its caller, so it installs the
+        // caller's environment overrides (SPEC #4072; none in production).
+        let env_overrides = gwt_core::env::overrides();
         tokio::task::spawn_blocking(move || {
+            let _env_overrides = env_overrides.install();
             let snapshot = runtime.block_on(self.poll_once(now, force));
             let monitored = monitor_rows(&snapshot.accounts);
             publish_accounts(&monitored, now);
@@ -1000,8 +1004,9 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let codex_home = home.path().join("codex");
         let claude_home = home.path().join("claude");
-        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
-        let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+        let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+        let _claude =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
         let observed = UtcTimestamp::parse_rfc3339("2026-10-28T00:30:01Z").unwrap();
         let event = |provider, at: UtcTimestamp| {
             let value = match provider {
@@ -1101,7 +1106,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let codex_home = home.path().join("codex");
-        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
+        let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
         std::fs::create_dir_all(codex_home.join("sessions")).unwrap();
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let make_session = |sid: &str, member: &str, status| {
@@ -1211,7 +1216,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let claude_home = home.path().join("claude");
-        let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+        let _claude =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
         let project = home.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&project);
@@ -1378,12 +1384,11 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
-        // The collector crosses threads, so isolate the inherited environment.
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        // The collector crosses threads; it installs this thread's overrides.
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _codex =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", home.path().join("codex"));
-        let _claude = gwt_core::test_support::ScopedEnvVar::set(
+            gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home.path().join("codex"));
+        let _claude = gwt_core::test_support::ScopedEnvOverride::set(
             "CLAUDE_CONFIG_DIR",
             home.path().join("claude"),
         );
@@ -1585,7 +1590,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
-        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", home.path());
+        let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home.path());
         std::fs::create_dir(home.path().join("sessions")).unwrap();
         std::fs::write(
             home.path().join("auth.json"),
@@ -1629,7 +1634,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let default_home = root.path().join("codex");
         let added_home = root.path().join("accounts/codex/codex-2");
-        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &default_home);
+        let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &default_home);
         let sessions = default_home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::create_dir_all(&added_home).unwrap();
@@ -1800,7 +1805,8 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+        let _home =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
         std::fs::write(
             home.path().join(".credentials.json"),
             r#"{"claudeAiOauth":{"accountId":"new-account","accessToken":"fixture-token"}}"#,
