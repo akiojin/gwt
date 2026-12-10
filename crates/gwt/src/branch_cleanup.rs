@@ -643,10 +643,11 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_cleanup_repo(&repo);
         let repo = dunce::canonicalize(&repo).expect("canonical repository");
@@ -733,10 +734,11 @@ trusted_hash = "sha256:user-owned"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_cleanup_repo(&repo);
         let branch = "work/issue-3730";
@@ -772,10 +774,11 @@ trusted_hash = "sha256:user-owned"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_cleanup_repo(&repo);
         let branch = "work/issue-3731";

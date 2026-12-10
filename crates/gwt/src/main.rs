@@ -9202,8 +9202,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _gwt_home = ScopedGwtHome::set(temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let manager = gwt_git::WorktreeManager::new(&repo);
@@ -9315,8 +9317,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _gwt_home = ScopedGwtHome::set(temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let orphan = temp.path().join(".intake-invalid-codex-config");
@@ -9357,8 +9361,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
         let _gwt_home = ScopedGwtHome::set(temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let manager = gwt_git::WorktreeManager::new(&repo);
@@ -10200,12 +10206,10 @@ mod tests {
         assert!(super::command_matches_runner("C:/tools/bunx.cmd", "bunx"));
         assert!(!super::command_matches_runner("C:/tools/node.exe", "bunx"));
 
-        let old_docker_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", "podman");
-        assert_eq!(super::docker_binary_for_launch(), "podman");
-        match old_docker_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
+        {
+            let _docker_bin =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", "podman");
+            assert_eq!(super::docker_binary_for_launch(), "podman");
         }
     }
 
@@ -10242,13 +10246,11 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&fake_docker, perms).expect("chmod fake docker");
 
-        let old_docker_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", &fake_docker);
-        let (context, status) = super::detect_wizard_docker_context_and_status(&project);
-        match old_docker_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
+        let (context, status) = {
+            let _docker_bin =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &fake_docker);
+            super::detect_wizard_docker_context_and_status(&project)
+        };
 
         let context = context.expect("docker context");
         assert_eq!(context.services, vec!["app".to_string()]);
