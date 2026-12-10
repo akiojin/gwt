@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -106,7 +106,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 
 - FR-035: TerminalInput/TerminalOutput public wire shapeを維持し、input/echo stage tracingはcontent-free local sequence・timestamp・window/client identityだけを記録する。
 - FR-036: terminal output batcherはround-robin cursorを持ち、input直後の対象windowへone-shot priorityを与える。priorityは恒久化せず、全pending windowへbounded fairnessを保証する。
-- FR-037: SelectProjectTab、ActivateWindowTab、cross-project FocusWindow requestへoptional interaction_idを追加し、legacy IDなしrequestを受理する。
+- FR-037: SelectProjectTab、ActivateWindowTab、cross-project FocusWindow requestへoptional interaction_idを追加し、legacy IDなしrequestを受理する。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-038: workspace_stateへprocess-lifetime monotonic navigation revisionを追加し、persisted migrationを要求しない。
 - FR-039: initiating clientへinteraction_id、revision、scope、outcome、canonical deltaを持つnavigation_resultをtargeted・PreserveOrder・non-coalescedで返す。workspace_stateのLatestWins coalescingへack責務を持たせない。
 - FR-040: frontendはauthoritative baseとordered pending reducersを分離し、stale revisionを無視する。accept/reject/target missing/disconnect/reconnectでpending lifecycleを決定論的に解消する。
@@ -356,3 +356,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v3 r1（2026-12-08、#8149）：機能要件 FR-001〜FR-079・FR-096〜FR-103 の 87 件を原典（Issue #3170 のコメント 5946767761＋5946767980）の定義の全文に戻した。v2 までの文面は、番号は同じだが原典の要約で、数値・識別子・後続の文が落ちていた（例：FR-048 の「50ms/30ms SLA」が「SLA」、FR-030 の outcome 別の policy と failure event のフィールド）。原典で折り返された 9 件は 1 行につないだ。受け入れ基準とほかの節は変えていない。
 - v4 r1（2026-12-08、#8149）：受け入れ基準 AC-001〜AC-005 の 5 件を原典（Issue #3170 のコメント 5946767761 の AS-1〜AS-5）の全文に差し替えた。v3 までの文面は原典の要約で、Given／When の条件と一部の語句が落ちていた（AC-005 は AS-5 ではなく FR-006〜FR-008 をまとめた文だった）。追加はない。機能要件、AC-006 以降、ほかの節は変えていない。（追加 0 件、差し替え 5 件）
 - v5 r1（2026-12-08、#8149）：原典（Issue #3170 のコメント 5946767761＋5946767980）にあって本ファイルに無かった ID なしの規範箇条を、原典の文面のまま足した。受け入れ基準 AC-063〜AC-110 の 48 件（2026-07-15 更新の「受け入れシナリオ 9」1 件、Addendum／Correction 15 節の成功基準 47 件）、機能要件 FR-104・FR-105 の 2 件（2026-10-01 の Issue #4816 節、2026-10-02 の Issue #4846 節）。設計節に 2026-07-19 Addendum の追加 Edge Cases 11 件、2026-07-26 Correction の Additional edge cases 4 件、本文 Edge Cases の Browser debug verification の 1 文を足した。既存の ID の行は変えていない。（追加 50 件、差し替え 0 件）
+- v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-037。文面は変えていない。

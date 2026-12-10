@@ -2,8 +2,8 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 1
-revision: 3
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -15,7 +15,7 @@ supersedes_issues:
 
 # スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 
-> 転記注記：出典は Issue #1935 のコメントに再投稿された SPEC 本体（2026-11-04 再投稿、コメント issuecomment-6623555470 / 6623555809 / 6623556045。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜FR-033 系、SC-001〜SC-022、NFR-001〜002）に多数の日付付き Update / Addendum が積み重なった形である。機能要件は原典 ID をすべて保持し原典の出現順に転記した（FR-001〜FR-107、FR-014 系・FR-033 系の枝番、FR-101〜FR-107、FR-HUX2-*、FR-HBIN-*、FR-BC-*、FR-PANE-*、FR-WHOOK-*、FR-DISCUSS-4956-*、FR-HBIN-5270-*、FR-4267-*、FR-PUBLISH-5609-*、FR-LC-*。原典の「FR-014e の例外」は契約の部分訂正としてその位置に転記）。成功基準・受け入れ基準（SC-*、SC-HUX2-*、SC-HBIN-*、SC-PANE-*、SC-WHOOK-*、SC-LC-*、チェック形式の AC-3839-H\* / AC-5270-\* / AC-R\*-5270 / AC-901〜907）は AC-001〜AC-107 へ通しで対応づけ、各行に原典 ID を併記した。チェック欄は持ち越さない。非機能要件 NFR-001〜002 と NFR-HBIN-001〜004 は NF-001〜NF-006 へ対応づけた。ID を持たない散文形式の追加要件（#4172、#4195、#4798、#3810 の各 Addendum）は FR-201〜FR-215 を転記時に付番した（対応は当該節に記載）。#4125 の FR-014r 明確化は新 ID を振らず FR-014r の注記として記録した。原典後半の配送証跡記録（2026-11-03 の各 finite slice 配送記録等）は要件ではないため転記対象外とし、状態注記に要約した。
+> 転記注記：出典は Issue #1935 のコメントに再投稿された SPEC 本体（2026-11-04 再投稿、コメント issuecomment-6623555470 / 6623555809 / 6623556045。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜FR-033 系、SC-001〜SC-022、NFR-001〜002）に多数の日付付き Update / Addendum が積み重なった形である。機能要件は原典 ID をすべて保持し原典の出現順に転記した（FR-001〜FR-107、FR-014 系・FR-033 系の枝番、FR-101〜FR-107、FR-HUX2-*、FR-HBIN-*、FR-BC-*、FR-PANE-*、FR-WHOOK-*、FR-DISCUSS-4956-*、FR-HBIN-5270-*、FR-4267-*、FR-PUBLISH-5609-*、FR-LC-*。原典の「FR-014e の例外」は契約の部分訂正としてその位置に転記）。成功基準・受け入れ基準（SC-*、SC-HUX2-*、SC-HBIN-*、SC-PANE-*、SC-WHOOK-*、SC-LC-*、チェック形式の AC-3839-H\* / AC-5270-\* / AC-R\*-5270 / AC-901〜907）は AC-001〜AC-107 へ通しで対応づけ、各行に原典 ID を併記した。チェック欄は持ち越さない。非機能要件 NFR-001〜002 と NFR-HBIN-001〜004 は NF-001〜NF-006 へ対応づけた。ID を持たない散文形式の追加要件（#4172、#4195、#4798、#3810 の各 Addendum）は FR-201〜FR-215 を転記時に付番した（対応は当該節に記載）。#4125 の FR-014r 明確化は新 ID を振らず FR-014r の注記として記録した。原典後半の配送証跡記録（2026-11-03 の各 finite slice 配送記録等）は要件ではないため転記対象外とし、状態注記に要約した。 追記（v1 r4）: 上の「原典 ID をすべて保持し」の記述に反して本ファイルに定義行が無かった原典（コメント 6623555470 / 6623555809）の 12 件を、原典の ID と文面のまま収録した。機能要件 9 件（FR-033h・FR-033i・FR-033j、FR-BC-001〜FR-BC-004、FR-HBIN-011・FR-HBIN-012）は原典の出現順の位置に置き、受け入れシナリオ 3 件（SC-033h・SC-033i・SC-033j）は AC への付け替えをせず、受け入れ基準の節の末尾に原典の節名の小見出しで置いた。同じ原典の節の AS-BC-1〜4（Browser-check Addendum の受け入れシナリオ）は収録していない。 追記（v3 r1）: 原典で番号だけ、または ID なしで書かれている受け入れシナリオ・成功基準・受け入れの箇条 82 件を AC-109〜AC-190 として転記時に付番し（各行末に原典の節と番号を記載）、原典が ID を持つ AS-BC-1〜4 と AS-LC-01〜06 は原典の ID のまま、受け入れ基準の節の末尾に収録した（上の「AS-BC-1〜4 は収録していない」はこの版で解消）。2026-05-13 Review closure の closure contract は FR-217 を転記時に付番した。原典の Edge Cases（本体 21 件、US-8 の 6 件、LC の 1 行）と、子 Issue の節で要件の群の後ろに空行をはさんで付く「Acceptance…」「Out of scope:」「Non-goals:」の段落は収録していない。
 >
 > 差異注記（2026-07-28 supersession note、コメント c3）：FR-022 と FR-014s は SPEC #3273 により既に supersede されている。lane 依存の managed-hook 部分（intake completion stop-check、lane-based guidance selection、reduced skill set、lane-based code-edit guard）は lane 廃止により除去され、Stop チェーンは 8 段から 7 段になった。FR-033i の "Workspace" 語彙はユーザー向け概念についてのみ #3214 FR-036 に supersede される。あわせて、#3248 の FR-020〜023 は INTAKE_WORK_SECTION_EN にのみ存在し #3165 への移設が必要という注意が記録されている。これらは原文どおり転記したうえで本注記で示す。
 >
@@ -33,6 +33,17 @@ gwt バイナリへ埋め込まれたスキル bundle の Worktree への配布�
 - Board / Workspace の operational content の正本（`crates/gwt-skills/src/coordination_guidance.rs` が正本で、本仕様はその生成・配布契約を持つ）。
 - Runtime Daemon 本体（SPEC #2077 が owner。本仕様は移行中の outward surface 契約のみ）。
 - #3534 の範囲外事項：Windows full-suite の既存失敗（#3453 が owner）。
+- 2026-08-04 Update（Issue #3398）の Out of Scope：A managed copy under `~/.gwt/bin`.
+- 2026-08-04 Update（Issue #3398）の Out of Scope：New provider-wide shim scripts or a new hook process layer.
+- 2026-08-04 Update（Issue #3398）の Out of Scope：Replacing the existing Codex trust/discovery model.
+- 2026-08-04 Update（Issue #3398）の Out of Scope：Completing the unrelated open Hook Center and Codex trust tasks in Phase 22.
+- 2026-08-12 Correction（Issue #3510）の Out of Scope：browser `frontend_ready` reconnect replay の terminal snapshot 契約
+- 2026-08-12 Correction（Issue #3510）の Out of Scope：`pane.read` の対象 pane snapshot 最適化
+- 2026-08-12 Correction（Issue #3510）の Out of Scope：pane lifecycle / approval-state model (Issues #3503 / #3504)
+- Phase 29 Addendum（Issue #3830）の Out of Scope：Automatic discovery of an isolated GUI endpoint or minting a capability for an unmanaged shell is out of scope; callers still need a gwt-launched Session.
+- Phase 29 Addendum（Issue #3830）の Out of Scope：WebSocket protocol, server principal structure, pane teardown semantics, Issue Monitor policy, and GUI rendering are unchanged.
+- Issue #4125 の節の Out of scope：parser/runtime ownership types, persistence format, execution settlement gates, and daemon/Host bridge recovery.
+- Issue #5609 の節の Out of scope：other I/O paths, new configuration/locking abstractions, hook content, UI, retained handles, and the separate nextest stress-result defect.
 
 ## 用語
 
@@ -66,7 +77,7 @@ Issue #4195 Addendum（fail-open browser-check preflight。受け入れ owner �
 - **FR-206**: Regression coverage must execute the actual skill shell gates with fail-open evidence and blocking evidence.（同上）
 - **FR-207**: AC-5 verification must distinguish daemon subscriber reconnect from the GUI-owned live-forward HTTP endpoint; do not redesign forwarding based on an unproven daemon dependency.（同上）
 
-Issue #4125 Addendum（build lifecycle owner parameter alignment）：FR-014r の明確化として、すべての build.start / build.phase / build.complete / build.abort operation は gwt-spec ラベルに関わらず params.spec を owner Issue 番号として使う。同じ owner が lifecycle を通じて保持され、並行する task parameter は導入しない。ownerless standalone task は Issue 紐づき build lifecycle を呼ばず Issue 番号を捏造しない。受け入れは #4125 AC-1〜3。
+Issue #4125 Addendum（build lifecycle owner parameter alignment）：FR-014r の明確化として、すべての build.start / build.phase / build.complete / build.abort operation は gwt-spec ラベルに関わらず params.spec を owner Issue 番号として使う。同じ owner が lifecycle を通じて保持され、並行する task parameter は導入しない。ownerless standalone task は Issue 紐づき build lifecycle を呼ばず Issue 番号を捏造しない。受け入れは #4125 AC-1〜3。 原文（原典「Issue #4125: build lifecycle owner parameter alignment」の節の箇条）：「FR-014r clarification: All build.start / build.phase / build.complete / build.abort operations use params.spec for the owner Issue number, regardless of the gwt-spec label. The same owner is retained throughout the lifecycle. No parallel task parameter is introduced.」「Ownerless standalone tasks do not invoke the Issue-bound build lifecycle or invent an Issue number; they retain the approved task, TDD, and applicable verification workflow. They acquire a durable Issue only when the existing ownership rules require one.」
 
 Issue #4798 Addendum（Codex hook trust の一致と回収。実行 owner は #4798、AC-1〜7 を受け入れ正本とする）：
 
@@ -74,13 +85,17 @@ Issue #4798 Addendum（Codex hook trust の一致と回収。実行 owner は #4
 - **FR-209**: 生成 command の厳密一致による所有判定と user opt-out を維持し、disk hook 設定の変更を再登録へ反映する。（同上）
 - **FR-210**: managed worktree の既存 trust revoke/cleanup 経路で、その worktree 固有の hook trust を回収できること。既に path が消失した対象も扱い、別 worktree / root checkout の hook state は保持する。（同上）
 - **FR-211**: 不一致診断は key と expected/stored hash を示し、既存 launch error_message 経路に載せる。（同上）
-- **FR-212**: 1万件規模の config、再登録、回収、不一致を CLI 非依存の回帰試験で検証する。生成 command 本体と他 provider は対象外。AC-2 明確化：Codex の hook trust key は発見パスの絶対・字句正規化表記を使い、symlink を canonicalize しない。（同上）
+- **FR-212**: 1万件規模の config、再登録、回収、不一致を CLI 非依存の回帰試験で検証する。生成 command 本体と他 provider は対象外。 #4798 AC-2 clarification: Codex の hook trust key は発見パスの絶対・字句正規化表記を使い、symlink を canonicalize しない。キーを別 alias へ変えて hash 一致を無効化しない。（同上）
 
 Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。実行 owner は #3810）：
 
 - **FR-213**: Windows command は配送済み EncodedCommand を正とし、commandWindows override 案は採用しない（PM再裁定）。既存の環境変数優先、missing binary fail-open、POSIX生成とtrustを維持する。（原典は ID なし。転記時に付番）
 - **FR-214**: gwt repository の `.codex/hooks.json` は各ホストで生成するローカル設定として追跡解除し、このrepositoryの `.gitignore` で除外する。汎用generator・`git_exclude.rs`・他projectの追跡選択は変更しない。（同上）
 - **FR-215**: AC-6は生成・再生成によってこのrepositoryにtracked差分が出ないことで受け入れる。repo実体依存テストを追跡しない方針の検査へ置換し、fresh repositoryの既存materialization試験を維持する。README両言語にこのrepositoryの方針を記載する。Windows実機Codex起動のAC-5は #4896 へ分離し、本ownerの完了条件に含めない。（同上）
+
+2026-05-13 Update: Coordination Guidance Generator (US-7) の「2026-05-13 Review closure」：
+
+- **FR-217**: The closure contract is: `render_skill_md()` renders `SKILL_BODY_EN`, `SKILL_BODY_JA` remains a translation aid only, the generated text explicitly documents `--broadcast`, and it states that omitting `--broadcast` keeps the post scoped to the current workspace and mentions.（原典は ID なし。転記時に付番）
 
 ## 機能要件
 
@@ -174,6 +189,9 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-014e の例外**: `Stop` event のみ出力は `{"systemMessage": "<reminder text>"}` に縮退する。`SessionStart` / `UserPromptSubmit` は従来どおり `{"hookSpecificOutput": {"hookEventName": "<event>", "additionalContext": "<text>"}}` を維持。
 - **FR-033f**: AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックは `gwt-*` prefix を持つスキルのみを列挙する。`.claude/skills/` に存在する非 `gwt-*` スキル（例: `tui-design`）は `include_dir` により bundle されるが、managed skill カタログには列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱う。
 - **FR-033g**: managed skill catalog に掲載されるスキルは `.claude/commands/<name>.md` を必ず備え、`/gwt:<name>` として呼び出し可能でなければならない。コマンド実体のない skill name を managed catalog に列挙してはならない。
+- **FR-033h**: Managed agent guidance injected by gwt hooks must state that project `AGENTS.md` files are local to the current repository and must not be overwritten by gwt repository guidance.
+- **FR-033i**: Managed agent guidance must preserve target-project instructions as the source of truth while adding only gwt-specific coordination rules needed for Board, Workspace, Start Work, and Launch Agent operation. ※2026-07-28 supersession note により、本項の "Workspace" 語彙はユーザー向け概念についてのみ #3214 FR-036 に supersede される（冒頭の差異注記を参照）。
+- **FR-033j**: Managed agent guidance must tell agents not to manually create, switch, or delete Git branches/worktrees with commands such as `git checkout -b`, `git switch -c`, `git branch -D`, or `git worktree add/remove`; Git environment creation belongs to Start Work / Launch materialization.
 - **FR-033k**: `gwt-agent` pane discovery/read/lifecycle guidance must use the canonical `gwtd pane list`, `gwtd pane read <id> [--lines <n>]`, and `gwtd pane close <id>` surface. Distributed skills must not instruct agents to run a bare `pane` command.
 - **FR-033l**: `gwt-agent` must resolve the `gwtd` executable through `GWT_BIN_PATH`, PATH, then a repo-local `target/debug/gwtd` fallback before invoking pane commands.
 - **FR-033m**: `gwtd pane` must inspect the live GUI workspace through the existing gwt WebSocket contract derived from `GWT_HOOK_FORWARD_URL`, with `GWT_PANE_WS_URL` available as an explicit override for tests and diagnostics.
@@ -206,9 +224,15 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HBIN-005**: Managed-hook health must parse POSIX, PowerShell, JavaScript, and Hermes runtime selectors, deduplicate repeated event findings, and report stale or missing fallback binaries on the corresponding linked-worktree Work row.
 - **FR-HBIN-006**: GUI bootstrap must inspect the repository worktree inventory before auto-resume/spawn and repair all existing provider targets for each contaminated worktree without blocking startup on failure.
 - **FR-HBIN-007**: `hook.doctor --repair` must use the same scoped `GWT_HOOK_BIN` override and stable resolver as normal materialization.
+- **FR-BC-001** — Generation/runtime separation: Browser-check MUST set a stable public `GWT_HOOK_BIN` for persisted managed-hook generation. Exercising edited hook behavior MUST use runtime-only `GWT_BIN_PATH`; the generated fallback MUST never be the checkout sibling.
+- **FR-BC-002** — Old-checkout compatibility: The generated browser-check guidance MUST pass the stable generation pin in a form already understood by pre-Phase-24 checkout binaries, so running an old debug GUI cannot restore a worktree-local fallback.
+- **FR-BC-003** — Fail-open stable fallback: Prefer an installed/public `gwtd`; when none is available, use the stable logical command `gwtd`, never `<worktree>/target/{debug,release}/gwtd`. Missing runtime resolution remains fail-open.
+- **FR-BC-004** — Post-launch convergence proof: Browser-check MUST verify that existing provider configs contain runtime indirection and no foreign/current worktree build fallback before handing a URL to the user. A mismatch is a verification blocker, not a badge to hide.
 - **FR-HBIN-008**: Every managed hook atomic write must use a staging path unique to the individual write operation while remaining in the destination directory, so same-process concurrent resume and cross-process materialization cannot collide before atomic rename.
 - **FR-HBIN-009**: Managed-hook health tests that validate a specific fallback or status classification must explicitly control GWT_HOOK_BIN and PATH; ambient launch authority must not change deterministic expectations.
 - **FR-HBIN-010**: Concurrent regeneration failure must not be hidden by retrying ENOENT. The writer must remove the shared staging-name collision at its source and leave no staging files after successful completion.
+- **FR-HBIN-011** (#3567): The stable-fallback resolver of FR-HBIN-001 decides per destination file, not per process. A destination that git tracks receives the canonical portable fallback `gwtd` so materialization converges on the committed bytes; an absolute path of any kind — a worktree-local build output, an installed application path, a Windows per-user install path — must never be written into a tracked file. Untracked, machine-local destinations keep the absolute pin of FR-HBIN-001.
+- **FR-HBIN-012** (#3567): The all-worktree repair of FR-HBIN-006 stays, but a process-global `GWT_HOOK_BIN` is generation authority only for the checkout that owns it. When the resolved binary is a build output of one checkout (`<root>/target/[<triple>/]{debug,release}/gwt[d]`), it may be written only into destinations under that same `<root>`; every other destination falls back to the canonical `gwtd`.
 - **FR-PANE-001**: `pane.list` は capability-authenticated agent WebSocket 上の project-scoped observation request を使用し、terminal snapshot の mutex 取得・scrollback 整形・base64 化を実行せずに一覧を返さなければならない。
 - **FR-PANE-002**: agent pane scope は一覧観察でも server-side principal から project を決定し、他 project の window を返してはならない。client payload の path や Session claim を authority に使用しない。
 - **FR-PANE-003**: `pane.list` の失敗診断は connect / send / backend response wait のどの段階で失敗したかを識別できなければならない。timeout 値の単純延長を根本修正として扱わない。
@@ -231,7 +255,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HBIN-5270-2**: The selected fallback is propagated unchanged to browser-check repair, trust registration, health audit, and isolated GUI generation. An unavailable or malformed resolver response fails closed. Do not duplicate installed/PATH priority in browser-check or its shared-root verification fixtures.
 - **FR-HBIN-5270-3**: Preserve managed-only trust and the existing per-file command/hash/recovery diagnostics. Regeneration logs must identify the writer process, destination, and effective fallback so future conflicting writes can be traced.
 - **FR-4267-1**: Pass the existing ManagedAssetTarget through both generated-guidance render/write paths, including explicitly opted-in PM policy regeneration. Share the rendering/selection mechanism and retain one common body per asset.
-- **FR-4267-2**: Empty Claude/Codex sections preserve existing output bytes. Nonempty sections are selected only for their target, inside managed markers, with deterministic atomic materialization. Other targets receive only common content.
+- **FR-4267-2**: Empty Claude/Codex sections preserve existing output bytes. Nonempty sections are selected only for their target, inside managed markers, with deterministic atomic materialization. Other targets receive only common content. Acceptance: Issue #4267 AC-1..7 owns verification and delivery. Use nonempty test fixtures to prove different generated bodies; production provider-specific content stays empty under AC-4. Do not add prompts, new provider/config abstractions, CODEX_HOME behavior, or UI.
 - **FR-PUBLISH-5609-1**: Shared managed-asset text/byte reads and publication retry only Windows os5/os32 failures with short exponential backoff bounded to approximately one second. Exhaustion returns the original error with route/path diagnostics; unrelated failures return immediately.
 - **FR-PUBLISH-5609-2**: Preserve complete old/new publication, staging cleanup, reader success/content assertions, generated content, and non-Windows behavior. The multiprocess reader uses the production shared helper without accepting/skipping errors.
 - **FR-LC-001**: 既build.abortの狭い例外。current integrity-valid Blocked ECR/既Session binding/同owner/一意Done Work/同active技能/非空reasonを正規lease内で検査する。存在しないWork世代fieldを新設・推定せず、既ECR/Session/Workの実bindingで検査する。
@@ -359,6 +383,153 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 
 - **AC-108**: フックの画面で、タイミングを選んで利用者のスクリプトを登録でき、登録したスクリプトが一覧に現れる（検証方法：フック画面の操作確認）（#7007 項目210）。
 
+### 2026-05-04 Update: project-local AGENTS.md and managed gwt guidance
+
+- **SC-033h**: Given an agent is running in a non-gwt project through gwt, when the user prompt reminder is injected, then it explains that the project-local `AGENTS.md` remains authoritative for that project and gwt only adds managed coordination guidance.
+- **SC-033i**: Given an agent needs to begin work, when it reads managed guidance, then it can start from the current launched workspace without needing to decide or create a branch/worktree itself.
+- **SC-033j**: Given an agent is developing gwt itself, when it reads the gwt repository `AGENTS.md`, then the file identifies itself as gwt-repository-local guidance and does not require a new Worktree after creating a new SPEC.
+
+### 原典の受け入れシナリオ・成功基準のうち ID の無いもの（転記時付番）
+
+原典（Issue #1935 の spec コメント 6623555470 / 6623555809）で番号だけ、または ID なしで書かれている受け入れシナリオ・成功基準・受け入れの箇条を、原典の文面のまま 1 行ずつ収録する。行末に原典の節と番号を示す。チェック欄は原典に無い。
+
+US-1: 起動時とエージェント起動時に埋め込みスキルを Worktree へ整合させる の受け入れシナリオ：
+
+- **AC-109**: Given gwt からエージェントが起動された、When 起動が完了する、Then `.claude/skills/`、`.claude/commands/`、`.codex/skills/` がバンドルされたスキルファイルとともに対象 Worktree に書き出される。（原典 US-1 受け入れシナリオ 1）
+- **AC-110**: Given 対象 Worktree に既に古い未追跡の gwt 管理スキルファイルがある、When エージェントが起動される、Then それらの生成済みファイルは最新のバンドル版で上書きされる。（原典 US-1 受け入れシナリオ 2）
+- **AC-111**: Given 対象 Worktree が `.claude/*` または `.codex/*` の gwt アセットパスを Git で追跡している、When refresh が走る、Then 配布は既存の追跡対象ファイルを保持しつつ、削除済みの tracked managed asset は最新の bundle で復旧し、未追跡の生成対象を書き出す。（原典 US-1 受け入れシナリオ 3）
+- **AC-112**: Given 対象 repo/worktree が Git repo である、When gwt が起動される、Then pristine project を含めて次のエージェント起動を待たずに startup self-heal 判定が走る。埋め込みスキル bundle の materialize 自体は既存の gwt 管理アセット、または Git が追跡している gwt 管理アセットがある場合に限るが、`info/exclude` と hook 設定の補完判定は managed state の有無に関わらず行われる。（原典 US-1 受け入れシナリオ 4）
+- **AC-113**: Given refresh が完了する、When pristine な Git Worktree、未追跡の Worktree、またはレガシーな gwt 管理ランタイム hook / 分割された Bash blocker をまだ持っている追跡対象 Worktree に対して確認する、Then `.claude/settings.local.json` と `.codex/hooks.json` が gwt 管理ランタイム hook で生成または移行される。既存のユーザー定義 hook は保持され、置換されるのは gwt 管理エントリのみとなる。（原典 US-1 受け入れシナリオ 5）
+- **AC-114**: Given refresh が完了する、When Git が `git rev-parse --git-path info/exclude` で解決した exclude path を確認する、Then gwt 管理アセットパス（`.claude/skills/gwt-*`、`.claude/commands/gwt-*`、`.codex/skills/gwt-*`、`.claude/settings.local.json`）が除外される。`.codex/hooks.json` は repo 利用者が version 管理可否を決める所有ファイルとして扱うため、自動では除外しない。linked worktree では worktree の `.git` ファイルをディレクトリ扱いせず、shared Git dir 側の exclude が更新される。旧 `hooks/scripts/gwt-*` 残骸が存在する場合は除外対象ではなく削除対象として扱われる。（原典 US-1 受け入れシナリオ 6）
+- **AC-115**: Given `# gwt-managed-begin` / `# gwt-managed-end` marker が壊れている、When refresh が走る、Then gwt は `.git/info/exclude` を best-effort で書き換えず、エラーを返して既存ファイルを変更しない。（原典 US-1 受け入れシナリオ 7）
+- **AC-116**: Given gwt バイナリがビルドされる、When build.rs が実行される、Then すべての SKILL.md ファイルが YAML フロントマターの構文エラーについて検証され、いずれかの SKILL.md に不正な YAML があればビルドは明確なエラーで失敗する。（原典 US-1 受け入れシナリオ 8）
+- **AC-117**: Given すべてのスキルがバンドルされている、When バイナリが起動する、Then スキル定義の読み込みにランタイムでのファイル I/O は不要となる。スキルは `include_dir` 経由でバイナリに埋め込まれる。（原典 US-1 受け入れシナリオ 9）
+- **AC-118**: Given `.claude/skills/` 配下に `gwt-*` prefix でないスキル（例: `tui-design`）が存在する、When AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックを確認する、Then そのスキルは managed catalog に列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱われる。bundle 対象としては `.claude/skills/<name>/SKILL.md` と `.codex/skills/<name>/SKILL.md` がそのまま残る。（原典 US-1 受け入れシナリオ 10）
+
+US-2: ユーザー hook を保持しつつ管理対象 Claude/Codex hook 設定を生成する の受け入れシナリオ：
+
+- **AC-119**: Given `.claude/settings.local.json` または既存の `.codex/hooks.json` がユーザー定義 hook を含んでいる、When gwt が管理対象ランタイム hook を更新する、Then ユーザー hook は保持される。（原典 US-2 受け入れシナリオ 1）
+- **AC-120**: Given 以前の設定が古い gwt 管理ランタイム hook を含んでいる、When gwt がファイルを再生成する、Then 置換されるのは gwt 管理ランタイムエントリのみとなる。（原典 US-2 受け入れシナリオ 2）
+- **AC-121**: Given Codex ランタイム hook が生成または更新される、When ファイルが書き出される、Then `runtime-state` hook コマンドは Node ベースの転送機構を介さずに `GWT_SESSION_RUNTIME_PATH` を直接更新し、`SessionStart` / `Stop` では必要に応じて `coordination-event` が Shared Board へ意味のある lifecycle summary を append できる。（原典 US-2 受け入れシナリオ 3）
+- **AC-122**: Given `.codex/hooks.json` が対象 Worktree に既に存在する、When gwt が対象 repo/worktree を refresh する、Then tracked/untracked を問わず gwt 管理ランタイムエントリのみが現行の Node 非依存かつ統合済み Bash blocker 形式へマージ更新され、ユーザー hook と無関係な top-level 設定は保持される。（原典 US-2 受け入れシナリオ 4）
+- **AC-123**: Given `.codex/hooks.json` の version 管理方針が repo ごとに異なる、When gwt が対象 repo/worktree を refresh する、Then gwt はそのファイルを `.gitignore` や `info/exclude` に自動追加せず、利用者が選んだ tracking 状態を尊重する。（原典 US-2 受け入れシナリオ 5）
+- **AC-124**: Given gwt が Codex エージェントセッションを起動する、When 起動コマンドが構築される、Then `hooks.json` を実際に実行するために Codex は `codex_hooks` 機能を有効にして起動される。（原典 US-2 受け入れシナリオ 6）
+- **AC-125**: Given 対話型 Codex が最初のプロンプト前に `SessionStart` を発行しない、When gwt がそのセッションを正常に起動した場合、Then 下流の起動コードは最初の実 hook イベントが上書きするまで `Running` ランタイムサイドカーをブートストラップしてよい。（原典 US-2 受け入れシナリオ 7）
+
+US-3: 方法論ベースのスキル統合 の受け入れシナリオ：
+
+- **AC-126**: Given 機能を設計したい、When `gwt-discussion` を呼び出す、Then 調査ファーストの議論から DDD ベースの取り込み、ドメイン発見、SPEC 登録、明確化までを単一のフローで実行できる。（原典 US-3 受け入れシナリオ 1）
+- **AC-127**: Given 明確化済みの spec.md がある、When `gwt-plan-spec` を呼び出す、Then SDD アーキテクチャ、plan.md、tasks.md が生成され、品質ゲートが実行される。（原典 US-3 受け入れシナリオ 2）
+- **AC-128**: Given コードを実装したい、When SPEC なしで `gwt-build-spec` を呼び出す、Then スタンドアロンモードで TDD Red-Green-Refactor が実行される。（原典 US-3 受け入れシナリオ 3）
+- **AC-129**: Given コード品質を改善したい、When `gwt-arch-review` を呼び出す、Then 優先順位付けされたアーキテクチャ改善レポートが生成される。（原典 US-3 受け入れシナリオ 4）
+- **AC-130**: Given 新しい 9 個のスキルのいずれかを呼び出した、When スタンドアロンで実行する、Then 他のスキルを依存として要求せずに動作する。（原典 US-3 受け入れシナリオ 5）
+- **AC-131**: Given design-plan-build-review チェーン、When 各スキルが完了する、Then フィードバックループにおける次のスキルを提案する。（原典 US-3 受け入れシナリオ 6）
+- **AC-132**: Given ラフなアイデア、既存設計への違和感、または実装途中の依存整理が必要、When `gwt-discussion` を呼び出す、Then 調査ファーストで依存分析を含む議論が開始される。（原典 US-3 受け入れシナリオ 7）
+- **AC-133**: Given 実装中に SPEC と実装の不一致や未文書化の依存チェーンが発見された、When `gwt-build-spec` が停止し `gwt-discussion` へ誘導する、Then 必要な `spec` / `plan` 更新を経て build へ戻れる。（原典 US-3 受け入れシナリオ 8）
+- **AC-134**: Given `gwt-discussion` がユーザー入力を必要とし実行ランタイムに選択式の質問UIがある、When 質問を出す、Then 平文メッセージではなくその質問UIを使って 1 回に 1 問だけ尋ね、2〜3 個の排他的選択肢と推奨案を提示する。（原典 US-3 受け入れシナリオ 9）
+- **AC-135**: Given ユーザーが 1 つの質問に回答したが高影響の未解決論点が残っている、When `gwt-discussion` が次のステップへ進む、Then `Discussion TODO` を再優先付けし、終了せずに次の最重要質問を続ける。（原典 US-3 受け入れシナリオ 10）
+- **AC-136**: Given `gwt-discussion` が既存 owner SPEC または plan を特定した、When 議論が終了する、Then `Action Delta` と `Action Bundle` を含む要約が出力され、owner artifact が一括更新される。（原典 US-3 受け入れシナリオ 11）
+- **AC-137**: Given `gwt-discussion` / `gwt-plan-spec` / `gwt-build-spec` が user-facing なタイトル、アーティファクト本文、レポート、要約を生成する、When 実行される、Then それらは固定英語ではなく実行時のユーザー言語で生成される。（原典 US-3 受け入れシナリオ 12）
+- **AC-138**: Given `gwt-discussion` が `.gwt/discussion.md` に `[active]` proposal と `Next Question` を残し管理対象 hook が runtime sidecar を更新する、When エージェントセッションが `WaitingInput` に入る、Then TUI は `SessionStart` を優先し、必要なら `UserPromptSubmit` → `Stop` fallback で resume prompt を表示する。（原典 US-3 受け入れシナリオ 13）
+- **AC-139**: Given resume prompt で `Resume discussion` / `Park proposal` / `Dismiss for now` のいずれかを選ぶ、When `Resume discussion` を選ぶ、Then `gwt-discussion` 再開 prompt を現在の agent session へ投入する。When `Park proposal` を選ぶ、Then `.gwt/discussion.md` の該当 proposal を `[active]` から `[parked]` へ更新する。When `Dismiss for now` を選ぶ、Then current session のみ再表示を抑制する。（原典 US-3 受け入れシナリオ 14）
+- **AC-140**: Given 粗い要望やバグ報告だけがあり Issue 番号が未確定、When `gwt-register-issue` を呼び出す、Then Issue と既存 SPEC に対して少なくとも 2 パターンの semantic duplicate search を実行し、`ISSUE` / `NEW-SPEC` / `EXISTING` の registration decision を返してから次の作成処理へ進む。（原典 US-3 受け入れシナリオ 15）
+- **AC-141**: Given 明確な owner SPEC が存在し、要求された振る舞い自体は既にその SPEC で定義済みだが実装だけが欠けている、When `gwt-register-issue` を呼び出す、Then registration decision には `Spec Status: IMPLEMENTATION-GAP` が含まれ、plain Issue を作成する場合は `## Related SPECs` に owner SPEC 参照を含めた bug-class intake として進む。（原典 US-3 受け入れシナリオ 16）
+- **AC-142**: Given 明確な owner SPEC が存在するが、必要な振る舞いが未定義または定義同士が衝突している、When `gwt-register-issue` を呼び出す、Then registration decision には `Spec Status: SPEC-GAP` または `SPEC-AMBIGUOUS` が含まれ、plain Issue は作成せず owner SPEC の更新/明確化フローへ戻る。（原典 US-3 受け入れシナリオ 17）
+- **AC-143**: Given `.claude/commands/gwt-register-issue.md` または `.claude/commands/gwt-fix-issue.md` が公開 bundle に含まれる、When asset contract test または distribution verification を実行する、Then 対応する `.claude/skills/.../SKILL.md` と `.codex/skills/.../SKILL.md` の実体が要求され、いずれかが欠けていれば validation は失敗する。（原典 US-3 受け入れシナリオ 18）
+
+US-4: 設計フェーズへの DDD 統合 の受け入れシナリオ：
+
+- **AC-144**: Given 粗い機能リクエストや実装ギャップがある、When `gwt-discussion` が DDD ドメイン発見を実行する、Then Bounded Context を識別し、エンティティをマッピングし、Ubiquitous Language を定義する。（原典 US-4 受け入れシナリオ 1）
+- **AC-145**: Given 提案された SPEC スコープが複数の Bounded Context にまたがっている、When 粒度ゲートが実行される、Then SPEC の分割を推奨する。（原典 US-4 受け入れシナリオ 2）
+
+US-5: アーキテクチャフィードバックループ の受け入れシナリオ：
+
+- **AC-146**: Given 任意のリポジトリ、When `gwt-arch-review` を呼び出す、Then ドメイン境界、モジュール深度、テスト容易性、エージェント親和性を分析する。（原典 US-5 受け入れシナリオ 1）
+- **AC-147**: Given レビューレポート、When 改善点が特定される、Then `gwt-discussion` 経由で改善 SPEC の作成または更新を提案する。（原典 US-5 受け入れシナリオ 2）
+
+US-6: Skill-aware autonomous Stop-block の受け入れシナリオ：
+
+- **AC-148**: Given `.gwt/discussion.md` に `[active]` proposal と非空 `Next Question` がある、When Stop event が発生し `stop_hook_active:false`、Then `skill-discussion-stop-check` が `{"decision":"block","reason":"Discussion is still [active]..."}` を stdout に吐き exit 0 で返し、LLM が同 session で継続実行する。（原典 US-6 受け入れシナリオ 1）
+- **AC-149**: Given 同じ state で `stop_hook_active:true`、When Stop event が発生、Then handler は何も出力せず exit 0（ビルトイン暴走ガードを尊重）。（原典 US-6 受け入れシナリオ 2）
+- **AC-150**: Given `.gwt/discussion.md` が存在しない、When Stop、Then handler は Silent。（原典 US-6 受け入れシナリオ 3）
+- **AC-151**: Given LLM が `gwt discuss resolve --proposal A` を実行した後、When Stop、Then proposal が `[chosen]` に遷移しているため handler は Silent。（原典 US-6 受け入れシナリオ 4）
+- **AC-152**: Given `.gwt/skill-state/plan-spec.json` が `{active:true, owner_spec:1935, session_id: <current>}`、When Stop で `stop_hook_active:false`、Then `skill-plan-spec-stop-check` が `StopBlock` を返し LLM が継続する。（原典 US-6 受け入れシナリオ 5）
+- **AC-153**: Given LLM が `gwt plan complete --spec 1935` を実行、When Stop、Then state が `active:false` になり handler は Silent。（原典 US-6 受け入れシナリオ 6）
+- **AC-154**: Given state の `session_id` が現在 session と異なる、When Stop、Then handler は Silent（他 session の skill 進行には介入しない）。（原典 US-6 受け入れシナリオ 7）
+- **AC-155**: Given `.gwt/skill-state/build-spec.json` が `{active:true, phase:"red-green-refactor"}`、When Stop で `stop_hook_active:false`、Then `skill-build-spec-stop-check` が `StopBlock` を返し reason に phase を含める。（原典 US-6 受け入れシナリオ 8）
+- **AC-156**: Given LLM が `gwt build complete --spec 1935` を実行、When Stop、Then handler は Silent。（原典 US-6 受け入れシナリオ 9）
+- **AC-157**: Given `gwt-register-issue` / `gwt-fix-issue` / `gwt-issue-search` / `gwt-search` で作業中、When Stop、Then いずれの skill-stop-check も Silent（これらは Stop-block 対象外）。（原典 US-6 受け入れシナリオ 10）
+- **AC-158**: Given `HookOutput::StopBlock { reason }`、When serialize_to が呼ばれる、Then `{"decision":"block","reason":"<reason>"}\n` が stdout に書き出され exit code は 0。（原典 US-6 受け入れシナリオ 11）
+- **AC-159**: Given `.claude/settings.local.json` / `.codex/hooks.json` を再生成する、When settings builder が走る、Then Stop チェーンに `skill-discussion-stop-check` / `skill-plan-spec-stop-check` / `skill-build-spec-stop-check` が既存 hook の後に追加され、ユーザー hook と共存する。（原典 US-6 受け入れシナリオ 12）
+- **AC-160**: Given state file (`.gwt/discussion.md` / `.gwt/skill-state/*.json`) のパースに失敗する、When Stop、Then handler は Silent（fail-open）とし、Stop を不意に block しない。（原典 US-6 受け入れシナリオ 13）
+
+US-7: Coordination Guidance Generator（2026-05-13 Update）の受け入れシナリオ：
+
+- **AC-161**: Given gwt が materialize する worktree、When `materialize_managed_gwt_assets_for_targets` が ClaudeCode target で実行される、Then `<worktree>/.claude/skills/gwt-coordination/SKILL.md` が生成される。（原典 US-7 受け入れシナリオ 1）
+- **AC-162**: Given gwt が materialize する worktree、When orchestrator が Codex target で実行される、Then `<worktree>/.codex/skills/gwt-coordination/SKILL.md` が生成される。（原典 US-7 受け入れシナリオ 2）
+- **AC-163**: Given orchestrator が Codex target のみで実行される、When materialization が完了する、Then `.claude/skills/gwt-coordination/SKILL.md` は生成されない（per-target 分離）。（原典 US-7 受け入れシナリオ 3）
+- **AC-164**: Given coordination guidance writer が同じ worktree で 2 回呼ばれる、When 2 回目の出力を 1 回目と比較する、Then byte-identical (idempotent overwrite)。（原典 US-7 受け入れシナリオ 4）
+- **AC-165**: Given target project の CLAUDE.md / AGENTS.md に Board / Workspace の記述が無い、When agent が gwt-managed worktree で起動する、Then `gwt-coordination` skill description ("Use proactively at the start of every conversation in any gwt-managed worktree, regardless of project AGENTS.md / CLAUDE.md content") が agent を proactive invocation に誘導し、SKILL.md 本文の operational rules が context に load される。（原典 US-7 受け入れシナリオ 5）
+- **AC-166**: Given canonical body は `crates/gwt-skills/src/coordination_guidance.rs::SKILL_BODY_EN` の 1 箇所にのみ存在し、`SKILL_BODY_JA` は localized translation aid としてのみ保持される、When gwt の AGENTS.md を確認する、Then `### Board 運用 (SPEC-1974)` 節および kind taxonomy / `推論可視化軸` / `ツール単位の報告（"running gcc"等）` 等の operational duplicate phrase は AGENTS.md に存在しない。（原典 US-7 受け入れシナリオ 6）
+- **AC-167**: Given AGENTS.md の 適用範囲 節、When 現在の design pointer を確認する、Then 3 つの注入経路 (managed hooks / generated guidance / launch context) が明示され、canonical source `crates/gwt-skills/src/coordination_guidance.rs` と `.claude/skills/gwt-coordination/SKILL.md` / `.codex/skills/gwt-coordination/SKILL.md` への参照を含む。（原典 US-7 受け入れシナリオ 7）
+
+2026-05-13 Update の Acceptance verification：
+
+- **AC-168**: Unit: `crates/gwt-skills/src/coordination_guidance.rs::tests::*` (11 tests) — English canonical rendering, explicit `--broadcast` contract, body phrases, frontmatter shape, managed markers, two-path write, per-target split, idempotent overwrite, project-AGENTS.md-independence assertion.（原典 2026-05-13 Update の Acceptance verification 1、元は ID なし）
+- **AC-169**: Integration: `crates/gwt/tests/managed_assets_test.rs::refresh_managed_gwt_assets_materializes_skills_commands_hooks_and_excludes` extended to assert `.claude/skills/gwt-coordination/SKILL.md` and `.codex/skills/gwt-coordination/SKILL.md` exist after a full materialize, and `refresh_managed_assets_for_codex_only_materializes_codex_assets` extended to assert the Codex SKILL.md is created while the Claude one is not.（原典 2026-05-13 Update の Acceptance verification 2、元は ID なし）
+- **AC-170**: AGENTS.md guard: `crates/gwt-skills/src/lib.rs::tests::agents_does_not_duplicate_generated_guidance_body` asserts that retired phrases (`### Board 運用 (SPEC-1974)`, `Board は Coordination ドメインの shared chat`, `推論可視化軸`, `ツール単位の報告（"running gcc"等）`) are absent from AGENTS.md and that the canonical pointer references (`.claude/skills/gwt-coordination/SKILL.md`, `.codex/skills/gwt-coordination/SKILL.md`, `crates/gwt-skills/src/coordination_guidance.rs`, `generated guidance`) are present.（原典 2026-05-13 Update の Acceptance verification 3、元は ID なし）
+
+US-8: Keep managed-hook governance independent from worktree lifetime（2026-08-04 Update、Issue #3398）の Acceptance Scenarios：
+
+- **AC-171**: Given any Claude, Codex, OpenCode, OpenClaw, or Hermes managed hook on POSIX or Windows, when its command is generated, then it resolves `GWT_BIN_PATH` first and uses a stable generated fallback only when the runtime override is absent.（原典 US-8 Acceptance Scenarios 1）
+- **AC-172**: Given automatic candidates include `target/debug`, `target/release`, a cross-target debug/release directory, or an equivalent Windows path, when the managed-hook fallback is resolved, then those worktree-local build binaries are rejected; an explicit non-empty `GWT_HOOK_BIN` remains an intentional generation pin.（原典 US-8 Acceptance Scenarios 2）
+- **AC-173**: Given the selected runtime binary does not exist, when a hook executes, then it fails open and does not return the provider's blocking exit/decision contract; the degraded state remains observable through managed-hook health.（原典 US-8 Acceptance Scenarios 3）
+- **AC-174**: Given all supported provider artifacts are materialized, when their generated content is inspected, then no automatically selected fallback contains another worktree's build path.（原典 US-8 Acceptance Scenarios 4）
+- **AC-175**: Given a generated runtime selector and a stable expected fallback, when GUI hook health audits it, then the selector is parsed without a false-positive skew; a stale, missing, or worktree-local fallback is shown on the affected Work row.（原典 US-8 Acceptance Scenarios 5）
+- **AC-176**: Given existing provider artifacts in any known linked worktree contain a worktree-local fallback, when GUI bootstrap runs before agent auto-resume/spawn, then all existing provider targets in that worktree are regenerated once through the stable resolver; failure is warning-only and remains visible as degraded health.（原典 US-8 Acceptance Scenarios 6）
+- **AC-177**: Given `hook.doctor --repair` and normal materialization run under the same environment, when both regenerate managed hooks, then they write the same stable fallback while preserving user hooks and unrelated settings.（原典 US-8 Acceptance Scenarios 7）
+
+2026-08-11 Addendum — Concurrent hook regeneration safety の Acceptance Scenarios：
+
+- **AC-178**: Given multiple resume launches in one GUI process regenerate the same Codex hook file concurrently, when all writes reach atomic staging and rename, then every regeneration succeeds, the final file is valid managed-hook JSON, and no staging file remains.（原典 2026-08-11 Addendum の Acceptance Scenarios 1）
+- **AC-179**: Given a health classification test runs inside an Agent session with GWT_HOOK_BIN set, when the fixture intends to validate missing managed entries with a PATH-resolvable logical fallback, then it explicitly clears the ambient pin and reports NeedsAttention rather than environment-dependent Degraded.（原典 2026-08-11 Addendum の Acceptance Scenarios 2）
+- **AC-180**: Given one concurrent writer completes before another, when their staging paths are inspected, then neither writer can remove or rename the other writer’s staging file.（原典 2026-08-11 Addendum の Acceptance Scenarios 3）
+
+2026-08-11 Addendum — Concurrent hook regeneration safety の Success Criteria：
+
+- **AC-181**: The existing managed_hook_health_reports_incomplete_codex_managed_entries test passes with and without ambient GWT_HOOK_BIN.（原典 2026-08-11 Addendum の Success Criteria 1、元は ID なし）
+- **AC-182**: A concurrency regression test repeatedly regenerates one Codex hook destination from parallel threads with zero ENOENT failures.（原典 2026-08-11 Addendum の Success Criteria 2、元は ID なし）
+- **AC-183**: Application restart and pane resume no longer emit failed to regenerate Codex hook settings: No such file or directory.（原典 2026-08-11 Addendum の Success Criteria 3、元は ID なし）
+
+Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Success Criteria：
+
+- **AC-184**: Focused regression tests demonstrate matching Host acceptance, foreign-HOME rejection, missing/malformed evidence rejection, all command-family coverage, and reserved container bridge compatibility.（原典 Phase 29 Addendum の Success Criteria 1、元は ID なし）
+- **AC-185**: Existing pane, launch, and daemon behavior remains green; no GUI surface changes are introduced, so User Verification Result is `n/a`.（原典 Phase 29 Addendum の Success Criteria 2、元は ID なし）
+
+子 Issue の節の箇条（要件と同じ並びの箇条として書かれた受け入れ・シナリオ）：
+
+- **AC-186**: #4172 AC-1〜6 を受け入れ正本とする。2026-09-09 PM裁定によりAC-5はWindowsで観測した同期処理がmacOSにも共通することのコード論証までとし、macOS実機採取は任意の裏付けとする。実機未実施を実測済みとは報告しない。#3808 の起動フェーズ計測は別 owner として変更しない。（原典 2026-09-09 Addendum: 入力遅延の診断 の箇条、元は ID なし）
+- **AC-187**: Acceptance owner: #4195 AC-1 through AC-5. Fresh HOME/credential setup and GUI rendering remain unchanged.（原典 Issue #4195 の節の箇条、元は ID なし）
+- **AC-188**: Acceptance: #4125 AC-1 through AC-3 are the owner checklist. Both distributed gwt-execute assets document the accepted params; existing CLI lifecycle tests cover the accepted shape and a focused skill contract regression prevents guidance drift.（原典 Issue #4125 の節の箇条、元は ID なし）
+- **AC-189**: User scenario: concurrent managed-hook regeneration must preserve each operation's selected fallback and a caller's explicit process pin. All five synchronous provider generators and Codex trust metadata must consume the same selected value.（原典 Issue #3839 の節の User scenario、元は ID なし）
+- **AC-190**: Acceptance owner: Issue #5609 AC-1..3, including at least twenty consecutive native Windows multiprocess passes, fresh canonical verification, and verified source on origin/develop.（原典 Issue #5609 の節の箇条、元は ID なし）
+
+### 2026-08-05 Addendum — Browser-check stable hook fallback convergence
+
+- **AS-BC-1**: Given Phase-24-migrated settings and an older checkout-built GUI, when browser-check starts, then Claude/Codex/provider settings retain a stable public/logical fallback and do not contain the checkout `target/debug/gwtd` path.
+- **AS-BC-2**: Given a current checkout that must exercise edited hook code, when an Agent launches inside browser-check, then `GWT_BIN_PATH` selects the checkout binary at runtime without changing the persisted stable fallback.
+- **AS-BC-3**: Given no installed public `gwtd`, when browser-check prepares its environment, then generated hooks use logical `gwtd`, fail open if unresolved, and never become tied to the temporary isolated HOME or worktree lifecycle.
+- **AS-BC-4**: Given any provider config regresses after debug GUI startup, when browser-check performs its readiness check, then it stops before user handoff with a concrete managed-hook convergence diagnostic.
+
+### LC — 完了済みWorkを保つbuild技能の終了（有限修復）
+
+- **AS-LC-01**: exact current Blocked/Done/active skill/非空reasonなら技能だけinactiveへ。Work/ECR/旧FAIL/上限は不変。
+- **AS-LC-02**: Blocked+Active/Discarded Workやinactive replayは既挙動を維持。
+- **AS-LC-03**: Active ECR/Completed、foreign/曖昧/欠測は新例外へ入らず、正当な既経路を保護。
+- **AS-LC-04**: snapshot後の世代/Session/技能変更・保存I/O失敗は後継状態を壊さず成功としない。
+- **AS-LC-05**: diagnosisと実操作が一致し、通常未完了ActiveのStopと既#4623 fallbackを保持。
+- **AS-LC-06**: 通常検証・review・配布後だけ正規本人が新経路を利用でき、旧診断の再開や親受入へ流用しない。
+
 ## 非機能要件
 
 - **NF-001**: 管理対象 Claude/Codex hook の再生成は、ユーザー定義 hook と無関係な top-level 設定の 100% を保持しなければならない。（原典 NFR-001）
@@ -384,3 +555,6 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - v1（2026-12-04、#8148）：Issue #1935 から転記。原典はコメント格納型（2026-11-04 再投稿）。ID 無し要件への付番（FR-201〜FR-215）と SC→AC の通し対応づけを行い、対応は転記注記と各節に記録した。2026-07-28 の supersession note と 2026-11-01 の委譲注記を差異・委譲注記として記録し、原文どおり転記した。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目210 を統合し、FR-216・AC-108 を追記した。対応表は specs/MIGRATION.md を参照。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-3（エージェント起動時の埋め込みスキル配布）・US-4（管理対象 Claude/Codex hook 設定の生成）・US-5（方法論ベースのスキル統合）・US-6（設計フェーズへの DDD 統合）・US-7（アーキテクチャフィードバックループ）の DESIGN ドメイン分を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1935 が明示されている。本仕様の対象範囲（埋め込みスキル bundle の配布、managed hook 設定の生成と self-heal、方法論ベースのスキル群、Coordination Guidance の生成、health/doctor 基盤）がこの配分に対応する。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
+- v1 r4（2026-12-08、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）の現行版に ID つきの定義行があり本ファイルに定義行が無かった 12 件（FR-033h・FR-033i・FR-033j、FR-BC-001〜FR-BC-004、FR-HBIN-011・FR-HBIN-012、SC-033h・SC-033i・SC-033j）を、原典の ID と文面のまま追加した。既存の行は変更なし。
+- v2 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555809、「Issue #4267: Provider-specific generated guidance」）で FR-4267-2 の直後に続き、仕様のどこにも無かった「Acceptance: …」の行（FR-4267-1・FR-4267-2 の受け入れ条件と、足してはならないものの列挙。1 行）を、FR-4267-2 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
+- v3 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）に同じ ID の定義が無い行 130 件と、原典の ID なしの規範的な箇条を照合した。FR-212 に、落ちていた「#4798 AC-2 clarification」の後半 1 文と原典の見出し語を戻した（差し替え 1 件）。原典に在って仕様に無かった受け入れシナリオ・成功基準・受け入れの箇条 82 件を AC-109〜AC-190 として、ID つきの AS-BC-1〜4・AS-LC-01〜06（10 件）を原典の ID のまま、2026-05-13 Review closure の closure contract を FR-217 として足した。対象外の節に、原典の Out of Scope の項目 11 件（2026-08-04 Update 4、2026-08-12 Correction 3、Phase 29 Addendum 2、Issue #4125 の節 1、Issue #5609 の節 1）を足した。振る舞いの節の Issue #4125 の段落に、訳で落ちていた条件を含む原文 2 箇条を併記した。ほかの行は変更なし。

@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -29,6 +29,11 @@ supersedes_issues:
 - 段（tier）の決定ロジック（agent-tier-auto-selection）
 - Kanban の列構成そのもの（issue-kanban-queue-surface）
 - primary guard/resolver/registry/UI/schema/migration・profile順序や設定、live/history、Work/ECR、LC修復、既Windows受入を変更しない。原c21未push・f351 Windows FAIL/restore UNKNOWN/旧期限は保持。根拠はT-23 plan/tasks、ROコメント6565609116、PM c405dc2b。CLEARは本有限計画の準備だけで、実装開始や親AC完了ではない。（原典「Out of Scope / Related Artifacts」の本文）
+- No new cache/store/permission/generation mechanism, blanket refresh prohibition, Rust lifecycle or snapshot/parser rewrite, R1/VI3 hunk changes, whole-parent acceptance, branch/worktree creation, new Work/ECR, authority regeneration or wait-cap reset. Explicit live empty, unknown/unavailable, foreign-project, Session/incarnation replacement and stale observations keep their existing guards. Retained presentation is never new process or input authority. Initial mount/unfit terminal, real resize, pending output/refresh, snapshot restoration, readonly previews, input/focus/scroll and owned cleanup remain required.（補完 2026-12-10：原典 spec コメント 6919195972 134 行、「T4 Works reactivation continuity — bounded owner addendum (2026-11-01)」の「Non-goals / untouched:」段落）
+- 新timer/watchdog/永続operation ledger/query/automaticretry/一般Input refactor/transportbackpressure再実装、PM17AC/26tasks大feature。Related artifacts reference-only: closed3315/PR3333/779faa0(v9.70)、SPEC2012 FR075/077 SC022/031、SPEC2359既transport。既Primary4777はPM明示裁定で保持し新Issueを作らない。過去3315のlossy terminal event機序が再発したとは断定せず、今回のsend/owner ACK/target/UI retirement機序を区別する。（補完 2026-12-10：原典 spec コメント 6919195972 223 行、「受け入れ基準 — 有限添付 Queued 修復」の「Out of Scope:」段落。直前の ID は AC-88）
+- UI、各memberのtool自動変更、通常割当のprimary方針、権限や容量、親SPECの他AC/Windows復元、別ownerのPA未配信source。変更境界はschedule.rs/issue_monitor.rs/必要時tiers.rsのみ。既存記録の過去PASSを今回の変更後PASSに流用しない。（補完 2026-12-10：原典 spec コメント 6919195972 261 行、「Issue #6749: 明示予約先の固定toolによる起動（PM be9391bc、2026-11-07反映）」の「Out of Scope:」段落。直前の ID は FR-6749）
+- re-enabling legacy Codex booleans, changing provider/model/native binary to obtain green, weakening admission/Host authority, changing timeouts/retries/skips, altering other agents' Fast behavior, and Windows headed proof. Keep parent SPEC4777 OPEN and unrelated unproven AC unchecked.（補完 2026-12-10：原典 spec コメント 6919196346 25 行、「Codex explicit speed and owner admission interoperability (2026-11-12 amendme」の「Out of scope:」段落。直前の ID は AC-SI1）
+- forcing CSI3J, replacing provider/model/version, artificial resize or viewport changes, relaxed counts/deadlines/retries, product renderer changes without a demonstrated defect, general ANSI parser/framework, general human PM workflow proof, a complete historical duplication diagnosis, and Windows headed proof. Parent4777 remains OPEN and other unproven AC stay unchecked.（補完 2026-12-10：原典 spec コメント 6919196346 46 行、「Native renderer reentry paint completion (2026-11-12 amendment)」の「Out of scope:」段落。直前の ID は AC-NRP1）
 
 ## 用語
 
@@ -326,3 +331,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v2 r2（2026-12-08、#8149）：原典（Issue #4777 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 12 行・受け入れ基準 33 行（計 45 行：AC-R 系 5、AS-T25-WORKS- 系 3、FR-T27-PM 系 4、AC-4777- 系 14、AS-PA 系 4、FR-PA 系 3、FR-AQ- 系 4、FR-PM- 系 1、AC-WR 系 3、AC-SH 系 2、AC-SI 系 1、AC-NRP 系 1）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典でユーザーストーリーの行の途中に書かれている AS-PA1〜AS-PA4 は、定義ごとに行を分けた。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-WR1〜AC-WR3）。
 - v3 r1（2026-12-09、#8149）：原典（Issue #4777 の spec コメント 6919195972、「Requirements / Edge Cases」）で FR-PA3 の直後に続き、仕様のどこにも無かった「境界: …」の行（FR-PA1〜FR-PA3 が扱う境界条件。1 行）を、FR-PA3 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
 - v4 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #4777 の spec コメント 6919194962／6919195504／6919195972／6919196346）と箇条単位で照合した。差し替え 1 件（AC-085 の 1 つ目〔原典の「無効メンバー一覧保持の有限修復」節の AC-85。行の括弧書きは「添付修復節」のまま〕：原典で AC-85 の直後に空行なしで続く「検証はplanの既commandを用いる。…」の 1 行が落ちていた）。原典の ID なしの規範的な箇条で仕様のどこにも無かった 40 件を、原典の文面のまま追加した（機能要件 FR-007〜FR-030 の 24 件：既存 AC の改訂・追補の本文・T-26／T-27 の設計と改訂関係・2026-11-10 改訂の箇条など。受け入れ基準 AC-091〜AC-103 の 13 件：ID なしのシナリオ・成功基準・受入の段落。「対象外」へ PA 節の Out of Scope 1 件、「振る舞い」へ T-24／T-25 のユーザーストーリー 2 件）。既存の ID の付け替えはない。原典で要件の群の後ろに空行をはさんで付く「Out of Scope:」「Non-goals:」「受入は…」の段落は、付け先が未決のため追加していない。
+- v5 r1（2026-12-10、#8149）：段落単位の欠け 5 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 5 行（「Out of scope:」「Non-goals:」の段落）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。

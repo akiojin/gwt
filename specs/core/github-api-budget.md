@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -25,6 +25,10 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - provider（Codex / Claude）側の usage / rate limit（#3914 / #3721 / #2970）
 - Issue cache の full refresh 停止そのものの修正（#4087 が単独 fix として先行。本仕様は FR-007 の status 露出で整合を取る）
 - 非 gwt リポジトリ向け `gh` 許可（#2896）
+- timeout extension, new cache/setting layer, changes to claim/queue policy, relaxing prelaunch confirmation, or changing UI.（補完 2026-12-10：原典 spec コメント 6206262278 141 行、「Issue #5603: Merge reconciliation failure continuation (02:42Z follow-up)」の「Non-goals:」段落。直前の ID は FR-5603-4）
+- UI, new configuration, changing scan cadence, timeouts, queue completeness, launch authority, and unrelated SPEC backlog.（補完 2026-12-10：原典 spec コメント 6206262278 150 行、「Issue #5730: Repeated full-refresh reads and caller attribution」の「Non-goals:」段落）
+- API request frequency, new settings, UI, reserve allocation, and unrelated SPEC backlog.（補完 2026-12-10：原典 spec コメント 6206262278 158 行、「Issue #5737: GraphQL observations across REST probes」の「Non-goals:」段落）
+- deadline lengths, launch/claim/permission policy, UI, Issue #6877's automatic-retry ownership (PR #6928), Issue #6932's notification aggregation, and unrelated SPEC backlog.（補完 2026-12-10：原典 spec コメント 6206262278 190 行、「Issue #6954 — Incremental open-PR readback」の「Non-goals / untouched:」段落）
 
 ## 用語
 
@@ -91,7 +95,17 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **AC-4308-2**: #4308 AC-4〜AC-5 の 5 並列・35 件中 5 変更・件数出力を検証し、perf.summary の計測結果を記録する（検証方法：原典 AC-4308-2）。
 - **AC-4308-3**: #4308 AC-6のCargo tests/clippy/fmtを検証。source bdd65eb66のLinux Test (Rust) attempt4 SUCCESS (run34858413721/job104039059584)、ローカル対象回帰・gwt-git351件・config99件・Clippy/fmt成功。PM裁定でcoverageはCI-anchored、ローカル90%は未確認。base取り込み後daf30d63dのLinux失敗は#4227へtriageを引き継ぎ、短い最終matrix vrr-9680124015534304afc8435870c3bfcc PASSによりDraft PR #4335を引き渡し、execution/build complete済み。Ready/merge判断はオーナーに残す。（検証方法：原典 AC-4308-3）。
 
-子 Issue 節（#5603・#5730・#5737・#5738・#6746・#6954・#6877）の受け入れ基準は各 owner Issue が保持する（本仕様には取り込まない）。
+子 Issue 節（#5603・#5730・#5737・#5738・#6746・#6954・#6877）の受け入れ基準の本体は各 owner Issue が保持する。原典の「Acceptance:」段落（owner Issue の基準への参照と、その検証の条件）は、下の「段落単位の欠けの補完」に AC-013〜AC-019 として取り込んだ（2026-12-10）。
+
+### 段落単位の欠けの補完（2026-12-10、原典の「Acceptance:」段落、補完時に付番）
+
+- **AC-013**: Issue #5603 AC-1 through AC-4. Deterministic reset-crossing regression, candidate scan/launch regression, measured one-hour request reduction fixture, and isolated headed Chromium dark/light with zero console/page errors.（補完 2026-12-10：原典 spec コメント 6206262278 129 行、「Issue #5603: Resource reset recovery and bounded Monitor reads」の「Acceptance:」段落。直前の ID は FR-5603-3。元は ID なし、補完時に付番）
+- **AC-014**: Issue #5603 AC-5. A deterministic failure/timeout regression must preserve active Issue 43 and permit the live queued Issue 44 to reach AcquireClaim in the same scan; the timeout must leave launch budget available. Existing successful reconciliation and rate-limit paths remain covered.（補完 2026-12-10：原典 spec コメント 6206262278 139 行、「Issue #5603: Merge reconciliation failure continuation (02:42Z follow-up)」の「Acceptance:」段落。直前の ID は FR-5603-4。元は ID なし、補完時に付番）
+- **AC-015**: Issue #5730 AC-1..4. Record observed sources and retry failure evidence; use a one-hour/two-reader retry workload to measure actual fetch counts and retain the exact live-measurement limitation. Keep existing Issue/PR tracking regressions passing. Do not check the operational 2-window/hour AC merely from a synthetic estimate.（補完 2026-12-10：原典 spec コメント 6206262278 148 行、「Issue #5730: Repeated full-refresh reads and caller attribution」の「Acceptance:」段落。元は ID なし、補完時に付番）
+- **AC-016**: deterministic cross-ledger tests cover both observation orders, retained GraphQL reserve throttling, and recovery in the next reset window. Existing reserve, cost accounting, and reset recovery regressions pass. Delivery is proven only after the source reaches origin/develop.（補完 2026-12-10：原典 spec コメント 6206262278 156 行、「Issue #5737: GraphQL observations across REST probes」の「Acceptance:」段落。元は ID なし、補完時に付番）
+- **AC-017**: Issue #5738 AC-1..3. Deterministic expired cursor fixtures must be removed while valid TTL pages, unknown formats, unrelated files and nested directories remain. Existing expired-refresh failure and queue tracking regressions stay green.（補完 2026-12-10：原典 spec コメント 6206262278 164 行、「Issue #5738: Expired REST page cache reclamation」の「Acceptance:」段落。元は ID なし、補完時に付番）
+- **AC-018**: Issue #6746 AC-1 through AC-3. A 201-candidate regression must retain the confirmed queue head through a later timeout and reach AcquireClaim without increasing any deadline. Unconfirmed candidates remain queued.（補完 2026-12-10：原典 spec コメント 6206262278 172 行、「Issue #6746: Bounded completion probes preserve launch progress」の「Acceptance:」段落。元は ID なし、補完時に付番）
+- **AC-019**: Issue #6954 AC-1..AC-4 remain authoritative. Native deterministic regressions cover bounded pages, pagination/retry progress, preserved holds/launch continuation, and ledger distinction. The one-hour machine measurements must be reported with the running binary and observation window; unmeasured or old-binary results do not satisfy AC-1/AC-2.（補完 2026-12-10：原典 spec コメント 6206262278 192 行、「Issue #6954 — Incremental open-PR readback」の「Acceptance:」段落。元は ID なし、補完時に付番）
 
 ## 非機能要件
 
@@ -120,3 +134,4 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v1 r1（2026-12-04）：初版。Issue #4093 から転記（#8148 第11弾）。子 Issue 節（#4308・#5603・#5730・#5737・#5738・#6746・#6877・#6954）を含む統合状態を転記。
 - v2 r1（2026-12-08、#8149）：機能要件 6 行・受け入れ基準 1 行（計 7 行）の文面を、原典（Issue #4093 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（AC-001〜AC-012）を原典（Issue #4093 の spec コメント 6206262278、2026-11-13 更新）と照合し、いずれも原典と同文であることを確かめた（差し替えなし）。原典にあって本ファイルに無かった ID なしの箇条 3 件を原文のまま追加した（「振る舞い」へ Issue #4308 節のユーザーストーリー US-4308 と Given／When／Then のシナリオ、「設計」へ Issue #6877 節の冒頭にある ID なしの要件）。子 Issue の節の「Acceptance:」「Non-goals:」の段落は、受け入れ基準の節の方針（各 owner Issue が保持する）に従い収録していない。既存の行は変更なし。
+- v4 r1（2026-12-10、#8149）：段落単位の欠け 11 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 4 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-013〜AC-019 の 7 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。

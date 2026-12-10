@@ -3,7 +3,7 @@
 //! Provides port availability checks and an allocator for finding free host
 //! ports when running Docker containers.
 
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 
 use serde_yaml::Value;
 use tracing::debug;
@@ -29,12 +29,29 @@ impl PortMapping {
     }
 }
 
-/// Check whether a host port is free to publish.
+/// Transport protocol of a published port. Compose defaults to TCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortProtocol {
+    Tcp,
+    Udp,
+}
+
+/// Check whether a host TCP port is free to publish.
+pub fn check_port_available(port: u16) -> bool {
+    check_port_available_for(port, PortProtocol::Tcp)
+}
+
+/// Check whether a host port is free to publish on `protocol`.
 ///
 /// Docker publishes on the wildcard address, and on macOS a loopback bind
 /// succeeds while another process listens on the wildcard, so both must bind.
-pub fn check_port_available(port: u16) -> bool {
-    TcpListener::bind(("0.0.0.0", port)).is_ok() && TcpListener::bind(("127.0.0.1", port)).is_ok()
+pub fn check_port_available_for(port: u16, protocol: PortProtocol) -> bool {
+    ["0.0.0.0", "127.0.0.1"]
+        .into_iter()
+        .all(|address| match protocol {
+            PortProtocol::Tcp => TcpListener::bind((address, port)).is_ok(),
+            PortProtocol::Udp => UdpSocket::bind((address, port)).is_ok(),
+        })
 }
 
 /// A Compose host port published as `${VARIABLE:-default}`: the only form
@@ -45,14 +62,20 @@ pub(crate) struct VariableHostPort {
     pub variable: String,
     pub default_port: u16,
     pub container_port: u16,
+    pub protocol: PortProtocol,
 }
 
-/// Collect the variable host ports that `compose up <service>` publishes:
-/// those of the service and of everything it depends on, across all files.
-pub(crate) fn variable_host_ports(
-    compose_contents: &[String],
-    service: &str,
-) -> Vec<VariableHostPort> {
+/// One `ports:` entry that publishes on the host.
+struct PublishedPort {
+    service: String,
+    published: String,
+    target: String,
+    protocol: PortProtocol,
+}
+
+/// Collect the host-published ports of everything `compose up <service>`
+/// starts: the service and everything it depends on, across all files.
+fn published_ports(compose_contents: &[String], service: &str) -> Vec<PublishedPort> {
     let documents: Vec<Value> = compose_contents
         .iter()
         .filter_map(|content| serde_yaml::from_str(content).ok())
@@ -82,20 +105,43 @@ pub(crate) fn variable_host_ports(
         for definition in definitions(name) {
             let entries = definition.get("ports").and_then(Value::as_sequence);
             for entry in entries.into_iter().flatten() {
-                let Some((variable, default_port, container_port)) = parse_variable_port(entry)
-                else {
-                    continue;
-                };
-                let port = VariableHostPort {
-                    service: name.clone(),
-                    variable,
-                    default_port,
-                    container_port,
-                };
-                if !ports.contains(&port) {
-                    ports.push(port);
+                if let Some((published, target, protocol)) = parse_published_port(entry) {
+                    ports.push(PublishedPort {
+                        service: name.clone(),
+                        published,
+                        target,
+                        protocol,
+                    });
                 }
             }
+        }
+    }
+    ports
+}
+
+/// Collect the variable host ports that `compose up <service>` publishes:
+/// those of the service and of everything it depends on, across all files.
+pub(crate) fn variable_host_ports(
+    compose_contents: &[String],
+    service: &str,
+) -> Vec<VariableHostPort> {
+    let mut ports = Vec::new();
+    for entry in published_ports(compose_contents, service) {
+        let Some((variable, default_port)) = parse_variable(&entry.published) else {
+            continue;
+        };
+        let Ok(container_port) = entry.target.parse() else {
+            continue;
+        };
+        let port = VariableHostPort {
+            service: entry.service,
+            variable,
+            default_port,
+            container_port,
+            protocol: entry.protocol,
+        };
+        if !ports.contains(&port) {
+            ports.push(port);
         }
     }
     // One value cannot satisfy several mappings that share a variable.
@@ -113,24 +159,71 @@ pub(crate) fn variable_host_ports(
         .collect()
 }
 
-fn parse_variable_port(entry: &Value) -> Option<(String, u16, u16)> {
-    let (published, target) = match entry {
-        Value::String(raw) => {
-            let raw = raw.split_once('/').map_or(raw.as_str(), |(ports, _)| ports);
-            let mut segments = split_outside_braces(raw);
-            let target = segments.pop()?;
-            (segments.pop()?.to_string(), target.to_string())
+/// Every host port `compose up <service>` publishes as written: literal host
+/// ports (ranges included) and the defaults of variable ones. A replacement
+/// port must avoid all of them, or Compose publishes the same port twice.
+pub(crate) fn published_host_ports(compose_contents: &[String], service: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for entry in published_ports(compose_contents, service) {
+        let range = match parse_variable(&entry.published) {
+            Some((_, default_port)) => default_port..=default_port,
+            None => {
+                let (first, last) = entry
+                    .published
+                    .split_once('-')
+                    .unwrap_or((&entry.published, &entry.published));
+                match (first.parse::<u16>(), last.parse::<u16>()) {
+                    (Ok(first), Ok(last)) => first..=last,
+                    _ => continue,
+                }
+            }
+        };
+        for port in range {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
         }
-        Value::Mapping(_) => {
-            let target = match entry.get("target")? {
-                Value::Number(number) => number.to_string(),
-                Value::String(raw) => raw.clone(),
-                _ => return None,
-            };
-            (entry.get("published")?.as_str()?.to_string(), target)
-        }
-        _ => return None,
+    }
+    ports
+}
+
+/// Split a `ports:` entry into its published part, target and protocol.
+/// Entries that publish no chosen host port (`"80"`) yield `None`.
+fn parse_published_port(entry: &Value) -> Option<(String, String, PortProtocol)> {
+    let scalar = |value: &Value| match value {
+        Value::Number(number) => Some(number.to_string()),
+        Value::String(raw) => Some(raw.clone()),
+        _ => None,
     };
+    let protocol = |name: Option<&str>| match name {
+        Some(name) if name.eq_ignore_ascii_case("udp") => PortProtocol::Udp,
+        _ => PortProtocol::Tcp,
+    };
+    match entry {
+        Value::String(raw) => {
+            let (ports, name) = match raw.split_once('/') {
+                Some((ports, name)) => (ports, Some(name)),
+                None => (raw.as_str(), None),
+            };
+            let mut segments = split_outside_braces(ports);
+            let target = segments.pop()?;
+            Some((
+                segments.pop()?.to_string(),
+                target.to_string(),
+                protocol(name),
+            ))
+        }
+        Value::Mapping(_) => Some((
+            scalar(entry.get("published")?)?,
+            scalar(entry.get("target")?)?,
+            protocol(entry.get("protocol").and_then(Value::as_str)),
+        )),
+        _ => None,
+    }
+}
+
+/// Parse `${VARIABLE:-default}` / `${VARIABLE-default}` with a numeric default.
+fn parse_variable(published: &str) -> Option<(String, u16)> {
     let expression = published.strip_prefix("${")?.strip_suffix('}')?;
     let (variable, default_port) = expression
         .split_once(":-")
@@ -140,11 +233,7 @@ fn parse_variable_port(entry: &Value) -> Option<(String, u16, u16)> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
     is_name.then_some(())?;
-    Some((
-        variable.to_string(),
-        default_port.parse().ok()?,
-        target.parse().ok()?,
-    ))
+    Some((variable.to_string(), default_port.parse().ok()?))
 }
 
 /// Split a short-syntax port on `:` while keeping `${VAR:-default}` whole.
@@ -201,18 +290,29 @@ impl PortAllocator {
         }
     }
 
-    /// Find an available port starting from `base_port`.
+    /// Find an available TCP port starting from `base_port`.
     ///
     /// Searches incrementally within the configured range, up to
     /// `MAX_SEARCH_ATTEMPTS` tries.
     pub fn find_available(&self, base_port: u16) -> Option<u16> {
+        self.find_available_for(base_port, PortProtocol::Tcp, &[])
+    }
+
+    /// Find a port available on `protocol` starting from `base_port`,
+    /// skipping the `reserved` ports the caller is about to publish itself.
+    pub(crate) fn find_available_for(
+        &self,
+        base_port: u16,
+        protocol: PortProtocol,
+        reserved: &[u16],
+    ) -> Option<u16> {
         let start = base_port.max(self.range_start);
         for offset in 0..MAX_SEARCH_ATTEMPTS {
             let port = start.saturating_add(offset);
             if port > self.range_end {
                 break;
             }
-            if check_port_available(port) {
+            if !reserved.contains(&port) && check_port_available_for(port, protocol) {
                 debug!(category = "docker", port = port, "found available port");
                 return Some(port);
             }
@@ -302,6 +402,93 @@ services:
                 ("db", "DB_PORT", 5432, 5432),
             ]
         );
+    }
+
+    #[test]
+    fn variable_host_ports_keep_the_mapping_protocol() {
+        let compose = r#"
+services:
+  app:
+    ports:
+      - ${DNS_PORT:-5353}:53/udp
+      - ${WEB_PORT:-8080}:80
+      - target: 514
+        published: "${LOG_PORT:-5514}"
+        protocol: udp
+"#;
+
+        let protocols: Vec<_> = variable_host_ports(&[compose.to_string()], "app")
+            .into_iter()
+            .map(|port| (port.variable, port.protocol))
+            .collect();
+
+        assert_eq!(
+            protocols,
+            vec![
+                ("DNS_PORT".to_string(), PortProtocol::Udp),
+                ("WEB_PORT".to_string(), PortProtocol::Tcp),
+                ("LOG_PORT".to_string(), PortProtocol::Udp),
+            ]
+        );
+    }
+
+    #[test]
+    fn udp_availability_is_checked_on_udp_sockets() {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_port = tcp.local_addr().unwrap().port();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = udp.local_addr().unwrap().port();
+
+        assert!(!check_port_available_for(udp_port, PortProtocol::Udp));
+        assert!(!check_port_available_for(tcp_port, PortProtocol::Tcp));
+        // A TCP listener does not hold the UDP port of the same number.
+        drop(udp);
+        let free_udp = std::net::UdpSocket::bind(("127.0.0.1", tcp_port)).is_ok();
+        assert_eq!(
+            check_port_available_for(tcp_port, PortProtocol::Udp),
+            free_udp
+        );
+    }
+
+    #[test]
+    fn published_host_ports_list_every_port_the_launch_publishes() {
+        let compose = r#"
+services:
+  app:
+    depends_on: [db]
+    ports:
+      - ${APP_PORT:-3000}:3000
+      - 10000:80
+      - "127.0.0.1:10001:81/udp"
+      - "10010-10012:90-92"
+      - "9000"
+      - target: 82
+        published: 10002
+  db:
+    ports:
+      - target: 5432
+        published: "10003"
+  unrelated:
+    ports:
+      - 10004:83
+"#;
+
+        assert_eq!(
+            published_host_ports(&[compose.to_string()], "app"),
+            vec![3000, 10000, 10001, 10010, 10011, 10012, 10002, 10003]
+        );
+    }
+
+    #[test]
+    fn find_available_skips_ports_the_launch_already_publishes() {
+        let alloc = PortAllocator::new();
+        let first = alloc.find_available(10000).unwrap();
+
+        let next = alloc
+            .find_available_for(10000, PortProtocol::Tcp, &[first])
+            .unwrap();
+
+        assert_ne!(next, first);
     }
 
     #[test]

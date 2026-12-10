@@ -2300,7 +2300,7 @@ fn continue_work_invalid_identity_cannot_overwrite_cached_outcome_or_drain_waite
     let (_projection, repo, _authority, work_id) =
         owner_continuation_seed(temp.path(), "invalid-owner-operation");
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);
     let operation_id = "immutable-operation";
     let executor = tokio::runtime::Runtime::new().unwrap();

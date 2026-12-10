@@ -2,7 +2,7 @@
 id: autonomous-work-model
 title: Autonomous 時代の作業モデル（Issue / Execution 2概念・Issue Monitor 主実行）
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -98,7 +98,7 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### 2026-07-17 Completion clarification
 
-- FR-028: 現行形式の Intake Session records、pre-upgrade の `.intake-*` worktrees、永続化 Session records、workspace placeholders はすべて recovery 入力である。複数の現行・legacy Intake が共存でき、それぞれ別候補として残らなければならない。authoritative な recovery は自動継続し、attention 必須または曖昧な候補だけが #2359 の Recovery Center modal に現れる
+- FR-028: 現行形式の Intake Session records、pre-upgrade の `.intake-*` worktrees、永続化 Session records、workspace placeholders はすべて recovery 入力である。複数の現行・legacy Intake が共存でき、それぞれ別候補として残らなければならない。authoritative な recovery は自動継続し、attention 必須または曖昧な候補だけが #2359 の Recovery Center modal に現れる（廃止済み：設計正本 #7007 項目 151,259(1) の決定「Recovery Center は廃止する／いずれも作らない」により、この行のうち「Recovery Center」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-029: Intake Board projection is forward-only from explicit public-safe structured milestones and, for legacy recovery, at most one user-confirmed current recovery summary. It MUST NOT reconstruct or backfill historical Intake discussion, transcript content, decisions, or timestamps. Missing historical Intake entries before this capability was introduced are expected behavior.
 
 ### 2026-07-21 Amendment: Intake/Execution restore-decision parity（履歴 scope）
@@ -209,7 +209,7 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - AC-055: 起動時テストが recovery/import が prune に先行すること、managed-only と user-dirty の分類が実 materialized files と一致することを証明する
 - AC-056: 現行マシンの legacy fixtures が全候補を生成し、曖昧な roots を自動 bind しない
 - AC-057: crash/fault テストが two-phase handoff と content purge の意味論を証明する
-- AC-058: 現行と pre-upgrade の fixtures が複数の別 Recovery Center rows として共存し、曖昧な roots が自動選択されない
+- AC-058: 現行と pre-upgrade の fixtures が複数の別 Recovery Center rows として共存し、曖昧な roots が自動選択されない（廃止済み：設計正本 #7007 項目 151,259(1) の決定「Recovery Center は廃止する／いずれも作らない」により、この行のうち「Recovery Center」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - AC-059: 新しい structured Intake milestone が Intake Board filter にちょうど 1 回現れ、既存 Board history は不変で歴史的 transcript entry は捏造されない
 - AC-060: 1 つの startup matrix が Intake と Execution で同一の close 決定を証明し、異なる worktree handling をテストする
 - AC-061: clean な recoverable Intake が reconcile-before-prune を生き残り、記録済み provider session と base を resume する
@@ -259,3 +259,4 @@ Issue #3376 の delivery boundary（2026-09-19）: close/reopen の基本形と 
 - 2026-12-04: Issue #3214 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：機能要件 20 行・受け入れ基準 12 行（計 32 行）の文面を、原典（Issue #3214 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3214 のコメント 4921751849）と照合し、要約・切り詰めになっていた受け入れ基準 15 行（原典シナリオ 1〜11 の AC-001〜AC-011、成功基準の AC-044・AC-045・AC-049・AC-064）を原典の全文に差し替えた。原典にあって仕様に無かった 2026-08-10 Clarification の第 3 項を AC-068 として、2026-09-15 Amendment の Out of Scope の 1 項目（自由文 comment と lifecycle mutation の複合 transaction）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-028、AC-058。文面は変えていない。

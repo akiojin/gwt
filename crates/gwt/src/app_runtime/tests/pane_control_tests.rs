@@ -721,7 +721,7 @@ fn control_tracing_events(
 
 fn issue_3713_read_board(project: &Path, session: &str) {
     let _session =
-        gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+        gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
     let mut env = gwt::cli::TestEnv::new(project.to_path_buf());
     let command =
         gwt::cli::parse_board_args(&["show".into(), "--all".into(), "--json".into()]).unwrap();
@@ -1390,7 +1390,7 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom_agents = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom_agents = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let project = temp.path().join("project");
     let source = control_retained_husk(&project, "restored");
     let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1583,7 +1583,7 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom_agents = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom_agents = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let project = temp.path().join("project");
     control_init_repo(&project);
     seed_owner_fixture_roster(&project, 8);
@@ -3986,8 +3986,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home_env = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home_env = ScopedGwtHome::set(temp.path());
     let _home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     let foreign = temp.path().join("foreign");
