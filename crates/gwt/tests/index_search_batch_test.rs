@@ -25,7 +25,7 @@ use std::{
 
 use gwt::index_search::{IndexSearchError, INDEX_NOT_READY_EXIT_CODE};
 use gwt::protocol::{IndexSearchMatchMode, IndexSearchScope, IndexSearchTarget};
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
 fn env_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
@@ -33,12 +33,12 @@ fn env_lock() -> &'static gwt_core::test_support::EnvLock {
 
 struct SearchFixture {
     _tmp: tempfile::TempDir,
-    _home: ScopedEnvVar,
-    _userprofile: ScopedEnvVar,
-    _log_env: ScopedEnvVar,
-    _payload_env: ScopedEnvVar,
-    _release_env: ScopedEnvVar,
-    _descendant_env: ScopedEnvVar,
+    _home: ScopedGwtHome,
+    _log_env: ScopedEnvOverride,
+    _payload_env: ScopedEnvOverride,
+    _release_env: ScopedEnvOverride,
+    _descendant_env: ScopedEnvOverride,
+    _coordinator_env: ScopedEnvOverride,
     repo: std::path::PathBuf,
     runner_log: std::path::PathBuf,
     /// Creating this file unblocks a fixture whose fake runner parks on a
@@ -76,7 +76,7 @@ case \"$*\" in\n\
   *\"--action index-issues\"*)\n\
     while [ ! -f \"$GWT_FAKE_RUNNER_RELEASE\" ]; do\n\
       if grep -qs '\"priority\": *\"interactive-search\"' \
-\"$HOME\"/.gwt/runtime/index-coordinator/heavy.pending/*.json; then\n\
+\"$GWT_FAKE_RUNNER_COORDINATOR\"/heavy.pending/*.json; then\n\
         echo yielded >> \"$GWT_FAKE_RUNNER_LOG\"\n\
         printf '%s\\n' '{\"ok\": true, \"yielded\": true}'\n\
         exit 0\n\
@@ -179,7 +179,7 @@ const FAKE_RUNNER_RECORDS_HEAVY_TICKET: &str = "#!/bin/sh\n\
 echo \"$@\" >> \"$GWT_FAKE_RUNNER_LOG\"\n\
 case \"$*\" in\n\
   *\"--action search-multi\"*)\n\
-    cat \"$HOME/.gwt/runtime/index-coordinator/heavy.ticket.json\" \
+    cat \"$GWT_FAKE_RUNNER_COORDINATOR/heavy.ticket.json\" \
 > \"$GWT_FAKE_RUNNER_TICKET\" 2>/dev/null || : ;;\n\
 esac\n\
 printf '%s\\n' \"$GWT_FAKE_RUNNER_PAYLOAD\"\n";
@@ -196,8 +196,7 @@ fn setup_search_fixture_with_script(payload: &str, script: &str) -> SearchFixtur
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let home_env = ScopedEnvVar::set("HOME", &home);
-    let userprofile_env = ScopedEnvVar::set("USERPROFILE", &home);
+    let home_env = ScopedGwtHome::set(&home);
 
     let repo = tmp.path().join("repo");
     init_git_repo(&repo);
@@ -207,10 +206,17 @@ fn setup_search_fixture_with_script(payload: &str, script: &str) -> SearchFixtur
     let runner_log = tmp.path().join("runner-log.txt");
     let release = tmp.path().join("runner-release.marker");
     let descendant = tmp.path().join("runner-descendant.pid");
-    let log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
-    let payload_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
-    let release_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_RELEASE", &release);
-    let descendant_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_DESCENDANT", &descendant);
+    let log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+    let payload_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
+    let release_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_RELEASE", &release);
+    let descendant_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_DESCENDANT", &descendant);
+    // The fixture home is pinned for this thread only and a child process does
+    // not receive it, so the fake runner is told where the coordinator keeps
+    // its state instead of deriving that from its own HOME.
+    let coordinator_env = ScopedEnvOverride::set(
+        "GWT_FAKE_RUNNER_COORDINATOR",
+        gwt_core::index_coordinator::coordinator_root(),
+    );
 
     let python = gwt_core::runtime::project_index_python_path();
     fs::create_dir_all(python.parent().expect("python parent")).expect("create venv dir");
@@ -223,11 +229,11 @@ fn setup_search_fixture_with_script(payload: &str, script: &str) -> SearchFixtur
     SearchFixture {
         _tmp: tmp,
         _home: home_env,
-        _userprofile: userprofile_env,
         _log_env: log_env,
         _payload_env: payload_env,
         _release_env: release_env,
         _descendant_env: descendant_env,
+        _coordinator_env: coordinator_env,
         repo,
         runner_log,
         release,
@@ -347,7 +353,7 @@ fn search_multi_runs_under_an_interactive_heavy_lease() {
     let fixture =
         setup_search_fixture_with_script(r#"{"ok": true}"#, FAKE_RUNNER_RECORDS_HEAVY_TICKET);
     let ticket_path = fixture.repo.parent().expect("tmp root").join("ticket.json");
-    let _ticket_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_TICKET", &ticket_path);
+    let _ticket_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_TICKET", &ticket_path);
 
     gwt::search_project_index(
         &fixture.repo,
@@ -566,7 +572,7 @@ fn missing_scope_returns_typed_not_ready_instead_of_silent_empty_success() {
         setup_search_fixture(r#"{"ok": true, "scopes": {"files": {"state": "missing"}}}"#);
     // Keep the repair wait short for the test; production default is 30s
     // (FR-388).
-    let _wait_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "200");
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "200");
 
     let error = gwt::search_project_index(
         &fixture.repo,
@@ -659,7 +665,7 @@ fn typed_v2_not_ready_canonicalizes_file_pair_repair_and_retries_fallback() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fixture =
         setup_search_fixture_with_script(r#"{"ok": true}"#, FAKE_RUNNER_V2_NOT_READY_THEN_FALLBACK);
-    let _wait_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "3000");
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "3000");
 
     let outcome = gwt::search_project_index(
         &fixture.repo,
@@ -721,9 +727,9 @@ fn ambient_deadline_expiry_after_broken_scope_stays_typed_not_ready() {
     // every runner call cost far more than the three-fold slowdown that did
     // it, and the budget below is a hang guard for that prologue rather than a
     // calibrated one; the deadline is still what ends the repair wait.
-    let _slow_runner_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_STARTUP_DELAY", "0.3");
-    let _deadline_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
-    let _wait_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "30000");
+    let _slow_runner_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_STARTUP_DELAY", "0.3");
+    let _deadline_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "30000");
 
     let error = gwt::search_project_index(
         &fixture.repo,
@@ -900,7 +906,9 @@ fn concurrent_non_blocking_searches_coalesce_into_one_repair_admission() {
 
     let search = |caller| {
         let repo = fixture.repo.clone();
+        let env = gwt_core::env::overrides();
         std::thread::spawn(move || {
+            let _env = env.install();
             gwt::search_project_index(
                 &repo,
                 &format!("missing issues scope caller {caller}"),
@@ -1203,7 +1211,7 @@ fn runner_deadline_expiry_maps_to_search_unavailable_and_reaps_process_tree() {
     // Production default stays 30 seconds (FR-103); the test bounds it tight
     // but leaves the fake runner's cold start room to write the descendant
     // pid file first — 500ms lost that race about once in three under load.
-    let _deadline_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
+    let _deadline_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
 
     let started = Instant::now();
     let error = gwt::search_project_index(

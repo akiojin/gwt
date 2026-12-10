@@ -3,7 +3,6 @@
 use std::{
     io::Read,
     sync::{mpsc, Mutex, MutexGuard, OnceLock},
-    time::Duration,
 };
 
 static PTY_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -300,15 +299,19 @@ pub fn program_text(data: &[u8]) -> String {
 }
 
 /// Read from a PTY reader in a separate thread until the program's text
-/// satisfies `is_complete`, or `timeout` passes.
+/// satisfies `is_complete`.
+///
+/// The verdict never depends on elapsed time: the read ends when the expected
+/// content arrives, or fails when the reader reaches EOF or an error without
+/// it. `HANG_GUARD` only keeps a wedged reader from hanging the test
+/// (SPEC #4740).
 ///
 /// Completion is decided by the expected content, never by an idle gap after
 /// the first bytes: the echoed DSR answer arrives at once while the program
 /// may print much later (Issue #4407). `is_complete` sees `program_text`, so
 /// terminal chatter alone can never complete a read.
-pub fn read_with_timeout(
+pub fn read_until(
     mut reader: Box<dyn Read + Send>,
-    timeout: Duration,
     is_complete: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>, String> {
     let (tx, rx) = mpsc::channel();
@@ -331,9 +334,11 @@ pub fn read_with_timeout(
     });
 
     let mut last_output = Vec::new();
-    let deadline = std::time::Instant::now() + timeout;
+    // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a wedged PTY reader; the expected content or EOF decides the verdict.
+    let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
         match rx.recv_timeout(remaining) {
             Ok(Ok(data)) => {
                 last_output = data;
@@ -347,17 +352,13 @@ pub fn read_with_timeout(
     }
 
     Err(format!(
-        "Timed out before the expected output; last output: {:?}",
+        "The reader ended before the expected output; last output: {:?}",
         String::from_utf8_lossy(&last_output)
     ))
 }
 
-pub fn read_until_contains(
-    reader: Box<dyn Read + Send>,
-    timeout: Duration,
-    needle: &str,
-) -> Result<Vec<u8>, String> {
-    read_with_timeout(reader, timeout, |text| text.contains(needle))
+pub fn read_until_contains(reader: Box<dyn Read + Send>, needle: &str) -> Result<Vec<u8>, String> {
+    read_until(reader, |text| text.contains(needle))
         .map_err(|e| format!("{e} (waiting for {needle:?})"))
 }
 
