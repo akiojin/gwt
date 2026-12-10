@@ -1839,7 +1839,10 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     assert!(
         index.contains("socket.send('{\"kind\":\"frontend_ready\"}');")
             && index.contains("hold(\"__gwtEarlyHubSocket\", origin + \"/ws\", null);")
-            && index.contains("hold(\"__gwtEarlyProjectSocket\", origin + \"/ws?repo_hash=\" + match[1], match[1]);"),
+            && index.contains("hold(\"__gwtEarlyProjectSocket\", origin + \"/ws?repo_hash=\" + match[1] + \"&projection_splice=2\", match[1]);")
+            // Issue #8121: the early Project connection asks for the same
+            // spliced projection frames as the one app.js would open.
+            && index.contains("if (projectKey) socket.binaryType = \"arraybuffer\";"),
         "expected the entrypoint to open the Hub and Project connections early, in that order",
     );
     assert!(

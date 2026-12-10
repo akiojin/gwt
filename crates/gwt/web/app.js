@@ -1373,6 +1373,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         else if (event.data instanceof ArrayBuffer) {
           try {
             event = { data: socketProjectionSplices.binary(event.data) };
+            // The live test bridge records text frames off the socket; hand
+            // it the rebuilt frame it cannot read from the binary one.
+            if (window.__gwtPlaywrightTestBridge === true) window.__gwtPlaywrightRecordFrame?.(event.data);
           } catch (error) {
             // A frame that does not continue the stream cannot be repaired in
             // place: a fresh connection restarts every kind from full text.
