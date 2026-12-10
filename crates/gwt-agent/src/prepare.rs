@@ -4178,22 +4178,23 @@ fi
         config.command = direct.display().to_string();
 
         let mut refreshed_assets = false;
-        let started = std::time::Instant::now();
         let result = prepare_agent_launch(&worktree, &sessions_dir, config, None, |_path| {
             refreshed_assets = true;
             Ok(())
         });
 
-        assert!(result.is_err(), "hanging direct runner must fail closed");
+        let error = result.expect_err("hanging direct runner must fail closed");
         assert!(!refreshed_assets, "failed probe must not refresh assets");
         assert!(
             !sessions_dir.exists(),
             "failed probe must not persist a Session"
         );
+        // The runner exits 1 on its own after 60s, which also fails closed.
+        // The reported timeout, not the elapsed time, is what tells the probe
+        // deadline apart from that exit.
         assert!(
-            started.elapsed() < DIRECT_RUNNER_PROBE_TIMEOUT + std::time::Duration::from_secs(5),
-            "direct runner health must honor the probe deadline: {:?}",
-            started.elapsed()
+            error.to_string().contains("probe timed out"),
+            "direct runner health must report the probe deadline: {error}"
         );
     }
 
@@ -4911,6 +4912,9 @@ fi
     #[cfg(unix)]
     #[test]
     fn runner_probe_rejects_completion_observed_after_absolute_deadline() {
+        // A poll that ignored the deadline would return only after this
+        // interval, so it is the discriminator below rather than a budget.
+        let poll_interval = Duration::from_secs(60);
         let hub = gwt_core::process_console::ProcessConsoleHub::new();
         let started = Instant::now();
         let outcome = probe_host_runner_bounded_with_hub(
@@ -4922,7 +4926,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_millis(200),
-                poll_interval: Duration::from_secs(1),
+                poll_interval,
             },
             &hub,
         );
@@ -4932,7 +4936,8 @@ fi
             "completion first observed after the absolute execution deadline must fail closed: {outcome:?}"
         );
         assert!(
-            started.elapsed() < Duration::from_millis(400),
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: the deadline returns near 200ms and a poll that ignores it at 60s; no event exposes which happened.
+            started.elapsed() < poll_interval,
             "poll interval must not extend the absolute operation deadline"
         );
     }
@@ -5001,7 +5006,7 @@ fi
                 args: vec![
                     "-c".to_string(),
                     format!(
-                        "(exec >/dev/null 2>&1; /bin/sleep 6) & printf '%s' \"$!\" > \"$1\"; exit {exit_code}"
+                        "(exec >/dev/null 2>&1; /bin/sleep 3600) & printf '%s' \"$!\" > \"$1\"; exit {exit_code}"
                     ),
                     "gwt-runner-probe".to_string(),
                     pid_file.display().to_string(),
@@ -5018,7 +5023,11 @@ fi
             .expect("descendant pid")
             .parse::<u32>()
             .expect("numeric descendant pid");
-        let exit_deadline = Instant::now() + Duration::from_secs(1);
+        // The descendant outlives HANG_GUARD on its own, so only the probe's
+        // cleanup can end it; its disappearance decides the verdict.
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a descendant the probe never terminated.
+        let exit_deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a descendant the probe never terminated.
         while unix_process_exists(pid) && Instant::now() < exit_deadline {
             std::thread::sleep(TEST_PROBE_POLL_INTERVAL);
         }
@@ -5111,6 +5120,7 @@ fi
             child.stderr.take().expect("stderr"),
             capture,
         ));
+        // test-hygiene: allow-wall-clock-deadline The expiry is the contract under test; the descendant blocks on the release FIFO, so load cannot let it finish first.
         let deadline = Instant::now() + Duration::from_secs(2);
         let completion = await_runner_probe_completion(
             &mut child,

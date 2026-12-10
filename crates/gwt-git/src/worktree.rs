@@ -4195,6 +4195,7 @@ prunable gitdir file points to non-existent location
         // before the descendant could have released its pipe handles proves
         // the timeout path did not wait for them.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a path that waits for the pipe handles cannot return before the descendant's 60s; no event exposes which happened.
             elapsed < Duration::from_secs(LINGERING_DESCENDANT_SECS),
             "timeout path waited for descendant pipe handles for {elapsed:?}"
         );
