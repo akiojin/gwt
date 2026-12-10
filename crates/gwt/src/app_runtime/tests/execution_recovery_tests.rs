@@ -2233,7 +2233,7 @@ fn continue_work_authenticated_session_start_commits_stale_takeover_without_new_
         "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput = $true; while ($null -ne [Console]::ReadLine()) {}\"\r\n",
     )).expect("live provider");
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, predecessor_session_id, &project_root);
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     executor.block_on(async {
@@ -4246,7 +4246,7 @@ fn runtime_hook_agent_failure_enqueue_error_does_not_commit_local_fallback() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // State outcomes use the existing SPEC #4740 worker budget seam.
-    let _prefs_budget = ScopedEnvVar::set(
+    let _prefs_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
         gwt_core::deadline_budget::HANG_GUARD
             .as_millis()

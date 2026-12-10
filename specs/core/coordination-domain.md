@@ -2,7 +2,7 @@
 id: coordination-domain
 title: Coordination ドメイン — Shared Board・Agent Card・repo-local Provider
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -67,7 +67,7 @@ A running implementation Session can receive repeated SessionStart events after 
 - **FR-063**: Board / recovery record は worktree origin と optional recovery identity を additive metadata として保持する。`origin_session_kind=intake` は使用しない。
 - **FR-064**: Board append は caller-supplied deterministic identity に対して exact-payload idempotent であり、同一 id / 異なる payload は conflict として拒否する。
 - **FR-065**: remote append 前に Recovery Store へ pending intent を durable に記録し、crash 後も同じ identity で再開できる。
-- **FR-066**: Recovery Center の public-safe projection は worktree origin と recovery state を表示し、独立した2つの filter facet を提供する。Acknowledged record から対応する実 Board 記事の表示・focusへ deep-link し、Pending / Conflicted の架空記事を作らない。behavioral lane を分類軸にしない。Board 本体の独立 facet 追加は今回の受け入れ範囲外とする（PM裁定 2026-10-21、Board 8a042d22）。
+- **FR-066**: Recovery Center の public-safe projection は worktree origin と recovery state を表示し、独立した2つの filter facet を提供する。Acknowledged record から対応する実 Board 記事の表示・focusへ deep-link し、Pending / Conflicted の架空記事を作らない。behavioral lane を分類軸にしない。Board 本体の独立 facet 追加は今回の受け入れ範囲外とする（PM裁定 2026-10-21、Board 8a042d22）。（廃止済み：設計正本 #7007 項目 151,259(1) の決定「Recovery Center は廃止する／いずれも作らない」により、この行のうち「Recovery Center」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-067**: acknowledgement / reconciliation は exact intent identity、Session、project、payload/provider receipt を照合し、matching intent だけを terminalize する。
 - **FR-068**: persisted intent と projection は privacy allowlist / secret sanitization、current Session/project authority、rollback-safe atomicity を満たす。
 - **FR-069**: provider が deterministic identity / acknowledgement を保存できない場合は zero false-ack / zero local-success fallback で fail closed にする。
@@ -77,7 +77,7 @@ A running implementation Session can receive repeated SessionStart events after 
 - **FR-4444-4**: README and gwtd help document default/explicit/all behavior and payload cost: roughly N times serialized entry size plus metadata, no fixed byte cap; e.g. 20 entries at 2 KiB each is about 40 KiB, and all:true can exceed hundreds of KiB.
 - **FR-4252-1**: Bind process-local action handles to client, project incarnation, and load generation; preserve independent clients/projects and refuse stale actions with a reason.
 - **FR-4252-2**: Open existing recovery authorities using a validated saved ProjectKey and Session authority. Legacy Sessions without a saved repository key may resolve their available repository path; an available saved key is authoritative and is never replaced by a path fallback.
-- **FR-4252-3**: Recovery Center uses a non-materializing Store opener and read-only listing. Validate authority, revision chains and existing heads under the existing record lock without writing; unavailable locking/storage fails closed.
+- **FR-4252-3**: Recovery Center uses a non-materializing Store opener and read-only listing. Validate authority, revision chains and existing heads under the existing record lock without writing; unavailable locking/storage fails closed.（廃止済み：設計正本 #7007 項目 151,259(1) の決定「Recovery Center は廃止する／いずれも作らない」により、この行のうち「Recovery Center」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-6906-1**: Deduplicate lifecycle started status by gwt Session identity, including repeated SessionStart and initial prompt fallback, without suppressing a different Session.
 - **FR-6906-2**: Generate lifecycle Board bodies only from Session/Issue metadata, independently of hook additionalContext.
 - **FR-6906-3**: PM-only hook context requires the exact registered PM Session as well as its canonical PM worktree. A foreign Session or hook cwd cannot confer PM authority.
@@ -85,7 +85,7 @@ A running implementation Session can receive repeated SessionStart events after 
 ## 受け入れ基準
 
 - **AC-001**: origin metadata と deterministic identity の serialization / compatibility / collision tests が current `develop` で PASS（原典 SC-035）。
-- **AC-002**: Recovery Store / Recovery Center の pending→acknowledged、crash retry、filter/deep-link が current worktree-form 語彙で動作する（原典 SC-036）。
+- **AC-002**: Recovery Store / Recovery Center の pending→acknowledged、crash retry、filter/deep-link が current worktree-form 語彙で動作する（原典 SC-036）。（廃止済み：設計正本 #7007 項目 151,259(1) の決定「Recovery Center は廃止する／いずれも作らない」により、この行のうち「Recovery Center」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-003**: duplicate append、foreign acknowledgement、payload mismatch、crash points、privacy fault の adversarial tests が PASS（原典 SC-037）。
 - **AC-004**: SPEC #1921 / #3384 / #1974 の canonical readback、full affected verification、browser/user verification が current merged commit で揃う（原典 SC-038）。
 - **AC-005**: Explicit limit, default cap, unknown-key refusal, readable payload estimate, and regression verification satisfy Issue #4444 AC-1 through AC-6（原典 AC-4444-1。原典ではチェック欄付きで記録されていたが、チェック欄は持ち越さない）。
@@ -115,3 +115,4 @@ A running implementation Session can receive repeated SessionStart events after 
 
 - v1（2026-12-04、#8148）：Issue #1974 から転記。原典は本文格納型で、本文の上書きにより現行形は 2026-08-07 baseline reconstruction と後続 Amendment 群であることを転記注記に記録した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1974 の本文の spec 節）と箇条単位で照合した。FR 17 件と AC-001〜AC-007 は原典と同文。原典にあって本ファイルに無かった 2026-09-18 Amendment（#4444）の Success criteria を AC-008、Issue #4252 amendment の Success criteria を AC-009 として原文のまま追加し、対象外に #4252 amendment の「Store-format migration、Recovery Center layout redesign を含まない」を追加した。差し替え 0 件、追加 2 件。
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-066、FR-4252-3、AC-002。文面は変えていない。

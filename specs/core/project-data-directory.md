@@ -2,8 +2,8 @@
 id: project-data-directory
 title: プロジェクトデータディレクトリ統合 — projects/<repo-hash> 集約・PoC パス廃止・マイグレーション
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - workspace-persistence
@@ -53,7 +53,7 @@ gwt では、プロジェクトスコープのデータが `~/.gwt/` 配下の�
 
 ### US-2: アプリ全体の GUI セッション状態は global file に分離される (P0) -- completed
 
-1. 複数の project tab が開かれている状態でセッション状態を保存すると、`session.json` に `tabs`, `active_tab_id`, `recent_projects` が保存される。
+1. 複数の project tab が開かれている状態でセッション状態を保存すると、`session.json` に `tabs`, `active_tab_id`, `recent_projects` が保存される。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 2. 再起動時の復元では、`session.json` からタブ一覧を読み、各タブの workspace は対応する project-scoped `workspace.json` から別途読み込む。
 
 ### US-3: 旧 PoC workspace file から透過的に移行できる (P0) -- completed
@@ -152,3 +152,4 @@ project-scoped active data の owner 対応：`projects/<repo-hash>/workspace.js
 
 - v1（2026-12-04、#8148）：Issue #2021 から転記。2026-05-10 の completion reconciliation で paths::tests（24/24）、persistence::tests（18/18）、workspace_projection、coordination（41/41）、logging（18/18）、Memo removal（4件）の検証が記録されている。
 - v1 r2（2026-12-08、#8149）：Issue #3524（project store の移行）を束ね、分裂 store の統合 operation `workspace.store_consolidate` の移行契約を FR-014〜FR-019・AC-006〜AC-009 として追記した（MIGRATION の再判定「統合、追記対象あり」）。要件の文面は元 Issue の着地形（コメント 5321957698）、受け入れ基準は本文の成功基準 1〜4。成功基準 5（実データの dry-run 検証）は一回限りの実測なので収録していない。NF-001（起動時に同期、ユーザー操作なし）は旧 PoC ファイルの移行を指し、FR-014〜FR-019 の明示 operation による移行には当たらない。
+- v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：（ID なし）。文面は変えていない。

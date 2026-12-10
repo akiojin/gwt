@@ -1183,7 +1183,7 @@ pub(super) fn agent_description(agent: &AgentOption) -> String {
 }
 
 fn load_global_custom_agents() -> Vec<gwt_agent::CustomCodingAgent> {
-    if std::env::var_os(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV).is_some() {
+    if gwt_core::env::var_os(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV).is_some() {
         return Vec::new();
     }
 

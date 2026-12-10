@@ -2,7 +2,7 @@
 id: file-tree-console-surface-removal
 title: 未使用サーフェスの撤去 — File Tree / Console / GUI 内 PR 閲覧経路
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -46,19 +46,19 @@ supersedes_issues:
 
 ## 機能要件
 
-- **FR-001**: `WindowPreset::FileTree` と `WindowPreset::Console` を enum から削除してはならない。`Memo` / `IssueMonitor` と同じ legacy-only variant に変換する。具体的には (a) variant 本体と「legacy-only。旧 workspace ファイルの復元のためだけに残す」旨の doc comment を残し、(b) `WindowPreset::ALL` から除外して要素数 assertion を 12 → 9 に更新し、(c) `is_removed_legacy()` が両者に `true` を返すようにする。既存の retain により、旧ウィンドウは load 時に破棄される。
+- **FR-001**: `WindowPreset::FileTree` と `WindowPreset::Console` を enum から削除してはならない。`Memo` / `IssueMonitor` と同じ legacy-only variant に変換する。具体的には (a) variant 本体と「legacy-only。旧 workspace ファイルの復元のためだけに残す」旨の doc comment を残し、(b) `WindowPreset::ALL` から除外して `preset.rs:512` の要素数 assertion を 12 → 9 に更新し、(c) `is_removed_legacy()` が両者に `true` を返すようにする。→ 既存の `persistence.rs:307` の retain により、旧ウィンドウは load 時に破棄される。
 - **FR-002**: `WindowSurface::FileTree` と `WindowSurface::Console` は削除する。こちらは `WindowPreset` から導出される内部 enum で serde を derive していないため永続化されておらず、削除しても復元互換に影響しない。
-- **FR-003**: GUI ピッカー（`crates/gwt/web/index.html`）から FILE TREE と CONSOLE のボタンを削除する。
+- **FR-003**: GUI ピッカー（`crates/gwt/web/index.html`）から FILE TREE（558 行付近）と CONSOLE（572 行付近）のボタンを削除する。
 - **FR-004**: 両サーフェス専用のファイルを削除する。File Tree: `file_tree.rs` / `file_content.rs` / `path_filter.rs` / `app_runtime/file_windows.rs` / `file_tree_test.rs` / `file_content_test.rs` / `web/file-tree-surface.js` / `__tests__/file-tree-worktree-picker.smoke.test.mjs` / `playwright/tests/file-tree-editor.spec.ts`。Console: `web/console-window.js` / `__tests__/console-window.test.mjs` / `playwright/tests/console-window-live.spec.ts`。
 - **FR-005**: 両サーフェスに対応する `FrontendEvent` / `BackendEvent` variant（`protocol.rs` の File Tree 5+5 variant、Console の `LoadProcessConsole` / `ProcessLine` / `ProcessConsoleSnapshot`）と、そのディスパッチ経路・イベントポリシー表のエントリを削除する。
-- **FR-006**: 永続化されたウィンドウ状態に撤去済みの種別が含まれていても、起動時 restore は失敗してはならない。FR-001 の legacy-only 化により満たされる。これは任意要件ではなく必須である。理由: `load_workspace_state` は `serde_json::from_str(&content)?` をウィンドウ単位のエラー許容なしに実行するため、未知の variant が 1 つでもあると workspace.json 全体のデシリアライズが失敗し、キャンバス全体が復元されない。variant を素朴に削除すると、既存ユーザーの起動を壊す。
+- **FR-006**: 永続化されたウィンドウ状態に撤去済みの種別が含まれていても、起動時 restore は失敗してはならない。FR-001 の legacy-only 化により満たされる。これは任意要件ではなく必須である。理由: `persistence.rs:354` の `load_workspace_state` は `serde_json::from_str(&content)?` をウィンドウ単位のエラー許容なしに実行するため、未知の variant が 1 つでもあると workspace.json 全体のデシリアライズが失敗し、キャンバス全体が復元されない。variant を素朴に削除すると、既存ユーザーの起動を壊す。
 - **FR-007**: `ProcessConsoleHub` にデータを供給しているだけのコード（Console サーフェス以外の利用者）は削除しない。Console 表示経路のみを取り除く。
 - **FR-008**: 両サーフェスに言及しているドキュメント（README.md / README.ja.md）とスキル・生成ガイダンスがあれば、同じ変更で更新する。
 - **FR-009**: （2026-10-15 ユーザー追補）Pr を legacy-only 化し、ALL / ピッカー / `WindowSurface::Knowledge` へのマッピング / GUI の PR kind・一覧・詳細・関連イベント経路を撤去する。Issue / SPEC の PR 番号は GitHub Web リンクとして残せる。現行 ALL は 12 種であり、3 種撤去後は 9 種。IssueMonitor は現行では Settings へ復元移行するため、この挙動は変更しない。
 
 ## 受け入れ基準
 
-- **AC-001**: `WindowPreset::FileTree` / `WindowPreset::Console` が enum に残っており、`Memo` / `IssueMonitor` と同じ legacy-only variant として doc comment 付きで存在する。`WindowPreset::ALL` から除外され、要素数 assertion が 12 → 9 に更新されている。`is_removed_legacy()` が両者に `true` を返す（検証方法：原典 AC-1）。
+- **AC-001**: `WindowPreset::FileTree` / `WindowPreset::Console` が enum に残っており、`Memo` / `IssueMonitor` と同じ legacy-only variant として doc comment 付きで存在する。`WindowPreset::ALL` から除外され、`preset.rs:512` の要素数 assertion が 12 → 9 に更新されている。`is_removed_legacy()` が両者に `true` を返す（検証方法：原典 AC-1）。
 - **AC-002**: `WindowSurface::FileTree` / `WindowSurface::Console` が削除されている（検証方法：原典 AC-2）。
 - **AC-003**: GUI ピッカー（`crates/gwt/web/index.html`）から FILE TREE と CONSOLE のボタンが削除されている（検証方法：原典 AC-3）。
 - **AC-004**: FR-004 が列挙する両サーフェス専用ファイル（File Tree 9 件 / Console 3 件）が削除されている（検証方法：原典 AC-4）。
@@ -85,6 +85,9 @@ supersedes_issues:
 
 原典の成功基準: `cargo build` / `cargo clippy --all-targets --all-features -- -D warnings` が green で削除に伴う dead code 警告が残っていないこと。`cargo test -p gwt-core -p gwt --all-features` が green。フロントエンド contract test と Playwright suite が green。削除実績: 単独削除 4,841 行以上（File Tree 4,068 / Console 773）、うちテスト 1,886 行（Rust 671 / フロントエンド 522 / Playwright 693）。Playwright spec が 2 本減っていることが CI 短縮の主因。シナリオ 2 の回帰テストが存在すること（AC-006）。
 
+2026-10-16 実装前同期の補足（原文）: 既存 workspace loader は未知 preset も窓単位で許容する実装に進んでいるが、本変更は既知 preset の legacy-only パターンを維持する。単独削除対象 12 ファイルの実測は 4,856 行（File Tree 4,083 / Console 773）。成功基準の最低 4,841 行を維持する。
+
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4174 から転記（#8148 第11弾）。2026-10-16 実装前同期（FR-009・AC-011〜AC-014）を含む統合状態を転記。
+- v2 r1（2026-12-08、#8149）：原典（Issue #4174 の本文）と箇条単位で照合し、識別子が落ちていた 4 件（FR-001・FR-003・FR-006・AC-001。`preset.rs:512`・`persistence.rs:307`・`persistence.rs:354` と index.html の行位置）の文面を原典の全文へ差し替えた。設計に、2026-10-16 実装前同期の 2 項目を原文で追記した。追加 0 件。

@@ -2,7 +2,7 @@
 id: frontend-shared-state-model
 title: フロントエンドの共有状態モデルとプル形式描画を gwt の標準方式にする
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -33,6 +33,8 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 - GUI の Rust 側の負荷（#5335 が担う）
 - 本 SPEC は `gui_status.autonomous_issues[].phase` の backend 計算を変更しない。（原典「追加裁定（2026-10-06 03:51Z）— Kanban の状態整合性」）
 - #5023 は別 owner として保ち、入力・操作契約を変更しない。（同上）
+- DCS/SOS/PMの一般修正、新parser state/wire/依存/framework、RAW cap本体、性能採取/全APC保証。原診断の旧baseは同vt100+exact旧helper再構成であり歴史的Pane全体buildではない。（補完 2026-12-10：原典 spec コメント 6817488962「APC-CONT: post-overflow UTF-8 snapshot non-regression (2026-10-31)」の「Out of scope:」段落。FR-APC-CONT-1 の対象外）
+- source/親AC/性能予算/旧cap/Unknown・foreign guard/原全証拠、PR再作成・CIrerun・新検証0。（補完 2026-12-10：原典 spec コメント 6817489297「Bounded verification exit after wait expiry (2026-11-02 JST)」の「Non-goals / Untouched:」段落。AC-025 の対象外）
 
 ## 用語
 
@@ -98,6 +100,7 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 - **AC-022**: 同一内容の通知（同じ Issue・同じ理由）を状態モデル側で 1 件にまとめ、件数と最新時刻を持たせる。表示側は集約後の件数だけを読む（#7007 問題4）（検証方法：原典 AC-HS3、2026-11-10 追補。原典でチェック済み）。
 - **AC-023**: 同checkpoint・同harness・同baseline・同条件の1800秒beforeを境界ごとにもう1回だけ採取し、各指標について元beforeと追加beforeの差の絶対値を誤差幅とする。afterが元beforeよりその幅を超えて悪い場合だけ悪化と判定する。26条件をすべて評価し、1条件でも誤差幅を超える悪化なら不合格。WS削減等の改善要求・その閾値は変えない。（検証方法：原典「2026-10-15 AC-17 比較判定の改訂（ユーザー裁定）」。元は ID なし、転記時に付番。原典の AC-17 は本仕様の AC-018）。
 - **AC-024**: AC-17 の測定では、#5335 の着地前と後を区別して記録する。（検証方法：原典「2026-10-13 追補」の「関連」段落。元は ID なし、転記時に付番。文中の AC-17 は本仕様の AC-018）。
+- **AC-025**: 同Session/同generationのnative結果とreadbackを保存し、Completed/PASSを発行しない。既terminal Workは書き換えず、nativeが示す対象限定のbuild.abort回復手順に従う。精算が拒否された場合は原拒否を保全し、raw stateへ介入しない。（補完 2026-12-10：原典 spec コメント 6817489297「Bounded verification exit after wait expiry (2026-11-02 JST)」の「Acceptance:」段落。元は ID なし、補完時に付番）
 
 ## 非機能要件
 
@@ -121,3 +124,4 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 - v1 r2（2026-12-08、#8149）：原典（Issue #5016 の spec コメント 6817488962）の現行版に ID つきの定義行があり本ファイルに無かった機能要件 2 件（FR-APC-CONT-1、FR-APC-XTERM-1）を、原典の ID と文面のまま追加した。既存の行は変更なし。
 - v2 r1（2026-12-09、#8149）：原典（Issue #5016 の spec コメント 6817488962）で FR-APC-XTERM-1 の直後に続き、仕様のどこにも無かった「最小共有実装境界: …」の行（この要件の実装が触れてよい範囲と変更しない範囲。1 行）を、FR-APC-XTERM-1 の行の末尾へ原文のまま戻した。同じ箇所に続く「原証拠: …」と「親OPEN/…」の 2 行は証跡と状態の記録であり、配送スライスの受入れは各スライスの証跡に置く本ファイルの方針（受け入れ基準の節の注記）に従って転記していない。ID・既存の文面・ほかの行は変えていない。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（FR-001〜FR-011、AC-001〜AC-022）を原典（Issue #5016 の spec コメント 6817488962／6817489297）と照合した。原典の文が落ちていた受け入れ基準 2 行（AC-003：対象面の選定理由と、Reports／Execution log の内容を維持する旨・共有するものの定義。AC-004：「マークダウン描画のように」）を原典の全文に差し替えた。原典にあって本ファイルに無かった ID なしの規範的な箇条 4 件を原文のまま追加した（受け入れ基準 AC-023：2026-10-15 の AC-17 比較判定の改訂、AC-024：AC-17 の測定で #5335 の着地前後を区別する指示。対象外へ 2 件：2026-10-06 追加裁定の「変更しない」範囲）。既存の ID の付け替えはない。FR-001〜FR-011（転記時に AC から起こした要約）は変更していない。
+- v4 r1（2026-12-10、#8149）：段落単位の欠け 3 件を原典から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 2 行（APC-CONT の「Out of scope:」、Bounded verification exit の「Non-goals / Untouched:」）、受け入れ基準に AC-025（Bounded verification exit の「Acceptance:」。元は ID なし、補完時に付番）。補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
