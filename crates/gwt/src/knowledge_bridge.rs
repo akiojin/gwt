@@ -1684,7 +1684,7 @@ mod tests {
                 atomic::{AtomicUsize, Ordering},
                 mpsc, Barrier,
             },
-            time::{Duration, Instant},
+            time::Duration,
         };
 
         let flights = KnowledgeCacheRefreshFlights::default();
@@ -1701,9 +1701,7 @@ mod tests {
                     Ok(false)
                 })
             });
-            started
-                .recv_timeout(Duration::from_secs(30))
-                .expect("TTL check started");
+            gwt_core::test_support::recv_event(&started, "TTL check started");
             let forced = scope.spawn(|| {
                 flights.run(cache, true, || {
                     syncs.fetch_add(1, Ordering::SeqCst);
@@ -1711,8 +1709,8 @@ mod tests {
                 })
             });
             // Observe that the forced request joined before allowing the TTL skip to finish.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while Arc::strong_count(&flight) < 3 && Instant::now() < deadline {
+            // The TTL check stays held, so a forced request that returns here did not wait.
+            while Arc::strong_count(&flight) < 3 && !forced.is_finished() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             let joined = Arc::strong_count(&flight) >= 3;

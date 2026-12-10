@@ -173,16 +173,15 @@ fn develop_pushes_publish_a_prerelease_candidate() {
 fn every_build_job_builds_the_candidate_version_or_skips() {
     let workflow = release_workflow();
     for job in ["build-gwt", "build-msi", "build-dmg"] {
-        let body = workflow
-            .split(&format!("\n  {job}:\n"))
-            .nth(1)
-            .and_then(|rest| rest.split("\n  upload-release:").next())
-            .unwrap_or_else(|| panic!("release.yml must keep the {job} job"));
-        let body = body.split("\n  build-").next().unwrap();
+        let body = release_job(&workflow, job);
         assert!(
             body.contains("if: needs.create-tag.outputs.tag_name != ''"),
             "{job} must skip when the push publishes no candidate"
         );
+        if job == "build-dmg" {
+            // Packages the binaries build-gwt stamped; pinned below.
+            continue;
+        }
         let stamp = body
             .find("- name: Apply release candidate version")
             .unwrap_or_else(|| panic!("{job} must stamp the candidate version"));
@@ -192,6 +191,53 @@ fn every_build_job_builds_the_candidate_version_or_skips() {
         assert!(
             stamp < build,
             "{job} must stamp the version before building"
+        );
+    }
+}
+
+fn release_job<'a>(workflow: &'a str, job: &str) -> &'a str {
+    let body = workflow
+        .split(&format!("\n  {job}:\n"))
+        .nth(1)
+        .and_then(|rest| rest.split("\n  upload-release:").next())
+        .unwrap_or_else(|| panic!("release.yml must keep the {job} job"));
+    body.split("\n  build-").next().unwrap()
+}
+
+/// Issue #5170: the DMG job used to repeat build-gwt's release build for the
+/// same target (45 to 68 minutes of a macOS runner each, four macOS jobs per
+/// candidate), which kept the macOS runners saturated and pull request checks
+/// waiting. It packages the binaries build-gwt already built and stamped
+/// instead of compiling them a second time.
+#[test]
+fn the_dmg_job_packages_the_binaries_build_gwt_built() {
+    let workflow = release_workflow();
+    let dmg = release_job(&workflow, "build-dmg");
+    let gwt = release_job(&workflow, "build-gwt");
+
+    assert!(
+        dmg.contains("needs: [create-tag, build-gwt]"),
+        "build-dmg must wait for the binaries build-gwt uploads"
+    );
+    assert!(
+        !dmg.contains("cargo build"),
+        "build-dmg must not compile the binaries a second time"
+    );
+    assert!(
+        dmg.contains("uses: actions/download-artifact@")
+            && dmg.contains("name: ${{ matrix.archive_name }}"),
+        "build-dmg must take the binaries from build-gwt's artifact"
+    );
+    let archives: Vec<&str> = dmg
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("archive_name: "))
+        .collect();
+    assert_eq!(archives.len(), 2, "one archive per DMG architecture");
+    for archive in archives {
+        assert!(
+            archive.starts_with("gwt-macos-")
+                && gwt.contains(&format!("archive_name: {archive}\n")),
+            "build-gwt must upload {archive} for the DMG job"
         );
     }
 }
