@@ -142,8 +142,6 @@ crates/gwt/src/cli/daemon/verification_host.rs|short_command_timeout_disconnects
 crates/gwt/src/cli/daemon/verification_host.rs|short_command_timeout_disconnects_and_reclaims_the_delegated_tree|letsafety=std::time::Instant::now()+Duration::from_secs(30)|2
 crates/gwt/src/cli/daemon/verification_host.rs|short_command_timeout_disconnects_and_reclaims_the_delegated_tree|while(crate::process::is_process_alive(child_pid)||crate::process::is_process_alive(grandchild_pid))&&std::time::Instant::now()<safety|1
 crates/gwt/src/cli/daemon/verification_host.rs|timeout_before_start_acknowledgement_is_transport_failure|tokio::time::timeout(Duration::from_secs(30),ready_rx).await.expect().unwrap()|1
-crates/gwt/src/cli/hook/board_reminder/mod.rs|load_user_prompt_board_read_inline_with|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,)|1
-crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_board_read_inherits_deadline_and_fails_open|assert!(deadline.saturating_duration_since(std::time::Instant::now())<=USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE)|1
 crates/gwt/src/cli/hook/known_workarounds.rs|exceeding_the_time_budget_falls_back_to_the_unchanged_denial|assert!(started.elapsed()<Duration::from_secs(2),)|1
 crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_5391_a_hundred_prompts_preserve_prior_freshness_without_repeating_a_failed_refresh|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now()+std::time::Duration::from_secs(30),)|1
 crates/gwt/src/cli/hook/segments.rs|masking_stays_linear_on_large_heredoc_marker_spam|assert!(start.elapsed()<std::time::Duration::from_secs(10),,start.elapsed())|1
@@ -204,9 +202,6 @@ crates/gwt/src/issue_cache.rs|ambient_deadline_refuses_quota_wait_that_outlives_
 crates/gwt/src/issue_cache.rs|cache_pacing_rejects_a_wait_that_cannot_fit_the_scan_deadline|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now()+Duration::from_secs(10),)|1
 crates/gwt/src/issue_cache.rs|resync_skips_issue_view_for_spec_entries_whose_cached_generation_matches|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now()+Duration::from_secs(30),)|1
 crates/gwt/src/issue_monitor_worker.rs|github_remote_owner_and_repo_stops_hanging_program_at_operation_deadline|assert!(started.elapsed()<std::time::Duration::from_millis(1_500),,started.elapsed())|1
-crates/gwt/src/launch_runtime.rs|launch_worktree_materialization_waits_for_same_branch_lock|assert!(std::time::Instant::now()<guard_expiry,)|1
-crates/gwt/src/launch_runtime.rs|launch_worktree_materialization_waits_for_same_branch_lock|let(result,working_dir)=rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD).expect()|1
-crates/gwt/src/launch_runtime.rs|launch_worktree_materialization_waits_for_same_branch_lock|letguard_expiry=std::time::Instant::now()+gwt_core::deadline_budget::HANG_GUARD|1
 crates/gwt/src/main.rs|async_main_helpers_emit_proxy_events_without_gui_runtime|wait_for_recorded_event(,&events,|events||3
 crates/gwt/src/main.rs|cli_update_resolution_refuses_changed_staging_without_download|wait_for_recorded_event(,&events,|events|!events.is_empty())|1
 crates/gwt/src/main.rs|frontend_event_dispatch_routes_canvas_knowledge_and_async_paths|wait_for_recorded_event(,&events,|events||4
