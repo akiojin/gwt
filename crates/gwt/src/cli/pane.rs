@@ -4178,6 +4178,7 @@ mod tests {
                     .expect("send pane list workspace state");
                 // The caller drops the socket once it has the list, so a Close
                 // frame — or nothing at all — means it never fell back.
+                // test-hygiene: allow-wall-clock-deadline Observation window for an absence, not a wait: silence passes however long the host takes, and only a text or binary frame fails.
                 match tokio::time::timeout(Duration::from_millis(200), socket.next()).await {
                     Err(_) | Ok(None) => true,
                     Ok(Some(frame)) => !matches!(frame, Ok(Message::Text(_) | Message::Binary(_))),
