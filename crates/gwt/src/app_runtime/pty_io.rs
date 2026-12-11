@@ -138,9 +138,10 @@ pub(super) fn hold_process_close_finalizer_worker_for_test() -> std_mpsc::Sender
         let _ = release_receiver.recv();
     }))
     .unwrap_or_else(|()| panic!("enqueue process close finalizer barrier"));
-    started_receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("process close finalizer worker reached barrier");
+    gwt_core::test_support::recv_event(
+        &started_receiver,
+        "process close finalizer worker reached barrier",
+    );
     release_sender
 }
 

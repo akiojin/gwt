@@ -11249,6 +11249,7 @@ mod tests {
             runtime.block_on(async {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let (stream, _) =
+                    // test-hygiene: allow-wall-clock-deadline Hang guard only; the accepted connection decides the verdict.
                     tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, listener.accept())
                         .await
                         .expect("pane.name mock connection")
