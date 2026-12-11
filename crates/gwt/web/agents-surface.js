@@ -5,6 +5,13 @@ import { mountIsland } from "./react/islands.js";
 import { AVATAR_PRESETS, AVATAR_UPLOAD_TYPES, agentAvatar, prepareAvatarUpload } from "./agent-avatar.js";
 
 const configuredPm = member => !!member?.pm_project_key;
+// Issue #8514: a disabled control says why, on hover and to assistive tech.
+const IN_PROGRESS = "Another ledger change is in progress.";
+function explainDisabled(button, title, reason) {
+  button.disabled = Boolean(reason);
+  button.title = reason ? `${title} — ${reason}` : title;
+  if (reason) button.setAttribute("aria-description", reason); else button.removeAttribute("aria-description");
+}
 const holdsPmRole = member => !!member && (member.is_pm || !!member.pm_project_key || member.assignment?.role === "pm");
 // Draw `member`'s avatar (Issues #7635 / #7636) into an existing node: an
 // uploaded image as an <img>, otherwise its glyph.
@@ -87,8 +94,8 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     registrationError.hidden = !nameTouched || !error;
     nameInput.setAttribute("aria-invalid", String(nameTouched && !!error));
     for (const button of element.querySelectorAll('[data-action="add"]')) {
-      button.disabled = !!error || registrationComposing.size > 0 || !rosterReady(roster);
-      button.title = "Register this name.";
+      explainDisabled(button, "Register this name.", !rosterReady(roster) ? "Registered members are still loading."
+        : registrationComposing.size > 0 ? "Finish typing the name first." : error.trim() || null);
     }
   }
   const selectionKey = "gwt:ui:agents-selected-member";
@@ -537,7 +544,18 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
         showAvatarError(""); onSetAvatar(latest.member_id, prepared.avatar);
       });
       avatarChoices.append(upload);
-      avatarPicker.append(avatarTitle, avatarChoices, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
+      // Issue #8514: choosing and removing an image are explicit controls.
+      const chooseImage = document.createElement("button"); chooseImage.type = "button"; chooseImage.className = "text-button";
+      chooseImage.dataset.action = "choose-avatar-image"; chooseImage.textContent = "Choose image…";
+      chooseImage.addEventListener("click", () => { if (!disposed && !chooseImage.disabled) file.click(); });
+      const removeImage = document.createElement("button"); removeImage.type = "button"; removeImage.className = "text-button";
+      removeImage.dataset.action = "remove-avatar-image"; removeImage.textContent = "Remove image"; removeImage.hidden = true;
+      removeImage.addEventListener("click", () => {
+        const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
+        if (disposed || !latest || removeImage.disabled || !rosterReady(roster) || roster.pending_roster) return;
+        showAvatarError(""); onSetAvatar(latest.member_id, { kind: "default" });
+      });
+      avatarPicker.append(avatarTitle, avatarChoices, chooseImage, removeImage, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
       label.append(input); who.append(name, meta, label, status, retry, avatarPicker, selectPm, traits, tuning);
       if (field.environmentPriority) who.append(field.environmentPriority);
       field.avatar = avatar(member); head.append(field.avatar, who);
@@ -558,8 +576,14 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     field.retry.disabled = edit?.composing || edit?.status === "invalid" || !!rosterModel.read().pending_name;
     const selectPm = field.head.querySelector('[data-action="select-pm"]');
     const foreign = member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key;
-    selectPm.textContent = foreign ? `Open Project Manager project ${member.pm_project_key}` : configuredPm(member) ? "Configured Project Manager" : holdsPmRole(member) ? "Project Manager assignment retained" : "Select as Project Manager";
-    selectPm.disabled = !foreign && (!rosterReady(rosterModel.read()) || !!rosterModel.read().pending_roster || holdsPmRole(member) || !!member.assignment);
+    // Issue #8514: the configured Project Manager is a state, shown as a badge.
+    let pmBadge = field.head.querySelector("[data-pm-badge]");
+    if (!pmBadge) { pmBadge = document.createElement("span"); pmBadge.className = "window-role-badge"; pmBadge.dataset.pmBadge = ""; pmBadge.textContent = "Configured Project Manager"; selectPm.before(pmBadge); }
+    const badge = !foreign && configuredPm(member);
+    pmBadge.hidden = !badge; selectPm.hidden = badge;
+    selectPm.textContent = foreign ? `Open Project Manager project ${member.pm_project_key}` : holdsPmRole(member) ? "Project Manager assignment retained" : "Select as Project Manager";
+    explainDisabled(selectPm, selectPm.textContent, foreign || badge ? null : !rosterReady(rosterModel.read()) || rosterModel.read().pending_roster ? IN_PROGRESS
+      : holdsPmRole(member) ? `${member.name} keeps a Project Manager assignment.` : member.assignment ? `${member.name} is assigned to work. Wait for it to finish.` : null);
     const saved = savedTraits(member), same = draft => !!draft && Object.keys(saved).every(name => (name === "personality" ? draft[name].trim() : draft[name]) === saved[name]);
     // A draft stays until the ledger holds the same values, so a refused save loses nothing.
     if (same(field.traitsDraft)) field.traitsDraft = null;
@@ -573,7 +597,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       }
       control.disabled = !rosterReady(rosterModel.read());
     }
-    field.traits.querySelector('[data-action="save-traits"]').disabled = held || !field.traitsDraft;
+    explainDisabled(field.traits.querySelector('[data-action="save-traits"]'), "Save traits", held ? IN_PROGRESS : !field.traitsDraft ? "No changes to save." : null);
     if (field.environmentPriority) syncEnvironmentPriority(field.environmentPriority, member.member_id);
     const shown = renderAgentAvatar(field.avatar, member).dataset;
     for (const button of field.avatarPicker.querySelectorAll("[data-avatar-choice]")) {
@@ -584,6 +608,9 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       button.setAttribute("aria-checked", String(id === (shown.avatarKind === "upload" ? "upload" : shown.avatarPreset || "default")));
       button.disabled = held;
     }
+    const removeImage = field.avatarPicker.querySelector('[data-action="remove-avatar-image"]');
+    removeImage.hidden = shown.avatarKind !== "upload"; removeImage.disabled = held;
+    explainDisabled(field.avatarPicker.querySelector('[data-action="choose-avatar-image"]'), "Choose an image from this computer", held ? IN_PROGRESS : null);
     // Issue #7647 (SPEC #7007 item 27): a member has no tool of its own, so
     // the ledger offers none, nor a model or reasoning for it. Only the
     // Project Manager keeps those here, until it has its own list of
@@ -730,9 +757,10 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     order.setAttribute("aria-label", `Order and deletion for ${member.name}`);
     order.querySelector(".roster-order-position").textContent = String(index + 1);
     order.querySelector(".roster-order-position").title = "Assignment priority";
-    for (const [action, label, edge] of [["move-up", `Move ${member.name} up`, index === 0], ["move-down", `Move ${member.name} down`, index === count - 1], ["remove", `Delete ${member.name}`, false]]) {
+    for (const [action, label, edge] of [["move-up", `Move ${member.name} up`, index === 0 && `${member.name} is already first.`],
+      ["move-down", `Move ${member.name} down`, index === count - 1 && `${member.name} is already last.`], ["remove", `Delete ${member.name}`, removalBlocker(member)]]) {
       const button = order.querySelector(`[data-action="${action}"]`);
-      button.setAttribute("aria-label", label); button.title = label; button.disabled = held || edge;
+      button.setAttribute("aria-label", label); explainDisabled(button, label, held ? IN_PROGRESS : edge || null);
     }
     const purpose = row.querySelector(".roster-purpose");
     purpose.textContent = holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "Waiting for the next issue"; purpose.title = purpose.textContent;

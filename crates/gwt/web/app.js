@@ -5962,7 +5962,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       worksSurface = createWorksSurface({
         projectKey: routeProjectKey,
         systemSettingsModel,
-       
+        summaryModel: projectAgentSummaryModel,
         workProjectionModel: activeWorkProjectionModel,
         document,
         windowCatalogModel,

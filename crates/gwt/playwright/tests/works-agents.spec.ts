@@ -786,7 +786,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose')).not.toHaveAttribute("role", "button");
     expect(await roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose').evaluate(node => node.tagName)).toBe("SPAN");
     await expect(roster(page).locator(".roster-detail .roster-open, .roster-detail .roster-now, .roster-row[data-member-id='m-idle'] .roster-current")).toHaveCount(0);
-    await expect(roster(page).locator(".roster-detail .roster-stat b")).toHaveText(["—", "—", "—", "—"]);
+    // Issue #8513: an unmeasured statistic reads "Not measured", not a dash.
+    await expect(roster(page).locator(".roster-detail .roster-stat b")).toHaveText(["Not measured", "Not measured", "Not measured", "Not measured"]);
     await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
     await expect(roster(page).locator(".roster-past .roster-stat")).toHaveCount(4);
     await expect(roster(page).locator(".roster-past tbody tr")).toHaveCount(1);
@@ -1193,14 +1194,10 @@ test.describe("Works and Agents approved baseline", () => {
     expect(await mutations()).toEqual([{ kind: "move", member_id: "m-idle", direction: "up" }]);
 
     const dialog = page.locator("#roster-delete-modal .modal-shell");
-    await roster(page).getByRole("button", { name: "Delete Aster", exact: true }).click();
-    await expect(dialog.getByRole("heading")).toHaveText("Aster cannot be deleted");
-    await expect(dialog).toContainText("Aster is assigned to work");
-    await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
-    await expect(roster(page).getByRole("button", { name: "Delete Aster", exact: true })).toBeFocused();
+    // Issue #8514: a member that cannot be deleted says why before any dialog.
+    const deleteAster = roster(page).getByRole("button", { name: "Delete Aster", exact: true });
+    await expect(deleteAster).toBeDisabled();
+    await expect(deleteAster).toHaveAttribute("aria-description", /Aster is assigned to work/);
 
     const detail = roster(page).locator(".roster-detail");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
@@ -1208,18 +1205,16 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(detail.locator('[data-action="pm-eligible"]')).toHaveCount(0);
     await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
     await detail.locator('[data-action="select-pm"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
+    await expect(detail.locator('[data-action="select-pm"]')).toBeHidden();
     // Issue #7646 AC-6 (A-26): the footer and the project settings' PM row
     // follow the designation.
     await expect(page.locator(".app-foot__pm")).toHaveText("PM: Cedar");
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Cedar is this device's Project Manager.");
-    await roster(page).getByRole("button", { name: "Delete Cedar", exact: true }).click();
-    await expect(dialog.getByRole("heading")).toHaveText("Cedar cannot be deleted");
-    await expect(dialog).toContainText("Cedar is the Project Manager for this project. Select another Project Manager first");
-    await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+    const deleteCedar = roster(page).getByRole("button", { name: "Delete Cedar", exact: true });
+    await expect(deleteCedar).toBeDisabled();
+    await expect(deleteCedar).toHaveAttribute("aria-description", /Cedar is the Project Manager for this project\. Select another Project Manager first/);
     await page.screenshot({ path: info.outputPath("agent-ledger-pm-guard.png") });
-    await dialog.getByRole("button", { name: "Close", exact: true }).click();
-    await expect(dialog).toBeHidden();
 
     // Reassigning the Project Manager lifts the guard from the live state.
     await roster(page).getByLabel("Name for new member", { exact: true }).fill("Dahlia");
@@ -1227,7 +1222,7 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).locator('.roster-row[data-member-id="m-added"]').click();
     await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
     await detail.locator('[data-action="select-pm"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(page.locator(".app-foot__pm")).toHaveText("PM: Dahlia");
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Dahlia is this device's Project Manager.");
     await roster(page).getByRole("button", { name: "Delete Cedar", exact: true }).click();
@@ -1450,7 +1445,7 @@ test.describe("Works and Agents approved baseline", () => {
     expect(writes[0].action).not.toHaveProperty("agent_id"); expect(writes[0]).not.toHaveProperty("expected_revision");
     await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
     await detail.locator('[data-action="select-pm"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(roster(page).locator('.roster-row[data-member-id="m-idle"]')).toContainText("Project Manager");
     await detail.locator('[aria-label="Display name"]').fill("Cedar PM");
     await expect(detail.locator('.roster-name-status')).toHaveText("Saved");

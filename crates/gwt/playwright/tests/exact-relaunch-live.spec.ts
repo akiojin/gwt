@@ -1395,7 +1395,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await surface.locator('[data-tab="past"]').click();
       await page.locator("#op-pm-settings-button").click();
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
-      await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+      await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
       await expect(detail).toContainText("Saved Project Manager profile");
       await expect(page.locator('[data-settings-tab="project-manager"], .workspace-window[data-preset="pm-settings"]')).toHaveCount(0);
       const operations = surface.locator('[data-role="pm-project-operations"]');

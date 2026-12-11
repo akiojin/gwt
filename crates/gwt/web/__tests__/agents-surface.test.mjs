@@ -1021,6 +1021,46 @@ test("Agents tells 0 from not measured, names the member count, and states the P
   f.surface.dispose();
 });
 
+// Issue #8514: every disabled control says why, the only PM cannot be deleted
+// before the dialog opens, the configured PM is a badge, and an uploaded image
+// can be previewed and removed.
+test("Agents explains every disabled control and blocks deleting the PM before the dialog", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, pm_project_key: "project" } : member) })); f.flush();
+  const reason = button => button.getAttribute("aria-description") || "";
+  const register = f.surface.element.querySelector('.roster-capacity [data-action="add"]');
+  assert.equal(register.disabled, true);
+  assert.match(reason(register), /Enter a display name/, "Register says why before the name field is touched");
+  const row = id => f.surface.element.querySelector(`.roster-row[data-member-id="${id}"]`);
+  const up = row("m1").querySelector('[data-action="move-up"]'), down = row("m2").querySelector('[data-action="move-down"]');
+  assert.equal(up.disabled, true); assert.match(reason(up), /already first/i);
+  assert.equal(down.disabled, true); assert.match(reason(down), /already last/i);
+  const remove = row("m1").querySelector('[data-action="remove"]');
+  assert.equal(remove.disabled, true, "the Project Manager cannot be deleted from the row");
+  assert.match(reason(remove), /is the Project Manager.*Select another Project Manager first/);
+  assert.equal(row("m2").querySelector('[data-action="remove"]').disabled, false);
+  assert.equal(reason(row("m2").querySelector('[data-action="remove"]')), "", "an enabled control carries no disabled reason");
+  f.surface.selectMember("m1"); f.flush();
+  const detail = f.surface.element.querySelector(".roster-detail");
+  assert.equal(detail.querySelector('[data-action="select-pm"]')?.hidden ?? true, true, "the configured PM is not a button");
+  assert.equal(detail.querySelector("[data-pm-badge]").textContent, "Configured Project Manager");
+  const save = detail.querySelector('[data-action="save-traits"]');
+  assert.equal(save.disabled, true); assert.match(reason(save), /No changes to save/);
+  f.surface.selectMember("m2"); f.flush();
+  const selectPm = detail.querySelector('[data-action="select-pm"]');
+  assert.equal(selectPm.hidden, false);
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
+    ? { ...member, avatar: { kind: "upload", image: "data:image/png;base64,iVBORw0KGgo=" } } : member) })); f.flush();
+  const removeImage = detail.querySelector('[data-action="remove-avatar-image"]');
+  assert.equal(removeImage.hidden, false);
+  assert.ok(detail.querySelector('[data-avatar-choice="upload"] img'), "the chosen image is previewed");
+  removeImage.click();
+  assert.deepEqual(f.avatarsSaved.at(-1), ["m2", { kind: "default" }]);
+  assert.ok(detail.querySelector('[data-action="choose-avatar-image"]'), "an explicit control chooses an image");
+  f.surface.dispose();
+});
+
 // Issue #7646 AC-3: the ledger order is the assignee priority, so every row
 // carries its own move controls.
 test("ledger rows reorder members and disable moves at the list edges", async () => {
