@@ -1726,23 +1726,23 @@ mod tests {
 
     fn init_repo(repo: &Path) {
         fs::create_dir_all(repo).expect("create repo");
-        let mut init_cmd = gwt_core::process::hidden_command("git");
-        init_cmd.args(["init", "--quiet"]).current_dir(repo);
-        gwt_core::process::scrub_git_env(&mut init_cmd);
-        let init = init_cmd.output().expect("git init");
+        // ScopedGwtHome does not move a child's HOME: keep host Git config
+        // (for example an init.templateDir that already defines `origin`) out.
+        let init = gwt_core::test_support::fixture_git_command(repo)
+            .args(["init", "--quiet"])
+            .output()
+            .expect("git init");
         assert!(init.status.success(), "git init failed");
 
-        let mut remote_cmd = gwt_core::process::hidden_command("git");
-        remote_cmd
+        let remote = gwt_core::test_support::fixture_git_command(repo)
             .args([
                 "remote",
                 "add",
                 "origin",
                 "https://github.com/example/repo.git",
             ])
-            .current_dir(repo);
-        gwt_core::process::scrub_git_env(&mut remote_cmd);
-        let remote = remote_cmd.output().expect("git remote add");
+            .output()
+            .expect("git remote add");
         assert!(remote.status.success(), "git remote add failed");
     }
 
