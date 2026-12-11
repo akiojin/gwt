@@ -1545,9 +1545,7 @@ fn app_runtime_work_singleton_reuses_create_before_hydration() {
         "reuse must not re-enter the runtime start/status path"
     );
 
-    assert!(runtime
-        .persist_dispatcher
-        .wait_idle(std::time::Duration::from_secs(5)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     let persisted =
         load_workspace_state(&workspace_state_path(&repo)).expect("persisted Work singleton state");
     assert_eq!(persisted.windows.len(), 1);
