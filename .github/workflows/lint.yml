@@ -288,7 +288,7 @@ jobs:
   # gwt-core` would leave the macOS-gated code in gwt-agent, gwt-config and
   # gwt-clipboard unlinted here while still failing the local gate, which is
   # the same divergence in a smaller shape. The repository is public, so the
-  # macOS runner costs queue time rather than billed minutes; `macos-workspace-v2`
+  # macOS runner costs queue time rather than billed minutes; `macos-workspace-v3`
   # is warmed for it by cache-warm.yml.
   lint-macos:
     name: Clippy (macOS)
@@ -316,10 +316,10 @@ jobs:
         with:
           # Clippy must not win the immutable cache key with metadata-only artifacts.
           save-if: 'false'
-          shared-key: macos-workspace-v2
+          shared-key: macos-workspace-v3
         continue-on-error: true
       # 45 and not the Windows job's 30: `Check (macOS)` runs 1-2 min warm, and
-      # the ubuntu clippy gate runs ~4.5 min warm, but `macos-workspace-v2` is
+      # the ubuntu clippy gate runs ~4.5 min warm, but `macos-workspace-v3` is
       # warmed from this commit onward and the first runs restore a scope built
       # for `cargo check -p gwt-core -p gwt` alone. The cap is the outer net for
       # that cold start, not the expected duration.
