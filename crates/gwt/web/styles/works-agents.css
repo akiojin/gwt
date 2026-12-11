@@ -72,12 +72,10 @@
 .works-today,
 .work-side,
 .work-identity,
-.work-stats,
-.roster-active { color: var(--color-text-muted); }
+.work-stats { color: var(--color-text-muted); }
 .works-counts b,
 .works-today b,
 .work-stats b { color: var(--color-text); font-weight: 600; }
-.roster-active { margin-inline-start: auto; font-size: var(--type-xs); }
 .works-today { line-height: 1.8; }
 .works-availability {
   display: block;
@@ -267,10 +265,6 @@
 .roster-stat { min-width: 0; border: 1px solid var(--color-border); padding: var(--space-2); overflow-wrap: anywhere; }
 .roster-stat b { display: block; font-size: var(--type-lg); font-weight: 600; }
 .roster-stat span { font-size: var(--type-xs); color: var(--color-text-muted); }
-.roster-row-stats { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
-.roster-row-stats .roster-stat { display: flex; flex-direction: row-reverse; gap: var(--space-1); border: 0; padding: 0; }
-.roster-row-stats .roster-stat b { font-size: var(--type-xs); }
-.roster-row-stats .roster-stat span { font-size: var(--type-xs); }
 .roster-detail { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; border: 1px solid var(--color-border); padding: var(--space-3) var(--space-4); }
 .roster-detail-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .roster-detail-heading > div { min-width: 0; }

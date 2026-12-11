@@ -1395,7 +1395,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await surface.locator('[data-tab="past"]').click();
       await page.locator("#op-pm-settings-button").click();
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
-      await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+      await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
       await expect(detail).toContainText("Saved Project Manager profile");
       await expect(page.locator('[data-settings-tab="project-manager"], .workspace-window[data-preset="pm-settings"]')).toHaveCount(0);
       const operations = surface.locator('[data-role="pm-project-operations"]');
@@ -1461,7 +1461,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(operations).toBeVisible();
       await expect(interval).toHaveValue("90");
       await expect(autoStart).not.toBeChecked();
-      await expect(operations.locator('[data-role="pm-autonomy-status"]')).toHaveText("Autonomous loop stopped with the project");
+      // Issue #8511: this PM is not running, so no patrol line is shown.
+      await expect(operations.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+      await expect(operations.locator('[data-role="pm-running-as"]')).toHaveText("Not running");
       await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("gpt-6.1-sol");
       await expect(detail.locator('[data-member-tuning-field="reasoning"]')).toHaveValue("low");
       expect(await pmSettings(pmSettingsPath)).toEqual(savedPm);

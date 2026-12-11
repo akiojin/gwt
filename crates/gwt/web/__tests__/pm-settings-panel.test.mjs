@@ -251,7 +251,7 @@ test("own operations retain drafts and refuse writes on incomplete or foreign st
 });
 
 test("FR-132: late and existing mounts share the latest frame snapshot while actions read synchronously", () => {
-  const { document, sent, panel, views, applyStatus, frames, flush } = fixture();
+  const { document, sent, panel, views, applyStatus, frames, flush, tuningController } = fixture();
   applyStatus({ ...RUNNING_STATUS, loop_interval_secs: 70 });
   applyStatus({
     ...RUNNING_STATUS,
@@ -276,8 +276,9 @@ test("FR-132: late and existing mounts share the latest frame snapshot while act
 
   for (const view of views) {
     assert.equal(required(view, '[data-role="pm-auto-start"]').checked, false);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /Codex/);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /gpt-5.1-codex-max/);
+    // Issue #8513: the saved profile is read from the one shared tuning target.
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.agent_id, "codex");
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.model, "gpt-5.1-codex-max");
     assert.equal(required(view, '[data-role="pm-loop-interval"]').value, "42");
   }
 
@@ -313,7 +314,7 @@ test("a failing PM settings mount does not leave another mount on the old snapsh
 });
 
 test("FR-132: active-project status replacement updates every mount without leaking the prior project", () => {
-  const { panel, views } = fixture({ mounts: 2 });
+  const { panel, views, tuningController } = fixture({ mounts: 2 });
   panel.applyStatus({
     ...RUNNING_STATUS,
     configured_agent_id: "claude",
@@ -330,8 +331,7 @@ test("FR-132: active-project status replacement updates every mount without leak
   });
 
   for (const view of views) {
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /Codex/);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /gpt-5.1-codex-max/);
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.model, "gpt-5.1-codex-max");
     assert.equal(required(view, '[data-role="pm-loop-interval"]').value, "75");
     assert.doesNotMatch(view.textContent, /claude-opus-4-1/);
   }
@@ -356,8 +356,8 @@ test("FR-026: Running as は稼働中エージェントを名乗る", () => {
 test("PM status preserves unlisted saved profile facts without mounting another editor", () => {
   const { document, sent, panel, tuningController } = fixture();
   panel.applyStatus({ ...GROK_RUNNING_STATUS, configured_reasoning: "provider-experimental" });
-  const profile = document.querySelector('[data-role="pm-configured-profile"]').textContent;
-  assert.match(profile, /team\/grok-code-fast/); assert.match(profile, /provider-experimental/);
+  const profile = tuningController.model.read().targets["pm:pm-member"].canonical;
+  assert.equal(profile.model, "team/grok-code-fast"); assert.equal(profile.reasoning, "provider-experimental");
   assert.equal(tuningController.model.read().targets["pm:pm-member"].draft.reasoning, "provider-experimental");
   assert.equal(Boolean(document.querySelector('[data-member-tuning-field]')), false); assert.equal(sent.length, 0);
 });
@@ -407,7 +407,7 @@ test("Issue #7030: shared PM editor restores Codex speed and keeps Claude speed 
 });
 
 test("FR-121: Running as は稼働中の agent/model/effort を configured 値と分けて表示する", () => {
-  const { document, panel } = fixture();
+  const { document, panel, tuningController } = fixture();
   panel.applyStatus({
     ...GROK_RUNNING_STATUS,
     configured_model: "team/grok-code-quality",
@@ -425,7 +425,8 @@ test("FR-121: Running as は稼働中の agent/model/effort を configured 値�
   );
   assert.match(running.textContent, /medium/i, "running effort を表示する");
 
-  assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /team\/grok-code-quality.*max/);
+  const saved = tuningController.model.read().targets["pm:pm-member"].canonical;
+  assert.equal(saved.model, "team/grok-code-quality"); assert.equal(saved.reasoning, "max");
 
 });
 
@@ -593,7 +594,9 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   const { document, panel, sent } = fixture();
   const block = { kind: "launch_failed", permanent: false, restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager in Settings.", observed_at: "2026-11-17T10:00:00Z" };
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, running_agent_id: null, start_block: block });
-  const line = required(document, '[data-role="pm-start-block"]');
+  // Issue #8511: the start block is the one PM state line, not a second line.
+  assert.equal(document.querySelector('[data-role="pm-start-block"]'), null);
+  const line = required(document, '[data-role="pm-running-as"]');
   assert.equal(line.hidden, false);
   assert.equal(line.textContent, "The Project Manager is not running: the launch was refused. Press Restart Project Manager in Settings.");
   const restart = required(document, '[data-role="pm-restart"]');
@@ -693,7 +696,7 @@ test("FR-026: PM 設定の CSS は Operator トークンのみを使う", () => 
 });
 
 test("FR-132: app owns one controller and applies pm_status to it", () => {
-  assert.match(appJs, /import \{ createPmSettingsPanel \} from "\/pm-settings-panel\.js"/);
+  assert.match(appJs, /import \{ createPmSettingsPanel, projectManagerState \} from "\/pm-settings-panel\.js"/);
   assert.equal(
     appJs.match(/\bcreatePmSettingsPanel\s*\(/g)?.length ?? 0,
     1,
@@ -733,7 +736,9 @@ test("unknown PM status disables shared profile authority, preserves the draft a
   const target = c.model.read().targets["pm:pm-member"];
   assert.equal(target.draft.model, "unfinished"); assert.equal(target.available, false);
   assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /unavailable/i);
-  document.querySelector('[data-role="pm-reload-profile"]').click(); assert.deepEqual(reloaded, [true]);
+  // Issue #8512: Reload profile lives once, in the member details.
+  assert.equal(document.querySelector('[data-role="pm-reload-profile"]'), null);
+  assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /Reload profile in the Project Manager's member details/);
   c.editTuning("pm", "pm-member", { model: "unsafe" }); assert.equal(sent.length, 1);
 });
 
@@ -795,14 +800,63 @@ test("a late PM receipt after authority revocation cannot restore edits or repla
   assert.equal(c.model.read().targets['pm:pm-member'].draft.model, 'reviewed draft');
 });
 
-test("PM settings shows the selected project execution separately from profile defaults", async () => {
+// Issue #8511: the project execution line (Waiting while a window is open) is
+// not a PM state; it lives with the project stop/start in Settings > Issues.
+test("PM settings do not show the project execution line", async () => {
   const { createProjectExecutionPolicyModel } = await import('../project-execution-policy-model.js');
   const policy = createProjectExecutionPolicyModel('alpha');
-  const { views, sent } = fixture({ executionModel: policy.model, mounts: 2 });
-  for (const view of views) assert.match(view.querySelector('[data-project-execution-status]')?.textContent || '', /Alpha.*Unknown/);
+  const { views, panel } = fixture({ executionModel: policy.model });
+  panel.applyStatus(RUNNING_STATUS);
   policy.applyStatus({ project_key: 'alpha', generation: 1, revision: 2, choice: 'continue', effective_state: 'waiting', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z' });
-  for (const view of views) assert.match(view.querySelector('[data-project-execution-status]').textContent, /Waiting.*Continue/);
-  assert.deepEqual(sent, []);
+  assert.equal(views[0].querySelector('[data-project-execution-status]'), null);
+  assert.doesNotMatch(views[0].textContent, /Waiting|Saved choice/);
+  assert.match(appJs, /createProjectAutonomyControl: options => \{[\s\S]{0,240}mountProjectExecutionStatus\(control\.element/,
+    "the project execution line moves next to the project stop/start control");
+});
+
+// Issue #8513: the saved profile is shown once, in the PM member details; the
+// panel keeps only the guidance for when it is unavailable.
+test("PM settings do not repeat the saved profile shown in the member details", () => {
+  const { document, panel } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  const line = document.querySelector('[data-role="pm-configured-profile"]');
+  assert.ok(!line || line.hidden, "no second saved-profile summary while the profile is known");
+  assert.doesNotMatch(document.body.textContent, /Saved profile:/);
+  panel.applyStatus({ ...RUNNING_STATUS, configured_member_id: null, profile_revision: null, configured_agent_id: null });
+  assert.equal(document.querySelector('[data-role="pm-configured-profile"]').hidden, false);
+});
+
+// Issue #8511: one PM state from pm_status; never "patrolling" while stopped.
+test("Agents shows exactly one PM state line, and the patrol line only while the PM runs", () => {
+  const { panel, views } = fixture();
+  const view = views[0];
+  const line = () => required(view, '[data-role="pm-running-as"]');
+  const patrol = () => required(view, '[data-role="pm-autonomy-status"]');
+  const block = { kind: "launch_failed", restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager.", observed_at: "2026-12-11T00:00:00Z" };
+  const cases = [
+    [RUNNING_STATUS, "running", /^Running as: Claude Code$/, "Autonomous loop active"],
+    [{ ...RUNNING_STATUS, paused: true }, "running", /^Running as/, "Autonomous loop stopped with the project"],
+    [{ ...RUNNING_STATUS, is_running: false, running_agent_id: null }, "stopped", /^Not running$/, null],
+    [{ ...RUNNING_STATUS, is_running: false, start_block: block }, "stopped", /not running: the launch was refused/, null],
+    [{ ...RUNNING_STATUS, is_running: false, start_block: { ...block, restart_clears_it: false } }, "blocked", /cannot start: the launch was refused\. Restarting will not clear this/, null],
+  ];
+  for (const [status, kind, text, patrolText] of cases) {
+    panel.applyStatus(status);
+    assert.equal(line().dataset.pmState, kind);
+    assert.match(line().textContent, text);
+    assert.equal(view.querySelectorAll('[data-role="pm-running-as"], [data-role="pm-start-block"]').length, 1);
+    if (patrolText) {
+      assert.equal(patrol().hidden, false);
+      assert.equal(patrol().textContent, patrolText);
+    } else {
+      assert.equal(patrol().hidden, true, `${kind}: a stopped PM is never shown as patrolling`);
+      assert.doesNotMatch(view.textContent, /Autonomous loop active/);
+    }
+  }
+  const order = [...view.querySelectorAll('[data-role]')].map(node => node.dataset.role);
+  assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-configured-profile"), "Restart sits with the PM state at the top");
+  assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-auto-start"));
+  assert.match(view.textContent, /When this project opens/, "Auto start is a next-open preference, apart from the state");
 });
 
 // Issue #7646 AC-6 (A-26): project settings carry a row naming the PM that

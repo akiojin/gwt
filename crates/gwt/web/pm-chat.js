@@ -1178,6 +1178,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function submitDraft(event) {
     event?.preventDefault();
     if (disposed || chatSend?.status === 'pending' || !draft.value.trim()) return;
+    // Issue #8510: a send moves the conversation to the bottom; renderChat then
+    // keeps following because the reader is at the tail.
+    chatLog.scrollTop = chatLog.scrollHeight;
     const target = latestDecisions.items.find(item => item.id === replyTarget);
     if (target) {
       if (!pendingDecision) sendDecisionAnswer(target, draft.value.trim(), true);

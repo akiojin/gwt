@@ -215,10 +215,12 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       await actualViewReady(reopened);
       await command(reopened, agent, "test \"$GWT_PW1\" = \"$$\" && printf 'GWT_%s\\n' 'AFTER_CONTINUE'", "GWT_AFTER_CONTINUE");
       await reopened.setViewportSize({ width: 1440, height: 900 });
+      // Issue #8511: the project execution line sits with the project
+      // stop/start in Settings > Issues, not on Agents.
       await reopened.locator('.op-rail__surface[data-surface="agents"]').click();
-      await expect(reopened.locator('.agents-surface [data-project-execution-status]')).toContainText('Saved choice: Continue');
-      await reopened.locator('.agents-surface').getByRole('button', { name: 'Project Manager settings', exact: true }).click();
-      await expect(reopened.locator('[data-settings-panel="project-manager"] [data-project-execution-status]').first()).toContainText('Saved choice: Continue');
+      await expect(reopened.locator('.agents-surface [data-project-execution-status]')).toHaveCount(0);
+      await reopened.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
+      await expect(reopened.locator('[data-settings-panel="issues"] [data-settings-launch-action="project-autonomy"] [data-project-execution-status]').first()).toContainText('Saved choice: Continue');
       await reopened.screenshot({ path: testInfo.outputPath(`project-execution-settings-${theme}.png`) });
 
       // Hub close is explicitly project-wide, even with an actual view left.
