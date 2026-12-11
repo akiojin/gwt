@@ -10604,6 +10604,7 @@ mod tests {
                 .send((read, take_registry_io_for_test().durability_confirmations))
                 .ok();
         });
+        // test-hygiene: allow-wall-clock-deadline The held locks are proven by the holder's channel; a read that waits for them never returns, so the timeout only turns that hang into a failure.
         let outcome = done_rx.recv_timeout(std::time::Duration::from_secs(20));
         release_tx.send(()).unwrap();
         holder.join().unwrap();
