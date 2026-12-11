@@ -5729,12 +5729,19 @@ mod tests {
         events: &Arc<Mutex<Vec<UserEvent>>>,
         predicate: impl Fn(&[UserEvent]) -> bool,
     ) {
-        for _ in 0..800 {
+        // SPEC #4740: the recorded event decides the verdict. A runtime that
+        // never records it is stopped by the shared hang guard.
+        let started = std::time::Instant::now();
+        loop {
             {
                 let events = events.lock().expect("event log");
                 if predicate(&events) {
                     return;
                 }
+            }
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the recorded event decides the verdict.
+            if started.elapsed() >= gwt_core::deadline_budget::HANG_GUARD {
+                break;
             }
             // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
             std::thread::sleep(Duration::from_millis(25));

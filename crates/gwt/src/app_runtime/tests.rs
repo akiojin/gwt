@@ -2500,12 +2500,23 @@ fn apply_recorded_window_close_finalized(
     )
 }
 
+/// Wait for an event the runtime must record.
+///
+/// SPEC #4740: the recorded event decides the verdict. A runtime that never
+/// records it is stopped by the shared hang guard instead of a per-call limit
+/// a loaded runner can spend before the event arrives.
 fn wait_for_recorded_event(
     label: &str,
     events: &Arc<Mutex<Vec<UserEvent>>>,
     predicate: impl Fn(&[UserEvent]) -> bool,
 ) {
-    wait_for_recorded_event_with_timeout(label, events, Duration::from_secs(20), predicate);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only; the recorded event decides the verdict.
+    wait_for_recorded_event_with_timeout(
+        label,
+        events,
+        gwt_core::deadline_budget::HANG_GUARD,
+        predicate,
+    );
 }
 
 fn wait_for_recorded_event_with_timeout(
