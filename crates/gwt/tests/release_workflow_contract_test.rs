@@ -155,9 +155,9 @@ fn develop_pushes_publish_a_prerelease_candidate() {
     assert!(workflow.contains("github.ref == 'refs/heads/develop'"));
     assert!(workflow.contains("python3 scripts/release_candidate.py next"));
     let create = workflow
-        .split("- name: Create GitHub Release")
+        .split("- name: Publish GitHub Release")
         .nth(1)
-        .and_then(|rest| rest.split("- name: Upload to GitHub Release").next())
+        .and_then(|rest| rest.split("- name: ").next())
         .expect("workflow must keep the release creation step");
     assert!(
         create.contains("--prerelease"),
@@ -167,9 +167,11 @@ fn develop_pushes_publish_a_prerelease_candidate() {
 
 /// Issue #8213: v9.187.0-rc.4 and rc.9 were left as drafts with no assets.
 /// Both runs created the draft in `create-tag` and then lost a build job, so
-/// `upload-release` was skipped and nothing removed the draft. The release is
-/// created only once every build job has succeeded, so a failed or cancelled
-/// build leaves a tag and no release.
+/// `upload-release` was skipped and nothing removed the draft. A draft created
+/// before the asset upload is also left behind when a run is cancelled between
+/// the two (the workflow cancels superseded runs). The release is therefore
+/// created in one final step, with every asset already downloaded, after every
+/// build job has succeeded.
 #[test]
 fn the_release_is_created_only_after_every_build_succeeded() {
     let workflow = release_workflow();
@@ -188,22 +190,30 @@ fn the_release_is_created_only_after_every_build_succeeded() {
         .nth(1)
         .expect("release.yml must keep the upload-release job");
     assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg]"));
-    let create = upload
-        .find("gh release create")
-        .expect("upload-release must create the release");
-    let assets = upload
-        .find("uses: softprops/action-gh-release@")
-        .expect("upload-release must upload the assets");
+    let download = upload
+        .find("uses: actions/download-artifact@")
+        .expect("upload-release must download every asset first");
     let publish = upload
-        .find("--draft=false")
-        .expect("upload-release must publish the release");
+        .split("- name: Publish GitHub Release")
+        .nth(1)
+        .and_then(|rest| rest.split("- name: ").next())
+        .expect("upload-release must publish the release in one final step");
+    assert!(download < upload.find("- name: Publish GitHub Release").unwrap());
     assert!(
-        create < assets && assets < publish,
-        "the draft is created, filled, then published"
+        publish.contains("gh release create \"$TAG_NAME\" \"${ASSETS[@]}\""),
+        "the release must be created together with its assets: {publish}"
     );
     assert!(
-        upload.contains("gh release view \"$TAG_NAME\""),
-        "a re-run must reuse the draft an earlier attempt created"
+        !upload.contains("--draft\n") && !upload.contains("--draft \\"),
+        "the release must never be created as a draft that a cancelled run leaves behind"
+    );
+    assert!(
+        !upload.contains("softprops/action-gh-release"),
+        "assets are uploaded by the publish step, not a separate step after creation"
+    );
+    assert!(
+        publish.contains("--clobber") && publish.contains("--draft=false"),
+        "a re-run must fill and publish a draft an older run left"
     );
 }
 
