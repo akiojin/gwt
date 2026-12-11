@@ -174,9 +174,6 @@ crates/gwt/src/cli/verification_lease/admission.rs|declared_wrapper_and_other_pr
 crates/gwt/src/cli/verification_lease/admission.rs|known_node_test_uses_one_slot_and_unknown_node_stays_exclusive|assert_eq!(admission.command_progress().timeout(),None)|1
 crates/gwt/src/cli/workspace.rs|workspace_ensure_returns_with_828_work_items_and_five_pending_transactions|assert!(elapsed<Duration::from_secs(5),)|1
 crates/gwt/src/daemon_runtime.rs|bounded_user_prompt_uses_plain_http_without_a_process_warm_client|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+Duration::from_millis(250),)|1
-crates/gwt/src/daemon_subscriber.rs|materializer_subscriber_holds_presence_only_for_its_live_connection|tokio::time::timeout(Duration::from_secs(1),async|2
-crates/gwt/src/daemon_subscriber.rs|materializer_subscriber_reasserts_role_after_forced_disconnect|tokio::time::timeout(Duration::from_secs(3),async|1
-crates/gwt/src/daemon_subscriber.rs|subscriber_with_resolver_picks_up_endpoint_after_initial_failure|tokio::time::timeout(Duration::from_secs(3),async|1
 crates/gwt/src/dispatch_watchdog.rs|blocked_warning_does_not_block_persistence_or_dispatch_shutdown|entered_rx.recv_timeout(Duration::from_secs(5)).unwrap()|1
 crates/gwt/src/dispatch_watchdog.rs|blocked_warning_does_not_block_persistence_or_dispatch_shutdown|letpersisted=persisted_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/dispatch_watchdog.rs|blocked_warning_does_not_block_persistence_or_dispatch_shutdown|letprogressed=completed_rx.recv_timeout(Duration::from_secs(5)).is_ok()|1

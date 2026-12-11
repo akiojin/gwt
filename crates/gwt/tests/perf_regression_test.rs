@@ -11,8 +11,8 @@
 //! 2. The collector's own cost — a representative burst must stay inside the
 //!    normative UI response budget per sample, which is three orders of
 //!    magnitude above what the path actually costs.
-//! 3. Aggregation scaling — a same-run relative check that catches an
-//!    accidentally quadratic `summarize`.
+//! 3. Aggregation scaling — a same-run relative check on cumulative allocation
+//!    bytes that catches a `summarize` whose allocation grows quadratically.
 //! 4. Session census — cumulative allocation bytes and no Session ledger decode
 //!    for six thousand historical runtime namespaces.
 
@@ -424,8 +424,13 @@ fn collecting_one_sample_stays_far_inside_the_ui_response_budget() {
 }
 
 /// Same-run relative basis (FR-008): aggregating ten times the records must not
-/// cost anywhere near a hundred times as much. This is the shape of regression
-/// an accidental nested scan over targets would introduce.
+/// allocate anywhere near a hundred times as much. Cumulative allocation is the
+/// measured work because it is identical on every run: the elapsed-time ratio
+/// this test used before moved with runner load and failed CI on a correct
+/// `summarize` (SPEC #4740). It catches per-record work that grows with the
+/// records already aggregated whenever that work allocates (re-cloning the
+/// accumulated values, rebuilding the index). Superlinear work that allocates
+/// nothing is not measured here.
 #[test]
 fn summary_aggregation_scales_linearly_with_the_record_count() {
     let budgets = PerfBudgets::default();
@@ -446,26 +451,26 @@ fn summary_aggregation_scales_linearly_with_the_record_count() {
         })
         .collect();
 
-    let small_elapsed = time_summarize(&small, &budgets);
-    let large_elapsed = time_summarize(&large, &budgets);
+    let small_bytes = summarize_allocated_bytes(&small, &budgets);
+    let large_bytes = summarize_allocated_bytes(&large, &budgets);
 
-    let ratio = large_elapsed.as_secs_f64() / small_elapsed.as_secs_f64().max(1e-6);
+    let ratio = large_bytes as f64 / small_bytes as f64;
+    eprintln!("summarize allocated {small_bytes} bytes for 2000 records, {large_bytes} for 20000 ({ratio:.2}x)");
     assert!(
-        ratio < 40.0,
-        "aggregating 10x the records cost {ratio:.1}x as much; \
+        ratio < 10.0,
+        "aggregating 10x the records allocated {ratio:.1}x as much \
+         ({small_bytes} -> {large_bytes} bytes); \
          summarize must stay linear in the record count"
     );
 }
 
-fn time_summarize(records: &[PerfLogRecord], budgets: &PerfBudgets) -> Duration {
-    // Three runs, best of, so one scheduler hiccup does not decide the ratio.
-    (0..3)
-        .map(|_| {
-            let started = Instant::now();
-            let summary = summarize(records, budgets, None);
-            assert!(summary.sample_count > 0);
-            started.elapsed()
-        })
-        .min()
-        .expect("at least one run")
+fn summarize_allocated_bytes(records: &[PerfLogRecord], budgets: &PerfBudgets) -> usize {
+    CENSUS_ALLOCATED_BYTES.with(|counter| counter.set(Some(0)));
+    let summary = summarize(records, budgets, None);
+    let allocated_bytes = CENSUS_ALLOCATED_BYTES
+        .with(|counter| counter.replace(None))
+        .expect("active allocation measurement");
+    assert!(summary.sample_count > 0);
+    assert!(allocated_bytes > 0, "summarize must have been measured");
+    allocated_bytes
 }
