@@ -24,7 +24,6 @@ crates/gwt/src/agent_capacity.rs|target_measurement_rejects_root_removed_before_
 crates/gwt/src/agent_capacity.rs|target_measurement_rejects_root_removed_before_completion|assert_eq!(walk.advance(&mut2,Instant::now()+Duration::from_secs(1)).unwrap(),None)|1
 crates/gwt/src/agent_capacity.rs|target_measurement_skips_a_child_removed_between_refreshes|assert_eq!(walk.advance(&mut1,Instant::now()+Duration::from_secs(1)).unwrap(),None)|1
 crates/gwt/src/agent_capacity.rs|target_measurement_skips_a_child_removed_between_refreshes|assert_eq!(walk.advance(&mut100,Instant::now()+Duration::from_secs(1)).unwrap(),Some(7))|1
-crates/gwt/src/agent_project_state.rs|authenticated_work_terminalization_revalidates_session_after_lock_wait|resolved_rx.recv_timeout(std::time::Duration::from_secs(5)).expect()|1
 crates/gwt/src/app_runtime/native_project_picker.rs|run_observed_picker|letresult=pick_project_folder(Instant::now()+Duration::from_secs(3))|1
 crates/gwt/src/app_runtime/persist_dispatcher.rs|durable_workspace_barrier_orders_exact_window_after_inflight_snapshot|Ok(result)=>result,Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>barrier_done_rx.recv_timeout(Duration::from_secs(5)).expect(),Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>|1
 crates/gwt/src/app_runtime/persist_dispatcher.rs|durable_workspace_barrier_orders_exact_window_after_inflight_snapshot|letearly_result=barrier_done_rx.recv_timeout(Duration::from_millis(100))|1
@@ -32,7 +31,6 @@ crates/gwt/src/app_runtime/persist_dispatcher.rs|durable_workspace_barrier_order
 crates/gwt/src/app_runtime/persist_dispatcher.rs|enqueue_burst_does_not_wait_for_blocked_disk_write|letburst_done=burst_done_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/app_runtime/persist_dispatcher.rs|enqueue_burst_does_not_wait_for_blocked_disk_write|letwrite_started=write_started_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/app_runtime/persist_dispatcher.rs|wait_idle|letdeadline=Instant::now()+timeout|1
-crates/gwt/src/app_runtime/pty_io.rs|hold_process_close_finalizer_worker_for_test|started_receiver.recv_timeout(Duration::from_secs(5)).expect()|1
 crates/gwt/src/app_runtime/tests.rs|dispatch_launch_materialization_request|wait_for_recorded_event(label,recorded_events,|events||1
 crates/gwt/src/app_runtime/tests.rs|drain_pm_worktree_preparation|wait_for_recorded_event(,recorded_events,|events||1
 crates/gwt/src/app_runtime/tests.rs|drop|letdeadline=Instant::now()+Duration::from_secs(20)|1
@@ -122,7 +120,6 @@ crates/gwt/src/app_runtime/tests/terminal_lifecycle_tests.rs|spawn_work_merge_st
 crates/gwt/src/app_runtime/tests/terminal_lifecycle_tests.rs|startup_orphan_intake_prune_dispatch_returns_before_inspection_finishes|assert_eq!(started_rx.recv_timeout(Duration::from_secs(1)).expect(),repo)|1
 crates/gwt/src/app_runtime/tests/terminal_lifecycle_tests.rs|stop_window_runtime_records_paused_work_off_the_event_loop|assert!(stop_call<Duration::from_secs(2),)|1
 crates/gwt/src/app_runtime/tests/workspace_resume_tests.rs|workspace_cleanup_failure_does_not_emit_done_work_item|wait_for_recorded_event(,&events,|events||1
-crates/gwt/src/cli/action_obligation.rs|prompt_lease_wait_is_bounded_by_the_hook_operation_deadline|release_rx.recv_timeout(std::time::Duration::from_secs(2)).expect()|1
 crates/gwt/src/cli/build.rs|receive_abort|self.abort_rx.recv_timeout(Duration::from_secs(2)).expect()|1
 crates/gwt/src/cli/build.rs|receive|self.request_rx.recv_timeout(Duration::from_secs(2)).expect()|1
 crates/gwt/src/cli/build.rs|receive|self.rx.recv_timeout(Duration::from_secs(2)).expect()|1
@@ -156,8 +153,6 @@ crates/gwt/src/cli/daemon/server.rs|routine_controls_invalidate_scan_without_rev
 crates/gwt/src/cli/daemon/server.rs|spawn_issue_monitor_effect|while!Path::new(&release).exists()&&Instant::now()<deadline|1
 crates/gwt/src/cli/daemon/server.rs|spawn_issue_monitor_scan|letdeadline=Instant::now()+ISSUE_MONITOR_SCAN_TIMEOUT|1
 crates/gwt/src/cli/daemon/server.rs|startup_marker_lock_timeout_remains_retryable_without_changing_authority|assert!(started.elapsed()<CONTENDED_BUDGET*8)|1
-crates/gwt/src/cli/daemon/subscribe_resolver.rs|slow_live_and_healthy_live_authorities_fail_closed|await_resolver.recv_timeout(Duration::from_secs(2)).expect()|1
-crates/gwt/src/cli/daemon/transport.rs|connect_to_an_unbound_address_fails|letresult=tokio::time::timeout(std::time::Duration::from_secs(5),IpcStream::connect(&bind.to_string_lossy()),).await.expect()|1
 crates/gwt/src/cli/daemon/verification_host.rs|cancellation_disconnects_only_its_delegated_tree|assert!(std::time::Instant::now()<safety,)|1
 crates/gwt/src/cli/daemon/verification_host.rs|cancellation_disconnects_only_its_delegated_tree|letoutcome=tokio::time::timeout(Duration::from_secs(30),&mutrunner).await|1
 crates/gwt/src/cli/daemon/verification_host.rs|cancellation_disconnects_only_its_delegated_tree|letsafety=std::time::Instant::now()+Duration::from_secs(30)|2
@@ -172,7 +167,6 @@ crates/gwt/src/cli/execution_state.rs|leased_active_binding_times_out_session_co
 crates/gwt/src/cli/execution_state.rs|settle_refuses_with_retry_while_lease_is_held|let_=release_rx.recv_timeout(std::time::Duration::from_secs(10))|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|load_user_prompt_board_read_inline_with|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,)|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_board_read_inherits_deadline_and_fails_open|assert!(deadline.saturating_duration_since(std::time::Instant::now())<=USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE)|1
-crates/gwt/src/cli/hook/event_dispatcher.rs|issue_4686_prompt_reads_board_while_the_writer_lock_is_held|release_rx.recv_timeout(Duration::from_secs(30)).expect()|1
 crates/gwt/src/cli/hook/known_workarounds.rs|exceeding_the_time_budget_falls_back_to_the_unchanged_denial|assert!(started.elapsed()<Duration::from_secs(2),)|1
 crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_5391_a_hundred_prompts_preserve_prior_freshness_without_repeating_a_failed_refresh|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now()+std::time::Duration::from_secs(30),)|1
 crates/gwt/src/cli/hook/runtime_state.rs|runtime_state_env_lock_shares_crate_wide_env_lock|assert!(rx.recv_timeout(Duration::from_millis(50)).is_err(),)|1
@@ -189,11 +183,9 @@ crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_aut
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letaddress=address_rx.recv_timeout(std::time::Duration::from_secs(5)).expect()|1
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letmessage=tokio::time::timeout(std::time::Duration::from_secs(5),socket.next()).await.expect().expect().expect()|1
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letmutsocket=tokio::time::timeout(std::time::Duration::from_secs(5),tokio_tungstenite::accept_hdr_async(stream,|request:&tokio_tungstenite::tungstenite::handshake::server::Request,response:tokio_tungstenite::tungstenite::handshake::server::Response||1
-crates/gwt/src/cli/json_envelope.rs|pane_name_waits_for_its_exact_assigned_result_without_a_target_claim|let(stream,_)=tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD,listener.accept()).await.expect().unwrap()|1
 crates/gwt/src/cli/pane.rs|request_window_list_outlasts_a_multi_second_backend_stall|matchtokio::time::timeout(Duration::from_millis(200),socket.next()).await|1
 crates/gwt/src/cli/search.rs|run_reports_stale_metadata_and_not_ready_exit|assert!(std::time::Instant::now()<deadline,)|1
 crates/gwt/src/cli/search.rs|run_reports_stale_metadata_and_not_ready_exit|letdeadline=std::time::Instant::now()+std::time::Duration::from_secs(20)|1
-crates/gwt/src/cli/trusted_store.rs|write_lease_refuses_second_writer_with_explicit_retry|let_=release_rx.recv_timeout(Duration::from_secs(10))|1
 crates/gwt/src/cli/verification_lease.rs|windows_reclaimer_terminates_the_confirmed_holder|Ok(Some(_))=>breaktrue,Ok(None)ifresult.is_ok()&&Instant::now()<deadline=>|1
 crates/gwt/src/cli/verification_lease.rs|windows_reclaimer_terminates_the_confirmed_holder|letdeadline=Instant::now()+Duration::from_secs(10)|1
 crates/gwt/src/cli/verification_lease/admission.rs|admit_acquires_the_lease_in_process_and_releases_on_drop|assert_eq!(admission.command_progress().timeout(),Some(Duration::from_secs(20*60)))|1
@@ -219,7 +211,6 @@ crates/gwt/src/dispatch_watchdog.rs|reports_a_handler_while_its_guard_is_still_a
 crates/gwt/src/dispatch_watchdog.rs|stall_append_returns_when_another_writer_keeps_the_ledger_locked|letresult=rx.recv_timeout(Duration::from_secs(10))|1
 crates/gwt/src/embedded_server.rs|answer_control_open|letdeadline=Instant::now()+Duration::from_secs(10)|1
 crates/gwt/src/embedded_server.rs|answer_control_open|whileInstant::now()<deadline|1
-crates/gwt/src/error_report.rs|flush_backend_errors|completed.recv_timeout(std::time::Duration::from_secs(10)).expect()|1
 crates/gwt/src/index_search.rs|hanging_git_context_probe_is_bounded_and_maps_to_search_unavailable|assert!(started.elapsed()<Duration::from_secs(2),,started.elapsed())|1
 crates/gwt/src/index_search.rs|queued_rebuild_runner_hang_settles_on_the_repair_budget_not_the_search_deadline|assert!(settled_after>=Duration::from_secs(3),)|1
 crates/gwt/src/index_search.rs|queued_rebuild_runner_hang_settles_on_the_repair_budget_not_the_search_deadline|letsearch_expiry=Instant::now()+Duration::from_secs(1)|1
@@ -260,7 +251,6 @@ crates/gwt/src/main.rs|test_agent_backend_connection_replies_through_async_dispa
 crates/gwt/src/main.rs|test_backend_connection_replies_through_async_dispatch|wait_for_recorded_event(,&events,|events||1
 crates/gwt/src/main.rs|wait_for_active_work_projection|assert!(Instant::now()<deadline,)|1
 crates/gwt/src/main.rs|wait_for_active_work_projection|letdeadline=Instant::now()+Duration::from_secs(5)|1
-crates/gwt/src/pane_runtime.rs|workers_deliver_output_and_confirmed_exit_without_a_gui|whileletOk((source,event))=receiver.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/perf/global.rs|collection_stays_inside_its_own_cpu_budget_over_a_burst|assert!(elapsed<Duration::from_secs(20),)|1
 crates/gwt/src/start_work.rs|launch_agent_base_branch_stops_hanging_git_at_operation_deadline|assert!(started.elapsed()<std::time::Duration::from_millis(1_500),,started.elapsed())|1
 crates/gwt/tests/ci_apt_lock_contract_test.rs|a_held_lock_fails_fast_with_contention_reason|assert!(elapsed.as_secs()<30,)|1
