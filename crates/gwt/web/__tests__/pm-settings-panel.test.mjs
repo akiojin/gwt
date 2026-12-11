@@ -593,7 +593,9 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   const { document, panel, sent } = fixture();
   const block = { kind: "launch_failed", permanent: false, restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager in Settings.", observed_at: "2026-11-17T10:00:00Z" };
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, running_agent_id: null, start_block: block });
-  const line = required(document, '[data-role="pm-start-block"]');
+  // Issue #8511: the start block is the one PM state line, not a second line.
+  assert.equal(document.querySelector('[data-role="pm-start-block"]'), null);
+  const line = required(document, '[data-role="pm-running-as"]');
   assert.equal(line.hidden, false);
   assert.equal(line.textContent, "The Project Manager is not running: the launch was refused. Press Restart Project Manager in Settings.");
   const restart = required(document, '[data-role="pm-restart"]');
@@ -693,7 +695,7 @@ test("FR-026: PM 設定の CSS は Operator トークンのみを使う", () => 
 });
 
 test("FR-132: app owns one controller and applies pm_status to it", () => {
-  assert.match(appJs, /import \{ createPmSettingsPanel \} from "\/pm-settings-panel\.js"/);
+  assert.match(appJs, /import \{ createPmSettingsPanel, projectManagerState \} from "\/pm-settings-panel\.js"/);
   assert.equal(
     appJs.match(/\bcreatePmSettingsPanel\s*\(/g)?.length ?? 0,
     1,
@@ -795,14 +797,51 @@ test("a late PM receipt after authority revocation cannot restore edits or repla
   assert.equal(c.model.read().targets['pm:pm-member'].draft.model, 'reviewed draft');
 });
 
-test("PM settings shows the selected project execution separately from profile defaults", async () => {
+// Issue #8511: the project execution line (Waiting while a window is open) is
+// not a PM state; it lives with the project stop/start in Settings > Issues.
+test("PM settings do not show the project execution line", async () => {
   const { createProjectExecutionPolicyModel } = await import('../project-execution-policy-model.js');
   const policy = createProjectExecutionPolicyModel('alpha');
-  const { views, sent } = fixture({ executionModel: policy.model, mounts: 2 });
-  for (const view of views) assert.match(view.querySelector('[data-project-execution-status]')?.textContent || '', /Alpha.*Unknown/);
+  const { views, panel } = fixture({ executionModel: policy.model });
+  panel.applyStatus(RUNNING_STATUS);
   policy.applyStatus({ project_key: 'alpha', generation: 1, revision: 2, choice: 'continue', effective_state: 'waiting', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z' });
-  for (const view of views) assert.match(view.querySelector('[data-project-execution-status]').textContent, /Waiting.*Continue/);
-  assert.deepEqual(sent, []);
+  assert.equal(views[0].querySelector('[data-project-execution-status]'), null);
+  assert.doesNotMatch(views[0].textContent, /Waiting|Saved choice/);
+  assert.match(appJs, /createProjectAutonomyControl: options => \{[\s\S]{0,240}mountProjectExecutionStatus\(control\.element/,
+    "the project execution line moves next to the project stop/start control");
+});
+
+// Issue #8511: one PM state from pm_status; never "patrolling" while stopped.
+test("Agents shows exactly one PM state line, and the patrol line only while the PM runs", () => {
+  const { panel, views } = fixture();
+  const view = views[0];
+  const line = () => required(view, '[data-role="pm-running-as"]');
+  const patrol = () => required(view, '[data-role="pm-autonomy-status"]');
+  const block = { kind: "launch_failed", restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager.", observed_at: "2026-12-11T00:00:00Z" };
+  const cases = [
+    [RUNNING_STATUS, "running", /^Running as: Claude Code$/, "Autonomous loop active"],
+    [{ ...RUNNING_STATUS, paused: true }, "running", /^Running as/, "Autonomous loop stopped with the project"],
+    [{ ...RUNNING_STATUS, is_running: false, running_agent_id: null }, "stopped", /^Not running$/, null],
+    [{ ...RUNNING_STATUS, is_running: false, start_block: block }, "stopped", /not running: the launch was refused/, null],
+    [{ ...RUNNING_STATUS, is_running: false, start_block: { ...block, restart_clears_it: false } }, "blocked", /cannot start: the launch was refused\. Restarting will not clear this/, null],
+  ];
+  for (const [status, kind, text, patrolText] of cases) {
+    panel.applyStatus(status);
+    assert.equal(line().dataset.pmState, kind);
+    assert.match(line().textContent, text);
+    assert.equal(view.querySelectorAll('[data-role="pm-running-as"], [data-role="pm-start-block"]').length, 1);
+    if (patrolText) {
+      assert.equal(patrol().hidden, false);
+      assert.equal(patrol().textContent, patrolText);
+    } else {
+      assert.equal(patrol().hidden, true, `${kind}: a stopped PM is never shown as patrolling`);
+      assert.doesNotMatch(view.textContent, /Autonomous loop active/);
+    }
+  }
+  const order = [...view.querySelectorAll('[data-role]')].map(node => node.dataset.role);
+  assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-configured-profile"), "Restart sits with the PM state at the top");
+  assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-auto-start"));
+  assert.match(view.textContent, /When this project opens/, "Auto start is a next-open preference, apart from the state");
 });
 
 // Issue #7646 AC-6 (A-26): project settings carry a row naming the PM that

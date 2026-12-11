@@ -985,15 +985,17 @@ test("PM entries reveal Team from Past with known and unknown members", async ()
 });
 
 
-test("Agents labels its project execution and opens the existing shared PM editor", async () => {
+// Issue #8511: the project execution line is not a PM state and leaves Agents;
+// the PM operations sit at the top of Team, above member registration.
+test("Agents shows no project execution line and puts the PM operations above registration", async () => {
   const { createProjectExecutionPolicyModel } = await import('../project-execution-policy-model.js');
   const policy = createProjectExecutionPolicyModel('alpha');
   const f = await fixture({ executionModel: policy.model });
-  assert.match(f.surface.element.querySelector('[data-project-execution-status]')?.textContent || '', /Alpha.*Unknown/);
-  let request = null; f.document.addEventListener('settings:open', event => { request = event.detail; });
-  [...f.surface.element.querySelectorAll('button')].find(button => button.textContent === 'Project Manager settings').click();
-  assert.deepEqual(request, { target: 'project-manager', surface_owner: 'pm' });
-  assert.deepEqual(f.added, []); f.surface.dispose();
+  assert.equal(f.surface.element.querySelector('[data-project-execution-status]'), null);
+  assert.ok(![...f.surface.element.querySelectorAll('button')].some(button => button.textContent === 'Project Manager settings'));
+  const team = f.surface.element.querySelector('.roster-team');
+  assert.equal(team.firstElementChild.dataset.role, 'pm-project-operations');
+  f.surface.dispose();
 });
 
 // Issue #7646 AC-3: the ledger order is the assignee priority, so every row

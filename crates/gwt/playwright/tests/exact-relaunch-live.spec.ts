@@ -1461,7 +1461,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(operations).toBeVisible();
       await expect(interval).toHaveValue("90");
       await expect(autoStart).not.toBeChecked();
-      await expect(operations.locator('[data-role="pm-autonomy-status"]')).toHaveText("Autonomous loop stopped with the project");
+      // Issue #8511: this PM is not running, so no patrol line is shown.
+      await expect(operations.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
+      await expect(operations.locator('[data-role="pm-running-as"]')).toHaveText("Not running");
       await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("gpt-6.1-sol");
       await expect(detail.locator('[data-member-tuning-field="reasoning"]')).toHaveValue("low");
       expect(await pmSettings(pmSettingsPath)).toEqual(savedPm);

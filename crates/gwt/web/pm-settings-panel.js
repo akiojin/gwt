@@ -5,7 +5,6 @@
 // rendering cannot grow separate mutation paths.
 
 import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
-import { mountProjectExecutionStatus } from "./project-execution-policy-model.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { agentAvatar } from "./agent-avatar.js";
 
@@ -107,7 +106,26 @@ function agentLabel(state, agentId) {
   return match ? match.name : agentId;
 }
 
-export function createPmSettingsPanel({ document, executionModel, projectTitle, send, confirm, scheduleFrame, projectKey, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {}, onReloadProfile = null } = {}) {
+// Issue #8511: the one Project Manager state, decided from pm_status alone.
+// Agents and the rail PM dot both read it, so they never disagree.
+function pmStateOf(state) {
+  if (!state?.available) return { kind: "unavailable", text: "Project Manager unavailable for this project." };
+  if (state.isRunning) return { kind: "running", text: "Running" };
+  const block = state.startBlock;
+  if (block && !block.restartClearsIt) {
+    return { kind: "blocked", text: `The Project Manager cannot start: ${block.reason}. `
+      + `Restarting will not clear this. ${block.requiredOperation}` };
+  }
+  if (block) return { kind: "stopped", text: `The Project Manager is not running: ${block.reason}. ${block.requiredOperation}` };
+  return { kind: "stopped", text: "Not running" };
+}
+
+export function projectManagerState(status) {
+  const own = status?.available === true;
+  return pmStateOf(own ? normalizeStatus(status) : { available: false });
+}
+
+export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {}, onReloadProfile = null } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
   const ask = typeof confirm === "function"
@@ -133,7 +151,6 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
   function releaseMount(container) {
     const view = mounts.get(container);
     view?.unsubscribe?.();
-    view?.releaseExecution?.();
     view?.explanations.dispose();
     mounts.delete(container);
   }
@@ -170,13 +187,14 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
     if (state.runningReasoning) {
       runningProfile.push(`Effort: ${state.runningReasoning}`);
     }
-    view.runningLine.textContent = !state.available
-      ? "Project Manager unavailable for this project."
-      : state.isRunning && runningName
-        ? `Running as: ${runningProfile.join(" · ")}`
-        : "Not running";
-    view.autonomyStatus.textContent = !state.available
-      ? "Autonomous loop unavailable"
+    const pmState = pmStateOf(state);
+    view.runningLine.dataset.pmState = pmState.kind;
+    view.runningLine.textContent = pmState.kind === "running" && runningName
+      ? `Running as: ${runningProfile.join(" · ")}`
+      : pmState.text;
+    // The patrol only runs while the PM does; a stopped PM never reads as patrolling.
+    view.autonomyStatus.hidden = pmState.kind !== "running";
+    view.autonomyStatus.textContent = pmState.kind !== "running" ? ""
       : state.paused ? "Autonomous loop stopped with the project" : "Autonomous loop active";
     setControlExplanation(view.autonomyStatus,
       `${view.autonomyStatus.textContent}. ${PATROL_HELP}`, "pm-autonomy-status");
@@ -213,18 +231,9 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
       control.disabled = !canEdit();
     }
     // #4486 AC-7: when the PM is held back by something a Restart cannot
-    // clear, say so and name the operation that can. Leaving the button live
-    // invites people to press it repeatedly while nothing changes.
-    const block = state.available ? state.startBlock : null;
-    const blockHoldsRestart = Boolean(block) && !block.restartClearsIt;
-    view.startBlockLine.hidden = !block;
-    view.startBlockLine.textContent = !block
-      ? ""
-      : block.restartClearsIt
-        ? `The Project Manager is not running: ${block.reason}. ${block.requiredOperation}`
-        : `The Project Manager cannot start: ${block.reason}. ` +
-          `Restarting will not clear this. ${block.requiredOperation}`;
-    if (blockHoldsRestart) view.restart.disabled = true;
+    // clear, the state line says so and names the operation that can. Leaving
+    // the button live invites people to press it repeatedly while nothing changes.
+    if (pmState.kind === "blocked") view.restart.disabled = true;
     view.intervalError.hidden = true;
     view.intervalError.textContent = "";
     view.intervalInput.setAttribute("aria-invalid", "false");
@@ -273,7 +282,6 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
     const section = el("div", "settings-section");
     const heading = el("h3", "settings-section-heading");
     section.appendChild(heading);
-    const releaseExecution = executionModel ? mountProjectExecutionStatus(section, executionModel, { projectTitle }) : null;
 
     const watching = el("div", "settings-field pm-watching");
     watching.dataset.role = "pm-watching";
@@ -296,6 +304,12 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
     autonomyStatus.setAttribute("aria-live", "polite");
     section.appendChild(autonomyStatus);
     section.appendChild(el("p", "settings-help", PATROL_HELP));
+
+    // Issue #8511: Restart sits with the PM state, above everything else.
+    const restart = el("button", "wizard-button", "Restart Project Manager");
+    restart.type = "button";
+    restart.dataset.role = "pm-restart";
+    section.appendChild(restart);
 
     const pendingChip = el(
       "p",
@@ -341,19 +355,12 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
     autoStartInput.type = "checkbox";
     autoStartInput.dataset.role = "pm-auto-start";
     autoField.appendChild(autoStartInput);
-    autoField.appendChild(el("span", "", "Auto start"));
+    autoField.appendChild(el("span", "", "Auto start when this project opens"));
+    // A preference for the next open, kept apart from the current state above.
+    section.appendChild(el("span", "settings-label", "When this project opens"));
     section.appendChild(autoField);
     section.appendChild(el("p", "settings-help", AUTO_START_HELP));
 
-    const startBlockLine = el("p", "settings-status");
-    startBlockLine.dataset.role = "pm-start-block";
-    startBlockLine.hidden = true;
-    section.appendChild(startBlockLine);
-
-    const restart = el("button", "wizard-button", "Restart Project Manager");
-    restart.type = "button";
-    restart.dataset.role = "pm-restart";
-    section.appendChild(restart);
     container.appendChild(section);
 
     for (const [control, text, key] of [
@@ -367,7 +374,6 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
 
     const view = {
       heading, navigate, profileStatus, openMember, reload, watchingAvatar, watchingName,
-      releaseExecution,
       autoStartInput,
       autonomyStatus,
       explanations,
@@ -376,7 +382,6 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
       pendingChip,
       restart,
       runningLine,
-      startBlockLine,
     };
 
     intervalInput.addEventListener("change", () => sendLoopInterval(view));
