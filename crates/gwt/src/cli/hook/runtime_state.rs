@@ -1305,12 +1305,10 @@ mod tests {
             tx.send(()).expect("send lock acquired");
         });
 
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("env lock probe thread started");
+        gwt_core::test_support::recv_event(&started_rx, "the env lock probe thread starting");
         assert!(
-            // test-hygiene: allow-short-duration Negative observation window while this thread holds the lock; the probe cannot acquire it, so a longer window only slows the test.
-            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            // test-hygiene: allow-wall-clock-deadline Observes that the probe has not acquired the lock this thread holds; a slow probe only lengthens the absence, so load cannot fail it.
+            rx.recv_timeout(Duration::from_millis(50)).is_err(), // test-hygiene: allow-short-duration Negative observation window; a longer window only slows the test.
             "runtime_state tests must wait on the crate-wide env lock"
         );
         drop(global);

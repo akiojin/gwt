@@ -29052,9 +29052,10 @@ mod tests {
             )
             .unwrap()
         });
-        lease_acquired_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .unwrap();
+        gwt_core::test_support::recv_event(
+            &lease_acquired_rx,
+            "the holder acquiring the Session lease",
+        );
 
         let error = with_current_active_execution_binding_lease_wait(
             &gwt_core::paths::gwt_sessions_dir(),
@@ -29919,7 +29920,9 @@ mod tests {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&worktree, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                // Hold the lease until the test releases it or ends; a
+                // dropped sender also ends the wait.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
@@ -36797,7 +36800,9 @@ exit 1
             let holder = spawn_with_env(move || {
                 crate::cli::trusted_store::with_write_lease(&worktree, || {
                     acquired_tx.send(()).unwrap();
-                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                    // Hold the lease until the test releases it or ends; a
+                    // dropped sender also ends the wait.
+                    let _ = release_rx.recv();
                     Ok(())
                 })
                 .unwrap();

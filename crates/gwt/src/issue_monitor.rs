@@ -49453,10 +49453,9 @@ mod tests {
                     let result = clear_issue_monitor_authority_fence(&clear_path, &clear_fence);
                     done_tx.send(result).expect("signal clear completion");
                 });
-                started_rx
-                    .recv_timeout(std::time::Duration::from_secs(1))
-                    .expect("clear thread started");
+                gwt_core::test_support::recv_event(&started_rx, "the clear thread starting");
                 let completed_while_locked = done_rx
+                    // test-hygiene: allow-wall-clock-deadline Observes that the clear has not completed while this thread holds the prefs lock; a slow clear only lengthens the absence, so load cannot fail it.
                     .recv_timeout(std::time::Duration::from_millis(100))
                     .ok();
                 let fence_while_locked = load_issue_monitor_authority_fence(&prefs_path)?;
@@ -49467,9 +49466,10 @@ mod tests {
         let completed_early = completed_while_locked.is_some();
         let completion = match completed_while_locked {
             Some(result) => result,
-            None => done_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("clear completes after lock release"),
+            None => gwt_core::test_support::recv_event(
+                &done_rx,
+                "the clear completing after the lock release",
+            ),
         };
         clear_thread.join().expect("clear thread joins");
 
