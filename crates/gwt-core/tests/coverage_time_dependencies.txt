@@ -115,9 +115,6 @@ crates/gwt/src/cli/daemon/issue_monitor_admission.rs|assert_admission_while_scan
 crates/gwt/src/cli/daemon/issue_monitor_admission.rs|assert_admission_while_scan_blocked|tokio::time::timeout(Duration::from_secs(30),worker).await.unwrap().unwrap()|1
 crates/gwt/src/cli/daemon/issue_monitor_admission.rs|issue_5557_failed_scan_retries_before_the_long_poll|letretried=tokio::time::timeout(Duration::from_secs(30),second_scan.notified()).await.is_ok()|1
 crates/gwt/src/cli/daemon/issue_monitor_admission.rs|issue_5557_failed_scan_retries_before_the_long_poll|tokio::time::timeout(Duration::from_secs(30),worker).await.unwrap().unwrap()|1
-crates/gwt/src/cli/daemon/mod.rs|spawn_fake_subscribe_daemon|await_command_exit.recv_timeout(Duration::from_secs(5)).expect()|1
-crates/gwt/src/cli/daemon/mod.rs|spawn_fake_subscribe_daemon|ifInstant::now()>=deadline|1
-crates/gwt/src/cli/daemon/mod.rs|spawn_fake_subscribe_daemon|letdeadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt/src/cli/daemon/server.rs|assert_merge_reconciliation_failure_preserves_slots_and_launches|let_scan_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+Duration::from_secs(20),)|1
 crates/gwt/src/cli/daemon/server.rs|completed_scan_cannot_wait_past_deadline_for_prefs_lock_then_commit|letdeadline=Instant::now()+Duration::from_millis(30)|1
 crates/gwt/src/cli/daemon/server.rs|daemon_control_is_bounded_and_revokes_volatile_state_when_prefs_lock_is_stuck|assert!(started.elapsed()<Duration::from_secs(1))|1
@@ -162,8 +159,6 @@ crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_aut
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letmessage=tokio::time::timeout(std::time::Duration::from_secs(5),socket.next()).await.expect().expect().expect()|1
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letmutsocket=tokio::time::timeout(std::time::Duration::from_secs(5),tokio_tungstenite::accept_hdr_async(stream,|request:&tokio_tungstenite::tungstenite::handshake::server::Request,response:tokio_tungstenite::tungstenite::handshake::server::Response||1
 crates/gwt/src/cli/pane.rs|request_window_list_outlasts_a_multi_second_backend_stall|matchtokio::time::timeout(Duration::from_millis(200),socket.next()).await|1
-crates/gwt/src/cli/search.rs|run_reports_stale_metadata_and_not_ready_exit|assert!(std::time::Instant::now()<deadline,)|1
-crates/gwt/src/cli/search.rs|run_reports_stale_metadata_and_not_ready_exit|letdeadline=std::time::Instant::now()+std::time::Duration::from_secs(20)|1
 crates/gwt/src/cli/verification_lease.rs|windows_reclaimer_terminates_the_confirmed_holder|Ok(Some(_))=>breaktrue,Ok(None)ifresult.is_ok()&&Instant::now()<deadline=>|1
 crates/gwt/src/cli/verification_lease.rs|windows_reclaimer_terminates_the_confirmed_holder|letdeadline=Instant::now()+Duration::from_secs(10)|1
 crates/gwt/src/cli/verification_lease/admission.rs|admit_acquires_the_lease_in_process_and_releases_on_drop|assert_eq!(admission.command_progress().timeout(),Some(Duration::from_secs(20*60)))|1
@@ -183,8 +178,6 @@ crates/gwt/src/dispatch_watchdog.rs|long_live_dispatch_is_persisted_with_process
 crates/gwt/src/dispatch_watchdog.rs|long_live_dispatch_is_persisted_with_process_resources_but_fast_dispatch_is_not|whileInstant::now()<busy_until|1
 crates/gwt/src/dispatch_watchdog.rs|reports_a_handler_while_its_guard_is_still_alive|let(event,elapsed)=rx.recv_timeout(Duration::from_secs(5)).unwrap()|1
 crates/gwt/src/dispatch_watchdog.rs|stall_append_returns_when_another_writer_keeps_the_ledger_locked|letresult=rx.recv_timeout(Duration::from_secs(10))|1
-crates/gwt/src/embedded_server.rs|answer_control_open|letdeadline=Instant::now()+Duration::from_secs(10)|1
-crates/gwt/src/embedded_server.rs|answer_control_open|whileInstant::now()<deadline|1
 crates/gwt/src/index_search.rs|hanging_git_context_probe_is_bounded_and_maps_to_search_unavailable|assert!(started.elapsed()<Duration::from_secs(2),,started.elapsed())|1
 crates/gwt/src/index_search.rs|queued_rebuild_runner_hang_settles_on_the_repair_budget_not_the_search_deadline|assert!(settled_after>=Duration::from_secs(3),)|1
 crates/gwt/src/index_search.rs|queued_rebuild_runner_hang_settles_on_the_repair_budget_not_the_search_deadline|letsearch_expiry=Instant::now()+Duration::from_secs(1)|1

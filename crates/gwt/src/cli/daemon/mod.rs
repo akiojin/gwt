@@ -508,7 +508,6 @@ mod tests {
             io::{BufRead, BufReader, ErrorKind, Write},
             sync::mpsc,
             thread,
-            time::Instant,
         };
 
         listener
@@ -519,7 +518,7 @@ mod tests {
             let mut connection_count = 0;
             let expected_connection_count = expected_probe_connections + 1;
             for connection_index in 0..expected_connection_count {
-                let deadline = Instant::now() + Duration::from_secs(2);
+                // The next connection or the command exit ends this wait.
                 let (mut stream, _) = loop {
                     match await_command_exit.try_recv() {
                         Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
@@ -530,9 +529,6 @@ mod tests {
                     match listener.accept() {
                         Ok(connection) => break connection,
                         Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                            if Instant::now() >= deadline {
-                                return connection_count;
-                            }
                             // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the command exit decides.
                             thread::sleep(Duration::from_millis(10));
                         }
@@ -587,8 +583,9 @@ mod tests {
                 )
                 .expect("write ack");
                 stream.flush().expect("flush ack");
+                // The test body owns the sender and releases after the command returns.
                 await_command_exit
-                    .recv_timeout(Duration::from_secs(5))
+                    .recv()
                     .expect("command must finish before server closes subscriber");
             }
             connection_count
