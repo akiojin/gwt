@@ -851,10 +851,10 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         coverage_shard["strategy"]["fail-fast"].as_bool() == Some(false)
             && coverage_shard["strategy"]["matrix"]["shard"]
                 .as_sequence().is_some_and(|shards| {
-                    shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2, 3, 4, 5, 6]
+                    shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2]
                 })
             && depends(coverage_job, "coverage-shard")
-            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/6 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
+            && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
             && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features", Some(legacy_first))
             && contains(coverage_job, "test \"$COVERAGE_SHARDS_RESULT\" = success")
             && coverage_job["steps"].as_sequence().is_some_and(|steps| steps.iter().any(|s| {
@@ -863,8 +863,8 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         "complete non-advisory coverage shards",
     )?;
     for (command, condition) in [
-        ("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 6", Some(modern)),
-        ("node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 6 --output-path target/coverage-summary.json", Some(modern)),
+        ("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2", Some(modern)),
+        ("node scripts/coverage-summary.mjs --report-from target/coverage-shards --shards 2 --output-path target/coverage-summary.json", Some(modern)),
         ("cp target/coverage-shards/workspace-tests-1/coverage-summary.json target/coverage-summary.json", Some(legacy)),
         ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope \"crates/(gwt-core|gwt)/\"", None),
         ("node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude \"crates/(gwt-core|gwt)/\"", None),
@@ -1585,9 +1585,9 @@ mod tests {
         let coverage =
             std::fs::read_to_string(dir.path().join(".github/workflows/coverage.yml")).unwrap();
         for (before, after) in [
-            ("shard: [1, 2, 3, 4, 5, 6]", "shard: [1, 2, 3, 4, 5]"),
+            ("shard: [1, 2]", "shard: [1]"),
             (
-                "python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 6",
+                "python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2",
                 "echo no inventory check",
             ),
         ] {
