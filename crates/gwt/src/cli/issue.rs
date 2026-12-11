@@ -22611,8 +22611,10 @@ command = "my-agent-cli"
         let stop = Arc::new(AtomicBool::new(false));
         let server_stop = Arc::clone(&stop);
         let server = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while !server_stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            // SPEC #4740: every caller raises `stop` right after its CLI call
+            // returns, so the signal alone ends the accept loop. A deadline
+            // counted from spawn made a slow caller find no daemon at all.
+            while !server_stop.load(Ordering::Acquire) {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
