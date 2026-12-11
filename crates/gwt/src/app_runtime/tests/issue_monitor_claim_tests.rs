@@ -3244,9 +3244,7 @@ fn list_issue_monitor_discards_old_requests_and_hydrates_parallel_clients() {
     let tab = sample_project_tab("active", "Project", root, ProjectKind::Git, &[]);
     let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("active"));
     runtime.persist().unwrap();
-    assert!(runtime
-        .persist_dispatcher
-        .wait_idle(std::time::Duration::from_secs(30)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let context = runtime.test_context();
@@ -3289,9 +3287,7 @@ fn list_issue_monitor_does_not_overwrite_a_newer_daemon_projection() {
     let tab = sample_project_tab("active", "Project", root.clone(), ProjectKind::Git, &[]);
     let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("active"));
     runtime.persist().unwrap();
-    assert!(runtime
-        .persist_dispatcher
-        .wait_idle(std::time::Duration::from_secs(30)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let monitor = test_monitor(gwt::IssueMonitorConfig::default());
