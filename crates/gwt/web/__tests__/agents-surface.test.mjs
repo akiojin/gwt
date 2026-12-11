@@ -264,7 +264,8 @@ test("Agents current pill, row task and Now task open the exact assignment, whil
   assert.ok(task.isConnected && f.document.activeElement === task, "ordinary frames retain the native keyboard target");
   assert.equal(task.textContent, "Updated purpose");
   assert.equal(row.querySelector("h3").textContent, "Updated member");
-  assert.equal(row.querySelector(".roster-row-stats .roster-stat:last-child b").textContent, "6K");
+  // Issue #8512: statistics are shown in the member details only, not in the row.
+  assert.equal(row.querySelector(".roster-stat"), null);
   f.rosterModel.update(state => ({ ...state, members: [...state.members].reverse() })); f.flush();
   assert.deepEqual([...row.parentElement.children].map(node => node.dataset.memberId), ["m2", "m1"]);
   f.rosterModel.update(state => ({ ...state, members: [...state.members].reverse() })); f.flush();

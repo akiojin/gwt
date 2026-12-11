@@ -117,9 +117,9 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("—");
     await expect(needsHuman).toHaveText("Needs human 0");
     await openRail(page, "agents");
-    await expect(roster(page).locator(".roster-active")).toHaveText("Running 2");
+    // Issue #8512: the running count is not repeated on Agents.
+    await expect(roster(page).locator(".roster-active")).toHaveCount(0);
     await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-one", "starting"));
-    await expect(roster(page).locator(".roster-active")).toHaveText("Running 3");
     await expect(page).toHaveTitle(/ 3 running /);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
   });
@@ -763,7 +763,6 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-count")).toHaveText("3");
     await expect(roster(page).locator(".roster-capacity-value")).toHaveText("3");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Recommended capacity 6");
-    await expect(roster(page).locator(".roster-active")).toHaveText("Running 3");
     await expect(roster(page).locator(".roster-detail .roster-stat")).toHaveCount(4);
     // Issue #7647 AC-3: a member has no tool, model or reasoning of its own.
     await expect(roster(page).locator(".roster-detail-heading")).toContainText("Member since 2026-10-20");
@@ -921,7 +920,6 @@ test.describe("Works and Agents approved baseline", () => {
     await openRail(page, "agents");
     await expect(busy).toHaveAttribute("aria-selected", "true");
     await expect(busy.locator(".roster-state")).toHaveText("Waiting");
-    await expect(roster(page).locator(".roster-active")).toHaveText("Running 3");
     await expect(roster(page).locator(".roster-count")).toHaveText("4");
     await expect(roster(page).locator(".roster-capacity-value")).toHaveText("4");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 1 / Team 4");

@@ -4282,7 +4282,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const project = (appState?.tabs || []).find(tab => tab.project_key === routeProjectKey);
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
         },
-        onReloadProfile: () => requestAgentRoster(),
         onOpenAgents: memberId => { openSurface("agents"); agentsSurface?.openPmSettings(memberId); },
         onRender: () => agentsSurface?.syncPreview(),
         onOpenMember: memberId => { openSurface("agents"); agentsSurface.selectMember(memberId); },
@@ -5963,7 +5962,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       worksSurface = createWorksSurface({
         projectKey: routeProjectKey,
         systemSettingsModel,
-        summaryModel: projectAgentSummaryModel,
+       
         workProjectionModel: activeWorkProjectionModel,
         document,
         windowCatalogModel,
@@ -6137,7 +6136,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         openSurface("works");
         return worksSurface.openWork(live);
       }
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, summaryModel: projectAgentSummaryModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onSelectPm: memberId => requestAgentRoster({ kind: "select_pm", member_id: memberId }),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),

@@ -125,7 +125,7 @@ export function projectManagerState(status) {
   return pmStateOf(own ? normalizeStatus(status) : { available: false });
 }
 
-export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {}, onReloadProfile = null } = {}) {
+export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {} } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
   const ask = typeof confirm === "function"
@@ -214,9 +214,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const foreign = state.foreignProjectKey;
     view.profileStatus.textContent = state.available && state.profileRevision && state.configuredAgentId
       ? `Saved profile: ${[agentLabel(state, state.configuredAgentId), state.configuredModel || "Default model", state.configuredReasoning || "Default reasoning"].join(" · ")}`
-      : "Saved profile unavailable. Reload the current profile; any Agents draft is retained.";
+      : "Saved profile unavailable. Use Reload profile in the Project Manager's member details; any Agents draft is retained.";
     view.openMember.disabled = !canEdit() || !state.memberId;
-    view.reload.disabled = !canEdit() || !onReloadProfile;
     view.navigate.hidden = !foreign; view.navigate.disabled = !foreign; view.navigate.textContent = foreign ? `Open project ${state.foreignProjectKey}` : "";
     view.navigate.onclick = () => onNavigateProject(state.foreignProjectKey);
     if (state.available) {
@@ -324,8 +323,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const profileStatus = el("p", "settings-status"); profileStatus.dataset.role = "pm-configured-profile"; profileStatus.setAttribute("role", "status"); section.append(profileStatus);
     const openMember = el("button", "wizard-button", "Edit member in Agents"); openMember.type = "button"; openMember.dataset.role = "pm-open-member";
     openMember.addEventListener("click", () => { if (canEdit() && model.read().memberId) onOpenMember(model.read().memberId); }); section.append(openMember);
-    const reload = el("button", "wizard-button", "Reload profile"); reload.type = "button"; reload.dataset.role = "pm-reload-profile";
-    reload.addEventListener("click", () => { if (canEdit()) onReloadProfile?.(); }); section.append(reload);
     section.appendChild(el("p", "settings-help", PROFILE_HELP));
 
     const intervalField = el("label", "settings-field");
@@ -373,7 +370,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const explanations = bindControlExplanations({ document, root: container, id: `pm-control-explanation-${intervalError.id}` });
 
     const view = {
-      heading, navigate, profileStatus, openMember, reload, watchingAvatar, watchingName,
+      heading, navigate, profileStatus, openMember, watchingAvatar, watchingName,
       autoStartInput,
       autonomyStatus,
       explanations,

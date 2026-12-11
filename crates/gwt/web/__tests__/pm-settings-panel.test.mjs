@@ -735,7 +735,9 @@ test("unknown PM status disables shared profile authority, preserves the draft a
   const target = c.model.read().targets["pm:pm-member"];
   assert.equal(target.draft.model, "unfinished"); assert.equal(target.available, false);
   assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /unavailable/i);
-  document.querySelector('[data-role="pm-reload-profile"]').click(); assert.deepEqual(reloaded, [true]);
+  // Issue #8512: Reload profile lives once, in the member details.
+  assert.equal(document.querySelector('[data-role="pm-reload-profile"]'), null);
+  assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /Reload profile in the Project Manager's member details/);
   c.editTuning("pm", "pm-member", { model: "unsafe" }); assert.equal(sent.length, 1);
 });
 
