@@ -17,5 +17,4 @@ process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_a
 process-env-write|crates/gwt/src/process/windows_recovery.rs|broker_requires_live_origin_and_exact_native_job_membership
 process-env-write|crates/gwt/src/process/windows_recovery.rs|member_fixture
 process-env-write|crates/gwt/src/usage_poller.rs|usage_poller_skips_http_for_real_bun_global_placeholder_fixture_without_safe_target
-process-env-write|crates/gwt/tests/index_resource_harness_test.rs|real_e5_all_scopes_build_and_search
 process-env-write|crates/gwt/tests/windows_agent_launch_e2e.rs|windows_official_provider_launch_uses_installed_direct_runner
