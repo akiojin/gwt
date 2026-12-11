@@ -1242,11 +1242,16 @@ pub fn load_agent_options() -> Vec<AgentOption> {
 fn detect_wizard_agents(
     environment: Option<&(std::collections::HashMap<String, String>, Vec<String>)>,
 ) -> Vec<gwt_agent::DetectedAgent> {
+    // Each probe thread resolves commands like its caller, so it installs the
+    // caller's environment overrides (SPEC #4072; none in production).
+    let env_overrides = gwt_core::env::overrides();
+    let env_overrides = &env_overrides;
     std::thread::scope(|scope| {
         let probes: Vec<_> = gwt_agent::builtin_agent_descriptors()
             .iter()
             .map(|descriptor| {
                 scope.spawn(move || {
+                    let _env_overrides = env_overrides.install();
                     if matches!(
                         descriptor.id,
                         gwt_agent::AgentId::ClaudeCode | gwt_agent::AgentId::Codex
@@ -1540,18 +1545,13 @@ mod tests {
         std::os::unix::fs::symlink(&git, dir.path().join("git")).expect("link git");
         let sh = which::which("sh").expect("sh on the test runner");
         std::os::unix::fs::symlink(&sh, dir.path().join("sh")).expect("link sh");
-        let _path = gwt_core::test_support::ScopedEnvVar::set("PATH", dir.path());
-        assert!(
-            which::which("sh").is_ok(),
-            "scoped PATH must retain sh for parallel runner probes"
-        );
-        let _no_custom = gwt_core::test_support::ScopedEnvVar::set(
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", dir.path());
+        let _no_custom = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
             "1",
         );
 
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let mut settings = gwt_config::Settings::default();
         settings.profiles.normalize_active_profile();
         settings.profiles.profiles[0]

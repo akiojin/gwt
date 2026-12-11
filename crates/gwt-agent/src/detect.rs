@@ -74,7 +74,13 @@ impl AgentDetector {
 
     /// Detect a single agent by its command name.
     pub fn detect_by_command(command: &str) -> Option<DetectedAgent> {
-        Self::detect_by_command_in_env(command, &[])
+        // A caller that pinned `PATH` for its own thread (SPEC #4072; tests
+        // only) is looked up and probed under that pin. Without a pin the
+        // process `PATH` applies exactly as before.
+        match gwt_core::env::override_for("PATH").flatten() {
+            Some(path) => Self::detect_by_command_in_env(command, &[("PATH", path.as_os_str())]),
+            None => Self::detect_by_command_in_env(command, &[]),
+        }
     }
 
     /// Detect a single agent by its command name with `env` layered over the

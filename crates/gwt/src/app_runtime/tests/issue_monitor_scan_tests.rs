@@ -1290,8 +1290,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
@@ -1303,6 +1302,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
         },
     )
     .expect("seed enabled prefs");
+    let scan_env = gwt_core::env::overrides();
     let daemon = gwt::IssueMonitorAuthorityFence::current_process();
     let (_, _daemon_lease) =
         gwt::establish_issue_monitor_authority_fence(&prefs_path, &daemon, |_| false)
@@ -1321,6 +1321,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
     let (completed_tx, completed_rx) = mpsc::channel();
     let result = thread::scope(|scope| {
         scope.spawn(|| {
+            let _scan_env = scan_env.install();
             let outcome = super::super::run_scheduled_issue_monitor_scan_with_budgets(
                 &repo,
                 None,

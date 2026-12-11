@@ -3695,7 +3695,8 @@ mod delivery_tests {
         let body = decision.prompt.trim_end_matches('\r');
         let session = probe.session.as_ref().unwrap();
         {
-            let _session = gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
+            let _session =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
             let input = serde_json::json!({"prompt": format!(
                 "{body} [gwt-delivery:{operation_id}:{}]", pm_registry::pm_delivery_prompt_sha256(body),
             )}).to_string();
