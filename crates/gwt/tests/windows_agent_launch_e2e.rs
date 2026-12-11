@@ -168,7 +168,7 @@ fn windows_official_provider_launch_uses_installed_direct_runner() {
     let sessions_dir = fixture.profile.join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create isolated Session directory");
     let _hook_bin =
-        gwt_core::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", env!("CARGO_BIN_EXE_gwtd"));
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", env!("CARGO_BIN_EXE_gwtd"));
     let installed_bin = install_fixture_provider(&fixture, provider);
     let launch_env = launch_env_with_real_gwtd(&fixture, &installed_bin);
     let registry_requests_after_install = fixture.requests().len();

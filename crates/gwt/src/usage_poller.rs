@@ -1875,11 +1875,13 @@ mod tests {
             r#"{"claudeAiOauth":{"accessToken":"must-not-be-sent"}}"#,
         )
         .expect("write credentials");
-        let _path = gwt_core::test_support::ScopedEnvVar::set("PATH", &fixture.bun_bin);
-        let _path_ext = gwt_core::test_support::ScopedEnvVar::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", &fixture.profile);
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &fixture.bun_bin);
+        let _path_ext =
+            gwt_core::test_support::ScopedEnvOverride::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+        let _profile =
+            gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &fixture.profile);
         let _claude_home =
-            gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
         let config = UsageConfig {
             codex_enabled: true,
             claude_account_enabled: true,

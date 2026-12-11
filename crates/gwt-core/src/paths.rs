@@ -853,7 +853,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_temporary_home_allows_missing_descendants() {
-        use crate::test_support::ScopedEnvVar;
+        use crate::test_support::ScopedEnvOverride;
 
         let _guard = env_lock()
             .lock()
@@ -862,8 +862,8 @@ mod tests {
         let canonical_temp = temp.path().canonicalize().unwrap();
         for root in [temp.path(), canonical_temp.as_path()] {
             let home = root.join("uncreated-profile");
-            let _home = ScopedEnvVar::set("HOME", &home);
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+            let _home = ScopedEnvOverride::set("HOME", &home);
+            let _userprofile = ScopedEnvOverride::set("USERPROFILE", &home);
             assert_eq!(
                 gwt_home(),
                 home.join(".gwt"),
