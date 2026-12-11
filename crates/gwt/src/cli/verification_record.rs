@@ -8579,7 +8579,7 @@ pub(crate) mod tests {
             crate::cli::trusted_store::with_write_lease(worktree, || Ok(())).unwrap();
             let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree).unwrap();
             fs::write(
-                std::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
                 trusted.join(".write-lease").to_str().unwrap(),
             )
             .unwrap();

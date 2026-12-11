@@ -5023,10 +5023,9 @@ fn main() -> ExitCode {
                 .status()
                 .unwrap()
                 .success());
-            let path = std::env::join_paths(
-                std::iter::once(bin.clone())
-                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-            )
+            let path = std::env::join_paths(std::iter::once(bin.clone()).chain(
+                std::env::split_paths(&gwt_core::env::var_os("PATH").unwrap()),
+            ))
             .unwrap();
             let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", path);
             let cache_path = gwt_core::paths::gwt_project_dir_for_repo_path(repo)
