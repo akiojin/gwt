@@ -513,11 +513,42 @@ jobs:
             dist/${{ matrix.dmg_name }}
           codesign --verify --strict --verbose=4 dist/${{ matrix.dmg_name }}
 
-          xcrun notarytool submit dist/${{ matrix.dmg_name }} \
+          # Issue #5170: submit once, then wait for the result in a separate
+          # call. The connection to Apple dropped during the wait in two
+          # release runs (48577407415, 48650313710) after the submission was
+          # accepted; only that wait is repeated, at most five times. A
+          # refused submission still fails at once, and stapler and spctl
+          # below still decide whether the DMG is notarized.
+          submission_id="$(xcrun notarytool submit dist/${{ matrix.dmg_name }} \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_ID_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" \
-            --wait
+            --output-format json \
+            | sed -n 's/.*"id" *: *"\([0-9a-fA-F-]\{36\}\)".*/\1/p' | head -n 1)"
+          if [[ -z "$submission_id" ]]; then
+            echo "notarytool submit returned no submission id" >&2
+            exit 1
+          fi
+          echo "Notary submission: ${submission_id}"
+
+          notarized=false
+          for attempt in 1 2 3 4 5; do
+            if xcrun notarytool wait "$submission_id" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_ID_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID"; then
+              notarized=true
+              break
+            fi
+            echo "notarytool wait failed (attempt ${attempt} of 5)" >&2
+            if [[ "$attempt" -lt 5 ]]; then
+              sleep 30
+            fi
+          done
+          if [[ "$notarized" != true ]]; then
+            echo "notarization result for ${submission_id} was not retrieved" >&2
+            exit 1
+          fi
           xcrun stapler staple dist/${{ matrix.dmg_name }}
           xcrun stapler validate dist/${{ matrix.dmg_name }}
           spctl --assess --type execute --verbose=4 dist/GWT.app
