@@ -856,15 +856,18 @@ fn the_changed_file_classifier_reads_a_merge_group_from_its_own_diff() {
     );
 }
 
-/// A release run creates a tag and uploads assets; cancelling it half-way
-/// leaves a partial release. Its group only serializes concurrent runs.
+/// Issue #8213: a newer push to the same ref cancels the release run in
+/// flight; the newer tree contains the cancelled one. Cancelling is safe
+/// because the release is created in one final step after every asset is
+/// ready (pinned by release_workflow_contract_test.rs), so a cancelled run
+/// leaves no draft behind.
 #[test]
-fn release_workflow_never_cancels_an_in_flight_release() {
+fn release_workflow_cancels_a_superseded_release_run() {
     let doc = workflow(RELEASE_WORKFLOW);
     let block = concurrency(RELEASE_WORKFLOW, &doc);
     assert!(
-        !cancel_in_progress(RELEASE_WORKFLOW, &block),
-        "{RELEASE_WORKFLOW}: cancel-in-progress must stay false"
+        cancel_in_progress(RELEASE_WORKFLOW, &block),
+        "{RELEASE_WORKFLOW}: cancel-in-progress must be true"
     );
 }
 

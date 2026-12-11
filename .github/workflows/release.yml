@@ -9,17 +9,17 @@ on:
     branches: [main, develop]
   workflow_dispatch:
 
-# Issue #4119: serialize release runs without cancelling one. A release creates
-# a tag and uploads assets, so cancel-in-progress would leave a partial release;
-# a second push to main waits for the first run instead. Pinned by
+# Issue #8213: a newer push to the same ref cancels the release run in flight.
+# The newer tree contains the cancelled one, so the newer run publishes what
+# the cancelled run would have. Cancelling leaves no draft: the release is
+# created in the last step of `upload-release`, after every asset is ready.
+# A run cancelled after `create-tag` leaves only its tag. Supersedes the
+# Issue #4119 serialize-only rule. Pinned by
 # crates/gwt/tests/ci_concurrency_contract_test.rs.
-# The group is per ref, so develop keeps one candidate build running and one
-# waiting; GitHub replaces the waiting run with the newest push, whose tree
-# contains the pushes it replaced. A candidate is therefore numbered per
-# build, not per merge.
+# The group is per ref, so a candidate is numbered per build, not per merge.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -593,13 +593,14 @@ jobs:
           path: artifacts
       - name: Display artifacts
         run: find artifacts -type f | head -20
-      # Issue #8213: the release is created here, once every build job has
-      # succeeded. create-tag used to create the draft before the builds, so a
-      # run that lost a build job skipped this job and left a draft with no
-      # assets (v9.187.0-rc.4 and rc.9). A failed or cancelled build now leaves
-      # the tag and no release. A re-run reuses the draft an earlier attempt
-      # created. Pinned by crates/gwt/tests/release_workflow_contract_test.rs.
-      - name: Create GitHub Release
+      # Issue #8213: the release is created in this one final step, with every
+      # asset already downloaded and every build job succeeded. Creating a
+      # draft first and uploading afterwards left drafts behind whenever a run
+      # failed or was cancelled in between (v9.187.0-rc.4 and rc.9). A failed
+      # or cancelled run now leaves the tag and no release. A re-run fills and
+      # publishes a draft that an older run left. Pinned by
+      # crates/gwt/tests/release_workflow_contract_test.rs.
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.create-tag.outputs.tag_name }}
@@ -607,43 +608,42 @@ jobs:
           PREVIOUS: ${{ needs.create-tag.outputs.previous }}
         run: |
           set -euo pipefail
+          mapfile -t ASSETS < <(find artifacts -type f | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets were downloaded" >&2
+            exit 1
+          fi
+
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            echo "Release $TAG_NAME already exists"
+            if [ "$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft)" = "false" ]; then
+              echo "Release $TAG_NAME is already published"
+              exit 0
+            fi
+            echo "Filling and publishing the draft $TAG_NAME an older run left"
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG_NAME" --draft=false
             exit 0
           fi
 
           # A candidate is a prerelease: GitHub never reports it as the latest
           # release, so the formal channel does not see it.
+          FLAGS=()
           if [ "$PRERELEASE" = "true" ]; then
-            gh release create "$TAG_NAME" \
-              --title "$TAG_NAME" \
-              --notes "Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}" \
-              --prerelease \
-              --draft
-            exit 0
-          fi
-
-          # Extract changelog for this version
-          if [ -f CHANGELOG.md ]; then
+            NOTES="Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}"
+            FLAGS+=(--prerelease)
+          elif [ -f CHANGELOG.md ]; then
             NOTES=$(sed -n "/## \[${TAG_NAME#v}\]/,/## \[/p" CHANGELOG.md | head -n -1)
           else
             NOTES="Release $TAG_NAME"
           fi
 
-          gh release create "$TAG_NAME" \
+          # With assets, gh keeps the release unpublished until every upload
+          # has finished, then publishes it.
+          gh release create "$TAG_NAME" "${ASSETS[@]}" \
+            --verify-tag \
             --title "$TAG_NAME" \
             --notes "$NOTES" \
-            --draft
-      - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.create-tag.outputs.tag_name }}
-          files: artifacts/**/*
-      - name: Publish release (remove draft status)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release edit "${{ needs.create-tag.outputs.tag_name }}" --draft=false
+            "${FLAGS[@]}"
       # A candidate is not the published result of a report; the formal
       # release promoted from it is.
       - name: Record published results on feedback reports
