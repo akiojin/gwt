@@ -1,6 +1,6 @@
-//! Issue #4750: PATH-changing live probes own a separate test process.
-//! Both tests share the environment lock; unrelated library tests never see
-//! their PATH, PATHEXT, or USERPROFILE overrides.
+//! Issue #4750: live probes against a real Windows Bun fixture.
+//! Each test pins PATH, PATHEXT, and USERPROFILE for its own thread
+//! (SPEC #4072); the resolver and the spawned probe both receive the pin.
 #![cfg(windows)]
 
 use gwt_core::usage::claude::claude_user_agent;
@@ -13,9 +13,10 @@ fn live_user_agent_probe_resolves_real_bun_global_placeholder_fixture() {
     let temp = tempfile::tempdir().expect("tempdir");
     let fixture = gwt_core::test_support::WindowsBunClaudeFixture::create(temp.path(), "2.1.210")
         .expect("create real Windows Bun fixture");
-    let _path = gwt_core::test_support::ScopedEnvVar::set("PATH", &fixture.bun_bin);
-    let _path_ext = gwt_core::test_support::ScopedEnvVar::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", &fixture.profile);
+    let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &fixture.bun_bin);
+    let _path_ext =
+        gwt_core::test_support::ScopedEnvOverride::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    let _profile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &fixture.profile);
 
     assert_eq!(claude_user_agent(), Ok("claude-code/2.1.210".to_string()));
 }
@@ -31,9 +32,10 @@ fn live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_saf
     fixture
         .remove_safe_targets()
         .expect("remove safe redirect targets");
-    let _path = gwt_core::test_support::ScopedEnvVar::set("PATH", &fixture.bun_bin);
-    let _path_ext = gwt_core::test_support::ScopedEnvVar::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", &fixture.profile);
+    let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &fixture.bun_bin);
+    let _path_ext =
+        gwt_core::test_support::ScopedEnvOverride::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    let _profile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &fixture.profile);
 
     let error = claude_user_agent().expect_err("unsafe placeholder must be rejected");
     assert!(error.contains("native-binary placeholder"));
