@@ -263,7 +263,7 @@ jobs:
         with:
           # Let Cache Warm publish the complete graph before this immutable key exists.
           save-if: 'false'
-          shared-key: macos-workspace-v2
+          shared-key: macos-workspace-v3
         continue-on-error: true
       - name: Check macOS compilation
         run: |
