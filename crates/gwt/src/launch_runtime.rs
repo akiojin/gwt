@@ -1924,8 +1924,8 @@ mod tests {
 
         // Wait for the causal event "the resolver found our lock contended",
         // not for an elapsed time (SPEC #4740). A resolver that finishes
-        // first ignored the lock. HANG_GUARD only bounds a wedged test.
-        let guard_expiry = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        // first ignored the lock. Only the runner's per-test timeout bounds a
+        // wedged resolver.
         loop {
             if contention.try_iter().any(|path| path == lock_path) {
                 break;
@@ -1933,10 +1933,6 @@ mod tests {
             if let Ok(outcome) = rx.try_recv() {
                 panic!("resolver ignored the same branch materialization lock: {outcome:?}");
             }
-            assert!(
-                std::time::Instant::now() < guard_expiry,
-                "resolver never reached the materialization lock"
-            );
             // test-hygiene: allow-short-duration polling interval; ordering comes from the contention event
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1946,10 +1942,8 @@ mod tests {
         );
         fs2::FileExt::unlock(&lock).expect("release materialization lock");
         // The resolver's post-lock work (origin fetch, base freshness) is real
-        // git I/O, so completion is bounded only by HANG_GUARD.
-        let (result, working_dir) = rx
-            .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
-            .expect("resolver completes after lock release");
+        // git I/O, so the wait has no elapsed-time bound of its own.
+        let (result, working_dir) = rx.recv().expect("resolver completes after lock release");
         result.expect("existing worktree is reusable");
         assert!(working_dir
             .as_deref()

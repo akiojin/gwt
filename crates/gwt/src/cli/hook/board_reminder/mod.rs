@@ -657,6 +657,7 @@ fn load_user_prompt_board_read_inline_with(
     load: impl FnOnce() -> gwt_core::Result<PromptBoardRead>,
 ) -> PromptBoardReadOutcome {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        // test-hygiene: allow-wall-clock-deadline Synthetic inherited deadline for the inline forced-provider read; tests that need the read to succeed pin the operation clock, the rest fail open.
         Instant::now() + USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,
     );
     match load() {
@@ -1830,6 +1831,7 @@ mod tests {
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Upper bound on the inherited deadline; elapsed time only shrinks what is left.
                 deadline.saturating_duration_since(std::time::Instant::now())
                     <= USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE
             );
