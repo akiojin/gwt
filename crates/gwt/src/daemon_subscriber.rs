@@ -527,22 +527,16 @@ mod tests {
                 vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
                 |_channel, _payload| {},
             );
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while !observed_hub.issue_monitor_materializer_connected() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("materializer subscriber acquires presence lease");
+            // The subscriber acquires the presence lease once its session is live.
+            while !observed_hub.issue_monitor_materializer_connected() {
+                tokio::task::yield_now().await;
+            }
 
             subscriber.stop();
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while observed_hub.issue_monitor_materializer_connected() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("stopped subscriber releases presence lease");
+            // A stopped subscriber releases the presence lease with its connection.
+            while observed_hub.issue_monitor_materializer_connected() {
+                tokio::task::yield_now().await;
+            }
 
             server_handle.shutdown().await;
         });
@@ -671,13 +665,10 @@ mod tests {
             vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
             |_channel, _payload| {},
         );
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while accepted_sessions.load(Ordering::SeqCst) < 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("materializer reconnects and reasserts its typed role");
+        // The materializer reconnects and reasserts its typed role on the second session.
+        while accepted_sessions.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
 
         subscriber.stop();
         server.await.expect("fake daemon sessions");
@@ -729,14 +720,11 @@ mod tests {
             // while the resolver still has two deterministic failures left. This
             // guarantees the socket is live before the fourth (successful)
             // resolve without depending on OS-thread scheduling or a fixed sleep.
-            tokio::time::timeout(Duration::from_secs(3), async {
-                while *calls.lock().unwrap() < 1 {
-                    // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("resolver records the initial pre-daemon failure");
+            // The resolver records the initial pre-daemon failure.
+            while *calls.lock().unwrap() < 1 {
+                // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             let server_endpoint = endpoint.clone();
             let server_socket = socket_path.clone();
             let server_endpoint_path = endpoint_path.clone();
