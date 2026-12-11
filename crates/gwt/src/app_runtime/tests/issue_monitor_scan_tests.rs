@@ -187,6 +187,30 @@ fn scheduled_tick_is_single_flight_per_canonical_project_scope() {
     );
 }
 
+/// SPEC #4740: the scan request below is admitted on an owner thread through
+/// the hot-path control budget. A test's override of that budget is
+/// thread-local, so the owner fixture has to carry it to its own threads;
+/// otherwise the owner keeps the production 200ms and a loaded runner turns
+/// an accepted scan into `monitor_state_unavailable`.
+#[test]
+fn owner_fixture_carries_the_hot_path_control_budget_to_its_threads() {
+    let chosen = gwt_core::deadline_budget::HANG_GUARD;
+    let _control_budget = ScopedEnvOverride::set(
+        "GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS",
+        chosen.as_millis().to_string(),
+    );
+    let fixture_env = gwt::project_runtime::test_support::capture_owner_fixture_env();
+
+    let resolved = std::thread::spawn(move || {
+        let _fixture_env = gwt::project_runtime::test_support::pin_owner_fixture_env(&fixture_env);
+        gwt::daemon_publisher::ISSUE_MONITOR_CONTROL_BUDGET.resolve()
+    })
+    .join()
+    .expect("owner fixture thread");
+
+    assert_eq!(resolved, chosen);
+}
+
 #[test]
 fn authenticated_pm_scan_now_enqueues_one_exact_project_worker_and_refuses_overlap() {
     let _env_lock = env_test_lock()
