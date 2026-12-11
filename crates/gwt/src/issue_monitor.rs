@@ -6636,6 +6636,12 @@ pub struct AutonomousIssueRecord {
     /// unchanging refusal are attempts that proved the refusal deterministic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_failure_message: Option<String>,
+    /// Issue #8121: how many launch preparation failures in a row carried the
+    /// same `last_failure_message`. A failure that repeats word for word will
+    /// not clear by waiting the base backoff again, so each repeat waits
+    /// longer. Any other failure starts the count over.
+    #[serde(default, skip_serializing_if = "attempt_count_is_zero")]
+    pub transient_retry_streak: u32,
     /// Issue #4726 (FR-018 merge-watch): RFC3339 of the first scan that
     /// watched this record in `Delivering` — the anchor for
     /// `merge_watch_timeout_secs`. Cleared whenever the phase leaves
@@ -7398,6 +7404,7 @@ impl AutonomousIssueRecord {
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
@@ -11006,9 +11013,31 @@ impl IssueMonitorState {
     /// item so an operator can see why the Issue is waiting, and the base
     /// backoff keeps the retry off the scan that just saturated the host.
     /// Applies in every mode: the failure is about the host, not the Issue.
+    ///
+    /// Issue #8121: a launch preparation failure that repeats word for word
+    /// (a Codex configuration the CLI rejects) will not clear by waiting the
+    /// base backoff again, so each repeat doubles the wait up to the cap. A
+    /// changed message is new information and starts over at the base, and a
+    /// capacity refusal, which clears by itself, always waits the base.
     pub fn record_transient_launch_retry(&mut self, issue_number: u64, message: String, now: &str) {
+        let streak = if gwt_agent::is_transient_launch_failure(&message) {
+            self.autonomous_record(issue_number)
+                .filter(|record| {
+                    record
+                        .last_failure_message
+                        .as_deref()
+                        .is_some_and(|previous| {
+                            autonomous_failure_messages_match(previous, &message)
+                        })
+                })
+                .map_or(1, |record| {
+                    record.transient_retry_streak.max(1).saturating_add(1)
+                })
+        } else {
+            1
+        };
         let mut backoff = autonomous_retry_backoff_secs(
-            1,
+            streak,
             self.autonomous_tuning.retry_backoff_base_secs,
             self.autonomous_tuning.retry_backoff_cap_secs,
         );
@@ -11031,6 +11060,7 @@ impl IssueMonitorState {
         record.retry_hold_reason = None;
         record.retry_hold_provider = None;
         record.last_failure_message = Some(message.clone());
+        record.transient_retry_streak = streak;
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if let Some(item) = self
             .inbox
@@ -33783,6 +33813,7 @@ mod tests {
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
@@ -33913,6 +33944,7 @@ mod tests {
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
@@ -33989,6 +34021,7 @@ mod tests {
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
@@ -34065,6 +34098,7 @@ mod tests {
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
@@ -34130,6 +34164,7 @@ mod tests {
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
@@ -59461,6 +59496,67 @@ mod tests {
         assert_eq!(item.state, MonitorInboxState::Queued);
         assert_eq!(item.error_message.as_deref(), Some(message.as_str()));
         assert!(!monitor.retry_ready(4153, now));
+    }
+
+    #[test]
+    fn unchanging_launch_preparation_failure_backs_off_further_on_each_repeat() {
+        // Issue #8121: a launch preparation failure that repeats word for word
+        // (a Codex configuration the CLI rejects) is not going to clear on
+        // its own. Retrying it every base backoff kept one launch attempt per
+        // Issue per ~90 s running for hours, each one rebuilding the Active
+        // Work projection in the host.
+        let message = format!(
+            "codex_config_preflight: invalid config.toml; {}",
+            gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
+        );
+        let mut monitor = autonomous_state();
+        scan_queued_candidates(
+            &mut monitor,
+            &[auto_issue(4153, "## Acceptance Criteria\n- [ ] AC-1: x\n")],
+            "2026-10-23T00:00:00Z",
+        );
+        monitor.complete_active_launch(4153, "codex-config-preflight");
+
+        // First failure: the base backoff, as before.
+        monitor.record_launch_failed_at(4153, &message, "2026-10-23T00:00:00Z");
+        assert!(!monitor.retry_ready(4153, "2026-10-23T00:00:59Z"));
+        assert!(monitor.retry_ready(4153, "2026-10-23T00:01:00Z"));
+
+        // The same failure again: the wait doubles each time.
+        monitor.record_launch_failed_at(4153, &message, "2026-10-23T00:01:00Z");
+        assert!(!monitor.retry_ready(4153, "2026-10-23T00:02:59Z"));
+        assert!(monitor.retry_ready(4153, "2026-10-23T00:03:00Z"));
+        monitor.record_launch_failed_at(4153, &message, "2026-10-23T00:03:00Z");
+        assert!(!monitor.retry_ready(4153, "2026-10-23T00:06:59Z"));
+        assert!(monitor.retry_ready(4153, "2026-10-23T00:07:00Z"));
+
+        // It still spends no attempt and stays queued, and the wait is capped.
+        for _ in 0..12 {
+            monitor.record_launch_failed_at(4153, &message, "2026-10-23T01:00:00Z");
+        }
+        assert_eq!(monitor.attempt_count(4153), 0);
+        assert_eq!(
+            monitor.inbox_item(4153).map(|item| item.state),
+            Some(MonitorInboxState::Queued)
+        );
+        assert!(!monitor.retry_ready(4153, "2026-10-23T01:29:59Z"));
+        assert!(monitor.retry_ready(4153, "2026-10-23T01:30:00Z"));
+
+        // A different failure is new information: back to the base backoff.
+        let changed = format!(
+            "codex_config_preflight: another config.toml error; {}",
+            gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
+        );
+        monitor.record_launch_failed_at(4153, &changed, "2026-10-23T02:00:00Z");
+        assert!(monitor.retry_ready(4153, "2026-10-23T02:01:00Z"));
+
+        // A capacity refusal is expected to clear by itself and keeps the
+        // base backoff however often it repeats.
+        let capacity = "Issues max_active reached (8/8) before launching Issue #4153";
+        for _ in 0..4 {
+            monitor.record_launch_failed_at(4153, capacity, "2026-10-23T03:00:00Z");
+        }
+        assert!(monitor.retry_ready(4153, "2026-10-23T03:01:00Z"));
     }
 
     #[test]
