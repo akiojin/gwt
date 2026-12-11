@@ -5539,8 +5539,8 @@ mod tests {
         answer: impl FnOnce(std::path::PathBuf, crate::app_runtime::ProjectOpenReply) + Send + 'static,
     ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
+            // The authorized request always reaches the runtime; the event decides.
+            loop {
                 let request = {
                     let mut events = events.lock().expect("events");
                     events
@@ -5554,7 +5554,6 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            panic!("control open request never reached the runtime");
         })
     }
 

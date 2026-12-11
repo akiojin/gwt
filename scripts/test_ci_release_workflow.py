@@ -105,5 +105,82 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, "a fork's develop is not this repository's develop")
 
 
+SUBMISSION_ID = "5ebbf247-cd26-4fd7-b98b-0aee62027f6a"
+FAKE_XCRUN = """#!/bin/bash
+# Stands in for Apple's tools: records each call and fails where the test says.
+printf '%s\n' "$*" >> "$FAKE_LOG"
+case "$1 $2" in
+  "notarytool submit")
+    [[ "${FAKE_SUBMIT_FAILS:-}" == 1 ]] && { echo "Error: HTTP status code: 403." >&2; exit 1; }
+    printf '{"id": "%s", "message": "Successfully uploaded file"}\n' "$FAKE_ID"
+    ;;
+  "notarytool wait")
+    calls=$(grep -c '^notarytool wait ' "$FAKE_LOG")
+    if (( calls <= FAKE_WAIT_FAILURES )); then
+      echo "Error: HTTPError(statusCode: nil, NSURLErrorDomain Code=-1004)" >&2
+      exit 1
+    fi
+    echo "  status: Accepted"
+    ;;
+esac
+"""
+
+
+class NotarizeStepTests(unittest.TestCase):
+    """Issue #5170: run the real `Sign and notarize DMG` step against stand-in tools."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        tools = root / "tools"
+        tools.mkdir()
+        self.log = root / "calls.log"
+        self.log.touch()
+        (tools / "xcrun").write_text(FAKE_XCRUN, encoding="utf-8")
+        for name in ("codesign", "spctl", "sleep"):
+            (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "$FAKE_LOG"\n', encoding="utf-8")
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                        FAKE_LOG=str(self.log), FAKE_ID=SUBMISSION_ID, FAKE_WAIT_FAILURES="0",
+                        APPLE_ID="id", APPLE_ID_PASSWORD="password", APPLE_TEAM_ID="team",
+                        GWT_CODESIGN_IDENTITY="identity")
+        self.script = workflow_script("release.yml", "Sign and notarize DMG").replace(
+            "${{ matrix.dmg_name }}", "gwt-test.dmg")
+
+    def notarize(self, **env):
+        result = subprocess.run([BASH, "-c", self.script], cwd=self.temp.name,
+                                env=dict(self.env, **env), text=True, capture_output=True)
+        return result, self.log.read_text(encoding="utf-8").splitlines()
+
+    def calls(self, lines, prefix):
+        return [line for line in lines if line.startswith(prefix)]
+
+    def test_a_dropped_connection_while_waiting_does_not_submit_again(self):
+        result, lines = self.notarize(FAKE_WAIT_FAILURES="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls(lines, "notarytool submit ")), 1)
+        waits = self.calls(lines, "notarytool wait ")
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(all(f"wait {SUBMISSION_ID} " in wait for wait in waits), waits)
+        self.assertEqual(len(self.calls(lines, "stapler staple ")), 1)
+        self.assertEqual(len(self.calls(lines, "spctl ")), 2)
+
+    def test_waiting_gives_up_after_five_attempts_without_stapling(self):
+        result, lines = self.notarize(FAKE_WAIT_FAILURES="99")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls(lines, "notarytool submit ")), 1)
+        self.assertEqual(len(self.calls(lines, "notarytool wait ")), 5)
+        self.assertEqual(self.calls(lines, "stapler "), [])
+
+    def test_a_refused_submission_fails_at_once(self):
+        result, lines = self.notarize(FAKE_SUBMIT_FAILS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls(lines, "notarytool submit ")), 1)
+        self.assertEqual(self.calls(lines, "notarytool wait "), [])
+        self.assertEqual(self.calls(lines, "stapler "), [])
+
+
 if __name__ == "__main__":
     unittest.main()
