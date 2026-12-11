@@ -1297,6 +1297,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
