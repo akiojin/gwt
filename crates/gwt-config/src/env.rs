@@ -13,7 +13,7 @@
 //! (for example hook materialization), so reads behave exactly like
 //! `std::env::var_os` otherwise. The one exception is a test process, which
 //! does not inherit the launching agent window's markers
-//! ([`AGENT_WINDOW_MARKERS`]).
+//! (`GWT_AUTONOMOUS_EXECUTION` and `GWT_PM_SCRATCH_DIR`).
 
 use std::{cell::RefCell, collections::HashMap, env::VarError, ffi::OsString, marker::PhantomData};
 
