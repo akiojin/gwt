@@ -3149,6 +3149,7 @@ mod tests {
         let env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // test-hygiene: allow-process-env #4072 asserts a thread-local hook pin ignores another thread's process env
         let ambient = ScopedEnvVar::unset("GWT_HOOK_BIN");
         let (ready_tx, ready_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -3165,6 +3166,7 @@ mod tests {
 
         let selected = ready_rx.recv().expect("materialization selected its pin");
         let explicit_pin = "gwt-3839-explicit-pin";
+        // test-hygiene: allow-process-env #4072 asserts a thread-local hook pin ignores another thread's process env
         let competing = ScopedEnvVar::set("GWT_HOOK_BIN", explicit_pin);
         release_tx.send(()).expect("release materialization");
         let result = worker.join();

@@ -569,9 +569,9 @@ pub fn commands_for_event<'a>(value: &'a serde_json::Value, event: &str) -> Vec<
 /// These tests are about the record, the settlement rules, and the PR
 /// lifecycle, not about where verification is hosted; the placement decision
 /// has its own tests in `gwt_core::verification_priority` and
-/// `cli::daemon::verification_host`. Hold [`gwt_core::test_support::env_lock`]
-/// before calling this, like any other environment override.
+/// `cli::daemon::verification_host`. The declaration is pinned for the calling
+/// thread only (SPEC #4072), so it reaches a `verify.run` driven on that thread.
 #[must_use]
-pub fn declare_inherited_spawn_host() -> ScopedEnvVar {
-    ScopedEnvVar::set("GWT_VERIFY_SPAWN_HOST", "inherit")
+pub fn declare_inherited_spawn_host() -> gwt_core::test_support::ScopedEnvOverride {
+    gwt_core::test_support::ScopedEnvOverride::set("GWT_VERIFY_SPAWN_HOST", "inherit")
 }

@@ -1722,7 +1722,7 @@ mod tests {
         assert_eq!(syncs.load(Ordering::SeqCst), 1);
     }
 
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
     fn init_repo(repo: &Path) {
         fs::create_dir_all(repo).expect("create repo");
@@ -3203,8 +3203,7 @@ exit 1\n",
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         init_repo(&repo);
 
@@ -3234,7 +3233,7 @@ exit 1\n",
             fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755))
                 .expect("chmod fake gh");
         }
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let view = search_knowledge_bridge_with_client(
             &repo,
@@ -3316,8 +3315,7 @@ exit 1\n",
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         init_repo(&repo);
 
@@ -3347,7 +3345,7 @@ exit 1\n",
             fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755))
                 .expect("chmod fake gh");
         }
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let view = load_knowledge_bridge(&repo, KnowledgeKind::Issue, Some(11), false)
             .expect("issue bridge");
