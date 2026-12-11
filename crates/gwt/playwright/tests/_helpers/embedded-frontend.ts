@@ -74,6 +74,7 @@ const ROOT_MODULES = new Set([
   "close-project-confirm-modal.js",
   "project-autonomy.js",
   "project-execution-policy-model.js",
+  "time-format.js",
   // Issue #2704 — terminal-focus guard for modal-friendly workspace renders.
   "clone-modal-focus-guard.js",
   "custom-agent-env-editor.js",

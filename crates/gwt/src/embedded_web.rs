@@ -86,6 +86,8 @@ root_js_modules! {
     // SPEC-2013 FR-012: close project tab confirm modal renderer.
     "close-project-confirm-modal.js" => "createCloseProjectController",
     "project-execution-policy-model.js" => "createProjectExecutionPolicyModel",
+    // Issue #8515: shared time and identifier formatting.
+    "time-format.js" => "formatObservedTime",
     // Issue #7728: host of the one project stop/start (Hub list and Settings).
     "project-autonomy.js" => "createProjectAutonomyControl",
     // SPEC-2013 2026-06-16 amendment: project switcher popover and

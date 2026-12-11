@@ -71,7 +71,7 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = &html[strip_start..strip_end];
     assert!(strip.contains("data-role=\"connection-label\">Connected</span>"));
     for label in [
-        "Project", "Running", "Idle", "Blocked", "Errors", "Work", "Auto-run", "Load",
+        "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
     ] {
         assert!(
             strip.contains(&format!(
@@ -80,6 +80,8 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
             "status strip must label `{label}` in plain words"
         );
     }
+    // Issue #8516: the error cell counts agents, distinct from error notifications.
+    assert!(strip.contains(">Agent errors</span>"));
     for abbreviation in [
         ">ONLINE<",
         ">PROJECT<",

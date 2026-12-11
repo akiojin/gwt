@@ -1,3 +1,4 @@
+import { shortIdentifier } from "./time-format.js";
 import { renderMemberTuningControls } from "./settings-surface.js";
 import { createFocusTrap } from "./focus-trap.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -565,7 +566,9 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     field.head.querySelector("p").textContent = `Member since ${date(member.created_at)} UTC`;
     let memberId = field.head.querySelector(".roster-member-id");
     if (!memberId) { memberId = document.createElement("p"); memberId.className = "roster-member-id"; field.head.querySelector("p").after(memberId); }
-    memberId.textContent = `Member ID: ${member.member_id}`;
+    // Issue #8515: a short member ID; the full ID stays on hover.
+    const shortId = shortIdentifier(member.member_id);
+    memberId.textContent = `Member ID: ${shortId.text}`; memberId.title = shortId.title;
     const value = edit?.value ?? member.name;
     if (field.input.value !== value) field.input.value = value;
     field.input.disabled = !rosterReady(rosterModel.read());
