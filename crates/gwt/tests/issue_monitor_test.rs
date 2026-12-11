@@ -2911,6 +2911,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         steering: None,
         review_dispatch_hold: None,
         last_failure_message: None,
+        transient_retry_streak: 0,
         delivering_since: None,
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
