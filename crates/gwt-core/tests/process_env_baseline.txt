@@ -14,8 +14,6 @@
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_safe_target
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_resolves_real_bun_global_placeholder_fixture
-process-env-write|crates/gwt/src/cli/test_support.rs|with_fake_gh
-process-env-write|crates/gwt/src/cli/test_support.rs|with_fake_gh_capture
 process-env-write|crates/gwt/src/process/windows_recovery.rs|broker_requires_live_origin_and_exact_native_job_membership
 process-env-write|crates/gwt/src/process/windows_recovery.rs|member_fixture
 process-env-write|crates/gwt/src/usage_poller.rs|usage_poller_skips_http_for_real_bun_global_placeholder_fixture_without_safe_target

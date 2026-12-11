@@ -2355,7 +2355,8 @@ fn issue_3693_base_only_edit_reaches_rest_patch_through_default_env() {
         fs::write(&log_path, "").expect("initialize argument log");
         let _log =
             gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
-        let state_path = env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
+        let state_path =
+            gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
         fs::write(&state_path, "main").expect("seed the mistakenly selected base");
         let command =
             crate::cli::parse_pr_args(&["edit", "12", "--base", "develop"].map(str::to_string))
@@ -2405,7 +2406,8 @@ fn issue_3693_close_records_optional_comment_before_rest_close_without_deleting_
             gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
         for comment in [None, Some("Wrong base=main.\nRecreate against develop.")] {
             fs::write(&log_path, "").expect("initialize argument log");
-            let state_path = env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
+            let state_path =
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
             fs::write(state_path, "open").expect("reset PR state");
             let mut args = vec!["close".to_string(), "12".to_string()];
             if let Some(comment) = comment {
@@ -2487,7 +2489,8 @@ fn issue_3693_recovery_transport_failures_propagate_without_later_mutations() {
             ),
         ] {
             fs::write(&log_path, "").expect("initialize argument log");
-            let state_path = env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
+            let state_path =
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
             fs::write(&state_path, "main").expect("seed the mistakenly selected base");
             let _mode = gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
             let args: Vec<String> = args.into_iter().map(str::to_string).collect();
