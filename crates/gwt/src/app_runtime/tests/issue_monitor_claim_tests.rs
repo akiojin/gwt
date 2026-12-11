@@ -5546,12 +5546,11 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -5601,7 +5600,9 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
     let writer_window = window_id.clone();
     let writer_failure = failure.clone();
     let writer_repo = repo.clone();
+    let writer_env = gwt_core::env::overrides();
     let writer = thread::spawn(move || {
+        let _writer_env = writer_env.install();
         // Keep callsite interest dynamic if a subscriber-free sibling registers the WARN first.
         let _interest_guard = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let subscriber = tracing_subscriber::registry().with(PrefsLockContentionLayer {
@@ -6624,13 +6625,12 @@ fn issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_deli
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = gwt_core::test_support::socket_tempdir().expect("fixture home");
     let _home = ScopedGwtHome::set(temp.path());
-    // The subscribers resolve their endpoints on their own OS threads.
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_profile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    // The subscribers resolve their endpoints on their own OS threads, which
+    // inherit this thread's overrides when they start.
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "materializer-restart",
