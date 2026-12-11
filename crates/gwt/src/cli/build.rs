@@ -1625,9 +1625,10 @@ mod tests {
         }
 
         fn receive(&self) {
-            self.request_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("raw build abort bridge request");
+            gwt_core::test_support::recv_event(
+                &self.request_rx,
+                "the raw build abort bridge request",
+            );
         }
     }
 
@@ -1812,15 +1813,11 @@ mod tests {
         }
 
         fn receive(&self) -> (HeaderMap, serde_json::Value) {
-            self.rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("terminal bridge request")
+            gwt_core::test_support::recv_event(&self.rx, "the terminal bridge request")
         }
 
         fn receive_abort(&self) -> (HeaderMap, serde_json::Value) {
-            self.abort_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("build abort bridge request")
+            gwt_core::test_support::recv_event(&self.abort_rx, "the build abort bridge request")
         }
 
         fn assert_no_request(&self) {
