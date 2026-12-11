@@ -26,6 +26,8 @@ const rosterReady = roster => roster.revision !== null && roster.revision !== un
 const finite = value => typeof value === "number" && Number.isFinite(value);
 const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value) : "—";
 const hours = value => finite(value) ? `${Math.round(value / 3600 * 10) / 10}h` : "—";
+// Issue #8513: a statistic that was never measured is not a zero.
+const measured = (value, format) => finite(value) ? format(value) : "Not measured";
 const activityPresentation = state => JSON.stringify([state.count, (state.agents || []).map(agent =>
   [agent.window_id, agent.session_id, agent.runtime_incarnation, agent.issue_number, agent.is_pm, agent.review_dispatch, agent.agent_name])
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
@@ -50,7 +52,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   const element = document.createElement("section"); element.className = "agents-surface"; element.setAttribute("aria-label", "Agents");
   element.innerHTML = `<header class="roster-heading"><h2>Agents</h2><div class="roster-tabs" role="tablist" aria-label="Agent roster views" data-project-only><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
     <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden><span class="roster-pm-name"></span><span class="window-role-badge">PM</span><button type="button" class="wizard-button" data-action="pm-terminal">Open PM terminal</button></div>
-    <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" aria-label="Project Manager operations"></section><div class="roster-capacity"><div><b class="roster-count">—</b><span> registered members<br>Concurrent capacity <b class="roster-capacity-value">—</b></span></div><div class="roster-capacity-scale"><div class="roster-capacity-bar" role="meter" aria-label="Registered members"><span class="roster-capacity-fill"></span><span class="roster-capacity-limit"></span></div><small class="roster-capacity-note"></small></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
+    <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" aria-label="Project Manager operations"></section><div class="roster-capacity"><div><b class="roster-count">—</b><span> registered members<br>Members available for implementation <b class="roster-capacity-value">—</b></span><small class="settings-help roster-capacity-help">Registered members enabled for implementation work. It is not a limit on how many run at once.</small></div><div class="roster-capacity-scale"><div class="roster-capacity-bar" role="meter" aria-label="Registered members"><span class="roster-capacity-fill"></span><span class="roster-capacity-limit"></span></div><small class="roster-capacity-note"></small></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
     <p class="roster-description">Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Works.</p><div class="roster-split"><div><div class="roster-list" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
     <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden><div class="roster-past-kpis"></div><p class="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p><table><thead><tr><th>Agent</th><th>Kind</th><th>Issues</th><th>Period (UTC)</th><th>Posts</th></tr></thead><tbody></tbody></table><p class="roster-past-empty">No previous contributors are recorded.</p></section>`;
   const nameInput = element.querySelector('[aria-label="Name for new member"]');
@@ -171,7 +173,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   }
   function stats(member, className = "") {
     const result = document.createElement("div"); result.className = `roster-stats ${className}`;
-    for (const [label, value] of [["Assigned issues", number(member.issue_count)], ["Landed", number(member.landed_count)], ["Active time", hours(member.active_seconds)], ["Tokens", number(member.tokens)]]) {
+    for (const [label, value] of [["Assigned issues", measured(member.issue_count, number)], ["Landed", measured(member.landed_count, number)], ["Active time", measured(member.active_seconds, hours)], ["Tokens", measured(member.tokens, number)]]) {
       const stat = document.createElement("div"); stat.className = "roster-stat";
       const b = document.createElement("b"), span = document.createElement("span"); b.textContent = value; span.textContent = label; stat.append(b, span); result.append(stat);
     }
@@ -587,6 +589,15 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     // Project Manager keeps those here, until it has its own list of
     // execution environments (item 194).
     const role = configuredPm(member) ? "pm" : "implementation";
+    // Issue #8513: a launch applies the member's Traits reasoning over the
+    // profile's Reasoning; say which one the PM actually starts with.
+    let effective = field.head.querySelector("[data-effective-reasoning]");
+    if (!effective) { effective = document.createElement("p"); effective.className = "settings-help"; effective.dataset.effectiveReasoning = ""; field.head.append(effective); }
+    const traitReasoning = savedTraits(member).reasoning_level;
+    effective.hidden = role !== "pm";
+    effective.textContent = role !== "pm" ? "" : traitReasoning
+      ? `Reasoning at launch: ${traitLabel("reasoning_level", traitReasoning)}, from Traits. It overrides the profile's Reasoning.`
+      : "Reasoning at launch: the profile's Reasoning. Traits set no reasoning level.";
     renderMemberTuningControls(field.head.querySelector("[data-member-tuning]"), { launchFields: role === "pm", target: foreign ? null : tuningController?.model.read().targets[`${role}:${member.member_id}`], choices: rosterModel.read().tuning_choices, onReload: foreign ? null : onReloadProfile, onReloadCatalog: foreign ? null : onReloadProfile,
       onEdit: (patch, options) => tuningController?.editTuning(role, member.member_id, patch, options),
       onRetry: () => tuningController?.retryTuning(role, member.member_id) });

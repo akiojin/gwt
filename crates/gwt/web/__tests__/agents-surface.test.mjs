@@ -240,7 +240,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   assert.deepEqual([...preview.querySelectorAll(".roster-history-config")].map(node => node.textContent), [...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent));
   assert.equal(f.surface.selectMember("m2"), true);
   assert.ok(f.document.activeElement === f.surface.element.querySelector('.roster-row[data-member-id="m2"]'), "selection restores keyboard focus to the new selected row");
-  assert.deepEqual([...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent), ["—", "—", "—", "—"]);
+  assert.deepEqual([...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent), ["Not measured", "Not measured", "Not measured", "Not measured"]);
   assert.equal(f.surface.element.querySelector(".roster-detail .roster-open"), null, "idle members have no current terminal link");
   assert.equal(f.surface.selectMember("missing"), false);
 });
@@ -996,6 +996,28 @@ test("Agents shows no project execution line and puts the PM operations above re
   assert.ok(![...f.surface.element.querySelectorAll('button')].some(button => button.textContent === 'Project Manager settings'));
   const team = f.surface.element.querySelector('.roster-team');
   assert.equal(team.firstElementChild.dataset.role, 'pm-project-operations');
+  f.surface.dispose();
+});
+
+// Issue #8513: 0 differs from "not measured", the capacity names what it counts,
+// and the PM detail says which reasoning a launch actually uses.
+test("Agents tells 0 from not measured, names the member count, and states the PM's launch reasoning", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, issue_count: 0, pm_project_key: "project", traits: { reasoning_level: "high" } } : member) })); f.flush();
+  const statValues = () => [...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent);
+  f.surface.selectMember("m1"); f.flush();
+  assert.equal(statValues()[0], "0", "a measured zero reads 0");
+  const note = () => f.surface.element.querySelector(".roster-detail [data-effective-reasoning]");
+  assert.equal(note().hidden, false);
+  assert.match(note().textContent, /Reasoning at launch: High, from Traits\. It overrides the profile's Reasoning\./);
+  f.surface.selectMember("m2"); f.flush();
+  assert.deepEqual(statValues(), ["Not measured", "Not measured", "Not measured", "Not measured"]);
+  assert.ok(!note() || note().hidden, "an implementation member has no PM launch reasoning");
+  const capacity = f.surface.element.querySelector(".roster-capacity").textContent;
+  assert.doesNotMatch(capacity, /Concurrent capacity/);
+  assert.match(capacity, /Members available for implementation/);
+  assert.match(capacity, /not a limit on how many run at once/);
   f.surface.dispose();
 });
 

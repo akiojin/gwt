@@ -212,8 +212,11 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     );
 
     const foreign = state.foreignProjectKey;
-    view.profileStatus.textContent = state.available && state.profileRevision && state.configuredAgentId
-      ? `Saved profile: ${[agentLabel(state, state.configuredAgentId), state.configuredModel || "Default model", state.configuredReasoning || "Default reasoning"].join(" · ")}`
+    // Issue #8513: the saved profile is shown once, in the PM member details
+    // (the shared tuning target). This line only guides recovery when it is unknown.
+    const profileKnown = state.available && state.profileRevision && state.configuredAgentId;
+    view.profileStatus.hidden = Boolean(profileKnown);
+    view.profileStatus.textContent = profileKnown ? ""
       : "Saved profile unavailable. Use Reload profile in the Project Manager's member details; any Agents draft is retained.";
     view.openMember.disabled = !canEdit() || !state.memberId;
     view.navigate.hidden = !foreign; view.navigate.disabled = !foreign; view.navigate.textContent = foreign ? `Open project ${state.foreignProjectKey}` : "";

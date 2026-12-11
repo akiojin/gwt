@@ -251,7 +251,7 @@ test("own operations retain drafts and refuse writes on incomplete or foreign st
 });
 
 test("FR-132: late and existing mounts share the latest frame snapshot while actions read synchronously", () => {
-  const { document, sent, panel, views, applyStatus, frames, flush } = fixture();
+  const { document, sent, panel, views, applyStatus, frames, flush, tuningController } = fixture();
   applyStatus({ ...RUNNING_STATUS, loop_interval_secs: 70 });
   applyStatus({
     ...RUNNING_STATUS,
@@ -276,8 +276,9 @@ test("FR-132: late and existing mounts share the latest frame snapshot while act
 
   for (const view of views) {
     assert.equal(required(view, '[data-role="pm-auto-start"]').checked, false);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /Codex/);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /gpt-5.1-codex-max/);
+    // Issue #8513: the saved profile is read from the one shared tuning target.
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.agent_id, "codex");
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.model, "gpt-5.1-codex-max");
     assert.equal(required(view, '[data-role="pm-loop-interval"]').value, "42");
   }
 
@@ -313,7 +314,7 @@ test("a failing PM settings mount does not leave another mount on the old snapsh
 });
 
 test("FR-132: active-project status replacement updates every mount without leaking the prior project", () => {
-  const { panel, views } = fixture({ mounts: 2 });
+  const { panel, views, tuningController } = fixture({ mounts: 2 });
   panel.applyStatus({
     ...RUNNING_STATUS,
     configured_agent_id: "claude",
@@ -330,8 +331,7 @@ test("FR-132: active-project status replacement updates every mount without leak
   });
 
   for (const view of views) {
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /Codex/);
-    assert.match(required(view, '[data-role="pm-configured-profile"]').textContent, /gpt-5.1-codex-max/);
+    assert.equal(tuningController.model.read().targets["pm:pm-member"].canonical.model, "gpt-5.1-codex-max");
     assert.equal(required(view, '[data-role="pm-loop-interval"]').value, "75");
     assert.doesNotMatch(view.textContent, /claude-opus-4-1/);
   }
@@ -356,8 +356,8 @@ test("FR-026: Running as は稼働中エージェントを名乗る", () => {
 test("PM status preserves unlisted saved profile facts without mounting another editor", () => {
   const { document, sent, panel, tuningController } = fixture();
   panel.applyStatus({ ...GROK_RUNNING_STATUS, configured_reasoning: "provider-experimental" });
-  const profile = document.querySelector('[data-role="pm-configured-profile"]').textContent;
-  assert.match(profile, /team\/grok-code-fast/); assert.match(profile, /provider-experimental/);
+  const profile = tuningController.model.read().targets["pm:pm-member"].canonical;
+  assert.equal(profile.model, "team/grok-code-fast"); assert.equal(profile.reasoning, "provider-experimental");
   assert.equal(tuningController.model.read().targets["pm:pm-member"].draft.reasoning, "provider-experimental");
   assert.equal(Boolean(document.querySelector('[data-member-tuning-field]')), false); assert.equal(sent.length, 0);
 });
@@ -407,7 +407,7 @@ test("Issue #7030: shared PM editor restores Codex speed and keeps Claude speed 
 });
 
 test("FR-121: Running as は稼働中の agent/model/effort を configured 値と分けて表示する", () => {
-  const { document, panel } = fixture();
+  const { document, panel, tuningController } = fixture();
   panel.applyStatus({
     ...GROK_RUNNING_STATUS,
     configured_model: "team/grok-code-quality",
@@ -425,7 +425,8 @@ test("FR-121: Running as は稼働中の agent/model/effort を configured 値�
   );
   assert.match(running.textContent, /medium/i, "running effort を表示する");
 
-  assert.match(document.querySelector('[data-role="pm-configured-profile"]').textContent, /team\/grok-code-quality.*max/);
+  const saved = tuningController.model.read().targets["pm:pm-member"].canonical;
+  assert.equal(saved.model, "team/grok-code-quality"); assert.equal(saved.reasoning, "max");
 
 });
 
@@ -811,6 +812,18 @@ test("PM settings do not show the project execution line", async () => {
   assert.doesNotMatch(views[0].textContent, /Waiting|Saved choice/);
   assert.match(appJs, /createProjectAutonomyControl: options => \{[\s\S]{0,240}mountProjectExecutionStatus\(control\.element/,
     "the project execution line moves next to the project stop/start control");
+});
+
+// Issue #8513: the saved profile is shown once, in the PM member details; the
+// panel keeps only the guidance for when it is unavailable.
+test("PM settings do not repeat the saved profile shown in the member details", () => {
+  const { document, panel } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  const line = document.querySelector('[data-role="pm-configured-profile"]');
+  assert.ok(!line || line.hidden, "no second saved-profile summary while the profile is known");
+  assert.doesNotMatch(document.body.textContent, /Saved profile:/);
+  panel.applyStatus({ ...RUNNING_STATUS, configured_member_id: null, profile_revision: null, configured_agent_id: null });
+  assert.equal(document.querySelector('[data-role="pm-configured-profile"]').hidden, false);
 });
 
 // Issue #8511: one PM state from pm_status; never "patrolling" while stopped.
