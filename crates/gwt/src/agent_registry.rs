@@ -838,6 +838,19 @@ struct StorageSchema {
     schema_version: u32,
 }
 
+/// Issue #8551 AC-3: a newer gwt moves Agent state out of this registry and
+/// marks it with a higher schema. Stop, never decode or overwrite it, and say
+/// what fixes it instead of reporting a serde field error.
+fn reject_newer_schema(schema_version: u32) -> io::Result<()> {
+    if schema_version > SPLIT_SCHEMA_VERSION {
+        return Err(invalid(format!(
+            "The Agent registry on this machine was written by a newer gwt (schema {schema_version}; \
+             this gwt reads up to {SPLIT_SCHEMA_VERSION}). Update gwt to continue."
+        )));
+    }
+    Ok(())
+}
+
 fn decode_registry(
     raw: &str,
     mirrors: Mirrors<'_>,
@@ -852,6 +865,7 @@ fn decode_registry_proven(
     record: &dyn Fn(&str) -> io::Result<Option<String>>,
 ) -> io::Result<(Registry, Proven)> {
     let schema: StorageSchema = serde_json::from_str(raw).map_err(io::Error::other)?;
+    reject_newer_schema(schema.schema_version)?;
     if schema.schema_version >= SPLIT_SCHEMA_VERSION {
         return decode_split(raw, mirrors, record);
     }
@@ -1003,6 +1017,11 @@ fn write_record(key: &str, content: &[u8]) -> io::Result<()> {
 /// before it leaves every project on its previous generation.
 fn save_split(registry: &Registry) -> io::Result<()> {
     let disk = raw(&path())?;
+    if let Some(raw) = disk.as_deref() {
+        if let Ok(schema) = serde_json::from_str::<StorageSchema>(raw) {
+            reject_newer_schema(schema.schema_version)?;
+        }
+    }
     let disk_core = disk
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Core>(raw).ok())
@@ -10514,6 +10533,35 @@ mod tests {
         .unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 0);
         assert!(!marker.exists());
+    }
+
+    /// Issue #8551 AC-3: a registry written by a newer gwt stops this build
+    /// with a message that asks for an update, and is never overwritten.
+    #[test]
+    fn a_newer_registry_schema_asks_for_an_update_and_is_left_untouched() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a_path, ..) = two_split_sources();
+        let mut core: serde_json::Value =
+            serde_json::from_slice(&fs::read(super::path()).unwrap()).unwrap();
+        core["schema_version"] = serde_json::json!(SPLIT_SCHEMA_VERSION + 1);
+        core["field_from_a_newer_gwt"] = serde_json::json!(true);
+        let newer = serde_json::to_vec(&core).unwrap();
+        fs::write(super::path(), &newer).unwrap();
+
+        let error = load().unwrap_err().to_string();
+        assert!(error.contains("Update gwt"), "{error}");
+        let error = crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+            prefs.merged_issues.push(1);
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Update gwt"), "{error}");
+        assert_eq!(fs::read(super::path()).unwrap(), newer);
     }
 
     /// Issue #8551 AC-2: reading PM status takes neither a lock nor an fsync,
