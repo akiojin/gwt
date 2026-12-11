@@ -908,7 +908,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(added).toBeFocused();
     expect((await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual(beforeCollision);
     const busy = roster(page).locator('.roster-row[data-member-id="m-one"]');
-    await busy.click();
+    // Select by the name: the row center can be its current-work link (Issue #8512 removed the row stats).
+    await busy.locator("h3").click();
     const beforeWorkEnded = await sent(page);
     await expect(busy.locator(".roster-state")).toHaveText("In Works #4777");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 2 / Team 4");
