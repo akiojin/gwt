@@ -3761,6 +3761,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Shard delivery evidence is independent of the host's free disk space.
@@ -4952,8 +4953,14 @@ mod tests {
 
             let home = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-            let _author = ScopedEnvVar::set("GIT_AUTHOR_DATE", "2026-10-27T00:00:00Z");
-            let _committer = ScopedEnvVar::set("GIT_COMMITTER_DATE", "2026-10-27T00:00:00Z");
+            let _author = gwt_core::test_support::ScopedEnvOverride::set(
+                "GIT_AUTHOR_DATE",
+                "2026-10-27T00:00:00Z",
+            );
+            let _committer = gwt_core::test_support::ScopedEnvOverride::set(
+                "GIT_COMMITTER_DATE",
+                "2026-10-27T00:00:00Z",
+            );
             seed_non_ui_pr_repo(repo);
             fs::write(repo.join("source.txt"), "unlanded source\n").unwrap();
             for args in [
@@ -5021,7 +5028,7 @@ fn main() -> ExitCode {
                     .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
             )
             .unwrap();
-            let _path = ScopedEnvVar::set("PATH", path);
+            let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", path);
             let cache_path = gwt_core::paths::gwt_project_dir_for_repo_path(repo)
                 .join(gwt_git::PR_INVENTORY_CACHE_FILE);
             let cache = gwt_git::pr_status::PrInventoryCache {
@@ -6816,6 +6823,7 @@ fn main() -> ExitCode {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let _legacy = gwt_core::test_support::ScopedEnvOverride::unset(
             crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV,
         );
@@ -7339,9 +7347,7 @@ fn main() -> ExitCode {
     // cli.rs. Shared fake-gh harness lives in cli/test_support.rs.
     // -------------------------------------------------------------------
 
-    use crate::cli::test_support::{
-        sample_thread, with_fake_gh, with_fake_gh_capture, ScopedEnvVar,
-    };
+    use crate::cli::test_support::{sample_thread, with_fake_gh, with_fake_gh_capture};
     use crate::cli::{CliCommand, PrCreateCall};
     use std::io;
 

@@ -3027,8 +3027,8 @@ exit 0
         fs::set_permissions(&wrapper, permissions).expect("chmod stateful wrapper");
 
         let _docker_bin =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_DOCKER_BIN", wrapper.as_os_str());
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.as_os_str());
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", wrapper.as_os_str());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
         let mut config = ShellLaunchConfig {
             working_dir: Some(project.clone()),
             branch: None,
