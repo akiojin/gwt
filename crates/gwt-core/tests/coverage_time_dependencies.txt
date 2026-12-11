@@ -107,8 +107,6 @@ crates/gwt/src/cli/daemon/verification_host.rs|short_command_timeout_disconnects
 crates/gwt/src/cli/daemon/verification_host.rs|timeout_before_start_acknowledgement_is_transport_failure|tokio::time::timeout(Duration::from_secs(30),ready_rx).await.expect().unwrap()|1
 crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_5391_a_hundred_prompts_preserve_prior_freshness_without_repeating_a_failed_refresh|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now()+std::time::Duration::from_secs(30),)|1
 crates/gwt/src/cli/hook/segments.rs|masking_stays_linear_on_large_heredoc_marker_spam|assert!(start.elapsed()<std::time::Duration::from_secs(10),,start.elapsed())|1
-crates/gwt/src/cli/issue.rs|issue_monitor_status_prefers_live_daemon_queue_over_cached_candidates|letdeadline=std::time::Instant::now()+Duration::from_secs(1)|1
-crates/gwt/src/cli/issue.rs|issue_monitor_status_prefers_live_daemon_queue_over_cached_candidates|while!server_stop.load(Ordering::Acquire)&&std::time::Instant::now()<deadline|1
 crates/gwt/src/cli/issue.rs|monitor_wait_eight_concurrent_declarations_survive_slow_ack_under_cpu_load|letrequests=tokio::time::timeout(Duration::from_secs(30),async|1
 crates/gwt/src/cli/issue.rs|monitor_wait_eight_concurrent_declarations_survive_slow_ack_under_cpu_load|ready_rx.recv_timeout(Duration::from_secs(10)).unwrap()|1
 crates/gwt/src/cli/issue.rs|spawn_quota_hold_clear_daemon|letdeadline=std::time::Instant::now()+Duration::from_secs(2)|1
