@@ -1336,11 +1336,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
     let release_rx = Mutex::new(release_rx);
     let _hook = super::super::ScopedScanGenerationReaperTestHook::set(&prefs_path, move || {
         started_tx.send(()).expect("report recovery started");
-        release_rx
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(30))
-            .expect("release recovery");
+        gwt_core::test_support::recv_event(&release_rx.lock().unwrap(), "release recovery");
     });
     let (completed_tx, completed_rx) = mpsc::channel();
     let result = thread::scope(|scope| {
@@ -1360,9 +1356,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
             );
             completed_tx.send(outcome).expect("report scan completed");
         });
-        started_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("recovery started");
+        gwt_core::test_support::recv_event(&started_rx, "recovery started");
         let result = completed_rx.recv_timeout(Duration::from_secs(1));
         // Release before asserting so the synchronous regression fails cleanly.
         release_tx.send(()).expect("release recovery");

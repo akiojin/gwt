@@ -227,9 +227,7 @@ fn startup_orphan_intake_prune_dispatch_returns_before_inspection_finishes() {
     .expect("spawn startup recovery worker");
 
     assert_eq!(
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("worker started"),
+        gwt_core::test_support::recv_event(&started_rx, "worker started"),
         repo
     );
     assert!(
@@ -360,9 +358,7 @@ fn planned_orphan_intake_path_is_not_queued_for_auto_resume_while_prune_is_block
         },
     )
     .expect("spawn blocked prune worker");
-    started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("prune worker reached barrier");
+    gwt_core::test_support::recv_event(&started_rx, "prune worker reached barrier");
 
     runtime.queue_startup_auto_resume_sessions(&planned_paths);
 

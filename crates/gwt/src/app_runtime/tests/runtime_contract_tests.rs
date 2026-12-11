@@ -1358,9 +1358,7 @@ fn blocking_task_spawner_propagates_scoped_gwt_home() {
     });
 
     assert_eq!(
-        observed_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("worker reports gwt home"),
+        gwt_core::test_support::recv_event(&observed_rx, "worker reports gwt home"),
         expected
     );
 }
@@ -1384,9 +1382,7 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         spawn_returned_tx.send(()).expect("signal spawn returned");
     });
 
-    started_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("stalled task starts");
+    gwt_core::test_support::recv_event(&started_rx, "stalled task starts");
     let returned_before_release = spawn_returned_rx
         .recv_timeout(Duration::from_secs(2))
         .is_ok();
@@ -1402,9 +1398,7 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         finished_before_release,
         Err(mpsc::TryRecvError::Empty)
     ));
-    finished_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("stalled task eventually completes");
+    gwt_core::test_support::recv_event(&finished_rx, "stalled task eventually completes");
 }
 
 #[test]

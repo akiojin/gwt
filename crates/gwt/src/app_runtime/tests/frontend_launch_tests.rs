@@ -159,9 +159,7 @@ fn project_index_bootstrap_runs_in_background_without_blocking_launch() {
             project_root,
             move |_project_root| {
                 started_tx.send(()).expect("signal bootstrap start");
-                release_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("release bootstrap");
+                gwt_core::test_support::recv_event(&release_rx, "release bootstrap");
                 Ok(())
             },
             |_project_root| {
@@ -195,9 +193,7 @@ fn project_index_bootstrap_runs_in_background_without_blocking_launch() {
         spawned,
         crate::project_index_bootstrap::ProjectIndexBootstrapRequest::Spawned
     );
-    started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("background bootstrap should start promptly");
+    gwt_core::test_support::recv_event(&started_rx, "background bootstrap start");
     assert!(
         events.lock().expect("event log").is_empty(),
         "no status should be emitted before the slow bootstrap completes"

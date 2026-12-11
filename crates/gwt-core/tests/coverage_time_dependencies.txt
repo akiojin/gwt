@@ -34,8 +34,6 @@ crates/gwt/src/app_runtime/tests.rs|wait_for_test_pty_stop_settlement|letdeadlin
 crates/gwt/src/app_runtime/tests/continuation_completion_tests.rs|managed_hook_health_for_one_hundred_forty_rows_reuses_session_json_within_one_second|assert!(elapsed<=std::time::Duration::from_secs(1),)|1
 crates/gwt/src/app_runtime/tests/execution_readiness_tests.rs|production_codex_health_failure_runs_once_before_managed_asset_or_session_mutation|assert!(elapsed>=gwt_agent::DIRECT_RUNNER_PROBE_TIMEOUT-std::time::Duration::from_secs(1),,)|1
 crates/gwt/src/app_runtime/tests/frontend_launch_tests.rs|project_index_bootstrap_runs_in_background_without_blocking_launch|letspawned=matchspawn_returned_rx.recv_timeout(Duration::from_secs(2))|1
-crates/gwt/src/app_runtime/tests/frontend_launch_tests.rs|project_index_bootstrap_runs_in_background_without_blocking_launch|release_rx.recv_timeout(Duration::from_secs(5)).expect()|1
-crates/gwt/src/app_runtime/tests/frontend_launch_tests.rs|project_index_bootstrap_runs_in_background_without_blocking_launch|started_rx.recv_timeout(Duration::from_secs(1)).expect()|1
 crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|app_runtime_failed_control_commit_never_renders_volatile_kill_switch_state|assert!(started.elapsed()<Duration::from_secs(1))|1
 crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|app_runtime_local_driver_slow_persist_does_not_silently_drop_prepared_proposal|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+Duration::from_secs(5),)|1
 crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|durable_issue_monitor_delivery_preserves_live_materializer_and_replays_after_it_stops|*started_at=Instant::now()-Duration::from_secs(61)|1
@@ -44,9 +42,6 @@ crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|sibling_gui_fallba
 crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|sibling_gui_fallback_transactions_keep_the_250ms_lock_budget_inside_a_longer_scan_deadline|letscan_deadline=Instant::now()+Duration::from_secs(5)|1
 crates/gwt/src/app_runtime/tests/issue_monitor_scan_tests.rs|issue_monitor_prefs_snapshot_is_readable_while_its_writer_lock_is_held|letresult=read_rx.recv_timeout(Duration::from_secs(1))|1
 crates/gwt/src/app_runtime/tests/issue_monitor_scan_tests.rs|scheduled_scan_returns_while_generation_recovery_is_running|letresult=completed_rx.recv_timeout(Duration::from_secs(1))|1
-crates/gwt/src/app_runtime/tests/issue_monitor_scan_tests.rs|scheduled_scan_returns_while_generation_recovery_is_running|release_rx.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect()|1
-crates/gwt/src/app_runtime/tests/issue_monitor_scan_tests.rs|scheduled_scan_returns_while_generation_recovery_is_running|started_rx.recv_timeout(Duration::from_secs(30)).expect()|1
-crates/gwt/src/app_runtime/tests/knowledge_tests.rs|app_runtime_routes_restored_opened_and_queued_logs_by_project_scope|finished.recv_timeout(std::time::Duration::from_secs(10)).expect()|1
 crates/gwt/src/app_runtime/tests/managed_launch_tests.rs|direct_agent_presets_create_and_restart_are_observed_until_stopped|assert!(Instant::now()<deadline,,row.child_pid)|1
 crates/gwt/src/app_runtime/tests/managed_launch_tests.rs|direct_agent_presets_create_and_restart_are_observed_until_stopped|letdeadline=Instant::now()+TEST_PTY_STOP_SETTLEMENT_TIMEOUT|1
 crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue4803_monitor_launch_request_does_not_wait_for_provider_preparation|assert!(started.elapsed()<Duration::from_millis(500),,started.elapsed())|1
@@ -61,16 +56,11 @@ crates/gwt/src/app_runtime/tests/registry_sessions_tests.rs|issue_monitor_close_
 crates/gwt/src/app_runtime/tests/registry_sessions_tests.rs|pm_cleanup_holds_the_shared_lifecycle_lock_through_probe_and_remove|ifletErr(error)=entered_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/app_runtime/tests/runtime_contract_tests.rs|app_runtime_surface_owner_start_work_shell_is_agents_and_temporary|assert!(Instant::now()<deadline,)|1
 crates/gwt/src/app_runtime/tests/runtime_contract_tests.rs|app_runtime_surface_owner_start_work_shell_is_agents_and_temporary|letdeadline=Instant::now()+Duration::from_secs(5)|1
-crates/gwt/src/app_runtime/tests/runtime_contract_tests.rs|blocking_task_spawner_propagates_scoped_gwt_home|assert_eq!(observed_rx.recv_timeout(Duration::from_secs(2)).expect(),expected)|1
-crates/gwt/src/app_runtime/tests/runtime_contract_tests.rs|blocking_task_spawner_returns_before_a_stalled_task_finishes|finished_rx.recv_timeout(Duration::from_secs(2)).expect()|1
 crates/gwt/src/app_runtime/tests/runtime_contract_tests.rs|blocking_task_spawner_returns_before_a_stalled_task_finishes|letreturned_before_release=spawn_returned_rx.recv_timeout(Duration::from_secs(2)).is_ok()|1
-crates/gwt/src/app_runtime/tests/runtime_contract_tests.rs|blocking_task_spawner_returns_before_a_stalled_task_finishes|started_rx.recv_timeout(Duration::from_secs(2)).expect()|1
 crates/gwt/src/app_runtime/tests/startup_status_tests.rs|bootstrap_hands_its_worktree_inventory_to_the_startup_ingest|assert!(Instant::now()<deadline,)|1
 crates/gwt/src/app_runtime/tests/startup_status_tests.rs|bootstrap_hands_its_worktree_inventory_to_the_startup_ingest|letdeadline=Instant::now()+Duration::from_secs(30)|1
 crates/gwt/src/app_runtime/tests/terminal_approval_tests.rs|app_runtime_status_thread_reports_process_exit_without_reader_eof|letdeadline=Instant::now()+Duration::from_secs(5)|1
 crates/gwt/src/app_runtime/tests/terminal_approval_tests.rs|app_runtime_status_thread_reports_process_exit_without_reader_eof|whileInstant::now()<deadline|1
-crates/gwt/src/app_runtime/tests/terminal_lifecycle_tests.rs|planned_orphan_intake_path_is_not_queued_for_auto_resume_while_prune_is_blocked|started_rx.recv_timeout(Duration::from_secs(1)).expect()|1
-crates/gwt/src/app_runtime/tests/terminal_lifecycle_tests.rs|startup_orphan_intake_prune_dispatch_returns_before_inspection_finishes|assert_eq!(started_rx.recv_timeout(Duration::from_secs(1)).expect(),repo)|1
 crates/gwt/src/app_runtime/tests/terminal_lifecycle_tests.rs|stop_window_runtime_records_paused_work_off_the_event_loop|assert!(stop_call<Duration::from_secs(2),)|1
 crates/gwt/src/cli/daemon/issue_monitor_admission.rs|assert_admission_while_scan_blocked|let_=blocked.lock().unwrap().recv_timeout(Duration::from_secs(60))|1
 crates/gwt/src/cli/daemon/issue_monitor_admission.rs|assert_admission_while_scan_blocked|letfull_scan_started=tokio::time::timeout(Duration::from_secs(30),scan_started.notified()).await.is_ok()|1

@@ -1690,9 +1690,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
                 done.send(()).expect("worker completed");
             });
         }
-        finished
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("worker log received");
+        gwt_core::test_support::recv_event(&finished, "worker log received");
     }
 
     let error_tab = sample_project_tab_with_window_at(
