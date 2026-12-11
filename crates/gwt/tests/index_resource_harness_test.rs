@@ -518,12 +518,11 @@ fn real_e5_all_scopes_build_and_search() {
     }
     // Drive the same broker → background runner action as the GUI drain, after a
     // real pm.report.post. This keeps the fixture isolated from resident PM/GUI work.
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    // The rebuild runner receives the pinned home and these pins from the executor.
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     let _home = ScopedGwtHome::set(&harness.home);
-    let _env_home = ScopedEnvVar::set("HOME", &harness.home);
-    let _env_profile = ScopedEnvVar::set("USERPROFILE", &harness.home);
-    let _hf = ScopedEnvVar::set("HF_HOME", &harness.hf_home);
-    let _real_model = ScopedEnvVar::set("GWT_INDEX_FAKE_EMBEDDING", "0");
+    let _hf = ScopedEnvOverride::set("HF_HOME", &harness.hf_home);
+    let _real_model = ScopedEnvOverride::set("GWT_INDEX_FAKE_EMBEDDING", "0");
     // Reuse the prepared interpreter's packages in a disposable runtime venv.
     // Only this fixture HOME receives the versioned checkout runner and policy.
     let package_paths = gwt_core::process::hidden_command(&harness.python)
@@ -531,7 +530,8 @@ fn real_e5_all_scopes_build_and_search() {
         .output().unwrap();
     assert!(package_paths.status.success());
     let package_paths: Vec<PathBuf> = serde_json::from_slice(&package_paths.stdout).unwrap();
-    let _packages = ScopedEnvVar::set("PYTHONPATH", std::env::join_paths(package_paths).unwrap());
+    let _packages =
+        ScopedEnvOverride::set("PYTHONPATH", std::env::join_paths(package_paths).unwrap());
     let runtime_python = gwt_core::runtime::project_index_python_path();
     let runtime_venv = runtime_python.parent().unwrap().parent().unwrap();
     let venv = gwt_core::process::hidden_command(&harness.python)

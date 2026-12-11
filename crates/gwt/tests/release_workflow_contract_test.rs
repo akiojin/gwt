@@ -157,11 +157,53 @@ fn develop_pushes_publish_a_prerelease_candidate() {
     let create = workflow
         .split("- name: Create GitHub Release")
         .nth(1)
-        .and_then(|rest| rest.split("\n  build-gwt:").next())
+        .and_then(|rest| rest.split("- name: Upload to GitHub Release").next())
         .expect("workflow must keep the release creation step");
     assert!(
         create.contains("--prerelease"),
         "a candidate must be created as a prerelease: {create}"
+    );
+}
+
+/// Issue #8213: v9.187.0-rc.4 and rc.9 were left as drafts with no assets.
+/// Both runs created the draft in `create-tag` and then lost a build job, so
+/// `upload-release` was skipped and nothing removed the draft. The release is
+/// created only once every build job has succeeded, so a failed or cancelled
+/// build leaves a tag and no release.
+#[test]
+fn the_release_is_created_only_after_every_build_succeeded() {
+    let workflow = release_workflow();
+    let create_tag = workflow
+        .split("\n  create-tag:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  build-gwt:").next())
+        .expect("release.yml must keep the create-tag job");
+    assert!(
+        !create_tag.contains("gh release create"),
+        "create-tag runs before the builds and must not create the release"
+    );
+
+    let upload = workflow
+        .split("\n  upload-release:\n")
+        .nth(1)
+        .expect("release.yml must keep the upload-release job");
+    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg]"));
+    let create = upload
+        .find("gh release create")
+        .expect("upload-release must create the release");
+    let assets = upload
+        .find("uses: softprops/action-gh-release@")
+        .expect("upload-release must upload the assets");
+    let publish = upload
+        .find("--draft=false")
+        .expect("upload-release must publish the release");
+    assert!(
+        create < assets && assets < publish,
+        "the draft is created, filled, then published"
+    );
+    assert!(
+        upload.contains("gh release view \"$TAG_NAME\""),
+        "a re-run must reuse the draft an earlier attempt created"
     );
 }
 
