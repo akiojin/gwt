@@ -93,6 +93,32 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
+  // Issue #8516: the status strip stays on one line without overflowing at
+  // 1278px and narrower; a long Auto-run value keeps its full text in title.
+  test("status strip does not overflow at 1278px and narrower widths", async ({ page }, testInfo) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
+    const strip = page.locator("#op-status-strip");
+    await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
+    for (const width of [1278, 1024, 900]) {
+      await page.setViewportSize({ width, height: 900 });
+      const box = await strip.evaluate(node => ({ scroll: node.scrollWidth, client: node.clientWidth, height: node.getBoundingClientRect().height,
+        line: parseFloat(getComputedStyle(node).fontSize) * 3 }));
+      expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
+      expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
+      await expect(page.locator("#op-strip-idle")).toBeVisible({ visible: width > 1100 });
+    }
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued Issues automatically/);
+    await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
+    await page.setViewportSize({ width: 1278, height: 900 });
+    await strip.screenshot({ path: testInfo.outputPath("status-strip-1278.png") });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
+    expect(errors).toEqual([]);
+  });
+
   for (const id of ["pm-window", "shell-window"]) {
     test(`fixed ${id} has no destructive canvas chrome after restoration`, async ({ page }, testInfo) => {
       const errors = captureBrowserErrors(page);

@@ -24,7 +24,8 @@ const COPY = {
     none: "no decisions waiting",
   },
   notifications: {
-    unread: (count, hasError) => `Notifications (${count} unread${hasError ? ", includes errors" : ""})`,
+    // Issue #8516: these are error notifications, unlike the strip's agent errors.
+    unread: (count, hasError) => `Notifications (${count} unread${hasError ? ", includes error notifications" : ""})`,
   },
   destinations: {
     pm: { label: "PM", title: "Project Manager" },

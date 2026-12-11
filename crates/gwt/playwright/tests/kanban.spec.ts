@@ -124,7 +124,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   await expect(issues).toHaveCount(1);
   const monitor = page.locator("#op-strip-issue-monitor");
   await expect(monitor).toHaveAccessibleName("Open Issues: Off");
-  await expect(monitor).toHaveAttribute("title", "Open Issues | Auto-run: Off");
+  await expect(monitor).toHaveAttribute("title", "Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically.");
   const messageCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
   for (const activation of ["click", "Enter", "Space"]) {
     await page.locator('.op-rail__surface[data-surface="settings"]').click();
