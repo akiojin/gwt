@@ -3619,24 +3619,28 @@ pub(crate) fn with_configured_pm_guard<T>(
     operation()
 }
 
-/// Coherent read-only PM settings and member identity under the writer's lock order.
+/// Read-only PM settings and member identity, each from one committed generation.
+///
+/// Issue #8551 AC-2: lock-free and without fsync. `pm.json` and the shared
+/// core are each replaced by an atomic rename, and the PM status needs only
+/// the core (roster, selection and assignments), so each read sees one whole
+/// committed generation. A status shown before a writer confirmed its
+/// durability is only a display; every mutation still confirms it.
 pub fn pm_profile_status_snapshot(
     root: &Path,
 ) -> io::Result<(crate::pm_registry::PmPrefs, SessionMemberSnapshot)> {
-    crate::pm_registry::with_pm_prefs_snapshot(
-        &crate::pm_registry::pm_prefs_path_for_repo_path(root),
-        |prefs| {
-            let _guard = lock()?;
-            let registry = load()?;
-            if let Some(registry) = &registry {
-                if registry.phase != RegistryPhase::Active {
-                    return Err(invalid("Agent registry needs recovery; inspect agent.registry.status and reconcile"));
-                }
-                confirm_durable()?;
-            }
-            Ok((prefs.clone(), SessionMemberSnapshot { registry }))
-        },
-    )
+    let prefs =
+        crate::pm_registry::load_pm_prefs(&crate::pm_registry::pm_prefs_path_for_repo_path(root))?;
+    let registry = load_proving(Mirrors::None)?;
+    if registry
+        .as_ref()
+        .is_some_and(|registry| registry.phase != RegistryPhase::Active)
+    {
+        return Err(invalid(
+            "Agent registry needs recovery; inspect agent.registry.status and reconcile",
+        ));
+    }
+    Ok((prefs, SessionMemberSnapshot { registry }))
 }
 
 /// One immutable, validated registry read for a batch of retained Sessions.
@@ -10510,6 +10514,54 @@ mod tests {
         .unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 0);
         assert!(!marker.exists());
+    }
+
+    /// Issue #8551 AC-2: reading PM status takes neither a lock nor an fsync,
+    /// so client reconnects and PM screen refreshes never queue behind writers.
+    #[test]
+    fn pm_status_read_takes_no_lock_and_no_fsync() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        two_split_sources();
+        let root = home.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder_home = home.path().to_path_buf();
+        let holder_pm = pm_path.clone();
+        let holder = std::thread::spawn(move || {
+            let _home = ScopedGwtHome::set(&holder_home);
+            crate::pm_registry::with_pm_prefs_snapshot(&holder_pm, |_| {
+                let _registry = lock()?;
+                held_tx.send(()).unwrap();
+                release_rx.recv().ok();
+                Ok(())
+            })
+            .unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader_home = home.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _home = ScopedGwtHome::set(&reader_home);
+            take_registry_io_for_test();
+            let read = pm_profile_status_snapshot(&root).map(|_| ());
+            done_tx
+                .send((read, take_registry_io_for_test().durability_confirmations))
+                .ok();
+        });
+        let outcome = done_rx.recv_timeout(std::time::Duration::from_secs(20));
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let (read, confirmations) = outcome.expect("PM status read waited for a writer's locks");
+        read.unwrap();
+        assert_eq!(confirmations, 0);
     }
 
     /// One saving writer per project, all started together, as the daemons of
