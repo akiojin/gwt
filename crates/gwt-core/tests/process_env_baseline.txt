@@ -14,15 +14,6 @@
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_safe_target
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_resolves_real_bun_global_placeholder_fixture
-process-env-write|crates/gwt/src/app_runtime/pm.rs|issue_6691_host_failure_retries_once_and_recovers_without_duplicate_wakes
-process-env-write|crates/gwt/src/app_runtime/tests.rs|drop
-process-env-write|crates/gwt/src/app_runtime/tests.rs|set
-process-env-write|crates/gwt/src/app_runtime/tests.rs|unset
-process-env-write|crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_failure
-process-env-write|crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs|issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_delivery
-process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|assert_issue5596_unsubmitted_answer_packet_retries
-process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue5596_answer_packet_keeps_the_exact_holder_when_another_issue_pane_is_first
-process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue5596_native_answer_source
 process-env-write|crates/gwt/src/cli/test_support.rs|with_fake_gh
 process-env-write|crates/gwt/src/cli/test_support.rs|with_fake_gh_capture
 process-env-write|crates/gwt/src/process/windows_recovery.rs|broker_requires_live_origin_and_exact_native_job_membership

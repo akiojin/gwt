@@ -126,9 +126,13 @@ impl DaemonSubscriber {
         let shutdown_inner = Arc::clone(&shutdown);
         let callback = Arc::new(on_event);
         let resolver: Arc<EndpointResolver> = Arc::new(resolver);
+        // A caller that pins environment values for its own thread (SPEC
+        // #4072) keeps them for the endpoint resolver it hands over.
+        let env_overrides = gwt_core::env::overrides();
         let join_handle = thread::Builder::new()
             .name("gwt-daemon-subscriber".to_string())
             .spawn(move || {
+                let _env_overrides = env_overrides.install();
                 run_loop(
                     resolver,
                     channels,

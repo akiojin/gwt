@@ -3315,7 +3315,7 @@ mod delivery_tests {
     fn issue_6691_host_failure_retries_once_and_recovers_without_duplicate_wakes() {
         use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
         use gwt_core::daemon::{DaemonEndpoint, RuntimeScope, RuntimeTarget};
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         use std::sync::atomic::AtomicUsize;
 
         let _env_lock = env_lock()
@@ -3328,7 +3328,7 @@ mod delivery_tests {
             "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
         ]
         .map(|key| {
-            ScopedEnvVar::set(
+            ScopedEnvOverride::set(
                 key,
                 gwt_core::deadline_budget::HANG_GUARD
                     .as_millis()
@@ -3341,15 +3341,14 @@ mod delivery_tests {
                 &temp.path().canonicalize().unwrap(),
             );
             let _home = ScopedGwtHome::set(&home);
-            let _native_home = ScopedEnvVar::set("HOME", &home);
-            let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
-            let _runner = ScopedEnvVar::set(
+            let _native_userprofile = ScopedEnvOverride::set("USERPROFILE", &home);
+            let _runner = ScopedEnvOverride::set(
                 "GWT_TEST_PM_HOOK_RUNNER",
                 gwt_core::paths::normalize_windows_child_process_path(
                     &std::env::current_exe().unwrap(),
                 ),
             );
-            let _result = ScopedEnvVar::set(
+            let _result = ScopedEnvOverride::set(
                 "GWT_TEST_PM_HOOK_RESULT",
                 temp.path().join("pm-hook-result.json"),
             );

@@ -2526,7 +2526,7 @@ fn issue5596_native_answer_source(
     String,
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
 ) {
-    let _thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+    let _thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
     // The asking provider predates the answer's Monitor delivery. A normal
     // owner launch must not claim or ACK that separate durable delivery.
     let owner = start_monitor_relaunch_owner(fixture, false);
@@ -2569,7 +2569,7 @@ fn issue5596_native_answer_source(
     let session = pane.session.as_ref().expect("actual native asking Session");
     let native_id = format!("native-answer-{}", session.id);
     let rollout =
-        PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("sessions/2026/10/27");
+        PathBuf::from(gwt_core::env::var_os("CODEX_HOME").unwrap()).join("sessions/2026/10/27");
     fs::create_dir_all(&rollout).unwrap();
     fs::write(
         rollout.join(format!("rollout-{native_id}.jsonl")),
@@ -2586,7 +2586,7 @@ fn issue5596_native_answer_source(
     .to_string();
     pane.with_agent_environment(|| {
         let _ready_nonce = pane.pending_fresh_execution.as_ref().map(|pending| {
-            ScopedEnvVar::set(
+            ScopedEnvOverride::set(
                 gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
                 &pending.readiness_nonce,
             )
@@ -2673,12 +2673,11 @@ fn assert_issue5596_unsubmitted_answer_packet_retries(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "unsubmitted-answer",
@@ -2884,7 +2883,9 @@ fn assert_issue5596_unsubmitted_answer_packet_retries(
             let launch_tasks = queued.clone();
             let worker_sessions = fixture.sessions_dir.clone();
             let (launch_finished, mut launch_done) = tokio::sync::oneshot::channel();
+            let worker_env = gwt_core::env::overrides();
             let launch_worker = thread::spawn(move || {
+                let _worker_env = worker_env.install();
                 let home_matches = gwt_core::paths::gwt_sessions_dir() == worker_sessions;
                 drain_queued_blocking_tasks(&launch_tasks);
                 let _ = launch_finished.send(home_matches);
@@ -3067,7 +3068,11 @@ fn assert_issue5596_unsubmitted_answer_packet_retries(
         };
         fixture.runtime.close_project_tab_events("tab-1");
         let close_tasks = queued.clone();
-        let close_worker = thread::spawn(move || drain_queued_blocking_tasks(&close_tasks));
+        let close_env = gwt_core::env::overrides();
+        let close_worker = thread::spawn(move || {
+            let _close_env = close_env.install();
+            drain_queued_blocking_tasks(&close_tasks)
+        });
         owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bounds cancellation IPC; the owner current flag is the exact cancellation evidence.
             tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
@@ -3127,7 +3132,11 @@ fn assert_issue5596_unsubmitted_answer_packet_retries(
                             .runtime
                             .handle_issue_monitor_launch_prepared(*prepared);
                         let tasks = queued.clone();
-                        let worker = thread::spawn(move || drain_queued_blocking_tasks(&tasks));
+                        let worker_env = gwt_core::env::overrides();
+                        let worker = thread::spawn(move || {
+                            let _worker_env = worker_env.install();
+                            drain_queued_blocking_tasks(&tasks)
+                        });
                         let evidence = owner_fixture_block_on(async {
                             // test-hygiene: allow-wall-clock-deadline Bounds arrival at the actual rejection's post-check_current checkpoint, not elapsed ordering.
                             tokio::time::timeout(
@@ -3394,12 +3403,11 @@ fn issue5596_answer_packet_keeps_the_exact_holder_when_another_issue_pane_is_fir
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = ScopedEnvOverride::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
     let mut fixture = monitor_relaunch_fixture(
         temp.path(),
         "answer-exact-holder",

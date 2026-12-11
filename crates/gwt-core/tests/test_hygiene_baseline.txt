@@ -10,8 +10,5 @@
 # Entries are keyed by enclosing function rather than by line number, so
 # unrelated edits above a violation do not churn this file. Once a listed
 # context stops violating, its row must be deleted or the gate fails.
-unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|drop
-unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|set
-unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|unset
 unlocked-process-env|crates/gwt/src/index_worker.rs|drop
 unlocked-process-env|crates/gwt/src/index_worker.rs|set
