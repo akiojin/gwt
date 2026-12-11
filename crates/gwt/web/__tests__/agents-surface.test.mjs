@@ -1302,3 +1302,15 @@ test("the ledger draws an uploaded avatar, refuses a bad file and returns to a p
   assert.equal(choice("upload").textContent, "＋");
   f.surface.dispose();
 });
+
+// Issue #8515: the member ID is shortened; the full value stays in the title.
+test("Agents shows a short member ID with the full ID on hover", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, member_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", agent_member_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" } : member) })); f.flush();
+  f.surface.selectMember("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"); f.flush();
+  const id = f.surface.element.querySelector(".roster-member-id");
+  assert.equal(id.textContent, "Member ID: 0f1e2d3c");
+  assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+  f.surface.dispose();
+});

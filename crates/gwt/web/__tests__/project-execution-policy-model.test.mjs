@@ -45,7 +45,10 @@ test('shared projection shows missing observations as unknown and preserves save
   assert.match(hub.textContent, /unknown/i);
   policy.applyStatus(status());
   assert.equal(hub.textContent, pm.textContent);
-  assert.match(hub.textContent, /Alpha.*Running.*Continue.*user continue.*2026-11-03/i);
+  // Issue #8515: a readable reason and time, never the internal value or ISO text.
+  assert.match(hub.textContent, /Alpha.*Running.*Continue.*Continued by you.*ago \(/i);
+  assert.doesNotMatch(hub.textContent, /user_continue|user continue|2026-11-03T/);
+  assert.equal(hub.querySelector('[data-project-execution-status]').title, '2026-11-03T10:00:00Z');
   policy.connectionLost();
   assert.match(hub.textContent, /unknown.*last known.*Running/i);
   assert.match(hub.textContent, /Continue/);
