@@ -1840,16 +1840,29 @@ fn normalized_pm_path(path: &Path) -> PathBuf {
 }
 
 fn pm_session_identity(key: &ProjectKey, session: &gwt_agent::Session) -> io::Result<String> {
-    let expected = normalized_pm_path(&gwt_core::paths::gwt_project_dir(key).join("pm/worktree"));
+    pm_session_identity_in(
+        &gwt_core::paths::gwt_project_dir(key),
+        key.as_str(),
+        session,
+    )
+}
+
+/// [`pm_session_identity`] for an explicit project store directory, so the
+/// state migration (#8550) can verify a legacy proof under any gwt home.
+pub(crate) fn pm_session_identity_in(
+    project_dir: &Path,
+    key: &str,
+    session: &gwt_agent::Session,
+) -> io::Result<String> {
+    let expected = normalized_pm_path(&project_dir.join("pm/worktree"));
     if normalized_pm_path(&session.worktree_path) != expected
         || session
             .repo_hash
             .as_deref()
-            .is_some_and(|observed| observed != key.as_str())
-        || session
-            .project_state_root
-            .as_ref()
-            .is_some_and(|root| root.exists() && gwt_core::paths::project_scope_hash(root) != *key)
+            .is_some_and(|observed| observed != key)
+        || session.project_state_root.as_ref().is_some_and(|root| {
+            root.exists() && gwt_core::paths::project_scope_hash(root).as_str() != key
+        })
     {
         return Err(invalid(
             "PM Session belongs to a different project or canonical worktree",
@@ -1858,7 +1871,7 @@ fn pm_session_identity(key: &ProjectKey, session: &gwt_agent::Session) -> io::Re
     Ok(fingerprint(
         &serde_json::to_string(&(
             &session.id,
-            key.as_str(),
+            key,
             expected,
             session.agent_id.command(),
             session.created_at,
@@ -1867,7 +1880,7 @@ fn pm_session_identity(key: &ProjectKey, session: &gwt_agent::Session) -> io::Re
     ))
 }
 
-fn legacy_pm_reservation(key: &str, session: &str, proof: &str) -> String {
+pub(crate) fn legacy_pm_reservation(key: &str, session: &str, proof: &str) -> String {
     format!(
         "pm-legacy:{}",
         fingerprint(&format!("{key}\n{session}\n{proof}"))
