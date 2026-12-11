@@ -1345,6 +1345,9 @@ fn run_rebuild_runner_observing_deadline(
     ))
     .current_dir(&context.project_root)
     .forward_output(false);
+    options
+        .envs
+        .extend(crate::cli::index::runtime::runner_home_env());
     let run_id = deadline.filter(|_| qos == "background").map(|deadline| {
         let remaining = deadline.saturating_duration_since(gwt_core::operation_deadline::now());
         let soft_millis = remaining
@@ -1471,6 +1474,7 @@ fn run_rebuild_runner_for_target(
             let args = crate::cli::index::runtime::rebuild_runner_fixture_args().unwrap_or(args);
             return gwt_core::process::hidden_command(&context.python)
                 .args(&args)
+                .envs(crate::cli::index::runtime::runner_home_env())
                 .current_dir(&context.project_root)
                 .output()
                 .map(RebuildRunnerOutput::Canonical)
@@ -3494,8 +3498,56 @@ mod tests {
             return;
         }
         println!("fixture stdout");
+        println!(
+            "fixture home={:?} userprofile={:?}",
+            std::env::var_os("HOME"),
+            std::env::var_os("USERPROFILE")
+        );
         eprintln!("fixture stderr");
         std::process::exit(7);
+    }
+
+    /// SPEC #4072: the runner derives `~/.gwt` from HOME / USERPROFILE, so a
+    /// rebuild started under a pinned home has to hand that home to the child.
+    #[test]
+    fn rebuild_runner_receives_the_callers_pinned_home() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        let _home = ScopedGwtHome::set(&home);
+        let _failure = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_FAILURE", "1");
+        let context = crate::cli::index::runtime::IndexContext {
+            project_root: temp.path().to_path_buf(),
+            repo_hash: gwt_core::repo_hash::compute_repo_hash(
+                "https://github.com/example/pinned-home.git",
+            ),
+            worktree_hash: "wt-pinned-home".to_string(),
+            python: std::env::current_exe().expect("fixture binary"),
+            runner: PathBuf::from("--ignored"),
+        };
+        let expected = format!(
+            "fixture home={:?} userprofile={:?}",
+            Some(home.as_os_str()),
+            Some(home.as_os_str())
+        );
+        // Deadline-observing, file-index v2 and canonical CLI spawn paths.
+        for (scope, qos, deadline) in [
+            (IndexRebuildScope::Issues, "background", true),
+            (IndexRebuildScope::Files, "interactive", false),
+            (IndexRebuildScope::Specs, "interactive", false),
+        ] {
+            let _deadline = deadline.then(|| {
+                gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                    // test-hygiene: allow-wall-clock-deadline The deadline only selects the deadline-observing spawn path; the fixture exits at once.
+                    Instant::now() + gwt_core::deadline_budget::HANG_GUARD,
+                )
+            });
+            let output =
+                run_rebuild_runner_for_target(&context, rebuild_action_for_scope(scope), qos)
+                    .expect("fixture runner starts");
+            let stdout = String::from_utf8_lossy(output.stdout());
+            assert!(stdout.contains(&expected), "{scope:?} {qos}: {stdout}");
+        }
     }
 
     #[test]

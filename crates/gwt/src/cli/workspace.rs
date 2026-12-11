@@ -5149,9 +5149,10 @@ pub(crate) mod tests {
         }
 
         fn expect_request(mut self) {
-            self.requested
-                .recv_timeout(Duration::from_secs(2))
-                .expect("authenticated Host update request");
+            gwt_core::test_support::recv_event(
+                &self.requested,
+                "the authenticated Host update request",
+            );
             self.stop.store(true, Ordering::Release);
             if let Some(thread) = self.thread.take() {
                 thread.join().expect("join update probe");

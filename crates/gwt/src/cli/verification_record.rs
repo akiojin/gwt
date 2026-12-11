@@ -5285,7 +5285,7 @@ where
         save(worktree, &running)
     })
     .map_err(|error| format!("failed to save verification start: {error}"))?;
-    if std::env::var_os(LIVE_GITHUB_OPT_IN_ENV).is_some() {
+    if gwt_core::env::var_os(LIVE_GITHUB_OPT_IN_ENV).is_some() {
         transcript.push_str(
             "warning: GWT_ALLOW_REAL_GH is set; verify.run does not pass it to child commands so tests keep their gh guard\n",
         );
@@ -8579,7 +8579,7 @@ pub(crate) mod tests {
             crate::cli::trusted_store::with_write_lease(worktree, || Ok(())).unwrap();
             let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree).unwrap();
             fs::write(
-                std::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
                 trusted.join(".write-lease").to_str().unwrap(),
             )
             .unwrap();
@@ -10869,11 +10869,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             r#""{}" --exact {TEST_NAME} --nocapture"#,
             current_exe.display()
         );
-        let _probe = ScopedEnvVar::set(CHILD_PROBE, "1");
-        let _allow_live = ScopedEnvVar::set("GWT_ALLOW_REAL_GH", "1");
-        let _autonomous = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _issue = ScopedEnvVar::set("GWT_AUTONOMOUS_ISSUE", "4878");
-        let _interactive = ScopedEnvVar::set("GCM_INTERACTIVE", "true");
+        let _probe = ScopedEnvOverride::set(CHILD_PROBE, "1");
+        let _allow_live = ScopedEnvOverride::set("GWT_ALLOW_REAL_GH", "1");
+        let _autonomous = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _issue = ScopedEnvOverride::set("GWT_AUTONOMOUS_ISSUE", "4878");
+        let _interactive = ScopedEnvOverride::set("GCM_INTERACTIVE", "true");
 
         let (record, transcript) = run_verification(dir.path(), "sess-env", &[command]).unwrap();
 
@@ -10882,15 +10882,18 @@ fn default_integration_test_builds_a_guarded_binary() {
             gwt_core::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
             Ok("1")
         );
-        assert_eq!(std::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(), Ok("4878"));
-        assert_eq!(std::env::var("GCM_INTERACTIVE").as_deref(), Ok("true"));
+        assert_eq!(
+            gwt_core::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(),
+            Ok("4878")
+        );
+        assert_eq!(gwt_core::env::var("GCM_INTERACTIVE").as_deref(), Ok("true"));
         assert_eq!(
             transcript.matches("GWT_ALLOW_REAL_GH").count(),
             1,
             "one warning names the ignored opt-in: {transcript}"
         );
         assert_eq!(
-            std::env::var_os("GWT_ALLOW_REAL_GH").as_deref(),
+            gwt_core::env::var_os("GWT_ALLOW_REAL_GH").as_deref(),
             Some("1".as_ref()),
             "the operator's own environment is left alone"
         );
@@ -12111,7 +12114,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_home = tempfile::tempdir().unwrap();
+        // The subject is a process HOME that another writer moves underneath
+        // the fixture's own thread-local pin, so these stay process writes.
+        // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
         let _home = ScopedEnvVar::set("HOME", original_home.path());
+        // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
         let _userprofile = ScopedEnvVar::set("USERPROFILE", original_home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let commands = ["git --version".to_string()];
@@ -12130,7 +12137,9 @@ fn default_integration_test_builds_a_guarded_binary() {
             RunOptions::default(),
             || {
                 changed_home = Some((
+                    // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
                     ScopedEnvVar::set("HOME", other_home.path()),
+                    // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
                     ScopedEnvVar::set("USERPROFILE", other_home.path()),
                 ));
             },

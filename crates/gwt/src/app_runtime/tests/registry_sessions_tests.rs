@@ -1985,10 +1985,8 @@ fn pm_cleanup_holds_the_shared_lifecycle_lock_through_probe_and_remove() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let codex_home = temp.path().join(".codex");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2011,9 +2009,9 @@ fn pm_cleanup_holds_the_shared_lifecycle_lock_through_probe_and_remove() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let worker_repo = repo.clone();
-    let worker_gwt_home = temp.path().join(".gwt");
+    let worker_env = gwt_core::env::overrides();
     let worker = thread::spawn(move || {
-        let _worker_home = ScopedGwtHome::set(worker_gwt_home);
+        let _worker_env = worker_env.install();
         gwt::pm_registry::cleanup_pm_worktree_for_repo_path(&worker_repo, |_worktree, entry| {
             if entry == "cleanup-barrier.txt" {
                 entered_tx.send(()).expect("signal cleanup probe");

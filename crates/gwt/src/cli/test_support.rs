@@ -4,9 +4,8 @@
 //! duplicating the substantial fake-binary source.
 //!
 //! Division of labor (SPEC-3016 FR-003): generic, crate-agnostic helpers
-//! (`env_lock`, `ScopedEnvVar`) live in `gwt_core::test_support` and are
-//! re-exported here; gwt-only machinery (fake `gh`, CLI fixtures) stays in
-//! this module.
+//! (`env_lock`, `ScopedEnvOverride`) live in `gwt_core::test_support`;
+//! gwt-only machinery (fake `gh`, CLI fixtures) stays in this module.
 //!
 //! `#[cfg(test)]` only — never compiled into the production library.
 
@@ -429,33 +428,35 @@ pub fn with_fake_gh<T>(mode: &str, test: impl FnOnce(&Path) -> T) -> T {
     let repo_path = temp.path().join("repo");
     fs::create_dir_all(&repo_path).expect("create repo path");
 
-    let existing_path = env::var_os("PATH");
-    let existing_mode = env::var_os("GWT_FAKE_GH_MODE");
-    let existing_state = env::var_os("GWT_FAKE_GH_STATE_FILE");
+    let existing_path = gwt_core::env::var_os("PATH");
+    let existing_mode = gwt_core::env::var_os("GWT_FAKE_GH_MODE");
+    let existing_state = gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE");
     let state_file = temp.path().join("gh-state");
     let joined_path = env::join_paths(
         std::iter::once(PathBuf::from(temp.path()))
             .chain(existing_path.iter().flat_map(env::split_paths)),
     )
     .expect("join PATH");
+    // SPEC #4072: pinned for this thread only. `gh` children receive the
+    // values through `hidden_command`, so process env stays untouched.
     let outcome = {
-        let _path = ScopedEnvVar::set("PATH", joined_path);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
-        let _state = ScopedEnvVar::set("GWT_FAKE_GH_STATE_FILE", &state_file);
+        let _path = ScopedEnvOverride::set("PATH", joined_path);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
+        let _state = ScopedEnvOverride::set("GWT_FAKE_GH_STATE_FILE", &state_file);
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&repo_path)))
     };
     assert_eq!(
-        env::var_os("PATH"),
+        gwt_core::env::var_os("PATH"),
         existing_path,
         "fake gh helper must restore PATH before releasing the environment lock",
     );
     assert_eq!(
-        env::var_os("GWT_FAKE_GH_MODE"),
+        gwt_core::env::var_os("GWT_FAKE_GH_MODE"),
         existing_mode,
         "fake gh helper must restore its mode before releasing the environment lock",
     );
     assert_eq!(
-        env::var_os("GWT_FAKE_GH_STATE_FILE"),
+        gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE"),
         existing_state,
         "fake gh helper must restore its state path before releasing the environment lock",
     );
@@ -475,8 +476,8 @@ pub fn with_fake_gh<T>(mode: &str, test: impl FnOnce(&Path) -> T) -> T {
 pub fn with_fake_gh_capture<T>(mode: &str, test: impl FnOnce(&Path, &Path) -> T) -> T {
     with_fake_gh(mode, |repo_path| {
         let argv_file = repo_path.join("gh-argv");
-        let _session = ScopedEnvVar::unset("GWT_SESSION_ID");
-        let _argv = ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &argv_file);
+        let _session = ScopedEnvOverride::unset("GWT_SESSION_ID");
+        let _argv = ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &argv_file);
         test(repo_path, &argv_file)
     })
 }
@@ -541,10 +542,9 @@ pub fn sample_pr_status() -> gwt_git::PrStatus {
     }
 }
 
-// SPEC-3016 FR-003: the env-var guard is shared infrastructure; its
-// canonical home is gwt-core (`test-support` feature). Re-exported so cli
-// tests keep one import path.
-pub use gwt_core::test_support::ScopedEnvVar;
+// SPEC-3016 FR-003: the env guard is shared infrastructure; its canonical
+// home is gwt-core (`test-support` feature).
+use gwt_core::test_support::ScopedEnvOverride;
 
 pub fn commands_for_event<'a>(value: &'a serde_json::Value, event: &str) -> Vec<&'a str> {
     value["hooks"][event]

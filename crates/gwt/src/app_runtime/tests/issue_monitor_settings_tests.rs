@@ -948,9 +948,7 @@ fn app_runtime_agent_settings_update_preserves_the_saved_profile_and_wizard() {
     let bin = write_fixture_runners(temp.path(), &["npm", "codex"]);
     let mut settings = Settings::default();
     pin_launch_agents(&mut settings, &bin);
-    // The CLI update runs on a detached worker thread, which a thread-local
-    // pin does not reach; PATH stays a process-level write here.
-    let _path = ScopedEnvVar::set(
+    let _path = ScopedEnvOverride::set(
         "PATH",
         &settings.profiles.get("default").unwrap().env_vars["PATH"],
     );

@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   create-tag:
-    name: Create Tag and Release
+    name: Create Tag
     runs-on: ubuntu-latest
     # main: only release branch merges or a manual trigger (merge commit and
     # workflow_dispatch). develop: every push; the candidate step below decides
@@ -46,6 +46,7 @@ jobs:
       tag_name: ${{ steps.tag.outputs.tag_name }}
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      previous: ${{ steps.tag.outputs.previous }}
     steps:
       # Candidate numbering reads every tag and the commits since the latest
       # formal one.
@@ -118,37 +119,6 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG_NAME" -m "Release $TAG_NAME"
           git push origin "$TAG_NAME"
-
-      - name: Create GitHub Release
-        if: steps.check-tag.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
-          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
-          PREVIOUS: ${{ steps.tag.outputs.previous }}
-        run: |
-          # A candidate is a prerelease: GitHub never reports it as the latest
-          # release, so the formal channel does not see it.
-          if [ "$PRERELEASE" = "true" ]; then
-            gh release create "$TAG_NAME" \
-              --title "$TAG_NAME" \
-              --notes "Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}" \
-              --prerelease \
-              --draft
-            exit 0
-          fi
-
-          # Extract changelog for this version
-          if [ -f CHANGELOG.md ]; then
-            NOTES=$(sed -n "/## \[${TAG_NAME#v}\]/,/## \[/p" CHANGELOG.md | head -n -1)
-          else
-            NOTES="Release $TAG_NAME"
-          fi
-
-          gh release create "$TAG_NAME" \
-            --title "$TAG_NAME" \
-            --notes "$NOTES" \
-            --draft
 
   build-gwt:
     name: Build gwt (${{ matrix.platform }})
@@ -592,6 +562,47 @@ jobs:
           path: artifacts
       - name: Display artifacts
         run: find artifacts -type f | head -20
+      # Issue #8213: the release is created here, once every build job has
+      # succeeded. create-tag used to create the draft before the builds, so a
+      # run that lost a build job skipped this job and left a draft with no
+      # assets (v9.187.0-rc.4 and rc.9). A failed or cancelled build now leaves
+      # the tag and no release. A re-run reuses the draft an earlier attempt
+      # created. Pinned by crates/gwt/tests/release_workflow_contract_test.rs.
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.create-tag.outputs.tag_name }}
+          PRERELEASE: ${{ needs.create-tag.outputs.prerelease }}
+          PREVIOUS: ${{ needs.create-tag.outputs.previous }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "Release $TAG_NAME already exists"
+            exit 0
+          fi
+
+          # A candidate is a prerelease: GitHub never reports it as the latest
+          # release, so the formal channel does not see it.
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release create "$TAG_NAME" \
+              --title "$TAG_NAME" \
+              --notes "Release candidate built from develop at ${GITHUB_SHA}. Changes since ${PREVIOUS:-the first commit}: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS:+${PREVIOUS}...}${TAG_NAME}" \
+              --prerelease \
+              --draft
+            exit 0
+          fi
+
+          # Extract changelog for this version
+          if [ -f CHANGELOG.md ]; then
+            NOTES=$(sed -n "/## \[${TAG_NAME#v}\]/,/## \[/p" CHANGELOG.md | head -n -1)
+          else
+            NOTES="Release $TAG_NAME"
+          fi
+
+          gh release create "$TAG_NAME" \
+            --title "$TAG_NAME" \
+            --notes "$NOTES" \
+            --draft
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v3
         with:
