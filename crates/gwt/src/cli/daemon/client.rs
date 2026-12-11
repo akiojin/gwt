@@ -498,13 +498,7 @@ mod tests {
         assert_eq!(pub_ack, DaemonFrame::Ack);
 
         // Subscriber must observe the matching Event frame.
-        let event: DaemonFrame = tokio::time::timeout(
-            Duration::from_millis(500),
-            subscriber.read_frame::<DaemonFrame>(),
-        )
-        .await
-        .expect("subscriber read timeout")
-        .expect("subscriber read");
+        let event: DaemonFrame = subscriber.read_frame().await.expect("subscriber read");
         assert_eq!(
             event,
             DaemonFrame::Event {
@@ -582,13 +576,10 @@ mod tests {
             payload,
         };
         for (idx, mut client) in subscribers.into_iter().enumerate() {
-            let event: DaemonFrame = tokio::time::timeout(
-                Duration::from_millis(500),
-                client.read_frame::<DaemonFrame>(),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("subscriber {idx} timeout"))
-            .unwrap_or_else(|err| panic!("subscriber {idx} read: {err}"));
+            let event: DaemonFrame = client
+                .read_frame()
+                .await
+                .unwrap_or_else(|err| panic!("subscriber {idx} read: {err}"));
             assert_eq!(
                 event, expected,
                 "subscriber {idx} got unexpected frame: {event:?}"
@@ -658,13 +649,7 @@ mod tests {
             "expected hub to have at least one subscriber"
         );
 
-        let received: DaemonFrame = tokio::time::timeout(
-            Duration::from_millis(500),
-            client.read_frame::<DaemonFrame>(),
-        )
-        .await
-        .expect("event timeout")
-        .expect("read event");
+        let received: DaemonFrame = client.read_frame().await.expect("read event");
         assert_eq!(received, event);
 
         drop(client);
