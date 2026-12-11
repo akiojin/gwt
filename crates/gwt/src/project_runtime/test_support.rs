@@ -754,9 +754,6 @@ fn build_fixture_runtime_with_budgets(
         .map_err(|error| error.to_string())
 }
 
-/// The override variable of `daemon_publisher::ISSUE_MONITOR_CONTROL_BUDGET`.
-const ISSUE_MONITOR_CONTROL_BUDGET_ENV: &str = "GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS";
-
 pub type OwnerFixtureEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
 
 pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
@@ -767,7 +764,6 @@ pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
         gwt_agent::GWT_SESSION_ID_ENV,
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
         gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
-        ISSUE_MONITOR_CONTROL_BUDGET_ENV,
     ]
     .into_iter()
     .filter_map(|key| gwt_core::env::override_for(key).map(|value| (key, value)))
@@ -1115,28 +1111,6 @@ pub fn run_pty_start_gate_helper() {
 #[test]
 fn pty_start_gate_helper() {
     run_pty_start_gate_helper();
-}
-
-/// A test's budget for the hot-path Issue Monitor control is an environment
-/// override on its own thread; the owner publishes that control from a worker.
-#[cfg(test)]
-#[test]
-fn owner_fixture_env_carries_the_hot_path_control_budget() {
-    let budget = &crate::daemon_publisher::ISSUE_MONITOR_CONTROL_BUDGET;
-    let chosen = gwt_core::deadline_budget::HANG_GUARD;
-    assert_eq!(budget.env_var(), ISSUE_MONITOR_CONTROL_BUDGET_ENV);
-    let _pin = gwt_core::test_support::ScopedEnvOverride::set(
-        ISSUE_MONITOR_CONTROL_BUDGET_ENV,
-        chosen.as_millis().to_string(),
-    );
-    let fixture_env = capture_owner_fixture_env();
-    let on_worker = std::thread::spawn(move || {
-        let _fixture_env = pin_owner_fixture_env(&fixture_env);
-        budget.resolve()
-    })
-    .join()
-    .unwrap();
-    assert_eq!(on_worker, chosen);
 }
 
 /// One-shot observer at the existing capacity worker's pre-revalidation boundary.
