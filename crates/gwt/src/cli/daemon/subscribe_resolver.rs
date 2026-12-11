@@ -1230,7 +1230,6 @@ mod tests {
                 io::{BufRead, BufReader},
                 sync::mpsc,
                 thread,
-                time::Duration,
             };
 
             use super::super::{broadcast::BroadcastHub, server};
@@ -1280,9 +1279,10 @@ mod tests {
                 let mut request = String::new();
                 reader.read_line(&mut request).expect("read slow handshake");
                 assert!(!request.is_empty());
-                await_resolver
-                    .recv_timeout(Duration::from_secs(2))
-                    .expect("resolver must fail closed before slow server exits");
+                gwt_core::test_support::recv_event(
+                    &await_resolver,
+                    "resolver must fail closed before slow server exits",
+                );
             });
 
             let failure = resolve(

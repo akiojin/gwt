@@ -277,9 +277,7 @@ impl AppRuntime {
         // Let the fixture's persistence worker enter its scoped HOME before
         // a fast List-only test can remove that temporary directory.
         self.persist().unwrap();
-        assert!(self
-            .persist_dispatcher
-            .wait_idle(std::time::Duration::from_secs(30)));
+        assert!(self.persist_dispatcher.wait_idle());
         let (proxy, events) = AppEventProxy::stub();
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         let old_proxy = std::mem::replace(&mut self.proxy, proxy);

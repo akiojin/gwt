@@ -278,33 +278,23 @@ impl PersistDispatcher {
             .allow_and_wait()
     }
 
+    /// Waits until every enqueued snapshot has been handled. The wait ends on
+    /// that event; the hang guard only bounds a worker that never finishes.
     #[cfg(test)]
-    pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
-        let mut state = self
+    pub(crate) fn wait_idle(&self) -> bool {
+        let state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let deadline = Instant::now() + timeout;
-        while state.enqueued > state.completed {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return state.enqueued == state.completed;
-            }
-            let (next_state, timed_out) = self
-                .inner
-                .cond
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|err| {
-                    let (guard, timed_out) = err.into_inner();
-                    (guard, timed_out)
-                });
-            state = next_state;
-            if timed_out.timed_out() {
-                return state.enqueued == state.completed;
-            }
-        }
-        true
+        let (state, _) = self
+            .inner
+            .cond
+            .wait_timeout_while(state, gwt_core::deadline_budget::HANG_GUARD, |state| {
+                state.enqueued > state.completed
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        state.enqueued == state.completed
     }
 
     #[cfg(test)]
@@ -602,11 +592,10 @@ mod tests {
                 layout: empty_workspace_state(),
             }],
         });
-        let write_started = write_started_rx.recv_timeout(Duration::from_secs(5));
-        if write_started.is_err() {
-            let _ = release_write_tx.send(());
-        }
-        write_started.expect("worker should reach the blocked workspace write");
+        gwt_core::test_support::recv_event(
+            &write_started_rx,
+            "the worker reaching the blocked workspace write",
+        );
 
         let enqueue_dispatcher = Arc::clone(&dispatcher);
         let enqueue_session_path = session_path.clone();
@@ -622,12 +611,19 @@ mod tests {
             burst_done_tx.send(()).expect("report enqueue burst");
         });
 
-        let burst_done = burst_done_rx.recv_timeout(Duration::from_secs(5));
-        let _ = release_write_tx.send(());
-        burst_done.expect("enqueue burst must complete while the worker write is blocked");
+        // The burst finishing while the write is still blocked is the
+        // contract. A burst that waits for the write never reports, and the
+        // test runner's own limit ends the test.
+        gwt_core::test_support::recv_event(
+            &burst_done_rx,
+            "the enqueue burst completing while the worker write is blocked",
+        );
+        release_write_tx
+            .send(())
+            .expect("release blocked workspace write");
         burst.join().expect("enqueue burst thread");
 
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
         let on_disk = load_session_state(&session_path).expect("load persisted session");
         assert_eq!(
             on_disk_marker(&on_disk),
@@ -650,7 +646,7 @@ mod tests {
                 workspaces: Vec::new(),
             });
         }
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
 
         let on_disk = load_session_state(&path).expect("load persisted session");
         assert_eq!(
@@ -686,7 +682,7 @@ mod tests {
             workspaces: Vec::new(),
         });
 
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
         let elapsed = started.elapsed();
 
         let on_disk = load_session_state(&path).expect("load persisted session");
@@ -711,13 +707,13 @@ mod tests {
         let snapshot = sample_snapshot(path.clone(), "stable");
 
         dispatcher.enqueue(snapshot.clone());
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
         assert_eq!(dispatcher.completed_count(), 1);
 
         for _ in 0..25 {
             dispatcher.enqueue(snapshot.clone());
         }
-        assert!(dispatcher.wait_idle(Duration::from_millis(100)));
+        assert!(dispatcher.wait_idle());
 
         assert_eq!(
             dispatcher.enqueued_count(),
@@ -731,7 +727,7 @@ mod tests {
         );
 
         dispatcher.enqueue(sample_snapshot(path.clone(), "changed"));
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
         let on_disk = load_session_state(&path).expect("load persisted session");
         assert_eq!(
             on_disk_marker(&on_disk),
@@ -793,7 +789,7 @@ mod tests {
         let snapshot = sample_snapshot(path.clone(), "retryable");
 
         dispatcher.enqueue(snapshot.clone());
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
         assert_eq!(dispatcher.completed_count(), 1);
         assert!(
             dispatcher.last_error().is_some(),
@@ -802,7 +798,7 @@ mod tests {
 
         std::fs::remove_dir(&path).expect("remove blocking directory");
         dispatcher.enqueue(snapshot);
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
 
         let on_disk = load_session_state(&path).expect("load persisted session");
         assert_eq!(on_disk_marker(&on_disk), Some("retryable"));
@@ -867,7 +863,7 @@ mod tests {
                     workspaces: Vec::new(),
                 });
             }
-            assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+            assert!(dispatcher.wait_idle());
 
             let on_disk = load_session_state(&path).expect("load persisted session");
             assert_eq!(
@@ -902,7 +898,7 @@ mod tests {
                 layout: empty_workspace_state(),
             }],
         });
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
 
         assert!(session_path.exists(), "session file should be written");
         assert!(workspace_path.exists(), "workspace file should be written");
@@ -939,9 +935,10 @@ mod tests {
                 layout: empty_workspace_state(),
             }],
         });
-        old_write_ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("old generation should pause before workspace write");
+        gwt_core::test_support::recv_event(
+            &old_write_ready_rx,
+            "the old generation pausing before its workspace write",
+        );
 
         // The row is materialized by the actual owner before its durable
         // layout barrier; a GUI proposal cannot manufacture a process row.
@@ -970,6 +967,7 @@ mod tests {
                 .expect("report durable barrier result");
         });
 
+        // test-hygiene: allow-wall-clock-deadline Observes that the barrier has not returned while the old write is held; a late barrier only lengthens the absence, so load cannot fail it.
         let early_result = barrier_done_rx.recv_timeout(Duration::from_millis(100));
         let returned_before_old_write = early_result.is_ok();
         release_old_write_tx
@@ -977,15 +975,16 @@ mod tests {
             .expect("allow old workspace write");
         let barrier_result = match early_result {
             Ok(result) => result,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => barrier_done_rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("durable barrier should finish after old generation"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => gwt_core::test_support::recv_event(
+                &barrier_done_rx,
+                "the durable barrier finishing after the old generation",
+            ),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 panic!("durable barrier worker disconnected")
             }
         };
         barrier_result.expect("durable barrier");
-        assert!(dispatcher.wait_idle(Duration::from_secs(5)));
+        assert!(dispatcher.wait_idle());
 
         let on_disk = load_workspace_state(&workspace_path).expect("load durable workspace");
         let exact_window_is_recoverable = on_disk

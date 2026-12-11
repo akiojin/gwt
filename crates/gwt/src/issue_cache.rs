@@ -2742,7 +2742,7 @@ esac
         let release = temp.path().join("release");
         let fake_gh = temp.path().join("fake-gh");
         gwt_core::test_support::write_executable_script(&fake_gh, &format!(
-            "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
+            "#!/bin/sh\necho $$ > '{}' || exit 1\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
             pid_file.display(), release.display(),
         )).expect("fake child");
         let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
@@ -2754,13 +2754,16 @@ esac
             move || {
                 // Only bound fixture startup; the child deadline starts after
                 // readiness, so a loaded host cannot consume its budget.
-                let startup_deadline = std::time::Instant::now() + Duration::from_secs(15);
+                let hang_guard = gwt_core::deadline_budget::HANG_GUARD;
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the child's pid file decides readiness.
+                let startup_deadline = std::time::Instant::now() + hang_guard;
                 while fs::read_to_string(&ready_pid)
                     .ok()
                     .and_then(|pid| pid.trim().parse::<i32>().ok())
                     .is_none()
                 {
                     assert!(
+                        // test-hygiene: allow-wall-clock-deadline Hang guard only; the child's pid file decides readiness.
                         std::time::Instant::now() < startup_deadline,
                         "child startup"
                     );

@@ -313,9 +313,7 @@ fn app_runtime_work_singleton_preserves_historical_duplicates() {
         "branches-1"
     );
 
-    assert!(runtime
-        .persist_dispatcher
-        .wait_idle(std::time::Duration::from_secs(5)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     let persisted = load_workspace_state(&workspace_state_path(&repo))
         .expect("persisted historical Work windows");
     assert_eq!(persisted.windows.len(), 2);

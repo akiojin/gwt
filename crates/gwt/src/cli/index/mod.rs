@@ -401,9 +401,9 @@ mod tests {
     }
 
     fn run_git_at(path: &Path, args: &[&str]) {
-        let output = gwt_core::process::hidden_command("git")
+        // Host Git configuration must not reach a fixture repository.
+        let output = gwt_core::test_support::fixture_git_command(path)
             .args(args)
-            .current_dir(path)
             .output()
             .unwrap_or_else(|err| panic!("git {args:?}: {err}"));
         assert!(
@@ -865,17 +865,20 @@ not json
     #[cfg(unix)]
     #[test]
     fn run_rebuild_coordinates_and_reports_per_action_result() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         use std::os::unix::fs::PermissionsExt;
 
-        let _lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).expect("home");
-        let _home = ScopedEnvVar::set("HOME", &home);
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _home = ScopedGwtHome::set(&home);
+        // The fixture home is pinned for this thread only and a child process
+        // does not receive it, so the fake runner is told where the
+        // coordinator keeps its state instead of deriving that from its HOME.
+        let _coordinator = ScopedEnvOverride::set(
+            "GWT_FAKE_RUNNER_COORDINATOR",
+            gwt_core::index_coordinator::coordinator_root(),
+        );
 
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
@@ -902,7 +905,7 @@ not json
         std::fs::write(
             &python,
             format!(
-                "#!/bin/sh\nif [ -f \"$HOME/.gwt/runtime/index-coordinator/heavy.ticket.json\" ]; then cp \"$HOME/.gwt/runtime/index-coordinator/heavy.ticket.json\" \"{}\"; fi\necho \"$@\" >> \"{}\"\nprintf '{{\"ok\": true}}\\n'\n",
+                "#!/bin/sh\nif [ -f \"$GWT_FAKE_RUNNER_COORDINATOR/heavy.ticket.json\" ]; then cp \"$GWT_FAKE_RUNNER_COORDINATOR/heavy.ticket.json\" \"{}\"; fi\necho \"$@\" >> \"{}\"\nprintf '{{\"ok\": true}}\\n'\n",
                 ticket_record.display(), log.display()
             ),
         )

@@ -749,9 +749,9 @@ mod tests {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&held_worktree, || {
                 acquired_tx.send(()).expect("signal acquired lease");
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .expect("release lease");
+                // The test thread decides when this ends: it sends the release
+                // or drops the sender when it fails.
+                release_rx.recv().expect("release lease");
                 Ok(())
             })
             .expect("hold write lease");

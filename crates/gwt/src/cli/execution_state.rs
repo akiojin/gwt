@@ -20287,7 +20287,7 @@ fn run_adopt_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     /// `std::thread::spawn` whose thread starts with the caller's environment
     /// overrides, so a contender resolves the same pinned home (SPEC #4072).
@@ -32707,9 +32707,9 @@ exit 1
             if let Some(existing) = std::env::var_os("PATH") {
                 path.extend(std::env::split_paths(&existing));
             }
-            let _path = ScopedEnvVar::set("PATH", std::env::join_paths(path).unwrap());
+            let _path = ScopedEnvOverride::set("PATH", std::env::join_paths(path).unwrap());
             let git_log = home.path().join("projection-git.log");
-            let _git_log = ScopedEnvVar::set("GWT_FAKE_GIT_LOG", &git_log);
+            let _git_log = ScopedEnvOverride::set("GWT_FAKE_GIT_LOG", &git_log);
 
             GENERATION_LEDGER_INTEGRITY_CHECK_COUNT.with(|count| count.set(0));
             let active = diagnose_for_projection(active_repo.path(), Some("projection-active"));

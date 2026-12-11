@@ -234,9 +234,7 @@ pub(crate) fn flush_backend_errors() {
         .expect("error reporter")
         .send(BackendErrorJob::Flush(done))
         .unwrap();
-    completed
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("error reporter completion");
+    gwt_core::test_support::recv_event(&completed, "error reporter completion");
 }
 
 fn recently_recorded(record: &ErrorRecord) -> bool {

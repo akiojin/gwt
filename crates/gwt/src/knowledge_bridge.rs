@@ -1684,7 +1684,7 @@ mod tests {
                 atomic::{AtomicUsize, Ordering},
                 mpsc, Barrier,
             },
-            time::{Duration, Instant},
+            time::Duration,
         };
 
         let flights = KnowledgeCacheRefreshFlights::default();
@@ -1701,9 +1701,7 @@ mod tests {
                     Ok(false)
                 })
             });
-            started
-                .recv_timeout(Duration::from_secs(30))
-                .expect("TTL check started");
+            gwt_core::test_support::recv_event(&started, "TTL check started");
             let forced = scope.spawn(|| {
                 flights.run(cache, true, || {
                     syncs.fetch_add(1, Ordering::SeqCst);
@@ -1711,8 +1709,8 @@ mod tests {
                 })
             });
             // Observe that the forced request joined before allowing the TTL skip to finish.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while Arc::strong_count(&flight) < 3 && Instant::now() < deadline {
+            // The TTL check stays held, so a forced request that returns here did not wait.
+            while Arc::strong_count(&flight) < 3 && !forced.is_finished() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             let joined = Arc::strong_count(&flight) >= 3;
@@ -1724,27 +1722,27 @@ mod tests {
         assert_eq!(syncs.load(Ordering::SeqCst), 1);
     }
 
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
     fn init_repo(repo: &Path) {
         fs::create_dir_all(repo).expect("create repo");
-        let mut init_cmd = gwt_core::process::hidden_command("git");
-        init_cmd.args(["init", "--quiet"]).current_dir(repo);
-        gwt_core::process::scrub_git_env(&mut init_cmd);
-        let init = init_cmd.output().expect("git init");
+        // ScopedGwtHome does not move a child's HOME: keep host Git config
+        // (for example an init.templateDir that already defines `origin`) out.
+        let init = gwt_core::test_support::fixture_git_command(repo)
+            .args(["init", "--quiet"])
+            .output()
+            .expect("git init");
         assert!(init.status.success(), "git init failed");
 
-        let mut remote_cmd = gwt_core::process::hidden_command("git");
-        remote_cmd
+        let remote = gwt_core::test_support::fixture_git_command(repo)
             .args([
                 "remote",
                 "add",
                 "origin",
                 "https://github.com/example/repo.git",
             ])
-            .current_dir(repo);
-        gwt_core::process::scrub_git_env(&mut remote_cmd);
-        let remote = remote_cmd.output().expect("git remote add");
+            .output()
+            .expect("git remote add");
         assert!(remote.status.success(), "git remote add failed");
     }
 
@@ -3205,8 +3203,7 @@ exit 1\n",
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         init_repo(&repo);
 
@@ -3236,7 +3233,7 @@ exit 1\n",
             fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755))
                 .expect("chmod fake gh");
         }
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let view = search_knowledge_bridge_with_client(
             &repo,
@@ -3318,8 +3315,7 @@ exit 1\n",
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         init_repo(&repo);
 
@@ -3349,7 +3345,7 @@ exit 1\n",
             fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755))
                 .expect("chmod fake gh");
         }
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let view = load_knowledge_bridge(&repo, KnowledgeKind::Issue, Some(11), false)
             .expect("issue bridge");

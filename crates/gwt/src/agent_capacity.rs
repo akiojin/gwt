@@ -1367,10 +1367,7 @@ mod tests {
         let mut walk = TargetWalk::new(path.to_path_buf());
         for _ in 0..100 {
             let mut budget = entry_budget;
-            if let Some(bytes) = walk
-                .advance(&mut budget, Instant::now() + Duration::from_secs(1))
-                .unwrap()
-            {
+            if let Some(bytes) = walk.advance_with(&mut budget, || false).unwrap() {
                 return Some(bytes);
             }
         }
@@ -1417,18 +1414,10 @@ mod tests {
         std::fs::write(temp.path().join("survivor"), [0_u8; 7]).unwrap();
         let mut walk = TargetWalk::new(temp.path().to_path_buf());
         while !walk.pending.contains(&removed) {
-            assert_eq!(
-                walk.advance(&mut 1, Instant::now() + Duration::from_secs(1))
-                    .unwrap(),
-                None
-            );
+            assert_eq!(walk.advance_with(&mut 1, || false).unwrap(), None);
         }
         std::fs::remove_dir_all(&removed).unwrap();
-        assert_eq!(
-            walk.advance(&mut 100, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
-            Some(7)
-        );
+        assert_eq!(walk.advance_with(&mut 100, || false).unwrap(), Some(7));
     }
 
     #[test]
@@ -1438,17 +1427,11 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("artifact"), [0_u8; 9]).unwrap();
         let mut walk = TargetWalk::new(root.clone());
-        assert_eq!(
-            walk.advance(&mut 2, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
-            None
-        );
+        assert_eq!(walk.advance_with(&mut 2, || false).unwrap(), None);
         assert_eq!(walk.bytes, 9);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(
-            walk.advance(&mut 100, Instant::now() + Duration::from_secs(1))
-                .unwrap_err()
-                .kind(),
+            walk.advance_with(&mut 100, || false).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
     }

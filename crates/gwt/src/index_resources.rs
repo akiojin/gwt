@@ -440,18 +440,13 @@ mod tests {
     fn resources_report_the_actual_cross_project_holder_before_runner_spawn() {
         use gwt_core::{
             index_coordinator::{IndexCoordinator, JobAdmission, JobPriority, TargetKey},
-            test_support::{env_lock, ScopedEnvVar},
+            test_support::ScopedGwtHome,
         };
         use std::time::Duration;
 
-        let _env = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-        let root = temp.path().join("coordinator");
-        let _coordinator_root = ScopedEnvVar::set("GWT_INDEX_COORDINATOR_ROOT", &root);
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = gwt_core::index_coordinator::coordinator_root();
         assert!(!collect_index_resources().heavy_status_available);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("targets"), b"not a directory").unwrap();

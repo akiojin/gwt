@@ -385,13 +385,15 @@ mod tests {
             let mut buffer = [0u8; 4096];
             while reader.read(&mut buffer).is_ok_and(|read| read > 0) {}
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed exit status decides the verdict.
+        let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         loop {
             if *pane.check_status().expect("check child status")
                 != gwt_terminal::PaneStatus::Running
             {
                 break;
             }
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed exit status decides the verdict.
             assert!(std::time::Instant::now() < deadline, "child did not exit");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
