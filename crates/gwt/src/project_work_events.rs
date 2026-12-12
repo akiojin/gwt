@@ -1463,13 +1463,23 @@ where
             .filter(|name| name.starts_with(SOURCE_WORKTREE) || name.starts_with(SOURCE_REF))
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let mut relocated = HashSet::new();
         let shared_incomplete = known_groups.iter().any(|group| {
             store.group_sources(group).is_none_or(|sources| {
-                sources.iter().any(|(key, fingerprint)| {
+                let incomplete = sources.iter().any(|(key, fingerprint)| {
                     !SourceKey::split(key)
                         .and_then(|key| available.get(&key))
                         .is_some_and(|current| source_fingerprint_matches(current, fingerprint))
-                })
+                });
+                incomplete
+                    && !relocated_event_group(
+                        group,
+                        sources,
+                        worktree_entries,
+                        &available,
+                        &known_groups,
+                    )
+                    .is_some_and(|target| relocated.insert(target))
             })
         });
         let local_incomplete = close_path.as_ref().is_some_and(|path| {
@@ -1900,17 +1910,20 @@ impl RetiredSources {
             return;
         };
         let worktree = worktree.display().to_string();
+        // read_dir may append native Windows separators to a store prefix
+        // containing '/'. Compare path components, not separator spellings.
+        let present = discovered
+            .keys()
+            .filter_map(|key| {
+                key.strip_prefix(group)
+                    .map(|suffix| Path::new(suffix.trim_start_matches(['/', '\\'])))
+            })
+            .collect::<HashSet<_>>();
         for row in &self.rows {
             if row.worktree != worktree {
                 continue;
             }
-            let present = [
-                format!("{group}/{}", row.path),
-                format!("{group}\\{}", row.path.replace('/', "\\")),
-            ]
-            .iter()
-            .any(|key| discovered.contains_key(key));
-            if !present {
+            if !present.contains(Path::new(&row.path)) {
                 self.resolved.insert(row.clone());
             }
         }
@@ -3243,6 +3256,54 @@ fn source_group(key: &str) -> &str {
     work_events_intake_group_of(key).unwrap_or(SOURCE_WORKTREE)
 }
 
+// Only substitute an absent worktree as a whole. Replay the original
+// container context against the new files, keeping branch, relative names,
+// size and mtime in the proof. A live checkout or a ref is never an alias.
+fn relocated_event_group(
+    old_group: &str,
+    sources: &BTreeMap<String, String>,
+    inventory: &[crate::worktree_inventory::WorktreeEntry],
+    available: &HashMap<(&str, &str), &[u8; 32]>,
+    known: &[String],
+) -> Option<String> {
+    let old = Path::new(old_group.strip_prefix(SOURCE_WORKTREE)?);
+    if !old.is_absolute() || old.try_exists().ok()? || sources.is_empty() {
+        return None;
+    }
+    let mut matches = inventory.iter().filter_map(|entry| {
+        entry
+            .branch
+            .as_deref()
+            .filter(|branch| !branch.is_empty())?;
+        let group = format!("{SOURCE_WORKTREE}{}", entry.path.display());
+        if known.contains(&group) {
+            return None;
+        }
+        let mut container = (*worktree_container(entry)?).clone();
+        let current = container_context(Some(&container));
+        container.worktree_path = Some(old.to_owned());
+        let previous = container_context(Some(&container));
+        for (key, recorded) in sources {
+            let (original, suffix) = SourceKey::split(key)?;
+            if original != old_group {
+                return None;
+            }
+            let actual = available.get(&(group.as_str(), suffix))?;
+            let path = PathBuf::from(format!("{}{suffix}", entry.path.display()));
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            let raw = immutable_metadata_fingerprint(&path, &metadata).ok()?;
+            if **actual != compact_source_fingerprint_in_context(&raw, &current)
+                || source_fingerprint_in_context(&raw, &previous) != *recorded
+            {
+                return None;
+            }
+        }
+        Some(group)
+    });
+    let group = matches.next()?;
+    matches.next().is_none().then_some(group)
+}
+
 fn container_context(container: Option<&WorkspaceExecutionContainerRef>) -> String {
     container
         .map(|container| {
@@ -3632,10 +3693,19 @@ mod tests {
         let events_dir = repo.join(EVENTS_TREE_DIR);
         let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         for dir in [&events_dir, &bucket] {
-            std::fs::File::open(dir)
-                .unwrap()
-                .set_modified(settled)
-                .unwrap();
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                };
+                options
+                    .access_mode(FILE_WRITE_ATTRIBUTES.0)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+            }
+            options.open(dir).unwrap().set_modified(settled).unwrap();
         }
         let works = temp.path().join("state/works.json");
         let state = temp.path().join("state/work-events-intake.json");
@@ -6451,6 +6521,36 @@ mod tests {
         );
         assert!(!works.exists(), "do not create a new canonical Work state");
         assert!(current.is_dir());
+    }
+
+    #[test]
+    fn recovery_recognizes_only_an_unchanged_moved_worktree_group() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+        let mut inventory = crate::worktree_inventory::enumerate_worktrees(&repo, None).unwrap();
+        let old = temp.path().join("old");
+        let new = temp.path().join("new");
+        inventory[0].path = old.clone();
+        write_shard(&old, "evt-move", "work-move");
+        let works = temp.path().join("state/works.json");
+        let state = temp.path().join("state/work-events-intake.json");
+        let ingest = |entries: &[crate::worktree_inventory::WorktreeEntry]| {
+            ingest_project_work_events_paths_with_inventory(&repo, &works, &state, Some(entries))
+        };
+        assert!(ingest(&inventory).projection_rebuilt);
+        std::fs::write(&works, b"{").unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        inventory[0].path = new;
+        let branch = inventory[0].branch.replace("wrong-branch".into());
+        assert!(!ingest(&inventory).projection_rebuilt);
+        inventory[0].branch = branch;
+        let moved = ingest(&inventory);
+        assert!(moved.projection_rebuilt, "{moved:?}");
+        assert!(moved.load_error.is_none());
+        assert!(!ingest(&inventory).projection_rebuilt);
     }
 
     #[test]
