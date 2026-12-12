@@ -13838,7 +13838,6 @@ fn is_transient_monitor_capacity_refusal(detail: &str) -> bool {
         || detail.starts_with("Machine Agent capacity is occupied;")
         || detail.starts_with("Machine Agent capacity observation is unavailable;")
         || detail.starts_with("Machine Agent census is uncertain;")
-        || crate::machine_agent_admission::is_manual_capacity_hold(detail)
 }
 
 fn retry_unclaimed_monitor_capacity(

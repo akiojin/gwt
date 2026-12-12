@@ -2002,6 +2002,7 @@ pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
     message.starts_with("Issues max_active reached (")
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
         || crate::machine_agent_admission::is_auto_capacity_hold(message)
+        || crate::machine_agent_admission::is_manual_capacity_hold(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
 }
 
@@ -59625,6 +59626,35 @@ mod tests {
         );
         assert_eq!(monitor.attempt_count(8), 0, "a hold is not an attempt");
         assert!(!monitor.failed_issues.contains_key(&8));
+    }
+
+    /// Issue #8551 decision (c): machine admission is the Monitor's only
+    /// machine limit, so its Manual refusal is a wait for a slot, never a
+    /// failed attempt (PR #8562, run 48934910491: Issue #45 stayed
+    /// `launch_failed` and never took the returned slot).
+    #[test]
+    fn machine_admission_manual_refusal_requeues_without_an_attempt() {
+        let now = "2026-12-12T05:26:01Z";
+        let message = "Machine agent Manual limit reached: 1/1 live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto.";
+        let mut monitor = autonomous_state();
+        scan_queued_candidates(
+            &mut monitor,
+            &[auto_issue(45, "## Acceptance Criteria\n- [ ] AC-1: x\n")],
+            now,
+        );
+        monitor.complete_active_launch(45, "tab-1::preparing-45");
+        monitor.set_autonomous_phase(45, AutonomousPhase::Implementing);
+        monitor.record_launch_failed_at(45, message, now);
+        assert_eq!(
+            monitor.inbox_item(45).unwrap().state,
+            MonitorInboxState::Queued
+        );
+        assert_eq!(
+            monitor.attempt_count(45),
+            0,
+            "a slot wait is not an attempt"
+        );
+        assert!(!monitor.failed_issues.contains_key(&45));
     }
 
     #[test]
