@@ -74,6 +74,23 @@ pub(crate) struct AgentIdleWakes {
     delivery_in_flight: Option<PmIdleWakeInFlight>,
     failed_delivery: Option<(PmWakeDelivery, u8)>,
     periodic_stall: Option<PmPeriodicWakeStall>,
+    retry_backoff_steps: u8,
+}
+
+impl AgentIdleWakes {
+    /// The wait before the next retry of a notification the PM could not
+    /// take: 1, 2, 4, then 8 seconds. A busy PM stays busy for minutes, and
+    /// every retry re-reads the PM and Issues state on the UI thread (#8121).
+    fn next_retry_delay(&mut self) -> Duration {
+        let delay = Duration::from_secs(1 << self.retry_backoff_steps);
+        self.retry_backoff_steps = (self.retry_backoff_steps + 1).min(3);
+        delay
+    }
+
+    /// A new idle edge or a delivered notification starts over at one second.
+    fn reset_retry_delay(&mut self) {
+        self.retry_backoff_steps = 0;
+    }
 }
 
 /// Issue #7694: the current run of periodic ticks that did not reach the PM.
@@ -1278,6 +1295,7 @@ impl AppRuntime {
                 .pm_agent_idle_wakes
                 .pending
                 .insert(window_id.to_string(), label);
+            state.pm_agent_idle_wakes.reset_retry_delay();
         }
         self.request_pm_agent_idle_wake(&context, false);
         if current == WindowProcessStatus::Idle
@@ -1314,6 +1332,11 @@ impl AppRuntime {
             return;
         }
         state.pm_agent_idle_wakes.retry_scheduled = true;
+        let delay = if delayed {
+            state.pm_agent_idle_wakes.next_retry_delay()
+        } else {
+            Duration::ZERO
+        };
         let context = context.clone();
         let proxy = self.proxy.clone();
         if !delayed {
@@ -1323,7 +1346,7 @@ impl AppRuntime {
             .spawn({
                 let context = context.clone();
                 move || {
-                    thread::sleep(Duration::from_secs(1));
+                    thread::sleep(delay);
                     proxy.send(UserEvent::PmAgentIdleWake { context });
                 }
             })
@@ -1490,10 +1513,9 @@ impl AppRuntime {
         }
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         if let Some(decision) = self.pm_agent_idle_wake_decision_at(&context.project_root, &now) {
-            self.project_state_mut(context)
-                .unwrap()
-                .pm_agent_idle_wakes
-                .delivery_in_flight = Some(PmIdleWakeInFlight {
+            let wakes = &mut self.project_state_mut(context).unwrap().pm_agent_idle_wakes;
+            wakes.reset_retry_delay();
+            wakes.delivery_in_flight = Some(PmIdleWakeInFlight {
                 window_id: decision.window_id.clone(),
                 permit: Arc::new(AtomicBool::new(true)),
                 dispatched: Arc::new(AtomicBool::new(false)),
@@ -3062,6 +3084,23 @@ pub(crate) mod test_gate {
         fn drop(&mut self) {
             PM_ENSURE_ENABLED.with(|cell| cell.set(false));
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_idle_wake_retry_tests {
+    use super::AgentIdleWakes;
+
+    #[test]
+    fn undelivered_agent_idle_wake_retries_back_off_until_a_new_edge() {
+        // A PM that stays busy cannot take the notification; retrying every
+        // second for that whole time re-read the PM and Issues state on the
+        // UI thread each time (#8121).
+        let mut wakes = AgentIdleWakes::default();
+        let delays: Vec<u64> = (0..6).map(|_| wakes.next_retry_delay().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 8, 8]);
+        wakes.reset_retry_delay();
+        assert_eq!(wakes.next_retry_delay().as_secs(), 1);
     }
 }
 
