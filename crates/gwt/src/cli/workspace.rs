@@ -1854,8 +1854,15 @@ fn run_work_repair(
     let works_path = gwt_workspace_work_items_path_for_repo_path(repo_path);
     let bytes = std::fs::read(&works_path).map_err(|error| core_error(error.into()))?;
     // Do not run migrations or compaction while identifying a repair target.
-    let projection: WorkItemsProjection = serde_json::from_slice(&bytes)
+    let mut projection: WorkItemsProjection = serde_json::from_slice(&bytes)
         .map_err(|error| refuse(&format!("invalid works projection: {error}")))?;
+    // Issue #8121: updates a host appended beside the file are stored Works too.
+    gwt_core::workspace_projection::apply_stored_workspace_work_items_overlay(
+        &works_path,
+        &bytes,
+        &mut projection,
+    )
+    .map_err(|error| refuse(&format!("invalid works projection: {error}")))?;
     let targets: Vec<_> = projection
         .work_items
         .iter()

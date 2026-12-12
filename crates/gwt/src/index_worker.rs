@@ -2149,7 +2149,11 @@ fn repo_scope_source_paths(scope: RefreshScope, root: &Path, repo_hash: &RepoHas
             for name in ["works.json", "work_items.json"] {
                 let projection = state.join(name);
                 if projection.is_file() {
-                    return vec![projection];
+                    // Issue #8121: a host appends Work updates beside it.
+                    let overlay = gwt_core::workspace_projection::workspace_work_items_overlay_path(
+                        &projection,
+                    );
+                    return vec![projection, overlay];
                 }
             }
             vec![

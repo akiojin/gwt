@@ -7953,6 +7953,50 @@ def _fold_work_events_into_items(
             item.setdefault("related_work_item_ids", []).append(related)
 
 
+def _apply_work_items_overlay(
+    projection_path: Path, overlay_path: Path, works: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Fold the Work updates a host appended beside ``works.json`` (Issue #8121).
+
+    A record names the SHA-256 of the projection bytes it extends; any other
+    record belongs to a projection that has been replaced since.
+    """
+    try:
+        overlay = overlay_path.read_bytes()
+    except OSError:
+        return works
+    end = overlay.rfind(b"\n")
+    if end < 0:
+        return works
+    try:
+        base = hashlib.sha256(projection_path.read_bytes()).hexdigest()
+    except OSError:
+        return works
+    for line in overlay[: end + 1].splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return works
+        if not isinstance(record, dict) or record.get("base") != base:
+            continue
+        upserts = [
+            item
+            for item in record.get("upserts", [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ]
+        positions = record.get("positions", [])
+        replaced = {item["id"] for item in upserts}
+        works = [item for item in works if item.get("id") not in replaced]
+        for index, item in enumerate(upserts):
+            position = positions[index] if index < len(positions) else len(works)
+            if not isinstance(position, int):
+                position = len(works)
+            works.insert(min(position, len(works)), item)
+    return works
+
+
 def _load_work_documents(
     repo_hash: str,
     project_root: Optional[str],
@@ -7993,17 +8037,20 @@ def _load_work_documents(
                 for item in payload.get("work_items", [])
                 if isinstance(item, dict) and str(item.get("id") or "").strip()
             ]
-            try:
-                projection_stat = projection_path.stat()
-                manifest_entries.append(
-                    {
-                        "path": f"project-state/{projection_path.name}",
-                        "mtime": int(projection_stat.st_mtime),
-                        "size": int(projection_stat.st_size),
-                    }
-                )
-            except OSError:
-                pass
+            overlay_path = projection_path.with_suffix(".overlay.jsonl")
+            works = _apply_work_items_overlay(projection_path, overlay_path, works)
+            for path in (projection_path, overlay_path):
+                try:
+                    path_stat = path.stat()
+                    manifest_entries.append(
+                        {
+                            "path": f"project-state/{path.name}",
+                            "mtime": int(path_stat.st_mtime),
+                            "size": int(path_stat.st_size),
+                        }
+                    )
+                except OSError:
+                    pass
             return works, manifest_entries
 
     # Fallback: validate/discover every event source, then fold one globally

@@ -401,12 +401,14 @@ pub fn apply_workspace_launch_for_current_work(
                 )));
             }
             if resolved.work_items.iter().any(|item| {
+                // The Session check comes first: the group key resolves the
+                // repository identity from disk for each Work it is asked for.
                 item.is_terminal()
-                    && Some(workspace_group_key_for_item(project_root, item)) == canonical_id
                     && item
                         .agents
                         .iter()
                         .any(|agent| agent.session_id == session.session_id)
+                    && Some(workspace_group_key_for_item(project_root, item)) == canonical_id
             }) {
                 return Err(gwt_core::error::GwtError::Other(format!(
                     "Session {} belongs to a terminal Work; start a new Session for the successor",

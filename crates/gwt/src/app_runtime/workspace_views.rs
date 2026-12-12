@@ -495,6 +495,7 @@ impl ActiveWorkProjectionFingerprint {
         let works = gwt_core::paths::gwt_workspace_work_items_path(project_hash);
         let mut paths = vec![
             works.with_extension("detachments.json"),
+            gwt_core::workspace_projection::workspace_work_items_overlay_path(&works),
             works,
             gwt_core::paths::gwt_workspace_projection_path(project_hash),
             gwt_core::paths::gwt_workspace_journal_path(project_hash),
@@ -636,11 +637,16 @@ fn projection_dependencies_unchanged(stamps: &[ProjectionDependencyStamp]) -> bo
         .all(|(path, before)| projection_dependency_stamp(path).is_ok_and(|after| after == *before))
 }
 
-fn projection_work_items_stamp(project_root: &Path) -> Option<[Option<(SystemTime, u64)>; 2]> {
+fn projection_work_items_stamp(project_root: &Path) -> Option<[Option<(SystemTime, u64)>; 3]> {
     let path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(project_root);
     Some([
         projection_dependency_stamp(&path).ok()?,
         projection_dependency_stamp(&path.with_extension("detachments.json")).ok()?,
+        // Issue #8121: a host appends Work updates beside an unchanged file.
+        projection_dependency_stamp(
+            &gwt_core::workspace_projection::workspace_work_items_overlay_path(&path),
+        )
+        .ok()?,
     ])
 }
 

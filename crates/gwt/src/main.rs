@@ -10742,6 +10742,10 @@ fn main() -> std::io::Result<()> {
         std::process::exit(exit_code.clamp(0, 255));
     }
 
+    // Issue #8121: the app re-reads the Works on every update and writes some
+    // itself, so it shares one decoded history and appends its updates.
+    gwt_core::workspace_projection::enable_work_items_overlay_writes();
+
     // Hydrate process PATH before any subprocess can spawn. macOS GUI launches
     // via launchd inherit a minimal PATH that omits /usr/local/bin and
     // /opt/homebrew/bin, breaking docker / gh / claude / codex / bunx / npx

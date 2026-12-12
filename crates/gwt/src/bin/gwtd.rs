@@ -14,6 +14,8 @@ fn forbid_real_gh_in_tests() {
 }
 
 fn main() -> ExitCode {
+    // Issue #8121: one command reads the Work list several times; decode it once.
+    gwt_core::workspace_projection::enable_work_items_shared_reads();
     let argv: Vec<String> = std::env::args().collect();
     #[cfg(windows)]
     if let Some(code) = windows_verification_recovery::run_private_role(&argv, |input| {
