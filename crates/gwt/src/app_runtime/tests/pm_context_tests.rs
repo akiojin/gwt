@@ -3664,20 +3664,36 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
 
 #[test]
 fn restart_pm_agent_keeps_the_worktree_and_respawns() {
-    check_pm_restart(false, false);
+    check_pm_restart(false, false, None);
 }
 
 #[test]
 fn restart_pm_agent_defaults_to_resume_and_retries_a_refusal_once() {
-    check_pm_restart(true, false);
+    check_pm_restart(true, false, Some(RestartFailure::Cleaned));
+}
+
+#[test]
+fn restart_pm_agent_does_not_retry_before_cleanup() {
+    check_pm_restart(true, false, Some(RestartFailure::CleanupPending));
+}
+
+#[test]
+fn restart_pm_agent_announces_registered_resume_after_cleanup() {
+    check_pm_restart(true, false, Some(RestartFailure::Registered));
 }
 
 #[test]
 fn restart_pm_agent_explicit_new_skips_the_saved_conversation() {
-    check_pm_restart(true, true);
+    check_pm_restart(true, true, None);
 }
 
-fn check_pm_restart(saved: bool, new_conversation: bool) {
+enum RestartFailure {
+    Cleaned,
+    CleanupPending,
+    Registered,
+}
+
+fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<RestartFailure>) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3815,7 +3831,22 @@ fn check_pm_restart(saved: bool, new_conversation: bool) {
     let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
     let pending = &runtime.pending_launch_completions[&id];
     assert_eq!(pending.pm_restart_resume, saved && !new_conversation);
-    if pending.pm_restart_resume {
+    if let Some(mode) = failure_mode {
+        if !matches!(mode, RestartFailure::Cleaned) {
+            gwt::pm_registry::try_register_pm(
+                &prefs_path,
+                pm_registration_fixture("pm-session-live", &pm_worktree),
+                |_| false,
+            )
+            .unwrap();
+        }
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let detail = if matches!(mode, RestartFailure::CleanupPending) {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+            "Machine Agent capacity observation is unavailable; exact owner cleanup remains pending: cleanup pending"
+        } else {
+            "Original account unavailable"
+        };
         let failure = super::super::RemoteOwnerLaunchComplete {
             context: runtime.test_context(),
             window_id: id,
@@ -3823,12 +3854,33 @@ fn check_pm_restart(saved: bool, new_conversation: bool) {
             owner_pane_id: pending.owner_pane_id.clone(),
             operation_id: pending.operation_id.clone(),
             client_cell: pending.client_cell.clone(),
-            cancel_ack: pending.cancel_ack.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
             restore_refusal: None,
             restore_feedback: None,
-            result: Err("Original account unavailable".into()),
+            result: Err(detail.into()),
         };
         let events = runtime.handle_remote_owner_launch_complete(failure);
+        if matches!(mode, RestartFailure::CleanupPending) {
+            let state = runtime.project_state(&runtime.test_context()).unwrap();
+            assert!(state.pending_pm_worktree_preparations.is_empty());
+            assert!(state.pending_pm_launches.is_empty());
+            assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+            assert!(events.iter().any(|event| matches!(
+                &event.event,
+                BackendEvent::PmStatus {
+                    start_block: Some(_),
+                    ..
+                }
+            )));
+            return;
+        }
+        if matches!(mode, RestartFailure::Registered) {
+            assert!(events.iter().any(|event| matches!(&event.event,
+                BackendEvent::IssueMonitorToast { message, .. }
+                    if message.contains("Original account unavailable") && message.contains("Resuming the registered conversation")
+            )));
+            return;
+        }
         assert!(events.iter().any(|event| matches!(&event.event,
             BackendEvent::IssueMonitorToast { message, .. }
                 if message.contains("Original account unavailable") && message.contains("new conversation")

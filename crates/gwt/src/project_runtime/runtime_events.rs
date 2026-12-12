@@ -423,6 +423,7 @@ pub(crate) struct ProviderCapacityResume {
 /// never carry the leases, grants or process handles that apply its effects.
 #[derive(Clone, Default)]
 pub struct RuntimePolicyState {
+    pub pending_account_post: Option<std::sync::Arc<()>>,
     pub restart_account_dialog: bool,
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
@@ -603,6 +604,7 @@ pub fn classify_exit(
         input.has_agent_session,
     );
     if matches!(input.raw_status, Error | Stopped) {
+        state.pending_account_post = None;
         state.approval = None;
         state.approval_settle_at = None;
     }
@@ -689,6 +691,7 @@ pub fn observe_screen_policy(
         return outcome;
     }
     if account_wait && input.screen.is_some() {
+        state.pending_account_post = None;
         state.approval_settle_at = None;
         state.approval = None;
         outcome.clear_detail = true;

@@ -2561,6 +2561,7 @@ enum UserEvent {
     ProjectForceStopComplete {
         project_root: PathBuf,
         client_id: ClientId,
+        revision: (u64, u64),
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     },
@@ -12275,8 +12276,8 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::IssueMonitorListPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_list_prepared_events(*prepared));
             }
-            Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, error, status }) => {
-                clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, error, status));
+            Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, revision, error, status }) => {
+                clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, revision, error, status));
             }
             Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));

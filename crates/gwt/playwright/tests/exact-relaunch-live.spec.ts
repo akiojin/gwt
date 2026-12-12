@@ -1988,6 +1988,11 @@ for (const age of [300000, 60000, 0]) fs.appendFileSync(rollout, JSON.stringify(
 ` + claude.slice(transcriptEnd);
         await writeFixtureNodeCommand(bin, "claude", claude);
         execFileSync(process.execPath, ["--check", claudeScript]);
+        // Give the isolated PM a known default account before the first
+        // launch so the cold restart can resume its exact conversation.
+        await mkdir(join(home, ".claude"), { recursive: true });
+        await writeFile(join(home, ".claude", ".credentials.json"),
+          JSON.stringify({ claudeAiOauth: { accessToken: "fixture" } }));
         // Seed five completed minutes of transcript coverage for every participant.
         provider = provider.replace("// Like the real provider,", `
 for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollout, JSON.stringify({

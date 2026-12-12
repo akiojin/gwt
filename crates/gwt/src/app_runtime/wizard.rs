@@ -961,9 +961,7 @@ fn issue_monitor_preparation_choice(
     let choice = issue_monitor_owner_launch_profile_choice(
         cache,
         provider_usage_accounts,
-        &request.project_root,
-        request.issue_number,
-        request.linked_issue_kind,
+        request,
         None,
         auth_probe,
     )?;
@@ -977,9 +975,7 @@ fn issue_monitor_preparation_choice(
     issue_monitor_owner_launch_profile_choice(
         cache,
         provider_usage_accounts,
-        &request.project_root,
-        request.issue_number,
-        request.linked_issue_kind,
+        request,
         Some(&config_error),
         auth_probe,
     )
@@ -3993,17 +3989,13 @@ impl AppRuntime {
     /// for both automatic tiers and manually configured candidates.
     fn issue_monitor_owner_launch_profile_choice(
         &self,
-        project_root: &Path,
-        issue_number: u64,
-        linked_issue_kind: gwt::LinkedIssueKind,
+        request: &super::DeferredIssueMonitorLaunch,
     ) -> Result<IssueMonitorLaunchProfileChoice, String> {
-        gwt::agent_names::read_project_roster(project_root, &self.sessions_dir)?;
+        gwt::agent_names::read_project_roster(&request.project_root, &self.sessions_dir)?;
         issue_monitor_owner_launch_profile_choice(
             &self.launch_wizard_cache,
             &self.provider_usage_accounts,
-            project_root,
-            issue_number,
-            linked_issue_kind,
+            request,
             None,
             self.issue_monitor_provider_auth_probe,
         )
@@ -6154,11 +6146,13 @@ impl AppRuntime {
             .map(|facts| facts.choice.clone())
             .map(Ok)
             .unwrap_or_else(|| {
-                self.issue_monitor_owner_launch_profile_choice(
-                    &project_root,
+                self.issue_monitor_owner_launch_profile_choice(&super::DeferredIssueMonitorLaunch {
+                    project_root: project_root.clone(),
                     issue_number,
                     linked_issue_kind,
-                )
+                    delivery_id: delivery_id.clone(),
+                    launch_session_strategy,
+                })
             })?;
         let non_head_selection_toast = issue_monitor_non_head_selection_toast(
             &context,
@@ -6453,9 +6447,15 @@ impl AppRuntime {
         let mut events = match launch_request {
             // The owner reserves a new member and a concurrent execution
             // generation. No success/failure ACK may rebind the first pane.
-            LaunchWizardLaunchRequest::Agent(config) if alongside => {
-                self.spawn_requested_agent_window(&session.tab_id, *config, None, None, None, true)?
-            }
+            LaunchWizardLaunchRequest::Agent(config) if alongside => self
+                .spawn_requested_agent_window(
+                    &session.tab_id,
+                    *config,
+                    None,
+                    None,
+                    selected_agent_member_id,
+                    true,
+                )?,
             LaunchWizardLaunchRequest::Agent(config) => self
                 .spawn_agent_window_with_monitor_intent(
                     &session.tab_id,
@@ -9212,9 +9212,13 @@ mod execution_environment_choice_tests {
             issue_monitor_owner_launch_profile_choice(
                 &self.cache,
                 &[],
-                &self.root(),
-                42,
-                gwt::LinkedIssueKind::Issue,
+                &super::super::DeferredIssueMonitorLaunch {
+                    project_root: self.root(),
+                    issue_number: 42,
+                    linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                    delivery_id: None,
+                    launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                },
                 None,
                 auth_probe,
             )
@@ -9244,6 +9248,41 @@ mod execution_environment_choice_tests {
                 {"agent_id": "claude", "model": "opus"},
             ],
         })
+    }
+
+    #[test]
+    fn explicit_alongside_selects_idle_member_of_the_holders_tool() {
+        let project = Project::with_saved_settings(serde_json::json!({
+            "launch_auto": false,
+            "launch_profiles": [{"agent_id":"claude","agent_member_id":"holder"}],
+            "agent_roster": {"schema_version":1,"revision":1,"members":[
+                {"agent_member_id":"holder","agent_id":"claude","name":"A","created_at":"now",
+                 "assignment":{"issue_number":42,"reservation_id":"live","host_pid":std::process::id()}},
+                {"agent_member_id":"idle","agent_id":"claude","name":"B","created_at":"now"}
+            ]}
+        }));
+        let select = |launch_session_strategy| {
+            issue_monitor_preparation_choice(
+                &project.cache,
+                &[],
+                &super::super::DeferredIssueMonitorLaunch {
+                    project_root: project.root(),
+                    issue_number: 42,
+                    linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                    delivery_id: None,
+                    launch_session_strategy,
+                },
+                &Ok(project.temp.path().join("config.toml")),
+                &mut Default::default(),
+                signed_in,
+            )
+            .unwrap()
+            .unwrap()
+            .selected_agent_member_id
+        };
+        use gwt::IssueMonitorLaunchSessionStrategy::{ExplicitAlongside, ResumeIfSafe};
+        assert_eq!(select(ResumeIfSafe).as_deref(), Some("holder"));
+        assert_eq!(select(ExplicitAlongside).as_deref(), Some("idle"));
     }
 
     #[test]
@@ -9404,16 +9443,32 @@ mod execution_environment_choice_tests {
 fn issue_monitor_owner_launch_profile_choice(
     cache: &LaunchWizardMemoryCache,
     provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
-    project_root: &Path,
-    issue_number: u64,
-    linked_issue_kind: gwt::LinkedIssueKind,
+    request: &super::DeferredIssueMonitorLaunch,
     codex_config_error: Option<&str>,
     auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
 ) -> Result<IssueMonitorLaunchProfileChoice, String> {
     use gwt::issue_monitor::ProviderAuthState;
 
+    let project_root = &request.project_root;
+    let issue_number = request.issue_number;
+    let linked_issue_kind = request.linked_issue_kind;
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    let mut prefs =
+        gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    if request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
+        && request.delivery_id.is_none()
+    {
+        // Only filter this selection snapshot. Ordinary delivery may reuse
+        // the holder of this Issue, but a second session needs an idle member.
+        if let Some(roster) = &mut prefs.agent_roster {
+            roster.members.retain(|member| {
+                member.assignment.is_none()
+                    && !prefs.pending_launch_deliveries.iter().any(|delivery| {
+                        delivery.agent_member_id.as_ref() == Some(&member.agent_member_id)
+                    })
+            });
+        }
+    }
     let store = gwt::execution_environments::load().ok();
     let auth_state = |tool: &str| {
         let state = auth_probe(tool);

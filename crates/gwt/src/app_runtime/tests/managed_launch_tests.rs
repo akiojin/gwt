@@ -2734,7 +2734,18 @@ fn app_runtime_open_active_work_launch_wizard_adds_another_agent_for_branch() {
         .working_dir(temp.path().join("repo"))
         .branch("work/test")
         .build();
-    runtime.spawn_agent_window("tab-1", config, None).unwrap();
+    let resume = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(temp.path().join("repo"))
+        .branch("work/test")
+        .session_mode(gwt_agent::SessionMode::Resume)
+        .resume_session_id("saved-session".to_string())
+        .predecessor_session_id("stopped".to_string())
+        .build();
+    runtime.spawn_agent_window("tab-1", resume, None).unwrap();
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 1);
+    runtime
+        .spawn_requested_agent_window("tab-1", config, None, None, None, true)
+        .unwrap();
     assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 2);
     assert!(runtime.active_agent_sessions.contains_key(&window_id));
 }

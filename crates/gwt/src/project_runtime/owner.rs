@@ -452,7 +452,11 @@ pub(crate) struct ClosingRuntime {
     held_exit: Vec<OwnerMessage>,
 }
 
-fn escalate_pm_account_dialog(root: &std::path::Path, session: &str) -> Result<(), String> {
+fn escalate_pm_account_dialog(
+    root: &std::path::Path,
+    session: &str,
+    is_current: impl FnOnce() -> bool,
+) -> Result<(), String> {
     use gwt_core::coordination::{self, AuthorKind, BoardEntry, BoardEntryKind};
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + std::time::Duration::from_secs(5),
@@ -468,7 +472,7 @@ fn escalate_pm_account_dialog(root: &std::path::Path, session: &str) -> Result<(
         None, None, vec![], vec![],
     ).with_origin_session_id(session);
     // A committed entry survives a failed snapshot refresh. Never repost it.
-    coordination::post_entry_outcome(root, entry)
+    coordination::post_entry_if_current(root, entry, is_current)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -11091,6 +11095,7 @@ impl OwnerState {
             self.complete_account_turn(&id, now);
         }
         let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
+        runtime.policy.pending_account_post = None;
         runtime.policy.approval = None;
         runtime.policy.approval_settle_at = None;
         runtime.policy.recoverable_error = false;
@@ -11656,7 +11661,7 @@ impl OwnerState {
         if self.stopping || self.pending.contains_key(id) || self.closing.contains_key(id) {
             return;
         }
-        let Some(runtime) = self.runtimes.get(id) else {
+        let Some(runtime) = self.runtimes.get_mut(id) else {
             return;
         };
         let Some(agent) = &runtime.agent else { return };
@@ -11669,6 +11674,7 @@ impl OwnerState {
             };
             let incarnation = runtime.incarnation;
             let id = id.to_string();
+            let pending = Arc::downgrade(runtime.policy.pending_account_post.insert(Arc::new(())));
             let current = agent.current.clone();
             let session = agent.active.session_id.clone();
             let root = self.root.clone();
@@ -11676,7 +11682,9 @@ impl OwnerState {
             self.input_jobs += 1;
             spawn_owner_worker(move || {
                 let result = if current.load(Ordering::Acquire) {
-                    escalate_pm_account_dialog(&root, &session)
+                    escalate_pm_account_dialog(&root, &session, || {
+                        current.load(Ordering::Acquire) && pending.upgrade().is_some()
+                    })
                 } else {
                     Ok(())
                 };
@@ -14168,9 +14176,10 @@ mod worker_tests {
                 .unwrap()
                 .open_escalations()
         };
-        escalate_pm_account_dialog(&root, "stale").unwrap();
+        escalate_pm_account_dialog(&root, "stale", || true).unwrap();
+        escalate_pm_account_dialog(&root, "pm", || false).unwrap();
         assert!(open().is_empty());
-        escalate_pm_account_dialog(&root, "pm").unwrap();
+        escalate_pm_account_dialog(&root, "pm", || true).unwrap();
         assert_eq!(open().len(), 1);
         gwt_core::board_escalation::validate_escalation_body(&open()[0].body).unwrap();
     }

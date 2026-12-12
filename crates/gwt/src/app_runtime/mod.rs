@@ -14326,43 +14326,8 @@ impl AppRuntime {
             if running {
                 return events;
             }
-            let root = context.project_root.clone();
-            let proxy = self.proxy.for_project(context.clone());
-            let worker_client = client_id.clone();
-            if let Err(error) = self.blocking_tasks.try_spawn(move || {
-                // Both the ownership checks and the resulting snapshot can
-                // wait on other writers. Keep them off the GUI event loop.
-                let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                    std::time::Instant::now() + ISSUE_MONITOR_COMMIT_BUDGET,
-                );
-                let mut error = gwt::cli::force_stop_project_launch(&root, force).err();
-                let status = match gwt::load_issue_monitor_prefs(
-                    &gwt::issue_monitor_prefs_path_for_repo_path(&root),
-                ) {
-                    Ok(prefs) => {
-                        let monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
-                        Some(Box::new(monitor.status_view()))
-                    }
-                    Err(cause) => {
-                        error.get_or_insert_with(|| {
-                            format!("Could not refresh project stop status: {cause}")
-                        });
-                        None
-                    }
-                };
-                proxy.send(UserEvent::ProjectForceStopComplete {
-                    project_root: root,
-                    client_id: worker_client,
-                    error,
-                    status,
-                });
-            }) {
-                events.push(Self::project_force_stop_error(
-                    client_id,
-                    format!("Could not start force stop: {error}"),
-                ));
-            }
-            return events;
+            self.invalidate_issue_monitor_list(&context.project_root);
+            return self.project_force_stop_worker(context, client_id, Some(force));
         }
         let assignment_ready = !running || issue_monitor_has_launch_profile(&context.project_root);
         if assignment_ready {
@@ -14375,6 +14340,7 @@ impl AppRuntime {
                 FrontendEvent::SetIssueMonitorEnabled { enabled: true },
             ));
         } else {
+            self.invalidate_issue_monitor_list(&context.project_root);
             let publication = self.publish_project_issue_monitor_control(
                 context,
                 serde_json::json!({ "enabled": false, "project_drain": true }),
@@ -14396,6 +14362,63 @@ impl AppRuntime {
         events
     }
 
+    /// A refresh after an intervening control reads the status only. It must
+    /// never repeat the user-confirmed stop.
+    fn project_force_stop_worker(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        force: Option<gwt::issue_monitor::ProjectForceStop>,
+    ) -> Vec<OutboundEvent> {
+        let Some(state) = self.project_state(context) else {
+            return Vec::new();
+        };
+        let revision = (
+            state.issue_monitor_list_revision.get(),
+            state.issue_monitor_status_revision.get(),
+        );
+        let mut events = Vec::new();
+        let root = context.project_root.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let worker_client = client_id.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            // Both the ownership checks and the resulting snapshot can
+            // wait on other writers. Keep them off the GUI event loop.
+            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                std::time::Instant::now() + ISSUE_MONITOR_COMMIT_BUDGET,
+            );
+            let mut error =
+                force.and_then(|target| gwt::cli::force_stop_project_launch(&root, target).err());
+            let status = match gwt::load_issue_monitor_prefs(
+                &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+            ) {
+                Ok(prefs) => {
+                    let monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
+                    Some(Box::new(monitor.status_view()))
+                }
+                Err(cause) => {
+                    error.get_or_insert_with(|| {
+                        format!("Could not refresh project stop status: {cause}")
+                    });
+                    None
+                }
+            };
+            proxy.send(UserEvent::ProjectForceStopComplete {
+                project_root: root,
+                client_id: worker_client,
+                revision,
+                error,
+                status,
+            });
+        }) {
+            events.push(Self::project_force_stop_error(
+                client_id,
+                format!("Could not start the project stop worker: {error}"),
+            ));
+        }
+        events
+    }
+
     fn project_force_stop_error(client_id: ClientId, message: String) -> OutboundEvent {
         OutboundEvent::reply(
             client_id,
@@ -14414,6 +14437,7 @@ impl AppRuntime {
         &self,
         project_root: &Path,
         client_id: ClientId,
+        revision: (u64, u64),
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     ) -> Vec<OutboundEvent> {
@@ -14422,10 +14446,26 @@ impl AppRuntime {
         };
         let mut events = Vec::new();
         if let Some(message) = error {
-            events.push(Self::project_force_stop_error(client_id, message));
+            events.push(Self::project_force_stop_error(client_id.clone(), message));
         }
-        if let Some(status) = status {
-            self.remember_issue_monitor_status(Some(project_root), &status);
+        if let Some(mut status) = status {
+            let Some(state) = self.project_state(&context) else {
+                return events;
+            };
+            // As in issue_monitor_list_prepared_events, a control invalidates
+            // the read, while a newer published status already owns the UI.
+            if state.issue_monitor_list_revision.get() != revision.0 {
+                events.extend(self.project_force_stop_worker(&context, client_id, None));
+                return events;
+            }
+            if state.issue_monitor_status_revision.get() != revision.1 {
+                let Some(current) = state.issue_monitor_status_cache.borrow().clone() else {
+                    return events;
+                };
+                *status = current;
+            } else {
+                self.remember_issue_monitor_status(Some(project_root), &status);
+            }
             events.push(OutboundEvent::project(
                 context.project_key,
                 BackendEvent::IssueMonitorStatus { status },
@@ -17137,19 +17177,23 @@ impl AppRuntime {
                 Err(error) => Some(error),
                 _ => None,
             });
-        let mut retry_new_pm = false;
+        let mut pm_restart_retry = None;
         if let Some(detail) = pm_failure {
-            if pending_pm_restart_resume {
-                // Only the exact, still-current Restart may retry. The fresh
-                // successor carries no predecessor, so it cannot retry again.
+            // An RPC error can leave the exact launch in cleanup. Only the
+            // worker's ACK (including proof it never sent the request) permits
+            // reuse. Completed owner failure receipts need no cancellation.
+            if pending_pm_restart_resume
+                && result.is_err()
+                && !cancel_ack
+                    .try_lock()
+                    .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
+            {
+                self.report_pm_launch_failure(&context, &window_id, detail);
+            } else if pending_pm_restart_resume {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
-                wizard_events.push(Self::pm_restart_notice(
-                    &context,
-                    &Self::user_facing_launch_error_detail(detail),
-                ));
-                retry_new_pm = true;
+                pm_restart_retry = Some(Self::user_facing_launch_error_detail(detail));
             } else {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
@@ -17583,10 +17627,11 @@ impl AppRuntime {
             }
         })();
         wizard_events.extend(owner_events);
-        if retry_new_pm {
-            wizard_events.extend(
-                self.ensure_pm_agent_for_tab(&context.tab_id, pm::PmEnsureTrigger::Restart(None)),
-            );
+        if let Some(reason) = pm_restart_retry {
+            wizard_events.extend(self.ensure_pm_agent_for_tab(
+                &context.tab_id,
+                pm::PmEnsureTrigger::RestartFallback(reason),
+            ));
         } else if pm_launch_failed {
             wizard_events.extend(self.pm_status_broadcast_events(&context));
         }

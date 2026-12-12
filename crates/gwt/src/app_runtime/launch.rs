@@ -784,10 +784,21 @@ impl AppRuntime {
         };
         // Focus and layout are GUI projections. Admission, names, claims,
         // Session creation and the physical launch belong to the owner.
-        // Add Agent can start another session in a live worktree (#8527).
-        // Coalesce only a repeated click while the request is still in flight.
+        // Mirror owner reuse before creating a placeholder. Explicit Add
+        // Agent starts a new session, but Board resumes focus the live pane.
         let inflight_key = inflight_launch_key(tab_id, &config);
         if issue_number.is_none() && metadata.manual_successor.is_none() {
+            let alongside = metadata.explicit_alongside
+                && config.session_mode == gwt_agent::SessionMode::Normal;
+            if !is_review && !alongside {
+                if let Some(window_id) = self.live_agent_window_for_work(
+                    tab_id,
+                    config.branch.as_deref(),
+                    config.working_dir.as_deref(),
+                ) {
+                    return Ok(self.focus_existing_live_work_agent_events(&window_id));
+                }
+            }
             if let Some((window_id, _)) = inflight_key
                 .as_deref()
                 .and_then(|key| self.inflight_launches.get(key))

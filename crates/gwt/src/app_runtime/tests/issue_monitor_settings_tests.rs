@@ -3496,7 +3496,7 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
     let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let run_worker = |runtime: &AppRuntime| {
+    let run_worker = |runtime: &AppRuntime, before_completion: &dyn Fn()| {
         let task = tasks.lock().unwrap().pop().expect("off-thread force stop");
         task();
         let event = recorded.lock().unwrap().pop().unwrap();
@@ -3504,13 +3504,21 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
         let Some(UserEvent::ProjectForceStopComplete {
             project_root,
             client_id,
+            revision,
             error,
             status,
         }) = runtime.accept_project_completion(event)
         else {
             panic!("expected a current project completion");
         };
-        runtime.project_force_stop_complete_events(&project_root, client_id, error, status)
+        before_completion();
+        runtime.project_force_stop_complete_events(
+            &project_root,
+            client_id,
+            revision,
+            error,
+            status,
+        )
     };
     let autonomy = runtime
         .hub_state_view()
@@ -3539,14 +3547,14 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
         "client".into(),
         request(drain.deadline_ms, "tab-1::agent-live"),
     );
-    assert!(run_worker(&runtime)
+    assert!(run_worker(&runtime, &|| {})
         .iter()
         .any(|e| matches!(e.event, BackendEvent::IssueMonitorToast { .. })));
     assert!(active(), "no force stop before the deadline");
     prefs.stop_deadline_ms = Some(1);
     gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
     runtime.handle_frontend_event("client".into(), request(1, "tab-1::agent-stale"));
-    assert!(run_worker(&runtime)
+    assert!(run_worker(&runtime, &|| {})
         .iter()
         .any(|e| matches!(e.event, BackendEvent::IssueMonitorToast { .. })));
     assert!(active(), "a stale window must not release its replacement");
@@ -3567,10 +3575,36 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
         active(),
         "dispatch must return before the worker mutates prefs"
     );
-    let events = run_worker(&runtime);
+    // A control arriving after the worker read requires a new read, never
+    // another stop. Repeating the stop would now fail its target check.
+    let stale = run_worker(&runtime, &|| runtime.invalidate_issue_monitor_list(&repo));
+    assert!(!active(), "the confirmed overdue launch is released");
+    assert!(
+        stale.is_empty(),
+        "discard a snapshot superseded by a control"
+    );
+    let mut newer = monitor.status_view();
+    newer.enabled = true;
+    newer.active_count = 0;
+    newer.drain = None;
+    let events = run_worker(&runtime, &|| {
+        runtime.remember_issue_monitor_status(Some(&repo), &newer)
+    });
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e.event, BackendEvent::IssueMonitorToast { .. })));
     assert!(events
         .iter()
         .any(|e| matches!(e.event, BackendEvent::HubState { .. })));
-    assert!(events.iter().any(|e| matches!(&e.event, BackendEvent::IssueMonitorStatus { status } if status.active_count == 0)));
-    assert!(!active(), "the confirmed overdue launch is released");
+    assert!(events.iter().any(
+        |e| matches!(&e.event, BackendEvent::IssueMonitorStatus { status } if **status == newer)
+    ));
+    assert!(
+        runtime.hub_state_view().projects[0]
+            .autonomy
+            .as_ref()
+            .unwrap()
+            .monitor_enabled,
+        "the newer status still owns the Hub"
+    );
 }
