@@ -1348,7 +1348,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await page.setViewportSize({ width: 1280, height: 1000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // A separate registered PM preserves the original implementation candidate and its history.
-      const pmSettingsPath = join(fixture.home, ".gwt/projects", firstProjectKey, "project-state/pm.json");
+      const pmSettingsPath = join(fixture.home, ".gwt/machine-state/pm-settings.json");
+      const firstProjectPm = join(fixture.home, ".gwt/projects", firstProjectKey, "project-state/pm.json");
       const secondPmSettingsPath = join(dirname(secondPreferencesPath), "pm.json");
       const pmSettings = async (path: string) => JSON.parse(await readFile(path, "utf8")).settings;
       const pmStatus = async (target: Page, projectKey: string, after = -1, expected: Record<string, unknown> = {}) =>
@@ -1356,7 +1357,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
           entry.sequence > after && entry.payload.kind === "pm_status" && entry.payload.project_key === projectKey
           && Object.entries(expected).every(([key, value]) => entry.payload[key] === value))?.payload,
         { projectKey, after, expected }).then(handle => handle.jsonValue());
-      const secondPmBefore = await pmSettings(secondPmSettingsPath);
       const secondStatusBefore = await pmStatus(secondPage, secondProjectKey);
       const firstPmBefore = await pmSettings(pmSettingsPath);
       const firstStatusBefore = await pmStatus(page, firstProjectKey);
@@ -1414,7 +1414,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: false });
         await pmStatus(page, firstProjectKey, afterPm, { paused: true });
       }
-      await expect.poll(async () => (await pmSettings(pmSettingsPath)).paused).toBe(true);
+      await expect.poll(async () => (await pmSettings(firstProjectPm)).paused).toBe(true);
       for (const enabled of [true, false]) {
         afterPm = await cursor(page);
         await autoStart.setChecked(enabled);
@@ -1446,7 +1446,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       }
       await checkCatalogRecovery("pm");
       const savedPm = await pmSettings(pmSettingsPath);
-      expect(savedPm).toMatchObject({ loop_interval_secs: 90, paused: true, auto_start: false,
+      expect(savedPm).toMatchObject({ loop_interval_secs: 90, auto_start: false,
         launch_profile: { agent_id: "codex", model: "gpt-6.1-sol", reasoning: "low" } });
       expect((await fixture.launches()).length).toBe(launchesBeforePm);
       const savedOriginalRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
@@ -1469,10 +1469,10 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await pmSettings(pmSettingsPath)).toEqual(savedPm);
       await secondPage.reload();
       await secondPage.locator('.op-rail__surface[data-surface="agents"]').click();
-      const secondStatus = await pmStatus(secondPage, secondProjectKey);
-      for (const key of ["configured_member_id", "configured_agent_id", "configured_model", "configured_reasoning",
-        "loop_interval_secs_decimal", "paused", "auto_start"]) expect(secondStatus[key]).toEqual(secondStatusBefore[key]);
-      expect(await pmSettings(secondPmSettingsPath)).toEqual(secondPmBefore);
+      await pmStatus(secondPage, secondProjectKey, -1, { configured_member_id: pmMemberId,
+        configured_agent_id: "codex", configured_model: "gpt-6.1-sol", configured_reasoning: "low",
+        loop_interval_secs_decimal: "90", paused: secondStatusBefore.paused, auto_start: false });
+      expect((await pmSettings(secondPmSettingsPath)).paused ?? false).toBe(secondStatusBefore.paused);
       await assertSharedSaved();
       expect((await fixture.launches()).length).toBe(launchesBeforePm);
       afterPm = await cursor(page);
@@ -1990,6 +1990,8 @@ for (const age of [300000, 60000, 0]) fs.appendFileSync(rollout, JSON.stringify(
         execFileSync(process.execPath, ["--check", claudeScript]);
         // Give the isolated PM a known default account before the first
         // launch so the cold restart can resume its exact conversation.
+        // An explicit config override bypasses account selection.
+        delete env.CLAUDE_CONFIG_DIR;
         await mkdir(join(home, ".claude"), { recursive: true });
         await writeFile(join(home, ".claude", ".credentials.json"),
           JSON.stringify({ claudeAiOauth: { accessToken: "fixture" } }));
