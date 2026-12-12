@@ -130,10 +130,11 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
     let temp = tempdir().expect("tempdir");
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
-    let claude_home = temp.path().join("claude-home");
+    let _home = ScopedGwtHome::set(temp.path());
+    let claude_home = temp.path().join(".claude");
     let project_store = claude_home.join("projects").join("encoded-project");
     fs::create_dir_all(&project_store).expect("create Claude project store");
-    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
+    let _ambient = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", temp.path().join("other-account"));
 
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-2359", gwt_agent::AgentId::ClaudeCode);
