@@ -693,6 +693,27 @@ fn load_pm_delivery_receipts_unlocked(path: &Path) -> io::Result<Vec<PmDeliveryR
     }
 }
 
+/// The answer of the last operation lookup and the log state it was read at.
+/// Rows are only appended and a torn tail is only truncated, so a log with
+/// the same length and modification time holds the same rows. A held PM wake
+/// repeats one lookup every few seconds (#8121).
+struct PmDeliveryLookupAnswer {
+    path: PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+    operation_id: String,
+    receipts: Vec<PmDeliveryReceipt>,
+}
+
+static PM_DELIVERY_LOOKUP_ANSWER: std::sync::Mutex<Option<PmDeliveryLookupAnswer>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read the delivery log to answer a lookup.
+    static PM_DELIVERY_LOG_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The rows of one operation. Only rows naming `operation_id` are decoded: the
 /// log grows without bound and a PM wake looks its operation up every few
 /// seconds (#8121). Every other row must still be a complete object, so a
@@ -702,17 +723,47 @@ fn load_pm_delivery_operation_receipts_unlocked(
     operation_id: &str,
 ) -> io::Result<Vec<PmDeliveryReceipt>> {
     repair_pm_delivery_receipt_tail(path)?;
+    let (len, modified) = match fs::metadata(path) {
+        Ok(metadata) => (metadata.len(), metadata.modified()?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut answer = PM_DELIVERY_LOOKUP_ANSWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(answer) = answer.as_ref().filter(|answer| {
+        answer.len == len
+            && answer.modified == modified
+            && answer.operation_id == operation_id
+            && answer.path == path
+    }) {
+        return Ok(answer.receipts.clone());
+    }
+    *answer = None;
+    #[cfg(test)]
+    PM_DELIVERY_LOG_SCANS.with(|scans| scans.set(scans.get() + 1));
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    // One search over the whole log: a search per row set its searcher up
+    // again for each of the tens of thousands of rows (#8121).
+    let mut matches = raw.match_indices(operation_id).map(|(at, _)| at).peekable();
     let mut receipts = Vec::new();
-    for line in raw.lines().map(str::trim) {
+    let mut row_start = 0;
+    for row in raw.split('\n') {
+        let row_end = row_start + row.len();
+        let mut names_operation = false;
+        while let Some(at) = matches.next_if(|at| *at < row_end) {
+            names_operation |= at + operation_id.len() <= row_end;
+        }
+        row_start = row_end + 1;
+        let line = row.trim();
         if line.is_empty() {
             continue;
         }
-        if line.contains(operation_id) {
+        if names_operation {
             receipts.push(serde_json::from_str(line).map_err(io::Error::other)?);
         } else if !(line.starts_with('{') && line.ends_with('}')) {
             return Err(io::Error::new(
@@ -721,6 +772,13 @@ fn load_pm_delivery_operation_receipts_unlocked(
             ));
         }
     }
+    *answer = Some(PmDeliveryLookupAnswer {
+        path: path.to_path_buf(),
+        len,
+        modified,
+        operation_id: operation_id.to_string(),
+        receipts: receipts.clone(),
+    });
     Ok(receipts)
 }
 
@@ -9320,6 +9378,64 @@ mod tests {
         )
         .unwrap();
         assert!(pm_delivery_receipt_for_operation(&path, &prepared.operation_id).is_err());
+    }
+
+    #[test]
+    fn delivery_receipt_lookup_reuses_its_answer_while_the_log_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipts.jsonl");
+        let prepared = PmDeliveryReceipt {
+            grok_prompt: None,
+            operation_id: "0d0e1a52-0f3c-4b6e-8a53-6c1f6f0a7b21".into(),
+            recorded_at: "2026-12-12T00:00:00Z".into(),
+            status: PmDeliveryReceiptStatus::Prepared,
+            principal_session_id: "pm-session".into(),
+            target_window_id: "window".into(),
+            target_session_id: "agent-session".into(),
+            body_sha256: pm_delivery_prompt_sha256("body"),
+            reason: None,
+        };
+        let prepared_row = serde_json::to_string(&prepared).unwrap();
+        fs::write(&path, format!("{prepared_row}\n")).unwrap();
+        let scans_before = PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get);
+        // A held PM wake repeats this lookup every few seconds against a log
+        // nobody appended to (#8121): only the first one scans it.
+        for _ in 0..3 {
+            assert_eq!(
+                pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
+                    .unwrap()
+                    .unwrap(),
+                prepared
+            );
+        }
+        assert_eq!(
+            PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
+            1
+        );
+        // An appended row is seen by the next lookup.
+        let verified = PmDeliveryReceipt {
+            status: PmDeliveryReceiptStatus::Verified,
+            recorded_at: "2026-12-12T00:00:01Z".into(),
+            ..prepared.clone()
+        };
+        fs::write(
+            &path,
+            format!(
+                "{prepared_row}\n{}\n",
+                serde_json::to_string(&verified).unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
+                .unwrap()
+                .unwrap(),
+            verified
+        );
+        assert_eq!(
+            PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
+            2
+        );
     }
 
     #[test]
