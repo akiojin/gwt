@@ -571,21 +571,25 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
+        const waitingDetails = Object.fromEntries([...detailMap].filter(([id]) => runtimeStates[id] === "waiting"));
         windowCatalogModel.update(state => {
           if (state.catalog.focusedId === focusedId
+              && JSON.stringify(state.catalog.waitingDetails || {}) === JSON.stringify(waitingDetails)
               && JSON.stringify(state.catalog.appState) === JSON.stringify(catalogAppState)
               && JSON.stringify(state.catalog.runtimeStates) === JSON.stringify(runtimeStates)) return state;
           return { ...state, catalog: {
-            appState: catalogAppState, runtimeStates, focusedId,
+            appState: catalogAppState, runtimeStates, waitingDetails, focusedId,
             version: state.catalog.version + 1,
           } };
         });
       }
 
-      function publishWindowCatalogRuntime(windowId, status) {
+      function publishWindowCatalogRuntime(windowId, status, waitingDetail) {
         if (reconcilingWindowCatalog) return;
-        windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status ? state : ({
+        windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status
+            && state.catalog.waitingDetails?.[windowId] === waitingDetail ? state : ({
           ...state, catalog: { ...state.catalog,
+            waitingDetails: { ...state.catalog.waitingDetails, [windowId]: waitingDetail },
             runtimeStates: { ...state.catalog.runtimeStates, [windowId]: status },
             version: state.catalog.version + 1,
           },
@@ -2779,7 +2783,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               windowRuntimeStateSinceMap.set(windowId, Date.now());
             }
             windowRuntimeStateMap.set(windowId, status);
-            publishWindowCatalogRuntime(windowId, status);
             if (detail) {
               detailMap.set(windowId, detail);
             } else if (
@@ -2792,6 +2795,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               detailMap.delete(windowId);
             }
             const effectiveDetail = detailMap.get(windowId) || "";
+            publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined);
             // SPEC-2356 Anshin Addendum (FR-040): only agent panes (the presets
             // that carry a waiting state) raise in-app attention toasts.
             if (windowData && presetSupportsWaitingStatus(windowData.preset)) {

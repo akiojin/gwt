@@ -60,6 +60,7 @@ pub(crate) struct PendingLaunchCompletion {
     pub(crate) owner_pane_id: String,
     pub(crate) client_cell: super::RemoteLaunchClientCell,
     pub(crate) cancel_ack: super::RemoteLaunchCancelAck,
+    pub(crate) pm_restart_resume: bool,
     pub(crate) manual_request: Option<super::RemoteOwnerLaunchRequest>,
     pub(crate) manual_wizard: Option<super::LaunchWizardSession>,
 }
@@ -778,15 +779,8 @@ impl AppRuntime {
         };
         // Focus and layout are GUI projections. Admission, names, claims,
         // Session creation and the physical launch belong to the owner.
-        if issue_number.is_none() && metadata.manual_successor.is_none() {
-            if let Some(window_id) = self.live_agent_window_for_work(
-                tab_id,
-                config.branch.as_deref(),
-                config.working_dir.as_deref(),
-            ) {
-                return Ok(self.focus_existing_live_work_agent_events(&window_id));
-            }
-        }
+        // Add Agent can start another session in a live worktree (#8527).
+        // Coalesce only a repeated click while the request is still in flight.
         let inflight_key = inflight_launch_key(tab_id, &config);
         if issue_number.is_none() && metadata.manual_successor.is_none() {
             if let Some((window_id, _)) = inflight_key

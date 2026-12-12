@@ -758,6 +758,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("set_issue_monitor_enabled", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
+        FrontendEvent::SetProjectAutonomy {
+            force_stop: Some(_),
+            ..
+        } => FrontendUserActionLog::new("set_project_autonomy", "project").mode("force_stop"),
         FrontendEvent::SetProjectAutonomy { running, .. } => {
             FrontendUserActionLog::new("set_project_autonomy", "project").mode(if *running {
                 "start"
@@ -873,7 +877,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("set_pm_launch_profile", "pm")
             .agent(agent_id)
             .target(model.as_deref().unwrap_or_default()),
-        FrontendEvent::RestartPmAgent => FrontendUserActionLog::new("restart_pm_agent", "pm"),
+        FrontendEvent::RestartPmAgent { .. } => {
+            FrontendUserActionLog::new("restart_pm_agent", "pm")
+        }
         // These events can contain high-volume, high-frequency, or sensitive
         // payloads. They are handled by more specific logs or diagnostics.
         FrontendEvent::StartupAutoResumeReady { .. }

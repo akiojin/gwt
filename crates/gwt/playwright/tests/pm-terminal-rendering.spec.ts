@@ -135,6 +135,17 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await nativePage.goto(appUrl);
     await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector("#op-pm-entry"))).toBe(true);
     await nativePage.evaluate(click, "#op-pm-entry");
+    const waiting = nativePage.locator(".roster-pm-identity .roster-pm-wait");
+    const reason = "Claude Code requires confirmation to continue a session from another account";
+    await nativePage.evaluate(detail => (window as any).__pmTerminalFixture.emit({
+      kind: "terminal_status", id: "pm-terminal", status: "waiting", detail,
+    }), reason);
+    await expect(waiting).toBeVisible();
+    await expect(waiting).toHaveText(`Waiting for input · ${reason}`);
+    await nativePage.evaluate(() => (window as any).__pmTerminalFixture.emit({
+      kind: "terminal_status", id: "pm-terminal", status: "running",
+    }));
+    await expect(waiting).toBeHidden();
     const openTerminal = () => {
       const button = document.querySelector<HTMLButtonElement>('[data-action="pm-terminal"]');
       if (!button || !button.getClientRects().length) return false;

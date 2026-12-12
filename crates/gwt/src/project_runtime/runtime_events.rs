@@ -423,6 +423,7 @@ pub(crate) struct ProviderCapacityResume {
 /// never carry the leases, grants or process handles that apply its effects.
 #[derive(Clone, Default)]
 pub struct RuntimePolicyState {
+    pub restart_account_dialog: bool,
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -621,6 +622,7 @@ pub struct ScreenPolicyInput<'a> {
 
 #[derive(Default)]
 pub struct ScreenPolicyOutcome {
+    pub recover_account_dialog: bool,
     pub detail: Option<String>,
     pub clear_detail: bool,
     pub failure: Option<crate::IssueMonitorFailure>,
@@ -648,7 +650,16 @@ pub fn observe_screen_policy(
             account_dialog: true,
             ..Default::default()
         });
-        state.approval_settle_at = None;
+        if !account_wait {
+            state.approval_settle_at =
+                Some(input.monotonic_now + std::time::Duration::from_secs(5));
+        } else if state
+            .approval_settle_at
+            .is_some_and(|due| input.monotonic_now >= due)
+        {
+            state.approval_settle_at = None;
+            outcome.recover_account_dialog = true;
+        }
         state.quota_candidate_since = None;
         state.api_error = None;
         if !account_wait {
@@ -660,6 +671,7 @@ pub fn observe_screen_policy(
         return outcome;
     }
     if account_wait && input.screen.is_some() {
+        state.approval_settle_at = None;
         state.approval = None;
         outcome.clear_detail = true;
     }
@@ -873,6 +885,26 @@ mod tests {
         );
         assert!(wait.permission_prompt.is_none() && wait.failure.is_none());
         assert!(observe(&mut state, "claude", &dialog).detail.is_none());
+
+        let due = state.approval_settle_at.expect("account recheck armed");
+        let mut recheck = |at| {
+            observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    screen: Some(&dialog),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: at,
+                },
+            )
+            .recover_account_dialog
+        };
+        assert!(!recheck(due - std::time::Duration::from_secs(1)));
+        assert!(recheck(due));
+        assert!(!recheck(due));
 
         let remembered = dialog.replace(
             "Enter to confirm",

@@ -2222,6 +2222,10 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::CloneProjectStart { .. }
             | FrontendEvent::ReopenRecentProject { .. }
             | FrontendEvent::GetProjectExecutionStatus { .. }
+            | FrontendEvent::SetProjectAutonomy {
+                project_key: Some(_),
+                ..
+            }
             | FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
             | FrontendEvent::CancelCloseProject { .. }
@@ -3353,7 +3357,11 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
-        assert!(!hub_frontend_event_allowed(&FrontendEvent::RestartPmAgent));
+        assert!(!hub_frontend_event_allowed(
+            &FrontendEvent::RestartPmAgent {
+                new_conversation: false
+            }
+        ));
         assert!(!hub_frontend_event_allowed(&FrontendEvent::TerminalInput {
             id: "pane".to_string(),
             data: "input".to_string(),
@@ -3863,6 +3871,7 @@ mod tests {
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 0,
+            drain: None,
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,

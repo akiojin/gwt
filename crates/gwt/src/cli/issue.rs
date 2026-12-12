@@ -466,7 +466,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         } => run_monitor_stop(
             env,
             project_root.as_deref(),
-            number,
+            None,
             &reason,
             remove_from_queue,
             crate::IssueMonitorStopTarget {
@@ -2759,7 +2759,7 @@ fn run_monitor_launch_now<E: CliEnv>(
     .map_err(io_as_api_error)?;
 
     let scan_requested_at = gwt_core::timestamp::UtcTimestamp::now();
-    let delivery = issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+    let delivery = issue_monitor_scan_delivery(request_monitor_scan(&project_root, Some(number)));
     // SPEC #4093 FR-006 (Issue #3737 AC-4): inside a GitHub refusal window the
     // requested scan runs but its GitHub reads are refused until the window
     // ends, so say so — with the resume time — instead of answering as if the
@@ -3635,7 +3635,7 @@ fn issues_held_by_provider(
 fn run_monitor_stop<E: CliEnv>(
     env: &mut E,
     project_root: Option<&std::path::Path>,
-    number: u64,
+    project_deadline_ms: Option<i64>,
     reason: &str,
     remove_from_queue: bool,
     target: crate::IssueMonitorStopTarget,
@@ -3643,10 +3643,28 @@ fn run_monitor_stop<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let project_root = issue_monitor_project_root(env, project_root)?;
     let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let number = target.issue_number;
+    // A GUI confirmation only covers one specific overdue drain and seat. Check
+    // again under the writer lock, since runtime inspection happens outside it.
+    let verify_drain = |monitor: &crate::IssueMonitorState| -> io::Result<()> {
+        if let Some(deadline) = project_deadline_ms {
+            if deadline > gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()
+                || !monitor.project_drain().is_some_and(|drain| {
+                    drain.deadline_ms == deadline && drain.targets.contains(&target)
+                })
+            {
+                return Err(io::Error::other(
+                    "Project stop or assignment changed. Refresh and try again.",
+                ));
+            }
+        }
+        Ok(())
+    };
     // No active target means this is an idempotent stop or stranded-generation recovery.
     let observed_prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
     let mut observed_monitor =
         crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), observed_prefs);
+    verify_drain(&observed_monitor).map_err(io_as_api_error)?;
     let observed_identity = observed_monitor.launch_identity(number);
     let caller_session =
         crate::board_read_receipts::caller_session_from_env().filter(|_| observed_identity.active);
@@ -3749,7 +3767,9 @@ fn run_monitor_stop<E: CliEnv>(
             "Monitor execution identity changed before delivery inspection; refresh the snapshot before retrying",
         )));
     }
-    let delivered_identity = if delivery_inspected {
+    // A forced drain is a local interruption, never evidence of delivery.
+    // Do not perform remote GitHub inspection from the GUI event loop.
+    let delivered_identity = if delivery_inspected && project_deadline_ms.is_none() {
         monitor_delivered_execution_identity(
             env,
             &project_root,
@@ -3804,6 +3824,7 @@ fn run_monitor_stop<E: CliEnv>(
                 crate::IssueMonitorConfig::default(),
                 prefs.clone(),
             );
+            verify_drain(&monitor)?;
             // Issue #3992 AC-3: read before mutating, so a refusal reports the
             // identity it disagreed with rather than one a later write changed.
             let identity = monitor.launch_identity(number);
@@ -3931,6 +3952,39 @@ fn run_monitor_stop<E: CliEnv>(
     out.push_str(&payload.to_string());
     out.push('\n');
     Ok(0)
+}
+
+/// Force a confirmed overdue project seat through the same generation and
+/// runtime-incarnation checks as issue.monitor.stop.
+pub fn force_stop_project_launch(
+    project_root: &Path,
+    force: crate::issue_monitor::ProjectForceStop,
+) -> Result<(), String> {
+    let prefs = crate::pm_registry::load_pm_prefs(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(project_root),
+    )
+    .map_err(|error| error.to_string())?;
+    if !prefs.settings.paused {
+        return Err("The Project Manager is no longer paused.".into());
+    }
+    let mut env = crate::cli::DefaultCliEnv::new_for_hooks_at(project_root.to_path_buf());
+    let mut out = String::new();
+    let status = run_monitor_stop(
+        &mut env,
+        Some(project_root),
+        Some(force.deadline_ms),
+        "Force stopped by user after project drain deadline",
+        false,
+        force.target,
+        &mut out,
+    )
+    .map_err(|error| error.to_string())?;
+    if status != 0 {
+        return Err(
+            "Force stop refused. Refresh the project and check the active assignment.".into(),
+        );
+    }
+    Ok(())
 }
 
 fn monitor_target_session(
@@ -5075,32 +5129,33 @@ fn issue_monitor_scan_delivery(result: Result<(), String>) -> IssueMonitorScanDe
     }
 }
 
-#[cfg(unix)]
 fn request_immediate_monitor_scan(project_root: &std::path::Path) -> Result<(), String> {
-    request_immediate_daemon_monitor_scan(project_root)
+    request_monitor_scan(project_root, None)
 }
 
 /// Windows prefers the daemon control lane like Unix (Issue #3526) but keeps
 /// the SPEC-3431 FR-124 GUI WebSocket request as the fallback for the
 /// GUI-only topology, i.e. before the supervisor has started a daemon for
 /// this project.
-#[cfg(not(unix))]
-fn request_immediate_monitor_scan(project_root: &std::path::Path) -> Result<(), String> {
-    match request_immediate_daemon_monitor_scan(project_root) {
-        Err(code) if code == "daemon_control_unavailable" => {
-            super::pane::request_issue_monitor_scan_now(project_root)
-        }
-        other => other,
+fn request_monitor_scan(
+    project_root: &std::path::Path,
+    launch_now: Option<u64>,
+) -> Result<(), String> {
+    let control = match launch_now {
+        Some(number) => serde_json::json!({"launch_now": {"issue_number": number}}),
+        None => serde_json::json!({"scan_now": {}}),
+    };
+    let payload =
+        crate::runtime_daemon_events::issue_monitor_payload("control", control, std::process::id());
+    let result = publish_monitor_config_set(project_root, payload);
+    #[cfg(not(unix))]
+    if matches!(
+        result,
+        Err(crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(_))
+    ) {
+        return super::pane::request_issue_monitor_scan_now(project_root, launch_now);
     }
-}
-
-fn request_immediate_daemon_monitor_scan(project_root: &std::path::Path) -> Result<(), String> {
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
-        "control",
-        serde_json::json!({ "scan_now": {} }),
-        std::process::id(),
-    );
-    publish_monitor_config_set(project_root, payload).map_err(|error| match error {
+    result.map_err(|error| match error {
         crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(_) => {
             "daemon_control_unavailable".to_string()
         }
@@ -11544,6 +11599,7 @@ mod tests {
                         serde_json::from_str(text.as_ref()).expect("scan request JSON");
                     assert_eq!(request["kind"], "agent_issue_monitor_scan_now");
                     assert_eq!(request["expected_project_scope"], expected_scope);
+                    assert_eq!(request["launch_now"], 42, "preserve explicit launch intent");
                     assert!(
                         request.get("project_root").is_none(),
                         "the Windows request must not claim project authority"

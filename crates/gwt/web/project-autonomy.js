@@ -7,7 +7,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 export function createProjectAutonomyControl({ document, projectTitle = "", send }) {
   const element = createDetachedIslandContainer(document);
   const title = () => (typeof projectTitle === "function" ? projectTitle() : projectTitle);
-  const props = autonomy => ({ autonomy, projectTitle: title(), onSetRunning: running => send(running) });
+  const props = autonomy => ({ autonomy, projectTitle: title(), onSetRunning: (running, forceStop) => send(running, forceStop) });
   const island = mountIsland("project-autonomy", element, props(null));
   return {
     element,

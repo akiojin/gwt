@@ -314,7 +314,10 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     let restartPrompt = "";
     page.once("dialog", async dialog => { restartPrompt = dialog.message(); await dialog.dismiss(); });
     await operations.locator('[data-role="pm-restart"]').click();
-    await expect.poll(() => restartPrompt).toContain("new conversation");
+    await expect.poll(() => restartPrompt).toContain("resume the previous conversation");
+    page.once("dialog", async dialog => { restartPrompt = dialog.message(); await dialog.dismiss(); });
+    await operations.locator('[data-role="pm-restart-new"]').click();
+    await expect.poll(() => restartPrompt).toContain("History is not carried over");
     await page.reload();
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     await expect.poll(() => currentPmStatus(page)).toMatchObject({ configured_member_id: memberId, configured_agent_id: "grok",

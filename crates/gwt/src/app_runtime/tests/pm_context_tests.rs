@@ -3628,7 +3628,55 @@ fn issue_7696_failed_pm_launch_does_not_block_its_transient_retry() {
 }
 
 #[test]
+fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
+    let temp = tempdir().unwrap();
+    let worktree = temp.path().join("pm");
+    let mut source = gwt_agent::Session::new(worktree.clone(), "work", gwt_agent::AgentId::Codex);
+    source.agent_session_id = Some("old-conversation".into());
+    source.save(temp.path()).unwrap();
+    let mut profile = gwt::pm_registry::PmLaunchProfile::default_profile();
+    profile.agent_id = "codex".into();
+    let restart = Some((temp.path(), source.id.as_str()));
+    let (config, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    assert!(reason.is_none());
+    assert!(config
+        .args
+        .windows(2)
+        .any(|pair| pair == ["resume", "old-conversation"]));
+    assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    assert_eq!(
+        config.resume_session_id.as_deref(),
+        Some("old-conversation")
+    );
+    assert_eq!(
+        config.predecessor_session_id.as_deref(),
+        Some(source.id.as_str())
+    );
+    assert!(!config.env_vars.contains_key("GWT_AGENT_RESERVATION_ID"));
+
+    profile.agent_id = "claude".into();
+    let (changed, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    assert!(reason.is_some());
+    assert_eq!(changed.session_mode, gwt_agent::SessionMode::Normal);
+    assert!(changed.resume_session_id.is_none());
+}
+
+#[test]
 fn restart_pm_agent_keeps_the_worktree_and_respawns() {
+    check_pm_restart(false, false);
+}
+
+#[test]
+fn restart_pm_agent_defaults_to_resume_and_retries_a_refusal_once() {
+    check_pm_restart(true, false);
+}
+
+#[test]
+fn restart_pm_agent_explicit_new_skips_the_saved_conversation() {
+    check_pm_restart(true, true);
+}
+
+fn check_pm_restart(saved: bool, new_conversation: bool) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3673,10 +3721,31 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
     )
     .expect("seed registration");
 
-    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::RestartPmAgent);
-
+    if saved {
+        let config = AppRuntime::pm_new_launch_config(&repo, &pm_worktree).unwrap();
+        let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
+        previous.id = "pm-session-live".into();
+        previous.agent_session_id = Some("previous-conversation".into());
+        previous.save(&runtime.sessions_dir).unwrap();
+    }
+    let request = if new_conversation {
+        serde_json::json!({"kind":"restart_pm_agent", "new_conversation":true})
+    } else {
+        serde_json::json!({"kind":"restart_pm_agent"})
+    };
+    runtime.handle_frontend_event(
+        "client-1".to_string(),
+        serde_json::from_value(request).unwrap(),
+    );
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
-
+    assert_eq!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("could not resume") && message.contains("new conversation")
+        )),
+        !saved,
+        "only a missing saved PM must explain the fallback"
+    );
     assert!(!events.is_empty(), "restart must produce events");
     assert!(
         pm_worktree.exists(),
@@ -3724,6 +3793,32 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
             .any(|outbound| matches!(outbound.event, BackendEvent::PmStatus { .. })),
         "the restart must broadcast pm_status"
     );
+    let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
+    let pending = &runtime.pending_launch_completions[&id];
+    assert_eq!(pending.pm_restart_resume, saved && !new_conversation);
+    if pending.pm_restart_resume {
+        let failure = super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id,
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: pending.cancel_ack.clone(),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err("Original account unavailable".into()),
+        };
+        let events = runtime.handle_remote_owner_launch_complete(failure);
+        assert!(events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("Original account unavailable") && message.contains("new conversation")
+        )));
+        drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+        let pending = &runtime.pending_launch_completions;
+        assert_eq!(pending.len(), 1);
+        assert!(!pending.values().next().unwrap().pm_restart_resume);
+    }
 }
 
 #[test]

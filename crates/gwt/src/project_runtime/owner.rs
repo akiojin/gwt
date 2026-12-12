@@ -452,6 +452,24 @@ pub(crate) struct ClosingRuntime {
     held_exit: Vec<OwnerMessage>,
 }
 
+fn escalate_pm_account_dialog(root: &std::path::Path, session: &str) -> Result<(), String> {
+    use gwt_core::coordination::{self, AuthorKind, BoardEntry, BoardEntryKind};
+    if !crate::pm_registry::session_is_registered_pm(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(root),
+        session,
+    ) {
+        return Ok(());
+    }
+    let entry = BoardEntry::new(
+        AuthorKind::Agent, "Claude Code", BoardEntryKind::Blocked,
+        "Symptom: PM is waiting for Claude account confirmation.\nCause: The conversation belongs to another account.\nRequest: Sign in with the original account or start a fresh PM conversation.\nResume condition: Claude accepts input without the account dialog.",
+        None, None, vec![], vec![],
+    ).with_origin_session_id(session);
+    coordination::post_entry(root, entry)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 fn runtime_uses_pm_worktree(runtime: &WindowRuntime) -> bool {
     runtime.agent.as_ref().is_some_and(|agent| {
         crate::pm_registry::is_canonical_pm_worktree(&agent.snapshot.worktree_path)
@@ -11458,7 +11476,12 @@ impl OwnerState {
             .agent
             .as_ref()
             .map(|agent| agent.active.agent_id.clone());
-        let screen = captured_screen.or_else(|| {
+        let rechecking_account = runtime.policy.approval.is_some_and(|p| p.account_dialog)
+            && runtime
+                .policy
+                .approval_settle_at
+                .is_some_and(|due| monotonic_now >= due);
+        let screen = captured_screen.filter(|_| !rechecking_account).or_else(|| {
             runtime
                 .pane
                 .lock()
@@ -11508,7 +11531,7 @@ impl OwnerState {
             .policy
             .approval_settle_at
             .is_some_and(|due| monotonic_now >= due);
-        if approval_settle_due {
+        if approval_settle_due && !rechecking_account {
             runtime.policy.approval_settle_at = None;
             let provider = super::runtime_events::approval_provider(agent_id.as_deref());
             if screen.as_deref().is_some_and(|screen| {
@@ -11589,6 +11612,45 @@ impl OwnerState {
             || outcome.approval_reentered
         {
             self.publish_status(id.to_string(), incarnation, status, detail, false);
+        }
+        if outcome.recover_account_dialog {
+            self.recover_account_dialog(id);
+        }
+    }
+
+    fn recover_account_dialog(&mut self, id: &str) {
+        if self.stopping || self.pending.contains_key(id) || self.closing.contains_key(id) {
+            return;
+        }
+        let Some(runtime) = self.runtimes.get(id) else {
+            return;
+        };
+        let Some(agent) = &runtime.agent else { return };
+        if agent.snapshot.id != agent.active.session_id || !agent.current.load(Ordering::Acquire) {
+            return;
+        }
+        if runtime_uses_pm_worktree(runtime) {
+            let current = agent.current.clone();
+            let session = agent.active.session_id.clone();
+            let root = self.root.clone();
+            let sender = self.sender.clone();
+            self.input_jobs += 1;
+            spawn_owner_worker(move || {
+                let result = if current.load(Ordering::Acquire) {
+                    escalate_pm_account_dialog(&root, &session)
+                } else {
+                    Ok(())
+                };
+                let _ = sender.send(OwnerMessage::MonitorNotificationFinished { result });
+            });
+        } else if !agent.snapshot.launch_route.is_attended()
+            && !agent.snapshot.review_dispatch
+            && self.monitor_launch(id).is_some()
+        {
+            let mut runtime = self.runtimes.remove(id).expect("current agent");
+            runtime.policy.restart_account_dialog = true;
+            let (reply, _) = oneshot::channel();
+            self.start_close(id.into(), runtime, CloseCause::ExplicitClose, reply);
         }
     }
 
@@ -13471,7 +13533,10 @@ fn close_agent_runtime(
     }
     if desired_restore_on_startup == Some(false) {
         if let Some(launch) = monitor_launch_for_agent(id, runtime.incarnation, agent) {
-            launch.closed(agent.monitor_terminal_failure.as_ref())?;
+            launch.closed(
+                agent.monitor_terminal_failure.as_ref(),
+                runtime.policy.restart_account_dialog,
+            )?;
         }
     }
     Ok(fresh_rolled_back)
@@ -13627,7 +13692,7 @@ fn close_runtime_inner(
         .as_ref()
         .filter(|_| cause.restore_policy() == Some(false))
     {
-        launch.closed(Some(&(detail.clone(), None)))?;
+        launch.closed(Some(&(detail.clone(), None)), false)?;
         crate::session_launch::recovery::clear_durable_launch_recovery(
             &gwt_core::paths::gwt_sessions_dir(),
             &launch.session_id,
@@ -14032,6 +14097,39 @@ fn owner_fixture(
 #[cfg(test)]
 mod worker_tests {
     use super::*;
+
+    #[test]
+    fn account_dialog_escalates_only_for_the_registered_pm() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        let prefs = crate::pm_registry::PmPrefs {
+            registration: Some(crate::pm_registry::PmRegistration {
+                session_id: "pm".into(),
+                agent_id: "claude".into(),
+                worktree_path: crate::pm_registry::pm_worktree_path_for_repo_path(&root)
+                    .display()
+                    .to_string(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            }),
+            ..Default::default()
+        };
+        crate::pm_registry::save_pm_prefs(&path, &prefs).unwrap();
+        let open = || {
+            gwt_core::coordination::load_escalation_store(&root)
+                .unwrap()
+                .open_escalations()
+        };
+        escalate_pm_account_dialog(&root, "stale").unwrap();
+        assert!(open().is_empty());
+        escalate_pm_account_dialog(&root, "pm").unwrap();
+        assert_eq!(open().len(), 1);
+        gwt_core::board_escalation::validate_escalation_body(&open()[0].body).unwrap();
+    }
 
     #[test]
     fn switch_reconciliation_keeps_a_newer_request_after_an_older_terminal_reply() {

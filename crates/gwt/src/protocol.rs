@@ -640,8 +640,11 @@ pub enum FrontendEvent {
         fast_mode: Option<bool>,
     },
     /// SPEC-3431 FR-026: stop the live PM and bring it back on the configured
-    /// profile. Starts a NEW conversation — a history cannot cross agents.
-    RestartPmAgent,
+    /// profile. Resume the last conversation unless explicitly discarded.
+    RestartPmAgent {
+        #[serde(default)]
+        new_conversation: bool,
+    },
     OpenProjectDialog,
     SelectCloneProjectParent,
     GithubRepositorySearch {
@@ -914,6 +917,9 @@ pub enum FrontendEvent {
         /// Non-secret guard that binds the caller's persisted prefs target to
         /// the server-derived capability scope. It is never routing authority.
         expected_project_scope: String,
+        /// Only a PM launch_now command carries a target. A plain scan never adds a session.
+        #[serde(default)]
+        launch_now: Option<u64>,
     },
     PasteImage {
         id: String,
@@ -1237,6 +1243,8 @@ pub enum FrontendEvent {
         #[serde(default)]
         project_key: Option<String>,
         running: bool,
+        #[serde(default)]
+        force_stop: Option<crate::issue_monitor::ProjectForceStop>,
     },
     /// SPEC #3200 T-047/FR-024: arm/disarm unattended autonomous mode.
     SetIssueMonitorAutonomousMode {
@@ -1929,12 +1937,14 @@ pub enum ProjectOwnerHealthState {
 
 /// Issue #7728: what the one project stop/start controls. The frontend
 /// derives Running / Stop pending / Stopped from these inputs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectAutonomyView {
     pub monitor_enabled: bool,
     pub pm_paused: bool,
     /// Agents Issues launched that are still finishing their work.
     pub active_agents: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drain: Option<crate::issue_monitor::ProjectDrain>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -967,7 +967,8 @@ fn issue_monitor_preparation_choice(
 ) -> Result<Option<IssueMonitorLaunchProfileChoice>, String> {
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
     let prefs = gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
-    if prefs.launch_auto
+    if request.launch_session_strategy != gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
+        && prefs.launch_auto
         && pending_answered_handoff(&prefs_path, request.issue_number)
             .map_err(|error| error.to_string())?
     {
@@ -1207,7 +1208,9 @@ fn prepare_issue_monitor_launch(
     }
     let branch =
         knowledge_launch_target_branch_name(request.linked_issue_kind, request.issue_number);
-    let resume = if choice.tier.is_none()
+    let resume = if request.launch_session_strategy
+        != gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
+        && choice.tier.is_none()
         && (request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe
             || handoff.as_ref().is_ok_and(|handoff| handoff.is_some()))
     {
@@ -2311,9 +2314,6 @@ impl AppRuntime {
         }
 
         let project_root = tab.project_root.clone();
-        if let Some(window_id) = self.live_agent_window_for_work(&tab_id, Some(branch_name), None) {
-            return self.focus_existing_live_work_agent_events(&window_id);
-        }
         match self.open_launch_wizard_for_branch(
             &tab_id,
             &project_root,
@@ -4124,9 +4124,12 @@ impl AppRuntime {
         issue_number: u64,
         now: std::time::Instant,
     ) -> bool {
-        self.issue_monitor_stale_retry_at
-            .get(&(context.project_key.clone(), issue_number))
-            .is_some_and(|until| now < *until)
+        self.project_state(context)
+            .is_some_and(|state| state.startup_pm_wait_issues.contains(&issue_number))
+            || self
+                .issue_monitor_stale_retry_at
+                .get(&(context.project_key.clone(), issue_number))
+                .is_some_and(|until| now < *until)
             || self.issue_monitor_cleanup_retries.values().any(|retry| {
                 retry.issue_number == issue_number
                     && retry.completion.context.project_key == context.project_key
@@ -6103,6 +6106,7 @@ impl AppRuntime {
         // defer that selection until the next producing launch.
         let prefs_path = issue_monitor_prepared_prefs_path(&context);
         let auto_answer_pending = prepared.is_none()
+            && launch_session_strategy != gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
             && review_prompt.is_none()
             && gwt::load_issue_monitor_prefs(&prefs_path)
                 .map_err(|error| error.to_string())?
@@ -6235,13 +6239,13 @@ impl AppRuntime {
         // (no shared context with the implementation agent), so the review path
         // skips resume and always launches a new agent.
         let target_branch = knowledge_launch_target_branch_name(linked_issue_kind, issue_number);
-        // Issue #4802 AC-2: a second implementation launch into a worktree
-        // that already has a live agent pane is refused. The running pane is
-        // this launch, so the delivery is acknowledged onto it rather than
-        // opening another one. An answered handoff is delivered into its live
-        // holder by the resume path below, and the independent review is a
-        // deliberate second pane, so both keep their own routes.
-        if review_prompt.is_none() && !answered_handoff_pending {
+        let alongside = launch_session_strategy
+            == gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
+            && delivery_id.is_none()
+            && review_prompt.is_none();
+        // Automatic deliveries adopt the running implementation (#4802).
+        // An explicit second session owns no part of that delivery (#8527).
+        if !alongside && review_prompt.is_none() && !answered_handoff_pending {
             if let Some(live_window_id) =
                 self.live_issue_agent_window(&tab_id, issue_number, &target_branch)
             {
@@ -6260,6 +6264,7 @@ impl AppRuntime {
         // Auto uses a fresh launch even at the same tier index: an override
         // may have changed that tier's model or effort since the last launch.
         let resume_fresh_reason = if review_prompt.is_none()
+            && !alongside
             && tier.is_none()
             && (launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe
                 || answered_handoff_pending)
@@ -6461,6 +6466,11 @@ impl AppRuntime {
             pending_review_dispatch: review_dispatch,
         };
         let mut events = match launch_request {
+            // The owner reserves a new member and a concurrent execution
+            // generation. No success/failure ACK may rebind the first pane.
+            LaunchWizardLaunchRequest::Agent(config) if alongside => {
+                self.spawn_agent_window(&session.tab_id, *config, None)?
+            }
             LaunchWizardLaunchRequest::Agent(config) => self
                 .spawn_agent_window_with_monitor_intent(
                     &session.tab_id,
@@ -7883,6 +7893,18 @@ impl AppRuntime {
                 config,
                 move |runtime, session, config| {
                     let workspace_resume_context = session.workspace_resume_context.clone();
+                    // A human adding a second implementation from Issues uses
+                    // the same owner route as Add Agent, without taking over
+                    // the running implementation's Monitor feedback.
+                    let monitor_issue = session.issue_monitor_launch_issue_number.filter(|_| {
+                        runtime
+                            .live_agent_window_for_work(
+                                &session.tab_id,
+                                config.branch.as_deref(),
+                                config.working_dir.as_deref(),
+                            )
+                            .is_none()
+                    });
                     let launch_feedback_context =
                         client_id.map(|client_id| LaunchFeedbackContext {
                             client_id,
@@ -7892,7 +7914,7 @@ impl AppRuntime {
                             } else {
                                 "Launch Agent".to_string()
                             },
-                            issue_monitor_issue_number: session.issue_monitor_launch_issue_number,
+                            issue_monitor_issue_number: monitor_issue,
                             issue_monitor_delivery_id: None,
                             issue_monitor_project_root: issue_monitor_project_root.clone(),
                             issue_monitor_session_mode: Some(config.session_mode),

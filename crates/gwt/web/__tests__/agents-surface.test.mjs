@@ -171,6 +171,16 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.ok(identity && !identity.hidden);
   assert.equal(identity.getAttribute("role"), "group");
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu");
+  const reason = "Claude Code requires confirmation to continue a session from another account";
+  const waiting = waitingDetails => {
+    f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, waitingDetails, version: catalog.version + 1 } }));
+    f.flush();
+  };
+  waiting({ pm: reason, one: reason });
+  assert.equal(identity.querySelector(".roster-pm-wait").textContent, `Waiting for input · ${reason}`);
+  assert.equal(f.surface.element.querySelector('[data-member-id="m1"] .roster-purpose').textContent, `Waiting for input · ${reason}`);
+  waiting({});
+  assert.ok(identity.querySelector(".roster-pm-wait").hidden);
   assert.equal(identity.querySelector(".window-role-badge").textContent, "PM");
   const children = [...f.surface.element.children];
   assert.ok(children.indexOf(identity) < children.indexOf(f.surface.element.querySelector(".roster-team")));

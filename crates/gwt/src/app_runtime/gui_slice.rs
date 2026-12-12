@@ -78,6 +78,7 @@ impl AppRuntime {
         self.gui_slice_continue_queued = false;
         let mut budget = GuiSliceBudget::production();
         let mut events = self.startup_pm_ensure_slice(&mut budget);
+        events.extend(self.retry_startup_pm_waits(std::time::Instant::now()));
         events.extend(self.emit_deferred_frontend_snapshots(&mut budget));
         if self.gui_slice_has_remainder() {
             self.queue_gui_slice_continue();

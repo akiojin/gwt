@@ -2580,8 +2580,10 @@ impl AgentPaneSessionScope {
             }
             FrontendEvent::AgentIssueMonitorScanNow {
                 expected_project_scope,
+                launch_now,
             } => Some(AgentFrontendRequest::IssueMonitorScanNow {
                 expected_project_scope,
+                launch_now,
             }),
             _ => None,
         }
@@ -4725,9 +4727,11 @@ mod tests {
         assert!(matches!(
             scope.filter_inbound(FrontendEvent::AgentIssueMonitorScanNow {
                 expected_project_scope: "scope-123".to_string(),
+                launch_now: Some(42),
             }),
             Some(AgentFrontendRequest::IssueMonitorScanNow {
                 expected_project_scope,
+                launch_now: Some(42),
             }) if expected_project_scope == "scope-123"
         ));
         assert!(scope

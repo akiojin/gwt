@@ -3734,8 +3734,21 @@ pub(crate) fn prepare_owner_agent_admission(
                 .ok_or("PM member is unavailable")?;
             config.env_vars.insert("GWT_AGENT_NAME".into(), member.name);
         } else {
-            if config.predecessor_session_id.is_some() {
-                return Err("Resume the registered PM through its saved conversation".into());
+            if let Some(source_id) = config.predecessor_session_id.as_deref() {
+                let handle = crate::pm_registry::pm_restart_handle(
+                    &config.agent_id,
+                    config
+                        .working_dir
+                        .as_deref()
+                        .expect("canonical PM worktree"),
+                    input.sessions_dir,
+                    source_id,
+                )?;
+                if config.session_mode != gwt_agent::SessionMode::Resume
+                    || config.resume_session_id.as_deref() != Some(handle.as_str())
+                {
+                    return Err("The saved PM conversation changed. Retry Restart.".into());
+                }
             }
             let expected = config
                 .env_vars

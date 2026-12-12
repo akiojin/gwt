@@ -3384,6 +3384,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     let events = runtime.handle_frontend_event_in_scope(
         "hub-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            force_stop: None,
             project_key: Some(other_key.clone()),
             running: false,
         },
@@ -3404,6 +3405,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     runtime.handle_frontend_event_in_scope(
         "first-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            force_stop: None,
             project_key: Some(other_key.clone()),
             running: true,
         },
@@ -3415,6 +3417,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     runtime.handle_frontend_event_in_scope(
         "other-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            force_stop: None,
             project_key: None,
             running: true,
         },
@@ -3447,6 +3450,7 @@ fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetProjectAutonomy {
+            force_stop: None,
             project_key: None,
             running: true,
         },
@@ -3462,4 +3466,78 @@ fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
             .paused,
         "the PM stays stopped until assignment can start"
     );
+}
+
+#[test]
+fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::IssueMonitorPrefs {
+        enabled: true,
+        launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            issue_number: 42,
+            window_id: "tab-1::agent-live".into(),
+        }],
+        ..Default::default()
+    };
+    let mut monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
+    monitor.begin_project_drain().unwrap();
+    prefs = monitor.prefs();
+    gwt::pm_registry::set_pm_paused(&repo, true).unwrap();
+    gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let autonomy = runtime
+        .hub_state_view()
+        .projects
+        .remove(0)
+        .autonomy
+        .unwrap();
+    let drain = autonomy.drain.unwrap();
+    assert_eq!(drain.targets[0].issue_number, 42);
+    let request = |deadline_ms, window_id: &str| {
+        serde_json::from_value::<FrontendEvent>(serde_json::json!({
+            "kind": "set_project_autonomy", "running": false,
+            "force_stop": { "deadline_ms": deadline_ms, "target": {
+                "issue_number": 42, "window_id": window_id, "claim_id": null, "delivery_id": null
+            }}
+        }))
+        .unwrap()
+    };
+    let active = || {
+        !gwt::load_issue_monitor_prefs(&path)
+            .unwrap()
+            .launched_issues
+            .is_empty()
+    };
+    runtime.handle_frontend_event(
+        "client".into(),
+        request(drain.deadline_ms, "tab-1::agent-live"),
+    );
+    assert!(active(), "no force stop before the deadline");
+    prefs.stop_deadline_ms = Some(1);
+    gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    runtime.handle_frontend_event("client".into(), request(1, "tab-1::agent-stale"));
+    assert!(active(), "a stale window must not release its replacement");
+    let mut hub_request = request(1, "tab-1::agent-live");
+    assert!(!crate::hub_frontend_event_allowed(&hub_request));
+    if let FrontendEvent::SetProjectAutonomy { project_key, .. } = &mut hub_request {
+        *project_key = Some(
+            runtime
+                .project_context("tab-1")
+                .unwrap()
+                .project_key
+                .to_string(),
+        );
+    }
+    assert!(crate::hub_frontend_event_allowed(&hub_request));
+    runtime.handle_frontend_event_in_scope("client".into(), hub_request, &ClientScope::Hub);
+    assert!(!active(), "the confirmed overdue launch is released");
 }
