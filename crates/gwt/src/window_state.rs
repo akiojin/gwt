@@ -100,6 +100,42 @@ pub fn approval_prompt_fingerprint(provider: ApprovalPromptProvider, screen: &st
     ))
 }
 
+/// Claude Code 2.1.333+ can require consent to move a conversation to a
+/// different account. Match only the active choice block, never its account
+/// labels, which must not be copied into a public status or a permission event.
+pub(crate) fn claude_account_dialog(provider: ApprovalPromptProvider, screen: &str) -> bool {
+    if provider != ApprovalPromptProvider::ClaudeCode
+        || !screen
+            .lines()
+            .any(|line| selected_choice_body(line).is_some())
+    {
+        return false;
+    }
+    const TITLE: &str = "thissessionbelongstoanotheraccount";
+    let normalized = normalize_approval_screen(screen);
+    let Some((_, block)) = normalized.rsplit_once(TITLE) else {
+        return false;
+    };
+    let Some((_, destination)) = block.split_once("1.exitclaudecode2.changelogin3.copyto") else {
+        return false;
+    };
+    let Some((account, tail)) = destination.split_once("andcontinue") else {
+        return false;
+    };
+    // Newer versions offer an additional per-account-pair choice.
+    const FOOTER: &str = "entertoconfirm·esctocancel";
+    let tail = tail.strip_suffix(FOOTER).unwrap_or(tail);
+    let remember =
+        (tail.starts_with("4.don'taskagainfor") || tail.starts_with("4.don’taskagainfor"))
+            && !tail.contains(FOOTER)
+            && screen.trim_end().lines().next_back().is_some_and(|last| {
+                last.contains('→') || normalize_approval_screen(last) == FOOTER
+            });
+    !account.is_empty()
+        && (tail.is_empty() || remember)
+        && has_selected_choice_in_latest_block(screen, TITLE, block)
+}
+
 /// Return a privacy-safe identity only for Codex's fully rendered directory
 /// trust onboarding prompt. This is intentionally separate from tool approval:
 /// a managed launch blocked here needs a terminal human handoff, while ordinary

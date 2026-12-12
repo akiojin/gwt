@@ -435,6 +435,7 @@ pub struct RuntimePolicyState {
 
 #[derive(Clone, Copy, Default)]
 pub struct ApprovalPromptState {
+    pub account_dialog: bool,
     pub active_fingerprint: Option<u64>,
     pub resolving_fingerprint: Option<u64>,
     pub resolution_started: bool,
@@ -636,6 +637,32 @@ pub fn observe_screen_policy(
         return outcome;
     }
     let provider = approval_provider(input.agent_id);
+    let account_wait = state.approval.is_some_and(|prompt| prompt.account_dialog);
+    if input
+        .screen
+        .is_some_and(|screen| crate::window_state::claude_account_dialog(provider, screen))
+    {
+        // An account transfer needs a human decision, never a tool approval.
+        // Do not classify scrollback behind it as a quota or API failure.
+        state.approval = Some(ApprovalPromptState {
+            account_dialog: true,
+            ..Default::default()
+        });
+        state.approval_settle_at = None;
+        state.quota_candidate_since = None;
+        state.api_error = None;
+        if !account_wait {
+            outcome.detail = Some(
+                "Claude Code requires confirmation to continue a session from another account"
+                    .into(),
+            );
+        }
+        return outcome;
+    }
+    if account_wait && input.screen.is_some() {
+        state.approval = None;
+        outcome.clear_detail = true;
+    }
     let prompt = input
         .screen
         .and_then(|screen| crate::window_state::approval_prompt_fingerprint(provider, screen));
@@ -798,6 +825,65 @@ pub fn release_policy_quota(
 #[cfg(test)]
 mod tests {
     use crate as gwt;
+
+    #[test]
+    fn claude_account_dialog_wait_is_private_and_requires_the_current_complete_screen() {
+        use super::{
+            composed_policy_status, observe_screen_policy, RuntimePolicyState, ScreenPolicyInput,
+        };
+        use crate::{WindowPreset, WindowProcessStatus};
+
+        let mut state = RuntimePolicyState::default();
+        let observe = |state: &mut RuntimePolicyState, agent, screen: &str| {
+            observe_screen_policy(
+                state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: WindowPreset::Agent,
+                    agent_id: Some(agent),
+                    screen: Some(screen),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            )
+        };
+        let status = |state: &RuntimePolicyState| {
+            composed_policy_status(
+                state,
+                WindowProcessStatus::Running,
+                WindowPreset::Agent,
+                Some(WindowProcessStatus::Running),
+                true,
+            )
+        };
+        let partial =
+            "This session belongs to another\naccount\n❯ 1. Exit Claude Code\n  2. Change login";
+        let dialog = format!("{partial}\n  3. Copy to private@example.test and continue\nEnter to confirm · Esc to cancel");
+        observe(&mut state, "codex", &dialog);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+        observe(&mut state, "claude", partial);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+
+        let wait = observe(&mut state, "claude", &dialog);
+        assert_eq!(status(&state), WindowProcessStatus::Waiting);
+        assert_eq!(
+            wait.detail.as_deref(),
+            Some("Claude Code requires confirmation to continue a session from another account")
+        );
+        assert!(wait.permission_prompt.is_none() && wait.failure.is_none());
+        assert!(observe(&mut state, "claude", &dialog).detail.is_none());
+
+        let remembered = dialog.replace(
+            "Enter to confirm",
+            "4. Don't ask again for A → B\nEnter to confirm",
+        );
+        observe(&mut state, "claude", &remembered);
+        assert_eq!(status(&state), WindowProcessStatus::Waiting);
+        let resumed = observe(&mut state, "claude", &format!("{remembered}\nWorking…"));
+        assert!(resumed.clear_detail);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+    }
 
     // Issue #7841 T-301: a limit a session hit belongs to the pool account
     // the session runs on; a session without one ran on the default account.
