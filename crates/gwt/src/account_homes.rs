@@ -753,7 +753,9 @@ pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
         return None;
     }
     let Some(path) = account.credential_home.as_deref() else {
-        return gwt_core::usage::claude::claude_home();
+        // The enrolled default account uses the same HOME as sign_in_state.
+        // On Windows the OS profile can differ from the launch environment.
+        return user_home().ok().map(|home| home.join(".claude"));
     };
     let home = Path::new(path);
     if !is_managed_home("claude", &account.account_id, home) {
