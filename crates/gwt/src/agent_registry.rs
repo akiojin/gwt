@@ -5617,6 +5617,38 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatched_pm_keeps_every_project_roster_and_launch_available() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        measured_machine_budget(8);
+        let (broken, mut session, _) = pm_only_fixture();
+        crate::agent_names::read_project_roster(&broken, &sessions).unwrap();
+        // The registered PM Session now names another worktree: its project
+        // attribution no longer matches (Issue #8533 / #8530).
+        session.worktree_path = home.path().join("elsewhere");
+        session.save(&sessions).unwrap();
+        assert!(ensure_current_pm_identity(&broken, &sessions).is_err());
+
+        crate::agent_names::read_project_roster(&broken, &sessions)
+            .expect("the mismatched project still lists its members");
+        let other = home.path().join("other-project");
+        fs::create_dir_all(&other).unwrap();
+        crate::agent_names::read_project_roster(&other, &sessions)
+            .expect("another project lists its members");
+        crate::agent_names::reserve_project_member(
+            &other,
+            &sessions,
+            "other-launch",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("another project still launches");
+    }
+
+    #[test]
     fn pm_only_identity_import_preserves_legacy_bytes_without_a_monitor_source() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
