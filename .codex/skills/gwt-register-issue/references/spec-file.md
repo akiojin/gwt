@@ -36,12 +36,20 @@ first; where it differs from this reference, the project spec wins.
    not open a pull request for a file that fails them.
 6. Commit the file on the branch this session was launched on (do not create
    or switch branches) and create the pull request through `gwt-manage-pr`.
-   - Never enable auto-merge on a pull request that touches `specs/`. It
-     needs approval from an identity other than its author.
+   - In `akiojin/gwt`, passing all required CI checks is the sole merge
+     condition for spec pull requests. No separate reviewer approval is
+     required. Covered PRs merge automatically when those checks pass.
+   - The `akiojin/gwt` Auto Merge PR workflow only enables auto-merge for
+     PRs by `akiojin` and `dependabot[bot]`. Leave enablement to repository
+     automation. Use `gwt-manage-pr` to confirm
+     that automation covers the pull request. If no automation covers it,
+     report the PR and its CI status to a maintainer and stop.
+   - In other repositories, follow the project's own approval and
+     auto-merge rules for spec pull requests.
    - Keep the pull request to spec files. Do not mix implementation changes
      into it.
-   - State in the pull request body the decisions the reviewer has to make
-     (the spec ID and area cannot be changed after the merge).
+   - Explain the choice of spec ID and area in the pull request body.
+     Neither can change after the merge.
 7. Return the spec ID, the file path, the pull request number, and the next
    step in the current user's language. The next step after the merge is the
    breakdown of the changed criteria into implementation Issues, each pinned
