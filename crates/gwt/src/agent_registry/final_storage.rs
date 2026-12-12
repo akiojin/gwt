@@ -467,7 +467,7 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
     }
     for key in &plan.projects {
         for (file, expected) in mirrors(key)?.into_iter().zip(&plan.mirrors[key]) {
-            if raw(&backup(&file))?.as_deref().map(fingerprint).as_ref() != expected {
+            if raw(&backup(&file))?.as_deref().map(fingerprint).as_ref() != expected.as_ref() {
                 return Err(invalid(format!(
                     "Missing or changed mirror backup for {key}"
                 )));
