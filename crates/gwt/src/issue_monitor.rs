@@ -19026,6 +19026,16 @@ impl IssueMonitorState {
         else {
             return;
         };
+        // Scan commit rebases identities from disk before replaying proposed
+        // effects. Retire only the released pair, even without diagnostics.
+        if result.is_ok()
+            && self
+                .claim_identities
+                .get(issue_number)
+                .is_some_and(|identity| identity.claim_id == *claim_id && identity.owner == *owner)
+        {
+            self.claim_identities.remove(issue_number);
+        }
         if !self
             .claim_diagnostics
             .get(issue_number)
@@ -27320,10 +27330,18 @@ impl IssueMonitorState {
         let exclusion = self.inbox_item(issue_number).and_then(|item| {
             issue_monitor_candidate_exclusion(&item.issue, self.source_repository)
         });
+        // A block observed after requeue belongs to the new attempt. Only
+        // another explicit release or the normal expiry check can lift it.
+        let blocked = !revoke_claims
+            && exclusion.is_none()
+            && self
+                .inbox_item(issue_number)
+                .is_some_and(|item| item.state == MonitorInboxState::BlockedByClaim);
         if let Some(item) = self
             .inbox
             .iter_mut()
             .find(|item| item.issue.number == issue_number)
+            .filter(|_| !blocked)
         {
             item.state = exclusion
                 .as_ref()
@@ -27337,7 +27355,7 @@ impl IssueMonitorState {
             item.claim_block_issue_updated_at = None;
             item.exclusion_reason = exclusion.as_ref().map(|(_, reason)| reason.clone());
         }
-        if exclusion.is_some() {
+        if blocked || exclusion.is_some() {
             self.queue.retain(|queued| *queued != issue_number);
         } else if !self.queue.contains(&issue_number) {
             self.queue.push_back(issue_number);
@@ -27759,6 +27777,7 @@ impl IssueMonitorState {
             return Err(IssueMonitorStopMismatch::WindowMismatch);
         }
         self.revoke_launch_binding(issue_number);
+        self.release_settled_launch_claim(issue_number);
         self.clear_active_tracking(issue_number);
         if let Some(item) = self
             .inbox
@@ -27769,6 +27788,19 @@ impl IssueMonitorState {
         }
         self.queue.retain(|queued| *queued != issue_number);
         Ok(issue_number)
+    }
+
+    fn release_settled_launch_claim(&mut self, issue_number: u64) {
+        // A rebase can import a different claim than the window being retired.
+        if self
+            .claim_identities
+            .get(&issue_number)
+            .is_some_and(|identity| {
+                self.launched_claims.get(&issue_number) == Some(&identity.claim_id)
+            })
+        {
+            self.release_confirmed_claim_for_issue(issue_number);
+        }
     }
 
     /// Issue #4084: record the GUI's canvas observation for the next scan.
@@ -28645,6 +28677,7 @@ impl IssueMonitorState {
                 }
             }
         }
+        self.release_settled_launch_claim(number);
         self.clear_active_tracking(number);
         self.launch_bindings
             .retain(|window, owner| *owner != number || !windows.contains(window));
@@ -29271,6 +29304,9 @@ impl IssueMonitorState {
         idle_kind: IssueMonitorIdleKind,
         reason: &str,
     ) {
+        if idle_kind == IssueMonitorIdleKind::ExecutionSettled {
+            self.release_settled_launch_claim(issue_number);
+        }
         self.clear_active_tracking(issue_number);
         if let Some(item) = self
             .inbox
@@ -43053,6 +43089,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn settled_claim_block_survives_requeue_fence_replay_until_expiry() {
+        let mut monitor = acked_delivery_monitor();
+        monitor.config.enabled = true;
+        monitor.set_gui_connected(true);
+        let target = IssueMonitorStopTarget {
+            issue_number: 42,
+            claim_id: monitor.live_claim_id(42),
+            delivery_id: None,
+            window_id: monitor.launched_window_id(42),
+        };
+        assert_eq!(monitor.settle_exact_terminal_delivery(&target), Ok(42));
+        assert!(matches!(
+            monitor.release_stranded_launch(42, "retry", "2026-06-26T00:01:00Z"),
+            IssueMonitorRequeueOutcome::Requeued { .. }
+        ));
+        let disk = monitor.prefs();
+        let expiry = "2026-06-26T00:30:00Z";
+        assert!(monitor.record_blocked_by_claim(
+            issue(42),
+            "host/session",
+            expiry,
+            Some("claim-42")
+        ));
+        monitor.rebase_daemon_driver_prefs(&disk);
+        let row = monitor.inbox_item(42).unwrap();
+        assert_eq!(row.state, MonitorInboxState::BlockedByClaim);
+        assert_eq!(row.blocked_by_claim_id.as_deref(), Some("claim-42"));
+        assert!(!monitor.queued_issue_numbers().contains(&42));
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe(
+                "host/session",
+                "2026-06-26T00:02:00Z",
+                1,
+                |_| false
+            ),
+            0
+        );
+        assert_eq!(monitor.requeue_expired_claim_blocks(expiry), vec![42]);
+    }
+
     /// Issue #3757 / SPEC #3165 Scenario 102: the release is an active fence,
     /// not merely a one-shot attempt reset. A daemon that still holds the
     /// abandoned launch and heartbeat must not turn the recovered row straight
@@ -52954,7 +53031,7 @@ mod tests {
     #[test]
     fn settle_exact_terminal_delivery_releases_slot_without_requeue_or_attempt() {
         let window_id = "tab-1::agent-42";
-        let mut monitor = launched_monitor(42, window_id);
+        let mut monitor = acked_delivery_monitor();
         let target = IssueMonitorStopTarget {
             issue_number: 42,
             claim_id: monitor.live_claim_id(42),
@@ -52966,6 +53043,14 @@ mod tests {
         assert_eq!(monitor.settle_exact_terminal_delivery(&target), Ok(42));
 
         assert_eq!(monitor.active_count(), 0, "the slot is released");
+        assert!(monitor.prefs().claim_identities.is_empty());
+        assert!(matches!(
+            monitor.pending_effects(),
+            [PendingIssueMonitorEffect {
+                payload: IssueMonitorEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner },
+                ..
+            }] if claim_id == "claim-42" && owner == "host/session"
+        ));
         assert_eq!(monitor.launched_window_issue(window_id), None);
         assert!(
             !monitor.prefs().launch_bindings.contains_key(window_id),
@@ -61108,11 +61193,13 @@ mod tests {
             IssueMonitorExecutionSettlement::Completed,
             IssueMonitorExecutionSettlement::Blocked,
         ] {
-            let mut monitor = autonomous_launched_cohort(&[(42, "tab-1::impl-42")]);
+            let mut monitor = acked_delivery_monitor();
+            monitor.set_autonomous_mode(true);
+            let disk = monitor.prefs();
             monitor.record_window_snapshot(idle_snapshot(
                 IDLE_NOW,
                 vec![idle_observation(
-                    "tab-1::impl-42",
+                    "tab-1::agent-42",
                     Some(42),
                     WindowState::Idle,
                     false,
@@ -61133,8 +61220,17 @@ mod tests {
                     .into_iter()
                     .map(|close| close.window_id)
                     .collect::<Vec<_>>(),
-                vec!["tab-1::impl-42".to_string()]
+                vec!["tab-1::agent-42".to_string()]
             );
+            let release = monitor.pending_effects()[0].clone();
+            monitor.rebase_daemon_driver_prefs(&disk);
+            assert!(monitor.prepare_effect(release.clone()));
+            monitor.record_claim_release_result(
+                &release.payload,
+                &Ok(ClaimReleaseOutcome::AlreadyReleased(None)),
+                IDLE_NOW,
+            );
+            assert!(monitor.prefs().claim_identities.is_empty());
         }
     }
 
