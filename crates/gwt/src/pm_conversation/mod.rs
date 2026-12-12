@@ -123,7 +123,7 @@ impl ConversationKey {
             ));
         }
         let home = match session.agent_id {
-            AgentId::ClaudeCode => gwt_core::usage::claude::claude_home(),
+            AgentId::ClaudeCode => crate::account_homes::claude_session_home(session),
             AgentId::Codex => session
                 .codex_auth_root
                 .as_ref()

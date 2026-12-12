@@ -75,7 +75,34 @@ pub(crate) fn pool_account_for_launch(
     let Some(env_key) = account_homes::home_env_key(tool) else {
         return Ok(None);
     };
-    if has_auth_override(config, env_key) {
+    let previous = predecessor.and_then(|session| session.execution_account.as_ref());
+    let auth_override = has_auth_override(config, env_key);
+    // Pool order is appropriate for new work. A saved Claude conversation
+    // belongs to one account even after a reorder or an explicit switch.
+    let resume_account = if config.agent_id == AgentId::ClaudeCode
+        && config.session_mode == gwt_agent::SessionMode::Resume
+        && config.resume_session_id.is_some()
+    {
+        let account = previous
+            .filter(|account| account.env_key == env_key && !account.account_id.trim().is_empty())
+            .filter(|_| {
+                predecessor.and_then(Session::exact_resume_session_id)
+                    == config.resume_session_id.as_deref()
+            })
+            .ok_or("Cannot resume Claude Code without the original conversation account.")?;
+        if config
+            .execution_account_id
+            .as_ref()
+            .is_some_and(|id| id != &account.account_id)
+            || auth_override
+        {
+            return Err("Cannot resume a Claude Code conversation under another account.".into());
+        }
+        Some(account)
+    } else {
+        None
+    };
+    if auth_override {
         if switching {
             return Err("The configured authentication prevents an account switch.".into());
         }
@@ -103,9 +130,15 @@ pub(crate) fn pool_account_for_launch(
         }
         Err(error) => return Err(format!("Could not restore the execution account: {error}")),
     };
-    let previous = predecessor.and_then(|session| session.execution_account.as_ref());
-    let preferred = config.execution_account_id.as_deref();
+    let preferred = resume_account
+        .map(|account| account.account_id.as_str())
+        .or(config.execution_account_id.as_deref());
     let selected = choose_account(&store, tool, previous, preferred, |account| {
+        if resume_account.is_some_and(|saved| {
+            saved.account_id != account.id || saved.credential_home != account.credential_home
+        }) {
+            return None;
+        }
         if switching && preferred != Some(account.id.as_str()) {
             return None;
         }
@@ -136,6 +169,10 @@ pub(crate) fn pool_account_for_launch(
     let Some((account, copilot)) = selected else {
         return Ok(None);
     };
+    if let (AgentId::ClaudeCode, Some(home)) = (&config.agent_id, &account.credential_home) {
+        account_homes::prepare_claude_history(Path::new(home))
+            .map_err(|error| format!("Could not isolate Claude Code history: {error}"))?;
+    }
     let account = ExecutionAccount {
         account_id: account.id.clone(),
         env_key: env_key.to_owned(),
@@ -286,6 +323,70 @@ mod tests {
         assert_eq!(attempt.next_account(pool, "c", now), None);
         assert_eq!(attempt.next_reset(pool, now), Some(reset_b));
         assert_eq!(attempt.next_account(pool, "c", reset_b), Some("b"));
+    }
+
+    #[test]
+    fn claude_resume_requires_the_recorded_account_and_home_despite_pool_order() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let default = home.path().join(".claude");
+        std::fs::create_dir_all(&default).unwrap();
+        let account = execution_environments::mutate(|store| {
+            store.register_account("claude").unwrap();
+            store.add_pool_account("claude")
+        })
+        .unwrap()
+        .1;
+        let managed = account.credential_home.as_deref().unwrap();
+        let projects = Path::new(managed).join("projects/repo");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(
+            projects.join("conversation.jsonl"),
+            serde_json::json!({"cwd": home.path()}).to_string(),
+        )
+        .unwrap();
+        for path in [&default, Path::new(managed)] {
+            std::fs::write(
+                path.join(".credentials.json"),
+                r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+            )
+            .unwrap();
+        }
+        let mut previous = Session::new(home.path(), "develop", AgentId::ClaudeCode);
+        previous.agent_session_id = Some("conversation".into());
+        previous.execution_account = Some(ExecutionAccount {
+            account_id: account.id.clone(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: account.credential_home.clone(),
+        });
+        let resume = |session: &Session, target: Option<&str>| {
+            let mut config = crate::session_launch::launch_config_from_persisted_session(session);
+            config.execution_account_id = target.map(str::to_owned);
+            pool_account_for_launch(&mut config, Some(session), home.path(), |_| {})?;
+            Ok::<_, String>(config)
+        };
+        let config = resume(&previous, None).unwrap();
+        assert_eq!(
+            config.env_vars.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some(managed)
+        );
+        assert_eq!(config.resume_session_id.as_deref(), Some("conversation"));
+        use crate::project_runtime::continuation::{
+            provider_conversation_availability, ProviderConversationAvailability,
+        };
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Present
+        );
+        assert!(resume(&previous, Some("claude")).is_err());
+        previous.execution_account.as_mut().unwrap().credential_home = None;
+        assert!(resume(&previous, None).is_err());
+        previous.execution_account = None;
+        assert!(resume(&previous, None).is_err());
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
     }
 
     #[test]

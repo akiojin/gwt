@@ -797,7 +797,6 @@ fn collect_sessions_with_clock(
     let mut out = Vec::new();
     let dir = gwt_core::paths::gwt_sessions_dir();
     let codex_home = codex::codex_home();
-    let claude_home = claude::claude_home();
     let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir);
     let mut references = Vec::new();
     let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
@@ -936,7 +935,7 @@ fn collect_sessions_with_clock(
                     .map(|root| &root.path)
                     .or(codex_home.as_ref())
                     .cloned(),
-                UsageProvider::ClaudeCode => claude_home.clone(),
+                UsageProvider::ClaudeCode => gwt::account_homes::claude_session_home(&session),
                 _ => None,
             }
         };
