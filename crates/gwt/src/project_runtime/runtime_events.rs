@@ -434,9 +434,24 @@ pub struct RuntimePolicyState {
     pub last_heartbeat: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
+impl RuntimePolicyState {
+    pub fn retry_account_escalation(
+        &mut self,
+        episode: std::time::Instant,
+        now: std::time::Instant,
+    ) {
+        if self
+            .approval
+            .is_some_and(|p| p.account_dialog_since == Some(episode) && !p.resolution_started)
+        {
+            self.approval_settle_at = Some(now + std::time::Duration::from_secs(5));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct ApprovalPromptState {
-    pub account_dialog: bool,
+    pub account_dialog_since: Option<std::time::Instant>,
     pub active_fingerprint: Option<u64>,
     pub resolving_fingerprint: Option<u64>,
     pub resolution_started: bool,
@@ -639,18 +654,21 @@ pub fn observe_screen_policy(
         return outcome;
     }
     let provider = approval_provider(input.agent_id);
-    let account_wait = state.approval.is_some_and(|prompt| prompt.account_dialog);
+    let account_wait = state
+        .approval
+        .and_then(|prompt| prompt.account_dialog_since)
+        .is_some();
     if input
         .screen
         .is_some_and(|screen| crate::window_state::claude_account_dialog(provider, screen))
     {
         // An account transfer needs a human decision, never a tool approval.
         // Do not classify scrollback behind it as a quota or API failure.
-        state.approval = Some(ApprovalPromptState {
-            account_dialog: true,
-            ..Default::default()
-        });
         if !account_wait {
+            state.approval = Some(ApprovalPromptState {
+                account_dialog_since: Some(input.monotonic_now),
+                ..Default::default()
+            });
             state.approval_settle_at =
                 Some(input.monotonic_now + std::time::Duration::from_secs(5));
         } else if state
@@ -887,6 +905,7 @@ mod tests {
         assert!(observe(&mut state, "claude", &dialog).detail.is_none());
 
         let due = state.approval_settle_at.expect("account recheck armed");
+        let episode = state.approval.unwrap().account_dialog_since.unwrap();
         let mut recheck = |at| {
             observe_screen_policy(
                 &mut state,
@@ -905,6 +924,8 @@ mod tests {
         assert!(!recheck(due - std::time::Duration::from_secs(1)));
         assert!(recheck(due));
         assert!(!recheck(due));
+        state.retry_account_escalation(episode, due);
+        assert!(state.approval_settle_at.unwrap() > due);
 
         let remembered = dialog.replace(
             "Enter to confirm",
@@ -915,6 +936,8 @@ mod tests {
         let resumed = observe(&mut state, "claude", &format!("{remembered}\nWorking…"));
         assert!(resumed.clear_detail);
         assert_eq!(status(&state), WindowProcessStatus::Running);
+        state.retry_account_escalation(episode, due);
+        assert!(state.approval_settle_at.is_none());
     }
 
     // Issue #7841 T-301: a limit a session hit belongs to the pool account

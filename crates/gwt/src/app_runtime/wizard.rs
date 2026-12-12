@@ -912,39 +912,23 @@ impl IssueMonitorLaunchSourceFacts {
         auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
     ) -> Self {
         let issue_number = request.issue_number;
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
-        let selection = gwt::load_issue_monitor_prefs(&prefs_path)
-            .map_err(|error| error.to_string())
-            .and_then(|prefs| {
-                if prefs.launch_auto
-                    && prefs.autonomous_handoffs.iter().any(|handoff| {
-                        handoff.issue_number == issue_number
-                            && handoff.state
-                                == gwt::autonomous_handoff::AutonomousHandoffState::Resumed
-                            && handoff.delivered_at.is_none()
-                    })
-                {
-                    Ok(None)
-                } else {
-                    issue_monitor_preparation_choice(
-                        cache,
-                        provider_usage_accounts,
-                        request,
-                        profile_config_path,
-                        &mut codex_preflight,
-                        auth_probe,
-                    )
-                    .map(|choice| {
-                        choice.map(|choice| {
-                            (
-                                choice.profiles,
-                                choice.tier,
-                                choice.selected_agent_member_id,
-                            )
-                        })
-                    })
-                }
-            });
+        let selection = issue_monitor_preparation_choice(
+            cache,
+            provider_usage_accounts,
+            request,
+            profile_config_path,
+            &mut codex_preflight,
+            auth_probe,
+        )
+        .map(|choice| {
+            choice.map(|choice| {
+                (
+                    choice.profiles,
+                    choice.tier,
+                    choice.selected_agent_member_id,
+                )
+            })
+        });
         Self {
             selection,
             handoff: issue_monitor_resume_handoff(&request.project_root, issue_number),
@@ -2323,6 +2307,7 @@ impl AppRuntime {
         ) {
             Ok(()) => {
                 if let Some(session) = self.launch_wizard_for_mut(context) {
+                    session.origin = super::LaunchWizardOrigin::AddAgent;
                     session.wizard.launch_path = LaunchWizardLaunchPath::ManualSetup;
                 }
                 vec![self.launch_wizard_state_outbound(context)]
@@ -6469,7 +6454,7 @@ impl AppRuntime {
             // The owner reserves a new member and a concurrent execution
             // generation. No success/failure ACK may rebind the first pane.
             LaunchWizardLaunchRequest::Agent(config) if alongside => {
-                self.spawn_agent_window(&session.tab_id, *config, None)?
+                self.spawn_requested_agent_window(&session.tab_id, *config, None, None, None, true)?
             }
             LaunchWizardLaunchRequest::Agent(config) => self
                 .spawn_agent_window_with_monitor_intent(
@@ -6950,8 +6935,10 @@ impl AppRuntime {
         session: &LaunchWizardSession,
         config: &gwt_agent::LaunchConfig,
     ) -> Result<super::ManualLaunchGenerationDisposition, String> {
-        if session.origin != super::LaunchWizardOrigin::ManualLaunchAgent
-            || config.session_mode != gwt_agent::SessionMode::Normal
+        if !matches!(
+            session.origin,
+            super::LaunchWizardOrigin::ManualLaunchAgent | super::LaunchWizardOrigin::AddAgent
+        ) || config.session_mode != gwt_agent::SessionMode::Normal
             || config.is_ephemeral
             || config.suppress_execution_control
             || !matches!(
@@ -7598,6 +7585,10 @@ impl AppRuntime {
                     session.wizard.completion =
                         Some(LaunchWizardCompletion::FocusWindow { window_id });
                 }
+                // Add Agent leaves the proven live holder in place. Normal
+                // Manual Launch still requires an exact replacement decision.
+                Ok(super::ManualLaunchGenerationDisposition::ConfirmLive(_))
+                    if session.origin == super::LaunchWizardOrigin::AddAgent => {}
                 Ok(super::ManualLaunchGenerationDisposition::ConfirmLive(intent)) => {
                     let summary = format!(
                         "{} · Session {}",
@@ -7923,15 +7914,24 @@ impl AppRuntime {
                             issue_monitor_review_dispatch: false,
                             pending_review_dispatch: None,
                         });
-                    if let Some(agent_member_id) =
-                        session.wizard.issue_plan_assignee_id().map(str::to_string)
-                    {
-                        runtime.spawn_agent_window_as_member(
+                    let agent_member_id =
+                        session.wizard.issue_plan_assignee_id().map(str::to_string);
+                    let alongside = (session.origin == super::LaunchWizardOrigin::AddAgent
+                        || (session.issue_monitor_launch_issue_number.is_some()
+                            && monitor_issue.is_none()))
+                        && config.session_mode == gwt_agent::SessionMode::Normal
+                        && matches!(
+                            config.execution_intent,
+                            gwt_agent::ExecutionLaunchIntent::Automatic
+                        );
+                    if agent_member_id.is_some() || alongside {
+                        runtime.spawn_requested_agent_window(
                             &session.tab_id,
                             *config,
                             workspace_resume_context,
                             launch_feedback_context,
                             agent_member_id,
+                            alongside,
                         )
                     } else if let Some(target) = session.agent_kanban_target.clone() {
                         runtime.spawn_agent_window_in_agent_kanban(
@@ -8008,7 +8008,11 @@ impl AppRuntime {
         let requested_agent_id = config.agent_id.command().to_string();
         let manual_operation = match &config.execution_intent {
             gwt_agent::ExecutionLaunchIntent::ManualSuccessor { operation_id, .. }
-                if session.origin == super::LaunchWizardOrigin::ManualLaunchAgent =>
+                if matches!(
+                    session.origin,
+                    super::LaunchWizardOrigin::ManualLaunchAgent
+                        | super::LaunchWizardOrigin::AddAgent
+                ) =>
             {
                 Some(operation_id.clone())
             }
@@ -9240,6 +9244,66 @@ mod execution_environment_choice_tests {
                 {"agent_id": "claude", "model": "opus"},
             ],
         })
+    }
+
+    #[test]
+    fn explicit_alongside_revalidation_preserves_selection_during_answered_handoff() {
+        use gwt::autonomous_handoff::{
+            AutonomousExecutionContext, AutonomousHandoffState, AutonomousQuestionHandoff,
+            ExtractedQuestion,
+        };
+        let mut handoff = AutonomousQuestionHandoff::new(
+            "question".to_string(),
+            &AutonomousExecutionContext {
+                issue_number: 42,
+                session_id: "holder".into(),
+            },
+            "claude",
+            "ask_user_question",
+            ExtractedQuestion {
+                question: "Proceed?".into(),
+                options: vec![],
+            },
+            "2026-12-12T00:00:00Z",
+        );
+        handoff.state = AutonomousHandoffState::Resumed;
+        handoff.answer = Some("yes".into());
+        let project = Project::with_saved_settings(serde_json::json!({
+            "launch_auto": true,
+            "autonomous_mode": true,
+            "autonomous_handoffs": [handoff],
+        }));
+        project.list(&[("claude", "claude")]);
+        let cache = LaunchWizardMemoryCache::load_with_agent_options(
+            project.temp.path(),
+            vec![gwt::AgentOption {
+                id: "claude".into(),
+                name: "Claude Code".into(),
+                available: true,
+                installed_version: None,
+                custom_agent: None,
+            }],
+        );
+        let read = |launch_session_strategy| {
+            IssueMonitorLaunchSourceFacts::read(
+                &cache,
+                &[],
+                &super::super::DeferredIssueMonitorLaunch {
+                    project_root: project.root(),
+                    issue_number: 42,
+                    linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                    delivery_id: None,
+                    launch_session_strategy,
+                },
+                &Ok(project.temp.path().join("config.toml")),
+                Default::default(),
+                signed_in,
+            )
+            .selection
+            .unwrap()
+        };
+        assert!(read(gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe).is_none());
+        assert!(read(gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside).is_some());
     }
 
     #[test]

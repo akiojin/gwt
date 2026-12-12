@@ -3493,7 +3493,25 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
     gwt::pm_registry::set_pm_paused(&repo, true).unwrap();
     gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let run_worker = |runtime: &AppRuntime| {
+        let task = tasks.lock().unwrap().pop().expect("off-thread force stop");
+        task();
+        let event = recorded.lock().unwrap().pop().unwrap();
+        assert!(matches!(event, UserEvent::ProjectCompletion { .. }));
+        let Some(UserEvent::ProjectForceStopComplete {
+            project_root,
+            client_id,
+            error,
+            status,
+        }) = runtime.accept_project_completion(event)
+        else {
+            panic!("expected a current project completion");
+        };
+        runtime.project_force_stop_complete_events(&project_root, client_id, error, status)
+    };
     let autonomy = runtime
         .hub_state_view()
         .projects
@@ -3521,10 +3539,16 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
         "client".into(),
         request(drain.deadline_ms, "tab-1::agent-live"),
     );
+    assert!(run_worker(&runtime)
+        .iter()
+        .any(|e| matches!(e.event, BackendEvent::IssueMonitorToast { .. })));
     assert!(active(), "no force stop before the deadline");
     prefs.stop_deadline_ms = Some(1);
     gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
     runtime.handle_frontend_event("client".into(), request(1, "tab-1::agent-stale"));
+    assert!(run_worker(&runtime)
+        .iter()
+        .any(|e| matches!(e.event, BackendEvent::IssueMonitorToast { .. })));
     assert!(active(), "a stale window must not release its replacement");
     let mut hub_request = request(1, "tab-1::agent-live");
     assert!(!crate::hub_frontend_event_allowed(&hub_request));
@@ -3539,5 +3563,14 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
     }
     assert!(crate::hub_frontend_event_allowed(&hub_request));
     runtime.handle_frontend_event_in_scope("client".into(), hub_request, &ClientScope::Hub);
+    assert!(
+        active(),
+        "dispatch must return before the worker mutates prefs"
+    );
+    let events = run_worker(&runtime);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e.event, BackendEvent::HubState { .. })));
+    assert!(events.iter().any(|e| matches!(&e.event, BackendEvent::IssueMonitorStatus { status } if status.active_count == 0)));
     assert!(!active(), "the confirmed overdue launch is released");
 }

@@ -285,6 +285,73 @@ fn agent_launch_success_dispatches_launch_complete_before_project_index_status()
 }
 
 #[test]
+fn add_agent_submit_keeps_the_live_linked_holder() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, recorded, owner, source, holder_window) =
+        actual_manual_holder_fixture(temp.path());
+    let context = runtime.test_context();
+    let ready = runtime.take_launch_wizard(&context).unwrap();
+    let branch = &source.session.as_ref().unwrap().branch;
+    runtime.open_active_work_launch_wizard(&context, "client", branch, Some(42));
+    runtime.launch_wizard_for_mut(&context).unwrap().wizard = ready.wizard;
+    runtime.handle_launch_wizard_action(&context, LaunchWizardAction::Submit);
+    assert!(runtime
+        .launch_wizard_for(&context)
+        .unwrap()
+        .wizard
+        .holder_decision
+        .is_none());
+    let (_, _, request) = take_manual_materialization(&recorded);
+    assert!(
+        matches!(request, gwt::LaunchWizardLaunchRequest::Agent(config)
+        if matches!(config.execution_intent, gwt_agent::ExecutionLaunchIntent::Automatic))
+    );
+    assert!(runtime.active_agent_sessions.contains_key(&holder_window));
+    drop(runtime);
+    owner_fixture_block_on(Arc::try_unwrap(owner).ok().unwrap().shutdown());
+}
+
+#[test]
+fn add_agent_owner_creates_a_second_session_for_the_same_tool_and_worktree() {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&root);
+    seed_owner_fixture_roster(&root, 8);
+    configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
+    let owner = owner_fixture_block_on(
+        gwt::project_runtime::test_support::ProjectOwnerHarness::start(&root),
+    )
+    .unwrap();
+    let mut config = pane_control_tests::control_launch_config(&root, 42);
+    config.linked_issue_number = None;
+    let first = pane_control_tests::control_owner_launch(&owner, "first", config.clone());
+    let launch = |name: &str, metadata: OwnerLaunchMetadata| {
+        let id = owner.pane_id(name);
+        owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
+            tab_id: id.split_once("::").unwrap().0.into(),
+            id,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(metadata),
+            cols: 80,
+            rows: 24,
+        }))
+        .unwrap()
+    };
+    assert_eq!(launch("automatic", Default::default())["id"], first.id);
+    let mut request = serde_json::to_value(OwnerLaunchMetadata::default()).unwrap();
+    request["explicit_alongside"] = true.into();
+    let second = launch("second", serde_json::from_value(request).unwrap());
+    assert_eq!(second["id"], owner.pane_id("second"));
+    assert_ne!(second["session_id"], first.session.as_ref().unwrap().id);
+    assert!(owner_fixture_block_on(owner.probe(&first.id, first.incarnation)).is_ok());
+    owner_fixture_block_on(owner.shutdown());
+}
+
+#[test]
 fn manual_launch_live_local_holder_requires_typed_decision_before_materialization() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());

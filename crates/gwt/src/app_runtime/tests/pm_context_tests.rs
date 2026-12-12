@@ -3738,7 +3738,25 @@ fn check_pm_restart(saved: bool, new_conversation: bool) {
         "client-1".to_string(),
         serde_json::from_value(request).unwrap(),
     );
+    let check_duplicate = |runtime: &mut AppRuntime| {
+        if saved && !new_conversation {
+            let rejected = runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::RestartPmAgent {
+                    new_conversation: true,
+                },
+            );
+            assert!(rejected.iter().any(|event| matches!((&event.target, &event.event),
+                (DispatchTarget::Client(client), BackendEvent::IssueMonitorToast { level, message, .. })
+                    if client == "client-1" && level == "warn" && message.contains("Restart request declined")
+            )));
+        }
+    };
+    // The first request has cleared registration. Both the queued
+    // preparation and its subsequent owner launch still own the choice.
+    check_duplicate(&mut runtime);
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    check_duplicate(&mut runtime);
     assert_eq!(
         events.iter().any(|event| matches!(&event.event,
             BackendEvent::IssueMonitorToast { message, .. }

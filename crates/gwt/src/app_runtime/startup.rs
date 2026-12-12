@@ -1877,8 +1877,13 @@ impl AppRuntime {
         });
         let previous_windows: HashSet<_> = self.restore_launch_windows.keys().cloned().collect();
         for (pending_session, admitted) in pending {
-            // Keep the per-Issue delivery fence until admission returns to the
-            // GUI thread. No delivery may overtake the pending source restore.
+            if !admitted {
+                self.pending_startup_auto_resume_sessions
+                    .push(pending_session);
+                continue;
+            }
+            // Keep the per-Issue delivery fence until admission succeeds.
+            // No delivery may overtake the pending source restore.
             let released = pending_session
                 .session
                 .linked_issue_number
@@ -1890,11 +1895,6 @@ impl AppRuntime {
                                 && state.startup_pm_wait_until.is_none()
                         })
                 });
-            if !admitted {
-                self.pending_startup_auto_resume_sessions
-                    .push(pending_session);
-                continue;
-            }
             if !pending_session.session.worktree_path.is_dir() {
                 summary
                     .admission

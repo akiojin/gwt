@@ -2606,7 +2606,7 @@ fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
     runtime.pending_startup_pm_tabs.push("tab-1".into());
     runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
     runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
-        sessions: vec![(saved, true)],
+        sessions: vec![(saved.clone(), true)],
     });
     assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
     assert!(runtime.pending_auto_resume_sources.is_empty());
@@ -2623,4 +2623,16 @@ fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
         "recheck policy before resuming"
     );
     assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+
+    // The project view closed while we waited. A refused admission keeps the
+    // source queued, so a new delivery must still wait for this Issue.
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved, false)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_issues
+        .contains(&42));
 }

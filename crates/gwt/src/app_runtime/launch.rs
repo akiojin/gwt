@@ -113,6 +113,7 @@ pub(super) use gwt::project_runtime::installation::{
 
 #[derive(Debug, Clone, Default)]
 struct AgentWindowSpawnOptions {
+    explicit_alongside: bool,
     selected_agent_member_id: Option<String>,
     inherited_agent_name: Option<String>,
     workspace_resume_context: Option<WorkspaceResumeContext>,
@@ -501,21 +502,23 @@ impl AppRuntime {
         )
     }
 
-    /// Issue #7771: a launch planned for an Issue starts as the registered
-    /// agent chosen in its first stage.
-    pub(crate) fn spawn_agent_window_as_member(
+    /// Keep the selected member and the explicit Add Agent intent across
+    /// permission checks and the owner boundary.
+    pub(super) fn spawn_requested_agent_window(
         &mut self,
         tab_id: &str,
         config: gwt_agent::LaunchConfig,
         workspace_resume_context: Option<WorkspaceResumeContext>,
         launch_feedback_context: Option<LaunchFeedbackContext>,
-        agent_member_id: String,
+        selected_agent_member_id: Option<String>,
+        explicit_alongside: bool,
     ) -> Result<Vec<OutboundEvent>, String> {
         self.spawn_agent_window_with_options(
             tab_id,
             config,
             AgentWindowSpawnOptions {
-                selected_agent_member_id: Some(agent_member_id),
+                selected_agent_member_id,
+                explicit_alongside,
                 workspace_resume_context,
                 launch_feedback_context,
                 ..Default::default()
@@ -743,6 +746,7 @@ impl AppRuntime {
             }
         }
         let AgentWindowSpawnOptions {
+            explicit_alongside,
             selected_agent_member_id,
             inherited_agent_name,
             workspace_resume_context,
@@ -769,6 +773,7 @@ impl AppRuntime {
             workspace_resume_context
         };
         let metadata = OwnerLaunchMetadata {
+            explicit_alongside,
             selected_agent_member_id,
             inherited_agent_name: inherited_agent_name.clone(),
             workspace_resume_context: resume_context.clone(),

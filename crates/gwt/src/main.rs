@@ -2558,6 +2558,12 @@ enum UserEvent {
     },
     IssueMonitorListPrepared(Box<app_runtime::PreparedIssueMonitorList>),
     IssueMonitorLaneControlPrepared(Box<app_runtime::PreparedIssueMonitorLaneControl>),
+    ProjectForceStopComplete {
+        project_root: PathBuf,
+        client_id: ClientId,
+        error: Option<String>,
+        status: Option<Box<gwt::IssueMonitorStatusView>>,
+    },
     IssueMonitorProfilesSaved(Box<app_runtime::IssueMonitorProfilesSaveCompletion>),
     /// SPEC-3431 T-093 (FR-012): a daemon inbox frame routed through the
     /// runtime so the PM wake path sees it before the broadcast.
@@ -12268,6 +12274,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::IssueMonitorListPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_list_prepared_events(*prepared));
+            }
+            Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, error, status }) => {
+                clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, error, status));
             }
             Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));

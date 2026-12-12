@@ -454,10 +454,12 @@ pub(crate) struct ClosingRuntime {
 
 fn escalate_pm_account_dialog(root: &std::path::Path, session: &str) -> Result<(), String> {
     use gwt_core::coordination::{self, AuthorKind, BoardEntry, BoardEntryKind};
-    if !crate::pm_registry::session_is_registered_pm(
-        &crate::pm_registry::pm_prefs_path_for_repo_path(root),
-        session,
-    ) {
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + std::time::Duration::from_secs(5),
+    );
+    let path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
+    let prefs = crate::pm_registry::load_pm_prefs(&path).map_err(|error| error.to_string())?;
+    if prefs.registration.is_none_or(|pm| pm.session_id != session) {
         return Ok(());
     }
     let entry = BoardEntry::new(
@@ -465,7 +467,8 @@ fn escalate_pm_account_dialog(root: &std::path::Path, session: &str) -> Result<(
         "Symptom: PM is waiting for Claude account confirmation.\nCause: The conversation belongs to another account.\nRequest: Sign in with the original account or start a fresh PM conversation.\nResume condition: Claude accepts input without the account dialog.",
         None, None, vec![], vec![],
     ).with_origin_session_id(session);
-    coordination::post_entry(root, entry)
+    // A committed entry survives a failed snapshot refresh. Never repost it.
+    coordination::post_entry_outcome(root, entry)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -726,6 +729,12 @@ pub(crate) enum OwnerMessage {
         incarnation: u64,
         watch_at: std::time::Instant,
         result: Result<bool, String>,
+    },
+    AccountEscalationFinished {
+        id: String,
+        incarnation: u64,
+        episode: std::time::Instant,
+        result: Result<(), String>,
     },
     MonitorNotificationFinished {
         result: Result<(), String>,
@@ -2499,6 +2508,26 @@ impl OwnerState {
                             Err(error) => {
                                 tracing::warn!(%error, window_id = %id, "Monitor startup failure awaits exact durable confirmation")
                             }
+                        }
+                    }
+                }
+                OwnerMessage::AccountEscalationFinished {
+                    id,
+                    incarnation,
+                    episode,
+                    result,
+                } => {
+                    self.input_jobs -= 1;
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "PM account escalation was not committed");
+                        if let Some(runtime) = self
+                            .runtimes
+                            .get_mut(&id)
+                            .filter(|r| r.incarnation == incarnation)
+                        {
+                            runtime
+                                .policy
+                                .retry_account_escalation(episode, std::time::Instant::now());
                         }
                     }
                 }
@@ -6267,6 +6296,8 @@ impl OwnerState {
             && !is_monitor
             && !is_review
             && metadata.manual_successor.is_none()
+            && !(metadata.explicit_alongside
+                && config.session_mode == gwt_agent::SessionMode::Normal)
         {
             let branch = config
                 .branch
@@ -11476,7 +11507,10 @@ impl OwnerState {
             .agent
             .as_ref()
             .map(|agent| agent.active.agent_id.clone());
-        let rechecking_account = runtime.policy.approval.is_some_and(|p| p.account_dialog)
+        let rechecking_account = runtime
+            .policy
+            .approval
+            .is_some_and(|p| p.account_dialog_since.is_some())
             && runtime
                 .policy
                 .approval_settle_at
@@ -11630,6 +11664,11 @@ impl OwnerState {
             return;
         }
         if runtime_uses_pm_worktree(runtime) {
+            let Some(episode) = runtime.policy.approval.and_then(|p| p.account_dialog_since) else {
+                return;
+            };
+            let incarnation = runtime.incarnation;
+            let id = id.to_string();
             let current = agent.current.clone();
             let session = agent.active.session_id.clone();
             let root = self.root.clone();
@@ -11641,7 +11680,12 @@ impl OwnerState {
                 } else {
                     Ok(())
                 };
-                let _ = sender.send(OwnerMessage::MonitorNotificationFinished { result });
+                let _ = sender.send(OwnerMessage::AccountEscalationFinished {
+                    id,
+                    incarnation,
+                    episode,
+                    result,
+                });
             });
         } else if !agent.snapshot.launch_route.is_attended()
             && !agent.snapshot.review_dispatch

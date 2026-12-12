@@ -1064,6 +1064,7 @@ impl AppRuntime {
     pub(crate) fn restart_pm_agent_events(
         &mut self,
         context: &super::ProjectContext,
+        client_id: &crate::ClientId,
         new_conversation: bool,
     ) -> Vec<OutboundEvent> {
         if !self.project_context_is_current(context) {
@@ -1073,6 +1074,35 @@ impl AppRuntime {
         let Some(project_root) = self.tab(&tab_id).map(|tab| tab.project_root.clone()) else {
             return Vec::new();
         };
+        // Restart clears registration before preparing the worktree. A second
+        // click cannot change the queued choice or the owner's accepted draft.
+        let starting = self.project_state(context).is_some_and(|state| {
+            state
+                .pending_pm_worktree_preparations
+                .contains(&project_root)
+                || state.pending_pm_launches.iter().any(|(window_id, root)| {
+                    root == &project_root
+                        && self
+                            .pending_launch_completions
+                            .get(window_id)
+                            .is_some_and(|launch| {
+                                launch.launch_in_flight && launch.current.load(Ordering::Acquire)
+                            })
+                })
+        });
+        if starting {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::IssueMonitorToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "warn".into(),
+                    message: "Restart request declined. The Project Manager is already starting. Wait for startup to finish and try again.".into(),
+                    issue_number: None,
+                },
+            )];
+        }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
         let registration = pm_registry::load_pm_prefs(&prefs_path)
             .ok()

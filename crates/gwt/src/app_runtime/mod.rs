@@ -1451,6 +1451,7 @@ pub(crate) enum ManualLaunchGenerationDisposition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchWizardOrigin {
     ManualLaunchAgent,
+    AddAgent,
     Knowledge,
     StartWork,
     IssueMonitor,
@@ -12780,7 +12781,7 @@ impl AppRuntime {
                 },
             ),
             FrontendEvent::RestartPmAgent { new_conversation } => {
-                self.restart_pm_agent_events(context, new_conversation)
+                self.restart_pm_agent_events(context, &client_id, new_conversation)
             }
             FrontendEvent::OpenProjectDialog => self.open_project_dialog_events(&client_id),
             FrontendEvent::SelectCloneProjectParent => {
@@ -14325,32 +14326,42 @@ impl AppRuntime {
             if running {
                 return events;
             }
-            let root = &context.project_root;
-            if let Err(message) = gwt::cli::force_stop_project_launch(root, force) {
-                events.push(OutboundEvent::reply(
+            let root = context.project_root.clone();
+            let proxy = self.proxy.for_project(context.clone());
+            let worker_client = client_id.clone();
+            if let Err(error) = self.blocking_tasks.try_spawn(move || {
+                // Both the ownership checks and the resulting snapshot can
+                // wait on other writers. Keep them off the GUI event loop.
+                let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                    std::time::Instant::now() + ISSUE_MONITOR_COMMIT_BUDGET,
+                );
+                let mut error = gwt::cli::force_stop_project_launch(&root, force).err();
+                let status = match gwt::load_issue_monitor_prefs(
+                    &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+                ) {
+                    Ok(prefs) => {
+                        let monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
+                        Some(Box::new(monitor.status_view()))
+                    }
+                    Err(cause) => {
+                        error.get_or_insert_with(|| {
+                            format!("Could not refresh project stop status: {cause}")
+                        });
+                        None
+                    }
+                };
+                proxy.send(UserEvent::ProjectForceStopComplete {
+                    project_root: root,
+                    client_id: worker_client,
+                    error,
+                    status,
+                });
+            }) {
+                events.push(Self::project_force_stop_error(
                     client_id,
-                    BackendEvent::IssueMonitorToast {
-                        level: "error".into(),
-                        message,
-                        issue_number: None,
-                        host_notice: false,
-                        notification_transition: None,
-                        notification_transition_id: None,
-                    },
+                    format!("Could not start force stop: {error}"),
                 ));
             }
-            if let Ok(prefs) =
-                gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(root))
-            {
-                let monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
-                let status = Box::new(monitor.status_view());
-                self.remember_issue_monitor_status(Some(root), &status);
-                events.push(OutboundEvent::project(
-                    context.project_key.clone(),
-                    BackendEvent::IssueMonitorStatus { status },
-                ));
-            }
-            events.push(self.hub_state_broadcast());
             return events;
         }
         let assignment_ready = !running || issue_monitor_has_launch_profile(&context.project_root);
@@ -14382,6 +14393,45 @@ impl AppRuntime {
             ));
         }
         events.push(self.hub_state_broadcast());
+        events
+    }
+
+    fn project_force_stop_error(client_id: ClientId, message: String) -> OutboundEvent {
+        OutboundEvent::reply(
+            client_id,
+            BackendEvent::IssueMonitorToast {
+                level: "error".into(),
+                message,
+                issue_number: None,
+                host_notice: false,
+                notification_transition: None,
+                notification_transition_id: None,
+            },
+        )
+    }
+
+    pub(crate) fn project_force_stop_complete_events(
+        &self,
+        project_root: &Path,
+        client_id: ClientId,
+        error: Option<String>,
+        status: Option<Box<gwt::IssueMonitorStatusView>>,
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if let Some(message) = error {
+            events.push(Self::project_force_stop_error(client_id, message));
+        }
+        if let Some(status) = status {
+            self.remember_issue_monitor_status(Some(project_root), &status);
+            events.push(OutboundEvent::project(
+                context.project_key,
+                BackendEvent::IssueMonitorStatus { status },
+            ));
+            events.push(self.hub_state_broadcast());
+        }
         events
     }
 
