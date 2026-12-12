@@ -136,6 +136,11 @@ jobs:
         with:
           # The merge commit under test and its parents.
           fetch-depth: 2
+      # AGENTS.md size/shadow guard: fails fast, before the heavy Rust
+      # setup, if the instruction file outgrows the agent budget again or a
+      # CLAUDE.md reappears at the root and shadows it.
+      - name: Check AGENTS.md size
+        run: node scripts/check-agents-md.mjs
       # Issue #5170 (specs/ci/pr-ci-throughput.md FR-021 / FR-022): this job
       # always runs because it holds the spec checks, but on a specs-only
       # pull request its Rust steps have nothing to check (5 of its 6
