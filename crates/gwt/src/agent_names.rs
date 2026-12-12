@@ -975,8 +975,19 @@ pub fn mutate_project_roster_snapshot(
         validate_registration_tool(id)?;
     }
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    let pm_identity = crate::agent_registry::ensure_current_pm_identity(root, sessions_dir)
-        .map_err(|error| error.to_string())?;
+    let pm_identity = match crate::agent_registry::ensure_current_pm_identity(root, sessions_dir) {
+        Ok(registered) => registered,
+        // Issue #8533 / #8551 AC-5: a PM whose project attribution no longer
+        // matches must not take the members down with it. Reading still lists
+        // them from the record the project already has (the Monitor source,
+        // or the registry for a PM-only project); every change stays refused
+        // until the PM is repaired.
+        Err(error) if matches!(action, AgentRosterAction::Read) => {
+            tracing::warn!(target: "gwt.agents", project_root = %root.display(), %error, "PM identity is unavailable; listing the roster without it");
+            !path.exists()
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     if pm_identity && !path.exists() {
         return crate::agent_registry::mutate_pm_selection(
             &gwt_core::paths::project_scope_hash(root),
