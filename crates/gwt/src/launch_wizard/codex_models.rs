@@ -31,15 +31,22 @@ pub struct CodexModelRow {
 
 const FULL_LADDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-// Bundled fallback: the `visibility: "list"` rows of the 2026-11-09
-// codex-cli 0.167.0 models cache, in priority order.
+// Codex 0.167.0 listed rows plus 6.3 Astra from 0.177.3. Keep Sol first
+// for the offline default. Live caches retain their own priority order.
 // (slug, display_name, description, default effort, highest effort)
-const SNAPSHOT: [(&str, &str, &str, &str, &str); 8] = [
+const SNAPSHOT: [(&str, &str, &str, &str, &str); 9] = [
     (
         "gpt-6.1-sol",
         "GPT-6.1-Sol",
         "Latest workhorse model for coding and everyday work.",
         "low",
+        "ultra",
+    ),
+    (
+        "gpt-6.3-astra",
+        "GPT-6.3-Astra",
+        "Our most capable and intuitive model.",
+        "medium",
         "ultra",
     ),
     (
@@ -500,6 +507,35 @@ mod tests {
     }
 
     #[test]
+    fn codex_0177_cache_lists_astra_63_with_its_native_efforts() {
+        let rows = parse_models_cache(
+            r#"{"models":[{
+            "slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra",
+            "visibility":"list","priority":1,"default_reasoning_level":"medium",
+            "supported_reasoning_levels":[
+                {"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},
+                {"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}
+            ]
+        }]}"#,
+        )
+        .unwrap();
+        assert_eq!(slugs(&rows), ["gpt-6.3-astra"]);
+        assert_eq!(rows[0].default_effort, "medium");
+        assert_eq!(
+            rows[0].efforts,
+            [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
+        );
+    }
+
+    #[test]
     fn unusable_cache_bodies_yield_none() {
         assert!(parse_models_cache("not json").is_none());
         assert!(parse_models_cache(r#"{"models": "nope"}"#).is_none());
@@ -521,6 +557,7 @@ mod tests {
             slugs(&rows),
             [
                 "gpt-6.1-sol",
+                "gpt-6.3-astra",
                 "gpt-6-astra",
                 "gpt-6.1-terra",
                 "gpt-6-sol",
