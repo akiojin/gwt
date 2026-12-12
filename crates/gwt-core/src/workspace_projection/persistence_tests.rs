@@ -69,6 +69,47 @@ pub(super) fn skip_test_sync(call: SyncCall) -> bool {
 }
 
 #[test]
+fn atomic_write_removes_scratch_after_failed_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("works.json");
+    fs::create_dir(&path).unwrap();
+    assert!(write_atomic(&path, b"replacement").is_err());
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn startup_prunes_only_abandoned_project_state_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("0123456789abcdef/project-state");
+    fs::create_dir_all(&state).unwrap();
+    let id = Uuid::new_v4();
+    let abandoned = [
+        format!(".works.json.tmp-42-{id}"),
+        format!(".pending-state-transaction.json.tmp-42-{id}"),
+    ];
+    let retained = [
+        format!(".works.json.tmp-43-{id}"),
+        format!(".works.json.tmp-44-{id}"),
+        format!(".pm.json.tmp-42-{id}"),
+        ".works.json.tmp-42-invalid".into(),
+        "pending-state-transaction.json".into(),
+        "works.json".into(),
+        ".works.json.lock".into(),
+    ];
+    for name in abandoned.iter().chain(&retained) {
+        fs::write(state.join(name), b"data").unwrap();
+    }
+    prune_interrupted_project_writes(temp.path(), |pid| match pid {
+        42 => Some(false),
+        43 => Some(true),
+        _ => None,
+    });
+    assert!(abandoned.iter().all(|name| !state.join(name).exists()));
+    assert!(retained.iter().all(|name| state.join(name).is_file()));
+}
+
+#[test]
 fn atomic_write_records_file_then_directory_sync_requests() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("current.json");

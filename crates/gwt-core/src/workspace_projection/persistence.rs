@@ -11868,6 +11868,59 @@ fn workspace_execution_container_from_agent(
     })
 }
 
+/// Sweep only scratch files from interrupted Work and transaction publications.
+/// A live or unobservable writer may still rename its file into place.
+pub fn prune_interrupted_project_writes(projects: &Path, alive: impl Fn(u32) -> Option<bool>) {
+    fn plain_dir(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+    }
+
+    if !plain_dir(projects) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(projects) else {
+        return;
+    };
+    for project in entries.flatten() {
+        if crate::repo_hash::RepoHash::parse(&project.file_name().to_string_lossy()).is_err()
+            || !project.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let state = project.path().join("project-state");
+        if !plain_dir(&state) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(state) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let Some(pid) = file.file_name().to_str().and_then(project_write_pid) else {
+                continue;
+            };
+            if !file.file_type().is_ok_and(|kind| kind.is_file()) || alive(pid) != Some(false) {
+                continue;
+            }
+            if let Err(error) = fs::remove_file(file.path()) {
+                if error.kind() != ErrorKind::NotFound {
+                    tracing::warn!(%error, "Could not remove interrupted project write");
+                }
+            }
+        }
+    }
+}
+
+fn project_write_pid(name: &str) -> Option<u32> {
+    let (pid, nonce) = name
+        .strip_prefix(".works.json.tmp-")
+        .or_else(|| name.strip_prefix(".pending-state-transaction.json.tmp-"))?
+        .split_once('-')?;
+    let owner = pid.parse::<u32>().ok()?;
+    let id = Uuid::try_parse(nonce).ok()?;
+    (owner != 0 && owner.to_string() == pid && id.get_version_num() == 4 && id.to_string() == nonce)
+        .then_some(owner)
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         create_dir_all_durable(parent)?;
@@ -11881,15 +11934,21 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         std::process::id(),
         Uuid::new_v4()
     ));
-    {
-        let mut file = fs::File::create(&tmp)?;
+    let mut file = fs::File::create_new(&tmp)?;
+    let publish = || -> Result<()> {
         file.write_all(bytes)?;
         match path.parent() {
             Some(_) => sync_file_before_rename(&file, path)?,
             None => sync_file(&file, path)?,
         }
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    };
+    if let Err(error) = publish() {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
     }
-    fs::rename(&tmp, path)?;
     if let Some(parent) = path.parent() {
         sync_directory(parent)?;
     }
