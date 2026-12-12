@@ -266,6 +266,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &["execution.no-action"],
     },
     Operation {
+        name: "execution.rebind",
+        aliases: &[],
+    },
+    Operation {
         name: "execution.release_prepared",
         aliases: &[],
     },

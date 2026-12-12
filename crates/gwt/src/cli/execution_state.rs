@@ -54,6 +54,7 @@ use crate::issue_monitor::{IssueMonitorRuntimeStopRequest, IssueMonitorWaitSubje
 use super::CliEnv;
 
 mod monitor_duplicate;
+mod relocation;
 #[cfg(all(test, unix))]
 pub(crate) use monitor_duplicate::seed_monitor_pair_for_test;
 pub use monitor_duplicate::{
@@ -667,7 +668,7 @@ impl GenerationTransactionContext {
             .join("execution-owners")
             .join(owner.storage_key());
         Ok(Self {
-            worktree_binding_hash: canonical_worktree_binding_hash(&worktree),
+            worktree_binding_hash: relocation::binding(&worktree_trusted_dir, &worktree)?,
             worktree,
             worktree_trusted_dir,
             owner_dir,
@@ -691,7 +692,8 @@ impl GenerationTransactionContext {
         })?;
         if current_worktree != self.worktree
             || current_trusted_dir != self.worktree_trusted_dir
-            || worktree_binding_hash(&current_worktree) != self.worktree_binding_hash
+            || relocation::binding(&current_trusted_dir, &current_worktree)?
+                != self.worktree_binding_hash
         {
             return Err(generation_conflict(
                 "canonical repository/worktree identity changed during generation transaction",
@@ -1547,7 +1549,13 @@ pub fn inspect_startup_active_generation_ledgers(
             continue;
         };
         let owners_root = trusted_root.join("execution-owners");
-        let binding_hash = worktree_binding_hash(&canonical);
+        let binding_hash = match relocation::binding(&trusted_dir, &canonical) {
+            Ok(binding) => binding,
+            Err(error) => {
+                push_startup_scan_failure(&mut scan, &canonical, error);
+                continue;
+            }
+        };
         let worktrees_by_binding = worktrees_by_owner_root.entry(owners_root).or_default();
         match worktrees_by_binding.get(&binding_hash) {
             Some(existing) if existing != &canonical => push_startup_scan_failure(
@@ -1683,7 +1691,7 @@ pub fn inspect_startup_active_generation_ledgers(
                 push_startup_scan_failure(
                     &mut scan,
                     &path,
-                    "current generation worktree binding is absent from startup inventory",
+                    format!("current generation worktree binding {} is absent from startup inventory; after a move, run execution.rebind in the moved worktree with params.previous_worktree", current.identity.worktree_binding_hash),
                 );
                 continue;
             };
@@ -3746,6 +3754,13 @@ fn diagnose_owner_with(
             diagnosis.blocking_prepared_transactions.len()
         );
     }
+    if recheck_settlement
+        && context.worktree_binding_hash != current.identity.worktree_binding_hash
+        && relocation::matching_mirror(worktree, &ledger)
+    {
+        diagnosis.recommended_recovery = "execution.rebind".into();
+        diagnosis.recommended_recovery_reason = relocation::HINT.into();
+    }
     diagnosis
 }
 
@@ -3873,7 +3888,10 @@ fn read_legacy_projection_from_context(
 fn worktree_binding_hash(worktree: &Path) -> String {
     let canonical = crate::cli::trusted_store::canonical_worktree(worktree)
         .unwrap_or_else(|_| worktree.to_path_buf());
-    canonical_worktree_binding_hash(&canonical)
+    match crate::cli::trusted_store::trusted_dir_for_canonical_worktree(&canonical) {
+        Some(dir) => relocation::binding(&dir, &canonical).unwrap_or_default(),
+        None => canonical_worktree_binding_hash(&canonical),
+    }
 }
 
 fn canonical_worktree_binding_hash(canonical: &Path) -> String {
@@ -13671,6 +13689,10 @@ pub(crate) fn pr_ready_adjudications(
 /// Commands of the `execution.*` JSON operation family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionCommand {
+    /// Restore a moved checkout's publication without rewriting its ledger.
+    Rebind {
+        previous_worktree: PathBuf,
+    },
     /// Read-only diagnosis of the current execution and its recovery paths.
     Status,
     /// Issue #3934: read-only diagnosis of any owner's execution generation in
@@ -14504,10 +14526,11 @@ fn gate_closed_refused_recoveries(
 /// Ordered so that a name containing another is matched first;
 /// [`recovery_operations_named_in`] then reports the specific operation rather
 /// than the one embedded in it.
-pub const AGENT_RECOVERY_OPERATIONS: [&str; 23] = [
+pub const AGENT_RECOVERY_OPERATIONS: [&str; 24] = [
     "execution.settle_delivered",
     "pr.create_from_ci",
     "execution.release_prepared",
+    "execution.rebind",
     "execution.no_action",
     "execution.continue",
     "execution.status",
@@ -15351,7 +15374,13 @@ fn finalize_diagnosis(
 ) -> ExecutionDiagnosisSnapshot {
     match mode {
         ExecutionDiagnosisMode::OperationLocal => {
-            finalize_recovery_probes(worktree, session_id, recovery_context, snapshot)
+            let mut diagnosis =
+                finalize_recovery_probes(worktree, session_id, recovery_context, snapshot);
+            if relocation::has_unbound_mirror(worktree) {
+                diagnosis.available_recoveries = vec!["execution.rebind".into()];
+                diagnosis.warnings.push(relocation::HINT.into());
+            }
+            diagnosis
         }
         ExecutionDiagnosisMode::Projection => finalize_projection_recovery_probes(snapshot),
     }
@@ -18884,6 +18913,26 @@ fn run_impl<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let invocation_scope = env.repo_path().to_path_buf();
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+    if let ExecutionCommand::Rebind { previous_worktree } = &command {
+        return match relocation::rebind(&worktree, previous_worktree) {
+            Ok(owner) => {
+                out.push_str(&format!(
+                    "execution: rebound {} to {}\n",
+                    owner.canonical_work_owner_label(),
+                    worktree.display()
+                ));
+                Ok(0)
+            }
+            Err(error) => {
+                out.push_str(&format!(
+                    "execution: rebind refused for {} -> {}: {error}\n",
+                    previous_worktree.display(),
+                    worktree.display()
+                ));
+                Ok(2)
+            }
+        };
+    }
     if let ExecutionCommand::RepairSession { session_id, reason } = &command {
         return run_pm_session_repair(&invocation_scope, session_id, reason, out, refusal);
     }
@@ -19214,6 +19263,7 @@ fn run_impl<E: CliEnv>(
     let mut deferral_reason: Option<String> = None;
     let result = match command {
         ExecutionCommand::Status
+        | ExecutionCommand::Rebind { .. }
         | ExecutionCommand::OwnerStatus { .. }
         | ExecutionCommand::ReleasePrepared { .. }
         | ExecutionCommand::Adopt { .. }
@@ -40247,6 +40297,53 @@ exit 1
         );
         assert_eq!(fs::read(&pointer_path).unwrap(), stale_bytes);
         assert!(load_generation_ledger(dir.path(), owner).is_err());
+    }
+
+    #[test]
+    fn rebind_moved_worktree_preserves_the_verified_generation() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env = unset_live_session_env();
+        let before = home.path().join("before");
+        let after = home.path().join("after");
+        std::fs::create_dir(&before).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&before);
+        let owner = generation_owner();
+        let mut record = active_record("session-holder");
+        record.owner_number = owner.number;
+        save(&before, &record).unwrap();
+        ensure_generation_ledger(&before, owner, LegacyActiveDisposition::Live).unwrap();
+        let original = load_generation_ledger(&before, owner).unwrap().unwrap();
+        let previous = dunce::canonicalize(&before).unwrap();
+        std::fs::rename(&before, &after).unwrap();
+        assert!(load_generation_ledger(&after, owner).is_err());
+        assert_eq!(
+            diagnose_owner(&after, owner).recommended_recovery,
+            "execution.rebind"
+        );
+        assert_eq!(
+            diagnose(&after, None).available_recoveries,
+            ["execution.rebind"]
+        );
+        std::fs::create_dir(&before).unwrap();
+        assert!(relocation::rebind(&after, &previous).is_err());
+        std::fs::remove_dir(&before).unwrap();
+        let pointer = generation_pointer_path(&after);
+        let bytes = fs::read(&pointer).unwrap();
+        fs::write(&pointer, b"{}").unwrap();
+        assert!(relocation::rebind(&after, &previous).is_err());
+        fs::write(&pointer, bytes).unwrap();
+        relocation::rebind(&after, &previous).unwrap();
+        assert_eq!(
+            load_generation_ledger(&after, owner).unwrap().unwrap(),
+            original
+        );
+        let scan = inspect_startup_active_generation_ledgers(&[after]);
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+        assert_eq!(scan.candidates.len(), 1);
     }
 
     #[test]

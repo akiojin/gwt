@@ -662,6 +662,20 @@ the PR snapshot (`pr.current` uses `data:null` when no PR exists). Existing
 `pr.checks` and verification data contracts are preserved. Text-only operations
 may omit `data`. Prefer `data` to parsing `output` in new callers.
 
+After moving a repository, stop its running sessions and run `gwtd` in each
+moved worktree that has a generation ledger. Send the following JSON on stdin,
+using its former absolute path (on Windows, use forward slashes).
+
+```json
+{"schema_version":1,"operation":"execution.rebind","params":{"previous_worktree":"/old/path/to/worktree"}}
+```
+
+The old location must be absent. The checkout's execution files must match
+the previous trusted publication and the repository's current generation.
+Keep the original files if recovery is refused. Work events are checked
+separately during intake using the branch, relative names, sizes and modification
+times. Preserve timestamps when moving the repository.
+
 Failures include `error_category` and a stable `error_code`. Categories are
 `not_found` (for example `NOT_FOUND_ISSUE`), `conflict`
 (`CONFLICT_CONCURRENT_WRITE`), `permission` (`PERMISSION_DENIED`), `input`

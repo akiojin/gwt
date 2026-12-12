@@ -622,6 +622,19 @@ PR が無い `pr.current` は `data:null` です。`pr.checks` と verify 系の
 維持します。テキストのみの operation は `data` を省略する場合があります。
 新規の呼び出し側では `output` の解析より `data` を優先してください。
 
+リポジトリを移動した場合は、実行中のセッションを停止し、実行台帳がある移動先の
+各 worktree で `gwtd` を起動します。次の JSON の旧パスを移動前の絶対パスに置き換え、
+標準入力に渡してください。Windows でも区切りには `/` を使えます。
+
+```json
+{"schema_version":1,"operation":"execution.rebind","params":{"previous_worktree":"/old/path/to/worktree"}}
+```
+
+旧パスが残っている場合や、移動先の実行記録が旧パスの信頼済み記録や台帳の現世代と
+一致しない場合は拒否されます。拒否された場合は元のファイルを保持してください。
+Work イベントは取り込み時にブランチ、相対パス、サイズ、更新日時を別途照合するため、
+移動時はファイルの更新日時を維持してください。
+
 失敗応答には `error_category` と安定した `error_code` を付与します。カテゴリは
 `not_found`（例: `NOT_FOUND_ISSUE`）、`conflict`（`CONFLICT_CONCURRENT_WRITE`）、
 `permission`（`PERMISSION_DENIED`）、`input`（`INPUT_VALIDATION_FAILED`）、

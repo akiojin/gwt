@@ -1992,6 +1992,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 reason: required_string(params, "reason")?,
             })
         }
+        "execution.rebind" => {
+            reject_unknown_params(params, &["previous_worktree"], "execution.rebind")?;
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Rebind {
+                previous_worktree: required_string(params, "previous_worktree")?.into(),
+            })
+        }
         "execution.repair" => {
             let reason = required_string(params, "reason")?;
             let command = match lookup(params, "session_id")
@@ -9788,6 +9794,13 @@ mod tests {
         assert!(matches!(
             err("execution.blocked", json!({})),
             CliParseError::MissingFlag("reason")
+        ));
+        assert!(matches!(
+            ok(
+                "execution.rebind",
+                json!({"previous_worktree": "/old/repo"})
+            ),
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Rebind { .. })
         ));
         assert!(matches!(
             ok(
