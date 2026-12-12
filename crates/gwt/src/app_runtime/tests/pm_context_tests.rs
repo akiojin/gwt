@@ -3630,6 +3630,7 @@ fn issue_7696_failed_pm_launch_does_not_block_its_transient_retry() {
 #[test]
 fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let worktree = temp.path().join("pm");
     let mut source = gwt_agent::Session::new(worktree.clone(), "work", gwt_agent::AgentId::Codex);
     source.agent_session_id = Some("old-conversation".into());
