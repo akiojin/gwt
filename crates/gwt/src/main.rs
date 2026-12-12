@@ -11006,6 +11006,18 @@ fn main() -> std::io::Result<()> {
     let mut startup_quit_requested = false;
     let mut board_projection_watchers = BoardProjectionWatcherRegistry::default();
     let mut workspace_projection_watchers = WorkspaceProjectionWatcherRegistry::default();
+    // Include unopened projects without blocking startup on a store-wide scan.
+    if let Err(error) = std::thread::Builder::new()
+        .name("project-write-cleanup".into())
+        .spawn(|| {
+            gwt_core::workspace_projection::prune_interrupted_project_writes(
+                &gwt_core::paths::gwt_projects_dir(),
+                gwt::process::host_process_liveness,
+            );
+        })
+    {
+        tracing::warn!(%error, "Could not start interrupted project write cleanup");
+    }
     // Issue #3505: GUI-owned scheduled scan cadence. Without this tick no
     // component in the production topology ever runs scheduled scans, so
     // autonomous launches silently never happen.
