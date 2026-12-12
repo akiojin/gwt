@@ -693,6 +693,37 @@ fn load_pm_delivery_receipts_unlocked(path: &Path) -> io::Result<Vec<PmDeliveryR
     }
 }
 
+/// The rows of one operation. Only rows naming `operation_id` are decoded: the
+/// log grows without bound and a PM wake looks its operation up every few
+/// seconds (#8121). Every other row must still be a complete object, so a
+/// torn row stays a hard error; writers keep decoding every row.
+fn load_pm_delivery_operation_receipts_unlocked(
+    path: &Path,
+    operation_id: &str,
+) -> io::Result<Vec<PmDeliveryReceipt>> {
+    repair_pm_delivery_receipt_tail(path)?;
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut receipts = Vec::new();
+    for line in raw.lines().map(str::trim) {
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains(operation_id) {
+            receipts.push(serde_json::from_str(line).map_err(io::Error::other)?);
+        } else if !(line.starts_with('{') && line.ends_with('}')) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "PM delivery receipt row is not a complete object",
+            ));
+        }
+    }
+    Ok(receipts)
+}
+
 fn append_pm_delivery_receipt_unlocked(path: &Path, receipt: &PmDeliveryReceipt) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -801,7 +832,7 @@ pub fn pm_delivery_receipt_for_operation(
     operation_id: &str,
 ) -> io::Result<Option<PmDeliveryReceipt>> {
     with_pm_prefs_lock(path, || {
-        let receipts = load_pm_delivery_receipts_unlocked(path)?;
+        let receipts = load_pm_delivery_operation_receipts_unlocked(path, operation_id)?;
         Ok(validated_pm_delivery_operation(&receipts, operation_id)?
             .last()
             .copied()
@@ -9243,6 +9274,52 @@ mod tests {
                 .status,
             PmDeliveryReceiptStatus::Verified
         );
+    }
+
+    #[test]
+    fn delivery_receipt_lookup_decodes_only_rows_of_its_own_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipts.jsonl");
+        let prepared = PmDeliveryReceipt {
+            grok_prompt: None,
+            operation_id: "5b0a4a0e-6f0c-4f0e-9d6e-0f6f3a1f8c11".into(),
+            recorded_at: "2026-12-12T00:00:00Z".into(),
+            status: PmDeliveryReceiptStatus::Prepared,
+            principal_session_id: "pm-session".into(),
+            target_window_id: "window".into(),
+            target_session_id: "agent-session".into(),
+            body_sha256: pm_delivery_prompt_sha256("body"),
+            reason: None,
+        };
+        // A row of another operation is not decoded as a receipt by the
+        // lookup; the log grows without bound and wakes look it up every few
+        // seconds (#8121).
+        fs::write(
+            &path,
+            format!(
+                "{{\"operation_id\":\"another-operation\"}}\n{}\n",
+                serde_json::to_string(&prepared).unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
+                .unwrap()
+                .unwrap(),
+            prepared
+        );
+        assert!(pm_delivery_receipt_for_operation(&path, "absent-operation")
+            .unwrap()
+            .is_none());
+        // Writers still decode every row, and a row that is not a complete
+        // object stays a hard error for the lookup too.
+        assert!(load_pm_delivery_receipts(&path).is_err());
+        fs::write(
+            &path,
+            format!("torn-row\n{}\n", serde_json::to_string(&prepared).unwrap()),
+        )
+        .unwrap();
+        assert!(pm_delivery_receipt_for_operation(&path, &prepared.operation_id).is_err());
     }
 
     #[test]
