@@ -19026,16 +19026,6 @@ impl IssueMonitorState {
         else {
             return;
         };
-        // Scan commit rebases identities from disk before replaying proposed
-        // effects. Retire only the released pair, even without diagnostics.
-        if result.is_ok()
-            && self
-                .claim_identities
-                .get(issue_number)
-                .is_some_and(|identity| identity.claim_id == *claim_id && identity.owner == *owner)
-        {
-            self.claim_identities.remove(issue_number);
-        }
         if !self
             .claim_diagnostics
             .get(issue_number)
@@ -19100,6 +19090,22 @@ impl IssueMonitorState {
                 .any(|pending| pending.effect_id == effect.effect_id)
         {
             return false;
+        }
+        // Scan commit restores disk identities before replaying proposals.
+        // Replay the matching retirement with the accepted release only.
+        if let IssueMonitorEffectPayload::ReleaseClaim {
+            issue_number,
+            claim_id,
+            owner,
+        } = &effect.payload
+        {
+            if self
+                .claim_identities
+                .get(issue_number)
+                .is_some_and(|identity| identity.claim_id == *claim_id && identity.owner == *owner)
+            {
+                self.claim_identities.remove(issue_number);
+            }
         }
         self.pending_effects.push(effect);
         true
@@ -61229,12 +61235,8 @@ mod tests {
             );
             let release = monitor.pending_effects()[0].clone();
             monitor.rebase_daemon_driver_prefs(&disk);
-            assert!(monitor.prepare_effect(release.clone()));
-            monitor.record_claim_release_result(
-                &release.payload,
-                &Ok(ClaimReleaseOutcome::AlreadyReleased(None)),
-                IDLE_NOW,
-            );
+            assert!(!monitor.prefs().claim_identities.is_empty());
+            assert!(monitor.prepare_effect(release));
             assert!(monitor.prefs().claim_identities.is_empty());
         }
     }
