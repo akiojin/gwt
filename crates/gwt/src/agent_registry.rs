@@ -494,116 +494,6 @@ fn store_project_roster(
     Ok(())
 }
 
-fn validate_assignment_budget(previous: &Registry, next: &Registry) -> io::Result<()> {
-    let all = |registry: &Registry| {
-        registry
-            .project_assignments
-            .values()
-            .flat_map(|assignments| assignments.values())
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let after = all(next);
-    let implementation_count = |assignments: &[crate::agent_names::AgentMemberAssignment]| {
-        assignments
-            .iter()
-            .filter(|assignment| assignment.role == AgentAssignmentRole::Implementation)
-            .count()
-    };
-    let new_slot = |role| {
-        next.project_assignments.iter().any(|(key, assignments)| {
-            assignments.iter().any(|(id, assignment)| {
-                assignment.role == role
-                    && project_assignment(previous, key, id).is_none_or(|old| {
-                        old.role != assignment.role
-                            || old.reservation_id != assignment.reservation_id
-                            || old.host_id != assignment.host_id
-                            || old.host_pid != assignment.host_pid
-                            || old.host_started_at != assignment.host_started_at
-                            || old.session_id.is_some()
-                                && assignment.session_id.is_some()
-                                && old.session_id != assignment.session_id
-                    })
-            })
-        })
-    };
-    let new_worker = new_slot(AgentAssignmentRole::Implementation);
-    let new_pm = new_slot(AgentAssignmentRole::Pm);
-    if !new_worker && !new_pm {
-        return Ok(());
-    }
-    let policy = crate::machine_agent_settings::load()?;
-    let census = crate::agent_capacity::registry_assignment_census()?;
-    let mut occupied = implementation_count(&after);
-    let mut pm_count = after
-        .iter()
-        .filter(|assignment| assignment.role == AgentAssignmentRole::Pm)
-        .count();
-    if let Some((_, inventory)) = &census {
-        let hostname = crate::process::current_hostname();
-        for observed in &inventory.sessions {
-            // A cached census can outlive its child. Keep unknown observations
-            // and surviving descendant groups charged until the next sample.
-            if observed.session.child_pid > 0
-                && observed.session.child_started_at > 0
-                && crate::process::host_process_liveness(observed.session.child_pid) == Some(false)
-                && !crate::process::is_process_group_alive(observed.session.child_pid)
-            {
-                continue;
-            }
-            let host_started_at =
-                crate::process::host_process_start_time(observed.session.host_pid);
-            let project_key = observed.repo_hash.clone().or_else(|| {
-                observed.project_root.exists().then(|| {
-                    gwt_core::paths::project_scope_hash(&observed.project_root).to_string()
-                })
-            });
-            if after.iter().any(|assignment| {
-                assignment.session_id.as_deref() == Some(observed.session.session_id.as_str())
-                    && assignment.host_pid == observed.session.host_pid
-                    && assignment.host_id == hostname
-                    && assignment
-                        .host_started_at
-                        .is_some_and(|started| started > 0 && host_started_at == Some(started))
-                    && assignment.project_key.is_some()
-                    && assignment.project_key == project_key
-            }) {
-                continue;
-            }
-            if observed.role == crate::session_inventory::MachineSessionRole::Pm {
-                pm_count += 1;
-            } else {
-                occupied += 1;
-            }
-        }
-    }
-    let measured_budget = census.as_ref().and_then(|(budget, _)| *budget);
-    let total = occupied.saturating_add(pm_count.max(1));
-    let registered_limit = next.roster.as_ref().map_or(0, AgentRoster::enabled_count);
-    let over_budget = match policy {
-        Some(policy) if policy.mode == crate::issue_monitor::IssueMonitorMaxActiveMode::Manual => {
-            (new_worker && policy.manual_limit.is_some_and(|limit| occupied > limit))
-                || (new_pm && total > measured_budget.unwrap_or(registered_limit))
-        }
-        Some(policy) if policy.last_change.is_some() => total > measured_budget.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock,
-            "Machine Agent capacity observation is unavailable; wait for the next fresh measurement"))?,
-        // First-project migration materializes default Auto before its sampler
-        // runs. Preserve the former global roster bound until a measurement
-        // exists; an explicit Auto choice above still waits for that evidence.
-        _ => measured_budget.map_or_else(
-            || occupied.saturating_add(pm_count) > registered_limit,
-            |budget| total > budget,
-        ),
-    };
-    if over_budget {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "Machine Agent capacity is occupied; wait for an exact slot to be released",
-        ));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PmLegacyMemberProof {
@@ -2318,7 +2208,6 @@ fn reserve_new_pm_member_inner(
             ));
         }
         confirm_durable()?;
-        let previous = registry.clone();
         // Issue #7647: the selected agent's traits decide reasoning and speed.
         let profile = match selected_pm_member(&registry, key.as_str()) {
             Some(member) => profile.with_traits(&member.traits),
@@ -2485,7 +2374,6 @@ fn reserve_new_pm_member_inner(
             &member.agent_member_id,
             member.assignment.clone(),
         );
-        validate_assignment_budget(&previous, &registry)?;
         commit_pm_identity(&mut registry)?;
         Ok(PreparedPmMember {
             member,
@@ -2778,7 +2666,6 @@ pub(crate) fn reserve_resume_pm_member(
                 ));
             }
             confirm_durable()?;
-            let previous = registry.clone();
             let id = (SessionMemberSnapshot {
                 registry: Some(registry.clone()),
             })
@@ -2858,7 +2745,6 @@ pub(crate) fn reserve_resume_pm_member(
                 &member.agent_member_id,
                 member.assignment.clone(),
             );
-            validate_assignment_budget(&previous, &registry)?;
             commit_pm_identity(&mut registry)?;
             Ok(PreparedPmMember {
                 member,
@@ -4574,7 +4460,6 @@ impl RegistryWrite {
             &candidate.launch_profile_pool(),
         )
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        validate_assignment_budget(registry, &next)?;
         // Issue #7550: every writer saves through here, so none can keep or
         // bring back what the retention rule drops.
         candidate.enforce_retention();
@@ -6101,72 +5986,10 @@ mod tests {
     }
 
     #[test]
-    fn reaped_sampled_child_releases_capacity_before_the_census_expires() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let root = home.path().join("project");
-        fs::create_dir_all(&root).unwrap();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        crate::agent_names::read_project_roster(&root, &sessions).unwrap();
-        crate::machine_agent_settings::set(
-            Some(1),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "2026-11-10T00:00:00Z",
-        )
-        .unwrap();
-        measured_machine_budget(2);
-        let census_path = gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json");
-        let mut census: serde_json::Value =
-            serde_json::from_slice(&fs::read(&census_path).unwrap()).unwrap();
-        let pid = std::process::id();
-        let birth = crate::process::host_process_start_time(pid).unwrap();
-        census["inventory"] = serde_json::json!({
-            "sessions": [{
-                "project_root": root, "repo_hash": null,
-                "role": "implementation", "monitor_owned": false, "resident_memory_bytes": null,
-                "session": {
-                    "session_id": "sampled-child", "issue_number": null,
-                    "execution_binding_missing": false, "agent_id": "codex",
-                    "worktree_path": root, "worktree_exists": true,
-                    "host_pid": pid, "child_pid": pid, "child_started_at": birth,
-                    "started_at": "2026-11-10T00:00:00Z", "launch_origin": "unknown",
-                    "launch_entrypoint": null, "restore_source_session_id": null
-                }
-            }],
-            "uncertainties": []
-        });
-        let reserve = || {
-            crate::agent_names::reserve_project_member(
-                &root,
-                &sessions,
-                "replacement",
-                None,
-                None,
-                None,
-                None,
-            )
-        };
-        fs::write(&census_path, serde_json::to_vec(&census).unwrap()).unwrap();
-        assert!(reserve().unwrap_err().contains("Machine Agent capacity"));
-        let absent_pid = i32::MAX as u32;
-        assert_eq!(
-            crate::process::host_process_liveness(absent_pid),
-            Some(false)
-        );
-        assert!(!crate::process::is_process_group_alive(absent_pid));
-        census["inventory"]["sessions"][0]["session"]["child_pid"] = absent_pid.into();
-        census["inventory"]["sessions"][0]["session"]["child_started_at"] = 0.into();
-        fs::write(&census_path, serde_json::to_vec(&census).unwrap()).unwrap();
-        assert!(reserve().unwrap_err().contains("Machine Agent capacity"));
-
-        census["inventory"]["sessions"][0]["session"]["child_started_at"] = birth.into();
-        fs::write(&census_path, serde_json::to_vec(&census).unwrap()).unwrap();
-        reserve()
-            .expect("a reaped sampled child must free its slot without waiting for census TTL");
-    }
-
-    #[test]
-    fn shared_pm_reservations_obey_total_budget_without_charging_manual_worker_limit() {
+    fn reservations_are_not_capped_outside_machine_admission() {
+        // Owner decision (c) on Issue #8551: the machine limit applies only to
+        // Monitor launches, through machine admission. A PM, a manual launch or
+        // a restore reserves its member even when the budget is full.
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let a = home.path().join("a");
@@ -6174,110 +5997,33 @@ mod tests {
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
         let sessions = gwt_core::paths::gwt_sessions_dir();
-        let first = reserve_new_pm_member(
-            &a,
-            &sessions,
-            &crate::pm_registry::pm_worktree_path_for_repo_path(&a),
-            "first-pm",
-        )
-        .unwrap();
-        let roster = crate::agent_names::read_project_roster(&b, &sessions).unwrap();
-        let error = crate::agent_names::reserve_project_member(
-            &b,
-            &sessions,
-            "worker-after-pm",
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect_err("unmeasured default Auto must count the already reserved PM against its total");
-        assert!(error.contains("Machine Agent capacity"));
-        crate::agent_names::mutate_project_roster(
-            &b,
-            &sessions,
-            AgentRosterAction::SelectPm {
-                member_id: first.member.agent_member_id.clone(),
-            },
-            Some(roster.revision),
-        )
-        .unwrap();
-        let prefs =
-            crate::pm_registry::load_pm_prefs(&crate::pm_registry::pm_prefs_path_for_repo_path(&b))
-                .unwrap();
-        let revision = crate::pm_registry::pm_profile_revision(&prefs);
-        let draft = PmLaunchDraft {
-            member_id: Some(&first.member.agent_member_id),
-            profile_revision: &revision,
-            agent_id: "claude",
-            model: None,
-            reasoning: None,
-            codex_speed: gwt_agent::CodexSpeed::Off,
-            fast_mode: false,
-        };
-        let reserve_second = || {
-            reserve_new_pm_member_from_draft(
-                &b,
-                &sessions,
-                &crate::pm_registry::pm_worktree_path_for_repo_path(&b),
-                "second-pm",
-                &draft,
-            )
-        };
-        let before = fs::read(path()).unwrap();
+        crate::agent_names::read_project_roster(&b, &sessions).unwrap();
         crate::machine_agent_settings::set(
-            None,
+            Some(1),
             crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
             "2026-11-10T00:00:00Z",
         )
         .unwrap();
-        assert_eq!(
-            reserve_second()
-                .err()
-                .expect("NEW PM must wait for an explicit Auto measurement")
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        measured_machine_budget(1);
-        assert_eq!(
-            reserve_second()
-                .err()
-                .expect("NEW PM must reject a fully occupied measured budget")
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(fs::read(path()).unwrap(), before);
-        crate::machine_agent_settings::set(
-            Some(1),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "2026-11-10T00:01:00Z",
-        )
-        .unwrap();
-        assert_eq!(
-            reserve_second()
-                .err()
-                .expect("Manual worker limit must not bypass the PM physical budget")
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        measured_machine_budget(2);
-        let second =
-            reserve_second().expect("two PM slots fit despite the worker-only limit of one");
-        assert_eq!(second.member.agent_member_id, first.member.agent_member_id);
-        assert_eq!(
-            SessionMemberSnapshot::load()
-                .unwrap()
-                .assignments_for_member(&first.member.agent_member_id)
-                .unwrap()
-                .len(),
-            2
-        );
         measured_machine_budget(0);
-        assert_eq!(
-            reserve_second().unwrap().member,
-            second.member,
-            "same-slot replay does not consume another slot"
-        );
+        reserve_new_pm_member(
+            &a,
+            &sessions,
+            &crate::pm_registry::pm_worktree_path_for_repo_path(&a),
+            "pm-over-budget",
+        )
+        .expect("a PM is not capped by the machine budget");
+        for reservation in ["manual-first", "manual-over-limit"] {
+            crate::agent_names::reserve_project_member(
+                &b,
+                &sessions,
+                reservation,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a manual launch is not capped by the Manual limit");
+        }
     }
 
     #[test]
@@ -6332,23 +6078,6 @@ mod tests {
         crate::pm_registry::save_pm_prefs(&pm_path, &prefs).unwrap();
         let old_bytes = fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
         let profile_bytes = fs::read(&pm_path).unwrap();
-        crate::machine_agent_settings::set(
-            None,
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "2026-11-10T00:00:00Z",
-        )
-        .unwrap();
-        measured_machine_budget(0);
-        let before = fs::read(path()).unwrap();
-        assert_eq!(
-            reserve_resume_pm_member(&root, &sessions, &source, "restore-pm-attempt", false)
-                .err()
-                .expect("PM Resume must reject a zero measured physical budget")
-                .kind(),
-            io::ErrorKind::WouldBlock,
-        );
-        assert_eq!(fs::read(path()).unwrap(), before);
-        measured_machine_budget(1);
         let restored =
             reserve_resume_pm_member(&root, &sessions, &source, "restore-pm-attempt", false)
                 .unwrap();

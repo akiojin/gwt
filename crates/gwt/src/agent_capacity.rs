@@ -519,22 +519,6 @@ pub(crate) fn fresh_machine_budget() -> Option<usize> {
         .and_then(|snapshot| snapshot.machine_budget)
 }
 
-/// Reuse the sampler's exact identities while the registry serializes new slots.
-/// This performs no process scan and takes no machine-policy writer lock.
-pub(crate) fn registry_assignment_census(
-) -> io::Result<Option<(Option<usize>, MachineSessionInventory)>> {
-    let Some(snapshot) = read_current_machine_snapshot()? else {
-        return Ok(None);
-    };
-    if !snapshot.inventory.uncertainties.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "Machine Agent census is uncertain; wait for its next observation",
-        ));
-    }
-    Ok(Some((snapshot.machine_budget, snapshot.inventory)))
-}
-
 fn fresh(observed_at: u64, expires_at: u64, now: u64) -> bool {
     observed_at <= now && now < expires_at
 }

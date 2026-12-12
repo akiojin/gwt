@@ -15,6 +15,17 @@ pub fn is_auto_capacity_hold(detail: &str) -> bool {
     detail.starts_with(AUTO_CAPACITY_HOLD_PREFIX)
 }
 
+const MANUAL_LIMIT_HOLD_PREFIX: &str = "Machine agent Manual limit reached:";
+const MANUAL_UNVERIFIED_HOLD_PREFIX: &str =
+    "Machine agent Manual admission cannot verify live workers";
+
+/// A Manual refusal waits for a slot; it is not a failed launch attempt
+/// (Issue #8551 decision (c): admission is the Monitor's only machine limit).
+pub fn is_manual_capacity_hold(detail: &str) -> bool {
+    detail.starts_with(MANUAL_LIMIT_HOLD_PREFIX)
+        || detail.starts_with(MANUAL_UNVERIFIED_HOLD_PREFIX)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum AdmissionScope {
     Monitor { unattended: bool },
@@ -81,7 +92,7 @@ fn with_inventory<T>(
             .collect::<Vec<_>>()
             .join(", ");
         let message = if manual {
-            format!("Machine agent Manual admission cannot verify live workers ({reasons}). Wait for a fresh live observation or switch to Auto.")
+            format!("{MANUAL_UNVERIFIED_HOLD_PREFIX} ({reasons}). Wait for a fresh live observation or switch to Auto.")
         } else {
             format!("{AUTO_CAPACITY_HOLD_PREFIX} cannot verify live processes ({reasons}). Wait for a fresh live observation.")
         };
@@ -94,7 +105,7 @@ fn with_inventory<T>(
         .count();
     if live >= limit {
         let message = if manual {
-            format!("Machine agent Manual limit reached: {live}/{limit} live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto.")
+            format!("{MANUAL_LIMIT_HOLD_PREFIX} {live}/{limit} live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto.")
         } else {
             format!("{AUTO_CAPACITY_HOLD_PREFIX} {live}/{limit} live processes across projects. Wait for a process to exit.")
         };
