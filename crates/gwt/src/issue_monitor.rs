@@ -61195,6 +61195,11 @@ mod tests {
         ] {
             let mut monitor = acked_delivery_monitor();
             monitor.set_autonomous_mode(true);
+            monitor
+                .launch_confirmations
+                .get_mut(&42)
+                .unwrap()
+                .confirmed_at = "2026-09-01T22:43:45Z".into();
             let disk = monitor.prefs();
             monitor.record_window_snapshot(idle_snapshot(
                 IDLE_NOW,
