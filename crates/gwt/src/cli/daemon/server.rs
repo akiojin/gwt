@@ -1186,6 +1186,41 @@ async fn renewed_claim_scan_reuses_periodic_reads_but_lost_claim_and_explicit_sc
     }
 }
 
+/// Issue #8559: a claim acquisition blocked by another holder leaves nothing a
+/// fresh scan could act on, so it must not ask for one; every other settled
+/// outcome still does.
+#[cfg(test)]
+#[test]
+fn blocked_claim_acquisition_does_not_request_an_immediate_scan() {
+    use gwt_github::issue_auto_claim::{ClaimAcquireOutcome, ClaimComment, ClaimStatus};
+
+    let claim = |claim_id: &str| ClaimComment {
+        comment_id: Some(gwt_github::CommentId(99)),
+        claim_id: claim_id.into(),
+        owner: "host/session".into(),
+        issue_number: 42,
+        status: ClaimStatus::Active,
+        heartbeat_at: "2026-12-12T00:00:00Z".into(),
+        expires_at: "2026-12-12T00:30:00Z".into(),
+        launched_work_id: None,
+    };
+    assert!(!settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::Claim(Ok(ClaimAcquireOutcome::Blocked(claim("other"))))
+    ));
+    assert!(settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::Claim(Ok(ClaimAcquireOutcome::Acquired(claim("own"))))
+    ));
+    assert!(settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::Claim(Ok(ClaimAcquireOutcome::Lost {
+            own_claim: claim("own"),
+            winning_claim: claim("other"),
+        }))
+    ));
+    assert!(settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::VolatileDenied
+    ));
+}
+
 /// Issue #6877 AC-1: a disabled monitor whose prefs hold only ledger residue
 /// (claim identities, launch bindings, autonomous records) has no periodic
 /// scan work. Those projects used to scan GitHub every poll interval.
@@ -2792,6 +2827,7 @@ fn spawn_issue_monitor_worker(
                                         IssueMonitorEffectOutcome::Renew(Ok(
                                             gwt_github::issue_auto_claim::ClaimRenewOutcome::Renewed { .. }
                                         )));
+                                let requests_scan = settled_effect_requests_scan(&completed.outcome);
                                 let transition = try_commit_issue_monitor_effect_result(
                                     &prefs_path,
                                     &mut monitor,
@@ -2816,7 +2852,7 @@ fn spawn_issue_monitor_worker(
                                     effect_execution_requested =
                                         !monitor.pending_effects().is_empty();
                                 }
-                                if settled {
+                                if settled && requests_scan {
                                     if renewed_current_claim
                                         && completed_epoch == monitor.effect_authority_epoch()
                                     {
@@ -8616,6 +8652,20 @@ enum IssueMonitorEffectOutcome {
             crate::issue_monitor_settlement::MergedIssueSettlementOutcome,
         >,
     ),
+}
+
+/// Whether a settled effect asks the worker for a scan right away. A claim
+/// acquisition blocked by another holder changes nothing a scan could act on:
+/// the scan would only prepare the same acquisition again, and that loop ran
+/// every few seconds until the blocking claim expired (Issue #8559). The poll
+/// interval retries it instead.
+fn settled_effect_requests_scan(outcome: &IssueMonitorEffectOutcome) -> bool {
+    !matches!(
+        outcome,
+        IssueMonitorEffectOutcome::Claim(Ok(
+            gwt_github::issue_auto_claim::ClaimAcquireOutcome::Blocked(_)
+        ))
+    )
 }
 
 #[derive(Debug)]
