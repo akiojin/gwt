@@ -25,6 +25,17 @@ async function readCanonicalRoster(page: Page): Promise<any> {
   expect(Array.isArray(reply.roster.members)).toBe(true);
   return reply.roster;
 }
+// Issue #8551: registry schema 5 keeps each project's Agent assignments in
+// that project's record; schema 4 and older keep them in the shared core.
+async function projectAssignments(home: string, key: string): Promise<Record<string, any>> {
+  const machineState = join(home, ".gwt/machine-state");
+  const core = JSON.parse(await readFile(join(machineState, "agent-registry.json"), "utf8"));
+  if (core.schema_version < 5) return core.project_assignments?.[key] ?? {};
+  const file = JSON.parse(await readFile(join(machineState, "agent-registry-sources", `${key}.json`), "utf8"));
+  const committed = file.pending && file.pending.transaction_id === core.sources?.[key]?.record_transaction_id
+    ? file.pending : file.record;
+  return committed?.agents?.assignments ?? {};
+}
 function durableRoster(roster: any) {
   const fields = ["agent_member_id", "agent_id", "name", "pm_eligible", "pm_project_key", "created_at",
     "origin_session_id", "last_issue_number", "last_spec_number", "last_owner_project_key", "assignment"];
@@ -3136,7 +3147,7 @@ request.catch(() => {});
     }
     const preferences = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
     const machine = async (file: string) => JSON.parse(await readFile(join(fixture.home, ".gwt/machine-state", file), "utf8"));
-    const assignments = async (key: string) => Object.values((await machine("agent-registry.json")).project_assignments[key] ?? {})
+    const assignments = async (key: string) => Object.values(await projectAssignments(fixture.home, key))
       .filter((assignment: any) => assignment.role !== "pm");
     const sourceOperation = randomUUID();
     const savedIntent = async () => (await preferences()).agent_switch_intents?.[sourceOperation];
@@ -3464,7 +3475,7 @@ request.catch(() => {});
         { timeout: 60_000 }).toEqual([source.gwt_session_id]);
       const sourceRuntime = (await activity(page)).agents[0];
       const sourceWindow = sourceRuntime.window_id;
-      const sourceAssignment = (await machine("agent-registry.json")).project_assignments[firstKey];
+      const sourceAssignment = await projectAssignments(fixture.home, firstKey);
       expect(Object.values(sourceAssignment)).toEqual([expect.objectContaining({
         project_key: firstKey, issue_number: 43, session_id: source.gwt_session_id })]);
 
@@ -3491,7 +3502,7 @@ request.catch(() => {});
       expect(held.inbox.find((row: any) => row.issue_number === 45)?.state).not.toBe("launched");
       expect(await fixture.launchIssues()).toEqual([43]);
       expect(liveProcesses("original owner still live", sourceProcess)).toEqual([sourceProcess]);
-      expect((await machine("agent-registry.json")).project_assignments[fixture.second.key] ?? {}).toEqual({});
+      expect(await projectAssignments(fixture.home, fixture.second.key)).toEqual({});
       await shots("occupied");
 
       // 3. The original owner returns the slot; its Issue stays held.
@@ -3528,7 +3539,7 @@ request.catch(() => {});
       expect(liveProcesses("only the second project is live", sourceProcess, otherProcess)).toEqual([otherProcess]);
       expect(other.gwt_session_id).not.toBe(source.gwt_session_id);
       expect(await realpath(other.cwd)).not.toBe(await realpath(source.cwd));
-      await expect.poll(async () => Object.values((await machine("agent-registry.json")).project_assignments[fixture.second.key] ?? {}),
+      await expect.poll(async () => Object.values(await projectAssignments(fixture.home, fixture.second.key)),
         { timeout: 60_000 }).toEqual([expect.objectContaining({
         project_key: fixture.second.key, issue_number: 45, session_id: other.gwt_session_id })]);
       expect(await hold(), "admitting the other project does not release the operator hold").toBeTruthy();

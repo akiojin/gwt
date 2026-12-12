@@ -10857,6 +10857,18 @@ fn main() -> std::io::Result<()> {
             tracing::warn!(%error, "shared Agent registry stays in schema 3 storage; migration failed");
         }
     }
+    // Issue #8551 AC-1: each project's Agent state moves into its own record,
+    // so a project's reservation stops waiting on the shared core lock.
+    match gwt::agent_registry::migrate_to_project_records() {
+        Ok(true) => tracing::info!(
+            backup = %gwt::agent_registry::schema4_backup_path().display(),
+            "shared Agent registry moved Agent state to project records"
+        ),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, "shared Agent registry keeps Agent state in the shared core; migration failed");
+        }
+    }
 
     // SPEC #2920: `gwt serve` is removed, so `main()` only ever reaches
     // this point on the GUI route. Phase 3 will rework the kind taxonomy

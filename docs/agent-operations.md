@@ -1,0 +1,64 @@
+# Agent Operations Detail
+
+AGENTS.md から移した運用の仕組みと解説です。義務と発動条件は AGENTS.md が正本であり、この文書は「なぜそうなっているか」「詳細はどうなっているか」を置きます。AGENTS.md と矛盾する場合は AGENTS.md を優先し、矛盾を見つけたら直してください。
+
+## Merge queue の代替運用と必須チェック（develop の着地経路、Issue #5169）
+
+GitHub merge queue は organization 所有のリポジトリに限定され、User 所有の `akiojin/gwt` では有効化できない（#4937 の実操作は `422 Invalid rule 'merge_queue'`）。2026-10-08 のユーザー裁定で develop の `required_status_checks.strict` を `false` に変更し、必須チェックは維持した。全緑の PR は `BEHIND` でも auto-merge で着地できる。最新 base と組み合わせた事前検証は保証されないため、develop push の post-merge CI で検出し、PM が修正または revert の Issue を起票する。
+
+- **workflow 側の契約:** `test.yml` / `lint.yml` / `build.yml` / `coverage-ci.yml` は develop push でも PR と同じ Test / Lint / Build / Coverage を走らせる。PR の同期判定と concurrency（#5059 / #4119）は維持し、push の commit range でファイルを分類する。将来の organization 移行に備え `merge_group` 対応も残す。`crates/gwt/tests/ci_concurrency_contract_test.rs` が固定する。
+- **必須チェック（2026-12-10 実測、13 件）:** `Commit Message Lint` / `Clippy & Rustfmt` / `Test (Rust)` / `Build` / `Test (Python runner)` / `Test (Rust, Windows)` / `Cargo Deny (advisories + sources)` / `Check (Windows)` / `Check (macOS)` / `Test (Windows agent launch)` / `Flake detection (changed test targets)` / `coverage / Rust Coverage` / `Test (Frontend + WebView E2E)`。#5173 により coverage の閾値判定を Clippy から独立した必須チェックへ分離した。現在値は `gh api repos/akiojin/gwt/branches/develop/protection --jq '.required_status_checks'` で strict と contexts を一緒に読む。
+- **必須チェックを追加・改名するときの順序:** 先にその job（develop push / PR / `merge_group` で走るもの）を develop に着地させ、その後で branch protection の contexts を変える。逆順にすると、全 PR が報告されない check を待って止まる。
+- **develop push run の上限（Issue #5170）:** 上記 4 workflow は develop push を workflow ごとに 1 つの concurrency group にまとめ、実行中の run を取り消さない。GitHub は実行中の 1 本と最新の待ち 1 本だけを残し、その間の待ち run を取り消す。取り消された push のツリーは最新の待ち run に含まれるため、単独では検証されない。取り消された push の変更ファイルを分類から落とさないよう、`test.yml` は push イベントの範囲ではなく、同じ workflow が最後まで実行した直近の push ツリー以降を分類する（`scripts/ci_push_range.py`。そのツリーが分からない場合はイベントの範囲を使い、分類を理由に job を省かない）。失敗通知の Commit はその run が検証した SHA であり、原因の PR は、同じ workflow でその SHA より前に最後に成功した run 以降のマージ範囲から特定する（直前に完走した run が失敗していた場合、その run 以降だけを見ると原因のマージを取りこぼす）。
+- **仕様だけの変更の省略（Issue #5170、`specs/ci/pr-ci-throughput.md` FR-020〜FR-022）:** 変更ファイルがすべて `specs/**/*.md` の変更では、仕様検査と Markdownlint を含む `Clippy & Rustfmt` と `Commit Message Lint` だけを実行し、残りの必須チェックは同じ名前のまま skipped で報告する。`Clippy & Rustfmt` は題が `docs(specs)` で始まる PR で job の中から変更ファイルを判定し、仕様だけの変更では Rust 用の step を省く。`test.yml` は変更ファイルだけで判定する。`lint.yml` / `build.yml` / `coverage.yml` は、PR の題が `docs(specs)` で始まるときだけ分類 job（`specs-only`）を走らせ、その job が変更ファイルで判定する。仕様だけの PR は題を `docs(specs)` で始める。develop push ではこの 3 workflow も分類 job を必ず走らせ、同じ workflow が最後まで実行した直近の push ツリー以降の変更ファイルで判定する。`merge_group` には題が無いため、この 3 workflow は全 job を実行する。分類の失敗、空の一覧、`specs/` 以外のファイルを含む変更は、すべての job を実行する。`specs/` を読むコード・スクリプト・workflow を増やすときは、`crates/gwt/tests/ci_concurrency_contract_test.rs` の `SPECS_PATH_MENTIONS` を見直し、その読み手の job を省略の対象から外す。
+- **失敗の検出と復旧:** `post-merge-ci.yml` が develop push の Test / Lint / Build / Coverage の失敗を検出し、run URL を付けた `bug` Issue を作成または既存 Issue に追記する。PM は通知 Issue を確認し、原因調査から修正または revert を手配する。自動 revert は行わない。
+- **BEHIND の扱い:** strict は base の branch protection から読む。`strict=false` の `BEHIND` は同期不要で、`pr.list` は `leave:` と operation なしを返す。`BEHIND` だけを理由に `pr.update_branch` しない。strict=true または strict 不明の場合は従来の同期指示を維持する。merge queue が有効な他リポジトリでは既存の queue に任せる挙動を維持する。
+- **切り戻し（設定変更はユーザー操作）:** `gh api -X PATCH repos/akiojin/gwt/branches/develop/protection/required_status_checks -F strict=true`。必須 contexts を変えずにマージ前の up-to-date 必須へ戻す。post-merge CI と `merge_group` 対応は残してよい。
+- **再測定:** 着地間隔と PR branch への base 同期回数を変更前と同じ方法で測り、観測期間と raw count を #4937 に記録する。
+
+## カバレッジの仕組み
+
+- 正本は `.github/workflows/coverage.yml`、呼び出し元の `coverage-ci.yml`、`scripts/check-coverage-threshold.mjs`。workspace の Rust テストを `--workspace --all-features` で計測し、行カバレッジをスコープ別に判定する（閾値と報告形式は AGENTS.md「検証と完了条件」）。
+- 除外対象は `crates/gwt/src/` 配下の `main.rs`、`bin/gwtd.rs`、`app_runtime.rs`、`app_runtime/**/*.rs`、`docker_launch.rs`、`index_worker.rs`、`issue_cache.rs`、`launch_runtime.rs`、`native_app.rs`、`update_front_door.rs`、`cli/daemon/mod.rs`、`cli/index.rs`、`cli/index/**/*.rs`。これらの outer shell は専用の contract test 等で検証する。
+- PR（base: develop / main）では独立した `coverage-ci.yml` が `workflow_call` で coverage を実行する。対象は PR head SHA。develop push と `merge_group` でも呼び出し、日次（UTC 00:00）は develop、`workflow_dispatch` は選択した ref の SHA を計測する。2 分割の全件実行集合とビルドの一致を検証してからプロファイルを統合し、90% / 80% を判定する。lcov 生成・Codecov upload は日次／手動実行のみ。
+- CI 対応を確認した `gwt-verify --mode pre-pr` では必須 CI に閾値判定を委ね、coverage のためだけに追加の full matrix を投入しない。ローカル計測は任意。定期レポートと競合する `coverage.yml` の手動 dispatch は担当 agent が行わず、必要なら PM が実施する。
+- `--scope` / `--scope-exclude` を両方省略した script の結果は outer shell 除外後の workspace 集計であり、指定閾値との比較は行うが CI の 90% / 80% の gate 判定ではない。その結果を「CI の 90% 未達」と報告しない。
+
+## pre-PR ローカル検証の導出規則（SPEC #5082 FR-6〜9）
+
+- 配送スライスは `verify.plan` の `derive:true, mode:"pre-pr"` を使用する。ローカル必須は fmt、変更クレートの clippy、当該 Issue の AC を固定する `acceptance_commands`、required CI にない検証。GUI の headed dark/light と Agent Visual Check は維持する。
+- 除外できるのは、実測 `required_status_checks.contexts` に含まれる context が覆う項目だけ。Rust 全体テストは `Test (Rust)`、workspace clippy / rustdoc / Markdown は `Clippy & Rustfmt`、coverage 90%・80% は `coverage / Rust Coverage` が覆う。optional job の実行だけを理由に除外しない。
+- CI 対応表の job / trigger / failure propagation が欠けたら縮小を拒否する。CI 契約を修復するか `mode:"full"` で再導出し、返された全 matrix を canonical `verify.run` で実行する。
+- ローカル pre-PR PASS は PR 作成条件。配送の完了は必須 CI の成功とマージで判定し、未実施の全体テストや coverage をローカル PASS と報告しない。既存の Ready / auto-merge / integrity / freshness / review ゲートを維持する。
+
+## 仕様策定の手順詳細
+
+### ファイル方式（現行の正本）
+
+- 仕様の正本は `specs/<領域>/<仕様ID>.md`。起草と登録は `gwt-register-issue` の `references/spec-file.md` の手順に従い、登録時チェック（形式・整合性）を通してから仕様 PR を出す。仕様 PR の着地条件は必須 CI の通過のみ（2026-12-10 オーナー裁定、`specs/core/spec-management.md` FR-006 の運用切り出し）。
+- 実装タスクは対象仕様をピン（仕様 ID・版・コミット SHA）で記録し、実装はピンの SHA 時点のファイルを読む（FR-008）。
+- 仕様の検索では、ファイル化された仕様（`specs/` の grep / 一覧）と、`gwt-search` の `scopes:["specs"]`（SPEC Issue の検索）を混同しない。移行済みの領域では前者が正本。
+
+### 旧 Issue 方式の SPEC（移行済みまでの既存分の更新用）
+
+- SPEC section の読み書きは `gwtd` JSON operations `issue.spec.section` と `issue.spec.edit` を正本経路にする。同一 SPEC Issue の section 更新は逐次実行し、更新後に対象 section を読み直して parse 可能であることを確認する。
+- design-required 登録で `spec` section に含める 8 セクション: 背景 / ユビキタス言語、ユーザーシナリオと受け入れシナリオ、機能要件（FR-\*）、成功基準（検証コマンドと期待結果）、受け入れ基準（`- [ ] AC-N:` 形式。`auto-merge` ラベル付きで欠けていると登録が拒否される）、Out of Scope / Related Artifacts、ほか validation が要求するもの。
+- SPEC 登録は `gwt-register-issue` の design-required 登録モードで行う。legacy create-body transport を直接使うと section マーカー漏れで空 SPEC が作成される（SPEC #2780）。
+- `gwt-plan-spec` で `plan` / `tasks` section も策定してから実装に入る。新規 SPEC を作成した場合でも、エージェントは自分で新規ブランチや Worktree を作成しない。承認済み SPEC と `gwt-plan-spec` の成果物に基づき、現在起動されている branch/worktree で作業する。
+- ユーザーインタビューでは、表面的・ありきたりな質問を避け、技術実装・UX・トレードオフに踏み込む。1 回で終わらず、仕様が十分に詰まるまで継続する。
+
+## ローカル検証の詳細
+
+- Windows の canonical matrix は `verify.plan` の derive を使用する。この repo の `profile.gwt-verify` を検出すると、既存の package / target 選択を保って nextest（`--profile gwt-verify --retries 0`）と必要な doctest を導出する。実 Git / process fixture は専用 group 内で直列、純粋 unit は並列に実行し、`verify.run` の証跡に JUnit と遅いテスト上位 20 件を保存する。非 Windows は AGENTS.md の nextest コマンドを明示登録する。test-gh-guard 付き binary の復旧用に `cargo build -p gwt --bin gwtd` を最後に含める。
+- `.config/nextest.toml` により単一テストを 120 秒で失敗させ、後続を継続する。同一 process 内の競合調査・nightly flake 検出には従来の `cargo test` を使うが、per-test timeout は適用されない。
+- GUI のユーザー確認が必要な実装でも、起動は `browser-check` 手順に従う。production の `GWT.app` や既存 gwt インスタンスの URL を共有せず、この checkout の `target/debug/gwt` を隔離 HOME（fresh home + `~/.gwt/runtime` symlink + credential / `.docker` symlink + `session.json` seed）で `--no-tray --no-open` 起動し、`GWT_BROWSER_URL_FILE` から得た URL を HTTP 200 確認後に共有する。検査完了の連絡を受けたらプロセスを停止する。
+
+## Hook ペイロード契約
+
+- 新しいプロバイダーを launch candidate pool に追加するときは、対応する各 Hook イベントについて実セッションから採取した JSON を `crates/gwt/tests/fixtures/hook_payloads/<provider>/<version>/` に追加し、パーサー入口の契約テストで検証する。セッション ID・絶対パス・トークンなどの秘匿値は採取時に置換する。
+
+## 旧 AGENTS.md から削除した情報の所在
+
+- 使用中の技術・プロジェクト構成: コードと `Cargo.toml` の workspace members が正本であり、AGENTS.md には置かない。
+- パッケージ公開状況: `gh release list --repo akiojin/gwt --limit 1` で確認する。
+- README に記載する内容の一覧: README.md / README.ja.md の現行構成そのものが手本。変更時は両言語の見出しと順序を対応させる。

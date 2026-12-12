@@ -728,6 +728,21 @@ as `gwtd daemon start` is rejected; send `daemon.start` as an envelope instead.
 Managed hooks retain the dedicated argv transports `gwtd hook event <Event>`
 and `gwtd hook provider-event <provider> <native-event>`.
 
+To return to a binary that reads Agent registry schema 4 but not schema 5
+(schema 5 keeps each project's Agent assignments, PM selection, and member
+history in that project's record), stop the desktop app and daemons first.
+Using the **new** `gwtd`, run:
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema4","params":{}}
+JSON
+```
+
+This puts every project's Agent state back in the shared registry. If it is
+interrupted, run it again to finish. The next start of a newer desktop app
+moves the state back to project records.
+
 To return to a binary that only supports Agent registry schema 3, stop all
 Agents, the desktop app, and daemons first. Using the **new** `gwtd`, run:
 
