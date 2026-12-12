@@ -153,7 +153,9 @@ fn refresh_at_safe_boundary(worktree: &Path) -> io::Result<Option<String>> {
     let previous_freshness = worktree
         .parent()
         .and_then(Path::parent)
-        .and_then(|project| pm_registry::load_pm_prefs(&project.join("project-state/pm.json")).ok())
+        .and_then(|project| {
+            pm_registry::load_pm_prefs(&project.join("project-state/agents.json")).ok()
+        })
         .and_then(|prefs| prefs.worktree_freshness);
     let refreshed = pm_registry::refresh_pm_worktree_at_safe_boundary(worktree);
     match refreshed {
@@ -413,7 +415,7 @@ pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> 
             return Some(context);
         }
         Some(
-            match pm_registry::load_pm_prefs(&project.join("project-state/pm.json")) {
+            match pm_registry::load_pm_prefs(&project.join("project-state/agents.json")) {
                 Ok(prefs) => match prefs.worktree_freshness {
                     Some(freshness) => format!(
                         "Resident PM worktree last recorded freshness: state={:?}, checked_at={}, \
@@ -534,7 +536,7 @@ fn handle_at(
     if stop_hook_active && !state.pending_own_block {
         return HookOutput::Silent;
     }
-    let pm_prefs_path = project_state.join("pm.json");
+    let pm_prefs_path = project_state.join("agents.json");
     // End only this activation's own chain. Pause or a newer wake owns the
     // durable state and must not be overwritten by the old Stop snapshot.
     let end_own_chain = |observed: &PmLoopState| {
@@ -769,7 +771,7 @@ mod tests {
             gwt_git::WorktreeManager::new(&repo).list().unwrap();
         }
         let project = worktree.parent().unwrap().parent().unwrap();
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         let prefs = serde_json::from_value(serde_json::json!({
             "worktree_freshness": {
                 "state": "fresh", "base_ref": "origin/develop",
@@ -1111,7 +1113,7 @@ mod tests {
             .expect("gwt project dir")
             .join("project-state");
         crate::pm_registry::save_pm_prefs(
-            &project_state.join("pm.json"),
+            &project_state.join("agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: FIXTURE_PM_SESSION.to_string(),
@@ -1155,7 +1157,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("gwt project dir")
             .join("project-state");
-        crate::pm_registry::deregister_pm(&project_state.join("pm.json"), FIXTURE_PM_SESSION)
+        crate::pm_registry::deregister_pm(&project_state.join("agents.json"), FIXTURE_PM_SESSION)
             .expect("deregister");
 
         let output = handle_at(
@@ -1517,7 +1519,7 @@ mod tests {
         let project = gwt_core::paths::gwt_projects_dir().join("snapshot-only");
         let worktree = project.join("pm/worktree");
         std::fs::create_dir_all(&worktree).expect("PM directory");
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
         let prefs = pm_registry::PmPrefs {
             worktree_freshness: Some(pm_registry::PmWorktreeFreshness {
@@ -1538,7 +1540,7 @@ mod tests {
         let refresh_lock =
             std::fs::File::create(project.join("project-state/pm-refresh.lock")).unwrap();
         FileExt::lock_exclusive(&refresh_lock).unwrap();
-        let prefs_lock = std::fs::File::open(prefs_path.with_extension("lock")).unwrap();
+        let prefs_lock = std::fs::File::open(prefs_path.with_file_name("pm.lock")).unwrap();
         FileExt::lock_exclusive(&prefs_lock).unwrap();
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
@@ -1672,7 +1674,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("project dir")
             .join("project-state");
-        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("pm.json"))
+        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("agents.json"))
             .expect("load PM prefs")
             .worktree_freshness
             .expect("managed asset failure freshness");
@@ -2327,7 +2329,7 @@ mod tests {
             .expect("loop state path")
             .parent()
             .expect("project state")
-            .join("pm.json");
+            .join("agents.json");
         pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.settings.loop_interval_secs = 10;
         })

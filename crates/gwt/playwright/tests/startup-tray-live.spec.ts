@@ -2,6 +2,7 @@
  * Native menu dispatch and its 600-second budget are measured separately by
  * startup_tray_performance; this check covers the real rendered front door.
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test } from "@playwright/test";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -55,7 +56,7 @@ test.beforeAll(async () => {
   expect(hash).toMatch(/^[a-zA-Z0-9_-]+$/);
   const state = join(home, ".gwt/projects", hash, "project-state");
   mkdirSync(state, { recursive: true });
-  writeFileSync(join(state, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(state);
   writeFileSync(join(state, "issue-monitor.json"), JSON.stringify({ enabled: false }));
   writeFileSync(join(home, ".gwt/session.json"), JSON.stringify({
     tabs: [{ id: "startup", title: "Startup", project_root: checkout, kind: "git" }], recent_projects: [],

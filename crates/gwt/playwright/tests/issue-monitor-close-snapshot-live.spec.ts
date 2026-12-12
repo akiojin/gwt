@@ -21,7 +21,7 @@ test.describe("Issue #5248 pane close snapshot", () => {
       const marker = JSON.parse(await readFile(join(CHECK_HOME, "issue-5248-isolated.json"), "utf8"));
       expect(await realpath(marker.project)).toBe(await realpath(PROJECT));
       const stateRoot = join(CHECK_HOME, ".gwt/projects", marker.repo_hash, "project-state");
-      expect(JSON.parse(await readFile(join(stateRoot, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+      expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       expect(JSON.parse(await readFile(join(stateRoot, "issue-monitor.json"), "utf8")).enabled).toBe(false);
       const servedUrl = (await readFile(join(CHECK_HOME, "url"), "utf8")).trim();
       expect(new URL(BASE).origin).toBe(new URL(servedUrl).origin);

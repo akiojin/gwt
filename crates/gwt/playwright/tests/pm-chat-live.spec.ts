@@ -1,4 +1,5 @@
 /* SPEC #5023: explicit durable reports -> backend -> read-only PM view. */
+import { seedFixturePm } from './_helpers/pm-state.cjs';
 import { expect, test, type Page } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1372,9 +1373,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         ownedState = preferences;
         targetEnv = { ...env };
         const at = new Date().toISOString();
-        writeFileSync(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+        seedFixturePm(preferences, { registration: {
           session_id: SESSION, agent_id: 'codex', worktree_path: project, created_at: at,
-        } }));
+        } });
         writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
           windows: [{ id: 'pm-reports', title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
             z_index: 1, status: 'stopped', session_id: SESSION, agent_id: 'codex', persist: true }], next_z_index: 2 }));
@@ -1684,9 +1685,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         const secondState = join(secondProject, 'project-state');
         mkdirSync(secondState, { recursive: true });
         const secondSession = 'pm-rpt-f-claude-fixture';
-        writeFileSync(join(secondState, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+        seedFixturePm(secondState, { registration: {
           session_id: secondSession, agent_id: 'claude', worktree_path: secondRoot, created_at: '2026-11-02T00:00:00Z',
-        } }));
+        } });
         writeFileSync(join(secondState, 'issue-monitor.json'), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
         const workspace = JSON.parse(readFileSync(join(state, '../workspace.json'), 'utf8'));
         const pmWindow = workspace.windows.find((window: any) => window.session_id === SESSION);
@@ -1715,7 +1716,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
           open: catalog.projects.find(project => project.project_key === secondKey) }), 'application/json');
         await gotoPmReports(page, secondKey, BASE);
         await expect(page).toHaveURL(new RegExp(`/p/${secondKey}$`));
-        expect(JSON.parse(readFileSync(join(secondState, 'pm.json'), 'utf8')).start_block ?? null).toBeNull();
+        expect(JSON.parse(readFileSync(join(secondState, 'agents.json'), 'utf8')).start_block ?? null).toBeNull();
         await expect(reports.locator('article')).toHaveCount(2);
         await expect(reports.locator(`article[data-report-id="${secondFirst.reports[0].id}"]`)).toHaveCount(1);
         await expect(reports.locator(`article[data-report-id="${secondOnly.reports[0].id}"]`)).toContainText(`RPT-F second project only ${theme}`);
@@ -1799,9 +1800,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         statePath = join(taskDirectory, 'state.json');
         writeFileSync(join(taskDirectory, 'state.initialized'), projectKey, { mode: 0o600 });
         writeFileSync(statePath, JSON.stringify(seed), { mode: 0o600 });
-        writeFileSync(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+        seedFixturePm(preferences, { registration: {
           session_id: SESSION, agent_id: 'codex', worktree_path: project, created_at: at,
-        } }));
+        } });
         writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
           windows: [{ id: windowId, title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
             z_index: 1, status: 'stopped', session_id: SESSION, agent_id: 'codex', persist: true }], next_z_index: 2 }));

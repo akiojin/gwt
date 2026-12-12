@@ -132,7 +132,7 @@ struct RegistryView {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
-struct PmProjectView {
+pub(crate) struct PmProjectView {
     #[serde(default)]
     member_id: Option<String>,
     #[serde(default)]
@@ -405,7 +405,7 @@ pub fn migrate_project(
 /// The registered PM, when `pm.json`, the selected member, its PM assignment
 /// and the Session all name the same conversation. `Ok(None)` when no record
 /// claims a PM; `Err(reason)` when they disagree.
-fn resolve_pm(
+pub(crate) fn resolve_pm(
     project_dir: &Path,
     key: &str,
     registration: Option<&crate::pm_registry::PmRegistration>,

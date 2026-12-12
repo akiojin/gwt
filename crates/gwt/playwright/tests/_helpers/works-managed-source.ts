@@ -1,4 +1,5 @@
 /** T4: a private native source proves its own Normal before the separate UI target starts. */
+import { seedFixturePm } from "./pm-state.cjs";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createWriteStream } from "node:fs";
@@ -337,7 +338,7 @@ export async function startWorksManagedSource(browser: Browser, info: TestInfo) 
     expect(hash).toMatch(/^[a-zA-Z0-9_-]+$/);
     const projectState = join(targetHome, ".gwt/projects", hash, "project-state");
     await mkdir(projectState, { recursive: true });
-    await writeFile(join(projectState, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+    seedFixturePm(projectState);
     await writeFile(join(projectState, "issue-monitor.json"), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
     await writeFile(join(targetHome, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "works-check", title: "Works check",
       project_root: checkout, kind: "git" }], active_tab_id: "works-check", recent_projects: [] }));

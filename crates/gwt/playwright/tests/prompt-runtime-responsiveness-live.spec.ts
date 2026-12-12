@@ -8,6 +8,7 @@
  * trigger which exercises the real hook/refresh routes. Missing or undersized
  * fixtures are setup errors, never skips.
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import {
   execFile,
   spawn,
@@ -651,14 +652,7 @@ async function createRefreshProject(
   const projectStateRoot = join(storeRoot, "project-state");
   await rm(storeRoot, { recursive: true, force: true });
   await mkdir(projectStateRoot, { recursive: true });
-  await writeFile(
-    join(projectStateRoot, "pm.json"),
-    `${JSON.stringify({
-      registration: null,
-      settings: { auto_start: false, loop_interval_secs: 60 },
-    })}\n`,
-    "utf8",
-  );
+  seedFixturePm(projectStateRoot);
   return {
     root,
     storeRoot,

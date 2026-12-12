@@ -36,7 +36,8 @@ fn registered_scope(cwd: &Path, session: &str) -> io::Result<Option<ReceiptScope
     } else {
         crate::board_read_receipts::project_store(identity_root)
     };
-    let prefs = crate::pm_registry::load_pm_prefs(&project_store.join("project-state/pm.json"))?;
+    let prefs =
+        crate::pm_registry::load_pm_prefs(&project_store.join("project-state/agents.json"))?;
     if !prefs
         .registration
         .is_some_and(|registration| registration.session_id == session)
@@ -780,7 +781,7 @@ mod tests {
         let nested = repo.join("src");
         std::fs::create_dir(&nested).unwrap();
         let runtime = crate::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(&repo).unwrap();
-        let prefs = store.join("project-state/pm.json");
+        let prefs = store.join("project-state/agents.json");
         std::fs::create_dir_all(prefs.parent().unwrap()).unwrap();
         std::fs::write(
             prefs,

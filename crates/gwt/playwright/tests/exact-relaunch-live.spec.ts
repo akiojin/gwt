@@ -6,6 +6,7 @@
  *   (b) after a window restart and an app restart the relaunched window is
  *       rebound to that same exact session.
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -608,7 +609,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
         expect(secondKey).not.toBe(firstKey);
         const secondPreferences = join(home, ".gwt/projects", secondKey, "project-state");
         await mkdir(secondPreferences, { recursive: true });
-        await writeFile(join(secondPreferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+        seedFixturePm(secondPreferences);
         await writeFile(join(secondPreferences, "issue-monitor.json"), JSON.stringify({ enabled: false,
           max_active_agents: 1, priority_order: [] }));
         await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [
@@ -913,7 +914,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         expect(preferences).not.toBe(primaryPreferences);
         secondPreferencesPath = join(preferences, "issue-monitor.json");
         await mkdir(preferences, { recursive: true });
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+        seedFixturePm(preferences);
         await writeFile(secondPreferencesPath, JSON.stringify({ enabled: false,
           max_active_agents: 1, priority_order: [], launch_profile: secondDefaults }));
         await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [
@@ -1201,7 +1202,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const openedSettings = await latestWizard(secondPage, beforeSettings, true);
       expect(openedSettings.wizard.selected_agent_member_id).toBe(spare.agent_member_id);
       expect(openedSettings.wizard.selected_model).toBe("gpt-6.1-sol");
-      const registryPath = join(fixture.home, ".gwt/machine-state/agent-registry.json");
+      const registryPath = join(fixture.home, ".gwt/machine-state/roster.json");
       const savedSettings = async () => {
         const registry = JSON.parse(await readFile(registryPath, "utf8"));
         const preferences = JSON.parse(await readFile(secondPreferencesPath, "utf8"));
@@ -1349,8 +1350,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // A separate registered PM preserves the original implementation candidate and its history.
       const pmSettingsPath = join(fixture.home, ".gwt/machine-state/pm-settings.json");
-      const firstProjectPm = join(fixture.home, ".gwt/projects", firstProjectKey, "project-state/pm.json");
-      const secondPmSettingsPath = join(dirname(secondPreferencesPath), "pm.json");
+      const firstProjectPm = join(fixture.home, ".gwt/projects", firstProjectKey, "project-state/agents.json");
+      const secondPmSettingsPath = join(dirname(secondPreferencesPath), "agents.json");
       const pmSettings = async (path: string) => JSON.parse(await readFile(path, "utf8")).settings;
       const pmStatus = async (target: Page, projectKey: string, after = -1, expected: Record<string, unknown> = {}) =>
         target.waitForFunction(({ projectKey, after, expected }) => ((window as any).__gwtPlaywrightMessages || []).findLast((entry: any) =>
@@ -2148,7 +2149,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await assertAggregates();
       await expect.poll(async () => Number(await first.locator("svg").getAttribute("data-known-count"))).toBeGreaterThan(0);
       await expect.poll(() => first.locator("svg circle").evaluateAll(nodes => nodes.some(node => Number(node.getAttribute("cy")) < 53))).toBe(true);
-      const registration = JSON.parse(await readFile(join(fixture.preferences, "pm.json"), "utf8")).registration;
+      const registration = JSON.parse(await readFile(join(fixture.preferences, "agents.json"), "utf8")).registration;
       expect(registration.session_id).toBe(pm.session_id);
       const pmWorktree = registration.worktree_path;
       expect(pmWorktree).toBeTruthy();

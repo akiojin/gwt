@@ -112,7 +112,7 @@ pub(crate) fn record_successful_operation(repo: &Path, operation: &str) {
     let direct_path = repo
         .ancestors()
         .find_map(pm_registry::pm_worktree_store_dir)
-        .map(|store| store.join("project-state/pm.json"))
+        .map(|store| store.join("project-state/agents.json"))
         .unwrap_or_else(|| pm_registry::pm_prefs_path_for_repo_path(repo));
     let path = if pm_registry::session_is_registered_pm(&direct_path, &session_id) {
         Some(direct_path)
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn pm_title_activity_rejects_other_agents_and_pre_restore_operations() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("pm.json");
+        let path = temp.path().join("agents.json");
         pm_registry::save_pm_prefs(
             &path,
             &PmPrefs {
@@ -228,7 +228,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = temp.path().join("pm.json");
+        let path = temp.path().join("agents.json");
         pm_registry::save_pm_prefs(
             &path,
             &PmPrefs {

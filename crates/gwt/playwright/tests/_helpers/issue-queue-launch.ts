@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./pm-state.cjs";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
@@ -213,9 +214,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
         projectState = preferences;
         projectLogs = join(preferences, "..", "logs");
         if (options.switchResumeCondition) {
-          await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: {
-            auto_start: false, launch_profile: { agent_id: "codex" },
-          } }));
+          seedFixturePm(preferences, { launch_profile: { agent_id: "codex" } });
         }
         if (options.secondProject) {
           // The second Host reads the same HOME; only its project root differs.
@@ -228,7 +227,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
             throw new Error(`Second project needs its own project store: ${status.stdout} ${status.stderr}`);
           secondState = join(home, ".gwt", "projects", secondKey, "project-state");
           await mkdir(secondState, { recursive: true });
-          await writeFile(join(secondState, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+          seedFixturePm(secondState);
           await writeFile(join(secondState, "issue-monitor.json"),
             await readFile(join(preferences, "issue-monitor.json")));
           await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [

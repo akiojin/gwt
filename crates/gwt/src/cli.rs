@@ -186,6 +186,7 @@ pub enum AgentRegistryCommand {
     Reconcile(Box<crate::agent_registry::RegistryReconcileRequest>),
     RestoreSchema3,
     RestoreSchema4,
+    RestoreSchema5,
 }
 
 /// SPEC-2077 command model for `daemon.*` JSON operations.
@@ -597,6 +598,7 @@ pub(crate) fn run_collect<E: CliEnv>(
                 }
                 AgentRegistryCommand::RestoreSchema3 => crate::agent_registry::restore_schema3(),
                 AgentRegistryCommand::RestoreSchema4 => crate::agent_registry::restore_schema4(),
+                AgentRegistryCommand::RestoreSchema5 => crate::agent_registry::restore_schema5(),
             }
             .map_err(io_as_api_error)?;
             out.push_str(&serde_json::to_string_pretty(&status).map_err(serde_as_api_error)?);

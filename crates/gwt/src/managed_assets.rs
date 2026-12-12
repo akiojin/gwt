@@ -401,7 +401,7 @@ fn materialize_pm_project_policy(
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::other("PM worktree has no project store"))?
-        .join("project-state/pm.json");
+        .join("project-state/agents.json");
     let prefs = crate::pm_registry::load_pm_prefs(&prefs_path)?;
     let mut policy = String::new();
     for relative in prefs.settings.project_policy_files {
@@ -2120,7 +2120,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         std::fs::write(
             &prefs,
             r#"{"settings":{"project_policy_files":["AGENTS.md"]}}"#,

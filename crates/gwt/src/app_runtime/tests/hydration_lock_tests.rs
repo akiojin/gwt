@@ -6,7 +6,7 @@ use super::*;
 /// The locks a daemon worker holds while it commits PM or Agent registry state.
 fn hold_daemon_locks(root: &Path) -> Vec<gwt_core::operation_deadline::NamedFileLock> {
     let registry = gwt::agent_registry::path().with_extension("lock");
-    let pm_prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(root).with_extension("lock");
+    let pm_prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(root).with_file_name("pm.lock");
     [
         (
             registry.with_extension("core.lock"),

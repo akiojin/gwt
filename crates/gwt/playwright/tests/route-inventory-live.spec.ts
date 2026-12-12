@@ -5,6 +5,7 @@
 // browser-check instance and writes raw samples to GWT_PERF_INVENTORY_OUT.
 // The second suite is the CI regression gate for the routes already inside
 // their budget (T-016 / AC-4). See docs/perf/issue-3820/README.md.
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -321,7 +322,7 @@ async function prepareProjectFixture(home: string, label: string) {
   }, { timeout: 30_000, message: "project store hash of the fixture repository" }).toMatch(/^[a-f0-9]{16}$/);
   const projectState = join(home, ".gwt", "projects", key, "project-state");
   await mkdir(projectState, { recursive: true });
-  await writeFile(join(projectState, "pm.json"), '{"settings":{"auto_start":false}}');
+  seedFixturePm(projectState);
   await writeFile(join(projectState, "issue-monitor.json"), '{"enabled":false,"max_active_agents":1,"priority_order":[]}');
   return { root, key };
 }

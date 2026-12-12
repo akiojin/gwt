@@ -103,7 +103,7 @@ pub(crate) fn is_resident_pm_session(worktree: &std::path::Path, session_id: Opt
                 .and_then(std::path::Path::parent)
                 .is_some_and(|project| {
                     crate::pm_registry::session_is_registered_pm(
-                        &project.join("project-state/pm.json"),
+                        &project.join("project-state/agents.json"),
                         session_id,
                     )
                 })

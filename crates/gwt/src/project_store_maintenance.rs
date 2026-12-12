@@ -250,7 +250,10 @@ pub fn run(project_root: &Path, dry_run: bool, manifest: Option<&str>) -> io::Re
 }
 
 fn store_fingerprint(store: &Path, now: UtcTimestamp) -> Result<Vec<u8>, &'static str> {
-    if store.join("pm").exists() || store.join("project-state/pm.json").exists() {
+    if store.join("pm").exists()
+        || store.join("project-state/agents.json").exists()
+        || store.join("project-state/pm.json").exists()
+    {
         return Err("pm_store");
     }
     let mut digest = Sha256::new();

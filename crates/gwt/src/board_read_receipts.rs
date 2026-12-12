@@ -279,7 +279,7 @@ fn unread_entries(
 
 pub(crate) fn registered_pm(repo: &Path, session: &str) -> bool {
     crate::pm_registry::session_is_registered_pm(
-        &project_store(repo).join("project-state/pm.json"),
+        &project_store(repo).join("project-state/agents.json"),
         session,
     )
 }
@@ -610,7 +610,7 @@ mod tests {
 
     fn register_pm(repo: &Path, session: &str) {
         crate::pm_registry::save_pm_prefs(
-            &project_store(repo).join("project-state/pm.json"),
+            &project_store(repo).join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session.into(),

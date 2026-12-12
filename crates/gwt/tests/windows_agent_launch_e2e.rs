@@ -358,11 +358,17 @@ fn prepare_public_ws_agent_route(
         .join(scope.repo_hash)
         .join("project-state");
     std::fs::create_dir_all(&preferences).expect("create isolated public WS project preferences");
-    // Use the ordinary per-project PM preference before this admitted project
-    // opens. The native tree acceptance owns exactly one agent pane per app.
-    std::fs::write(
-        preferences.join("pm.json"),
-        r#"{"settings":{"auto_start":false}}"#,
+    // Seed the machine policy before the first project opens. The native
+    // tree acceptance owns exactly one agent pane per app.
+    gwt::pm_registry::save_pm_prefs(
+        &preferences.join("agents.json"),
+        &gwt::pm_registry::PmPrefs {
+            settings: gwt::pm_registry::PmSettings {
+                auto_start: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     )
     .expect("disable automatic PM launch in the isolated public WS profile");
     let sessions_dir = home.join(".gwt").join("sessions");

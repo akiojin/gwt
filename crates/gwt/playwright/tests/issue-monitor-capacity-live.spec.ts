@@ -26,7 +26,7 @@ async function isolatedPreferences() {
   expect(new URL(BASE).origin).toBe(new URL(url).origin);
   expect(new URL(marker.url).origin).toBe(new URL(url).origin);
   const directory = join(home, ".gwt/projects", marker.repo_hash, "project-state");
-  const pm = JSON.parse(await readFile(join(directory, "pm.json"), "utf8"));
+  const pm = JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8"));
   expect(pm.settings.auto_start).toBe(false);
   const preferences = join(directory, "issue-monitor.json");
   expect(JSON.parse(await readFile(preferences, "utf8")).enabled).toBe(false);

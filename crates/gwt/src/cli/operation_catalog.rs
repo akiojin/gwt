@@ -102,6 +102,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "agent.registry.restore_schema5",
+        aliases: &[],
+    },
+    Operation {
         name: "agent.registry.status",
         aliases: &[],
     },

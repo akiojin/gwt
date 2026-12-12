@@ -1,4 +1,5 @@
 /* SPEC #7007 T-022, Issue #7640: Home decisions and direct Notifications on an isolated checkout. */
+import { seedFixturePm } from './_helpers/pm-state.cjs';
 import { expect, test } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -15,9 +16,9 @@ type Fixture = { home: string; project: string; preferences: string };
 function seedStoppedPm({ home, project, preferences }: Fixture, session: string, windowId: string) {
   const at = new Date().toISOString();
   mkdirSync(preferences, { recursive: true });
-  writeFileSync(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+  seedFixturePm(preferences, { registration: {
     session_id: session, agent_id: 'codex', worktree_path: project, created_at: at,
-  } }));
+  } });
   writeFileSync(join(preferences, 'issue-monitor.json'), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
   writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
     windows: [{ id: windowId, title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },

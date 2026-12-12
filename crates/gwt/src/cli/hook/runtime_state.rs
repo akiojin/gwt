@@ -384,7 +384,7 @@ fn native_hook_completion_context(
         return None;
     }
     let store = worktree.parent()?.parent()?;
-    let registration = crate::pm_registry::load_pm_prefs(&store.join("project-state/pm.json"))
+    let registration = crate::pm_registry::load_pm_prefs(&store.join("project-state/agents.json"))
         .ok()?
         .registration?;
     if registration.session_id != session_id
@@ -2252,7 +2252,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         crate::pm_registry::try_register_pm(
             &prefs_path,
             crate::pm_registry::PmRegistration {

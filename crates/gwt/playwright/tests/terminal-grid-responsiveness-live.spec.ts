@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -42,7 +43,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
       expect(key, "canonical fixture project key").toMatch(/^[a-f0-9]{16}$/);
       const projectState = join(home!, ".gwt", "projects", key, "project-state");
       await mkdir(projectState, { recursive: true });
-      await writeFile(join(projectState, "pm.json"), '{"settings":{"auto_start":false}}');
+      seedFixturePm(projectState);
       await writeFile(join(projectState, "issue-monitor.json"), '{"enabled":false,"max_active_agents":1,"priority_order":[]}');
 
       const errors: string[] = [];

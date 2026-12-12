@@ -304,7 +304,7 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
 /// the PM automatically". It is not a lock on the user: FR-021 requires the PM
 /// launcher to start a stopped PM when clicked, and FR-003 promises a crash
 /// resumes. Collapsing both into one gate leaves the launcher and the Restart
-/// button silently dead with no way back short of editing pm.json by hand.
+/// button silently dead with no way back short of editing agents.json by hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PmEnsureTrigger {
     /// Project open / startup restore. Honours the opt-out.
@@ -348,7 +348,7 @@ pub(crate) enum PmWorktreeContinuation {
         workspace_resume_context: Option<WorkspaceResumeContext>,
         origin: RestoreOrigin,
         /// SPEC-3431 FR-001: whether the resumed pane must be recorded in
-        /// `pending_pm_launches`, so launch completion rewrites `pm.json` to
+        /// `pending_pm_launches`, so launch completion rewrites `agents.json` to
         /// name the successor session. Only the ensure path asks for this; the
         /// startup restore drain deliberately leaves the registration alone.
         register_pm_launch: bool,
@@ -512,7 +512,7 @@ impl AppRuntime {
                     %error,
                     "failed to load PM prefs; skipping PM ensure"
                 );
-                // #4486 AC-7: an unreadable pm.json refuses every Restart the
+                // #4486 AC-7: an unreadable agents.json refuses every Restart the
                 // same way. Recording it is best-effort for the same reason it
                 // is needed — the file may be the thing that is broken.
                 Self::record_pm_start_block(
@@ -523,6 +523,10 @@ impl AppRuntime {
                 return Vec::new();
             }
         };
+        if !matches!(pm_registry::pending_pm_review(&prefs_path), Ok(None)) {
+            tracing::warn!(path = %prefs_path.display(), "PM registration needs review in Agents");
+            return Vec::new();
+        }
         let mut lineage = vec!["pm".to_string()];
         lineage.extend(
             prefs
@@ -579,7 +583,7 @@ impl AppRuntime {
         }
         // Issue #3607 AC-1/AC-2: the singleton is per *repository*, not per
         // project store. One repository can own two stores after a scope split
-        // (#3466), and each store's `pm.json` registration is
+        // (#3466), and each store's `agents.json` registration is
         // invisible to the other, so both auto-started and two PMs ended up
         // rewriting one repository's Issues order and launch orders.
         // Refusing here rather than at registration keeps the second store from
@@ -2832,7 +2836,7 @@ impl AppRuntime {
     }
 
     /// Resume the registered PM's own conversation (FR-003), recording the
-    /// successor pane so launch completion rewrites `pm.json`.
+    /// successor pane so launch completion rewrites `agents.json`.
     ///
     /// Issue #4375: when the Session lives in the canonical PM worktree the
     /// spawn now waits on an off-loop preparation, so the marking travels with

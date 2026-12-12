@@ -16,7 +16,7 @@ test("Issue #7524 displays measured verification slots and only connected Works 
     const marker = JSON.parse(await readFile(join(home, "issue-7524-isolated.json"), "utf8"));
     expect(new URL(marker.url).origin).toBe(new URL(base).origin);
     const state = join(home, ".gwt/projects", marker.repo_hash, "project-state");
-    expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+    expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
     expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));

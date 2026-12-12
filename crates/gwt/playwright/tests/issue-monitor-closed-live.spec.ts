@@ -19,7 +19,7 @@ async function isolatedFixture() {
   expect(new URL(marker.endpoint).hostname).toBe("127.0.0.1");
   expect(new URL(BASE).origin).toBe(new URL((await readFile(join(home, "url"), "utf8")).trim()).origin);
   const prefsPath = join(home, ".gwt/projects", marker.repo_hash, "project-state/issue-monitor.json");
-  expect(JSON.parse(await readFile(join(home, ".gwt/projects", marker.repo_hash, "project-state/pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GWT_") && !["GH_TOKEN", "GITHUB_TOKEN"].includes(key)));
   Object.assign(env, {
     HOME: home, USERPROFILE: home, GWT_TEST_GH: marker.fake_gh,

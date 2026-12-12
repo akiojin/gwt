@@ -2651,7 +2651,7 @@ pub fn observe_agent_runtime(
     // resident PM's own worktree is detached by design, so it is reported
     // branchlessly and the authority layer decides. The canonical-path shape
     // alone grants nothing — the Work mutation paths still require a live
-    // `pm.json` registration naming this Session and this worktree. Every
+    // `agents.json` registration naming this Session and this worktree. Every
     // other detached worktree keeps the rejection above.
     let branch = match read_git_branch(&git_toplevel) {
         Ok(branch) => Some(branch),
@@ -5246,7 +5246,7 @@ fn attached_branch_for_mutation(
         mutation_error(format!(
             "Session branch mismatch for Session {}: {identity} {} has a detached HEAD but the Session ledger declares branch {branch_identity}. \
 A detached worktree carries Work authority only as this project's resident PM, and no PM registration names this Session and this worktree. \
-Recovery: relaunch the Session on branch {branch_identity}, or register the resident PM for this project so pm.json names them.",
+Recovery: relaunch the Session on branch {branch_identity}, or register the resident PM for this project so agents.json names them.",
             session.id,
             worktree.display()
         ))
@@ -7105,7 +7105,7 @@ mod tests {
     /// SPEC-3431 FR-032 / Issue #3477: the production shape of a resident PM.
     ///
     /// A project repository, the canonical PM worktree under the gwt projects
-    /// dir checked out at a *detached* HEAD, the project-state `pm.json`
+    /// dir checked out at a *detached* HEAD, the project-state `agents.json`
     /// registration naming that Session, and a canonical assignment to the
     /// PM's ownerless resident Work.
     struct ResidentPmFixture {
@@ -7312,7 +7312,7 @@ mod tests {
             };
             update("常駐 PM 運用", "起動直後の照合を完了");
 
-            // Crash resume: the pane is gone but `pm.json` still names this
+            // Crash resume: the pane is gone but `agents.json` still names this
             // Session, so the successor reloads the same ledger entry.
             let resumed = load_session_for_mutation(&fixture.session.id).expect("resume ledger");
             assert_eq!(resumed.id, fixture.session.id);
@@ -7340,7 +7340,7 @@ mod tests {
     /// breaks exactly one identity fact, and none of them may resolve a Work.
     #[test]
     fn detached_pm_authority_fails_closed_for_foreign_stale_and_ambiguous_identity() {
-        // Foreign Session: `pm.json` registers somebody else.
+        // Foreign Session: `agents.json` registers somebody else.
         with_resident_pm_fixture(|fixture| {
             write_pm_registration(
                 &fixture.project_state_root,
@@ -7376,7 +7376,7 @@ mod tests {
                 .expect_err("missing PM registration must fail closed");
         });
 
-        // Foreign project: another project's `pm.json` names this Session, but
+        // Foreign project: another project's `agents.json` names this Session, but
         // authority is only ever read from the Session's own project.
         with_resident_pm_fixture(|fixture| {
             let prefs_path =

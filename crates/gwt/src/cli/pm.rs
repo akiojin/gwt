@@ -893,7 +893,7 @@ pub(super) fn run<E: CliEnv>(
                         "failed to load PM status history: {error}"
                     )))
                 })?;
-            let reporting_prefs_path = status_path.with_file_name("pm.json");
+            let reporting_prefs_path = status_path.with_file_name("agents.json");
             let reporting_prefs =
                 pm_registry::load_pm_prefs(&reporting_prefs_path).map_err(|error| {
                     SpecOpsError::from(ApiError::Unexpected(format!(
@@ -965,7 +965,7 @@ fn add_agent_member(repo: &Path, name: String, agent_id: String) -> io::Result<A
     };
     let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
     let project_dir = peer_project_dir(repo);
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     if !pm_registry::session_is_registered_pm(&prefs_path, &actor) {
         return Err(denied());
     }
@@ -1030,7 +1030,7 @@ fn request_tasks(
             .filter(|record| record.registration.session_id == actor)
             .ok_or(TaskError::Unauthorized)?;
         let _authority_lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-            &record.prefs_path.with_extension("lock"),
+            &record.prefs_path.with_file_name("pm.lock"),
             "pm_request_tasks",
         )
         .map_err(|error| TaskError::PersistenceUnconfirmed(error.to_string()))?;
@@ -1476,7 +1476,7 @@ fn apply_plan(
     // Registration writers use this same sibling lock. Recheck after waiting
     // and retain it through publication so replacement cannot race the write.
     let _authority_lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-        &record.prefs_path.with_extension("lock"),
+        &record.prefs_path.with_file_name("pm.lock"),
         "pm_plan_apply",
     )?;
     if !pm_registry::session_is_registered_pm(&record.prefs_path, &actor) {
@@ -1504,7 +1504,7 @@ fn peer_registration(repo: &Path) -> std::io::Result<Option<pm_registry::PmStore
         .map(|key| pm_registry::pm_registrations_for_repository(&key))
         .unwrap_or_default();
     let project_dir = peer_project_dir(repo);
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     if prefs_path.exists() && !records.iter().any(|record| record.prefs_path == prefs_path) {
         if let Some(registration) = pm_registry::load_pm_prefs(&prefs_path)?.registration {
             records.push(pm_registry::PmStoreRegistration {
@@ -1526,7 +1526,7 @@ fn peer_registration(repo: &Path) -> std::io::Result<Option<pm_registry::PmStore
 /// Prompt snapshots stay project-scoped, bounded, and free of process scans.
 pub(crate) fn peer_context(repo: &Path) -> std::io::Result<String> {
     let project_dir = peer_project_dir(repo);
-    if !pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))?
+    if !pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))?
         .registration
         .is_some_and(|registration| {
             ambient_session_id().as_deref() == Some(registration.session_id.as_str())
@@ -1585,7 +1585,7 @@ pub(crate) fn caller_is_registered_pm(repo_path: &Path) -> bool {
 ///
 /// Authority is repository-scoped for the same reason the singleton is: the
 /// orphan lives in a *different* project store, so a caller checked only
-/// against its own store's `pm.json` could never reach it. Every refusal names
+/// against its own store's `agents.json` could never reach it. Every refusal names
 /// the operation that resolves it — a PM with no route out is precisely the
 /// dead end this operation exists to remove.
 fn stop_pm(
@@ -2906,7 +2906,7 @@ mod tests {
 
         fn register(&self, store_index: usize, session_id: &str) -> PathBuf {
             let project_dir = &self.stores[store_index];
-            let prefs_path = project_dir.join("project-state/pm.json");
+            let prefs_path = project_dir.join("project-state/agents.json");
             pm_registry::save_pm_prefs(
                 &prefs_path,
                 &pm_registry::PmPrefs {
@@ -3071,7 +3071,7 @@ mod tests {
     }
 
     /// `pm.status` is where the orphan's session id has to come from, so it
-    /// must show registrations this store's own `pm.json` cannot see.
+    /// must show registrations this store's own `agents.json` cannot see.
     #[test]
     fn status_lists_registrations_from_every_store_of_the_repository() {
         let _lock = env_lock();

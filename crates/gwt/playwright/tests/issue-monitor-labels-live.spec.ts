@@ -38,7 +38,7 @@ async function isolatedFixture() {
   expect(fixture.expected_excluded_issues.length, "seed nonmatching/unlabelled open Issues").toBeGreaterThan(0);
   expect(fixture.expected_admitted_issues.length, "seed an Issue matching the allowed label").toBeGreaterThan(0);
   const preferences = join(home, ".gwt/projects", fixture.repo_hash, "project-state");
-  const pm = JSON.parse(await readFile(join(preferences, "pm.json"), "utf8"));
+  const pm = JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8"));
   expect(pm.settings.auto_start).toBe(false);
   const servedUrl = (await readFile(join(home, "url"), "utf8")).trim();
   expect(new URL(BASE).origin).toBe(new URL(servedUrl).origin);

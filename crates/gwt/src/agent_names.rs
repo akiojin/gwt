@@ -3928,6 +3928,9 @@ mod tests {
         for member in &mut shared_people {
             member.assignment = None;
             member.pm_project_key = None;
+            member.last_issue_number = None;
+            member.last_spec_number = None;
+            member.last_owner_project_key = None;
         }
         assert_eq!(
             read_project_roster(&another_root, &gwt_core::paths::gwt_sessions_dir())
@@ -4457,7 +4460,23 @@ mod tests {
                 .find(|member| member["agent_member_id"] == global)
                 .unwrap()
                 .clone();
-            let original_assignment = prepared["project_assignments"][&key][&global].clone();
+            let committed_assignment = |core: &serde_json::Value| {
+                let record: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(crate::agent_registry::record_path(&key)).unwrap(),
+                )
+                .unwrap();
+                let generation = if record["pending"]["transaction_id"]
+                    == core["sources"][&key]["record_transaction_id"]
+                {
+                    &record["pending"]
+                } else {
+                    &record["record"]
+                };
+                generation["agents"]["assignments"][&global].clone()
+            };
+            let snapshots =
+                || std::fs::read_to_string(crate::agent_registry::snapshots_path(&key)).unwrap();
+            let original_assignment = committed_assignment(&prepared);
             assert_eq!(original_assignment["session_id"], session.id);
             original_member["assignment"] = original_assignment.clone();
             let mut observed_raws = vec![original_raw.clone()];
@@ -4498,13 +4517,10 @@ mod tests {
                     current.is_some(),
                     "refresh retains the currently observed live source person"
                 );
-                assert_eq!(
-                    refreshed["project_assignments"][&key][&global],
-                    original_assignment
-                );
+                assert_eq!(committed_assignment(&refreshed), original_assignment);
                 for raw in &observed_raws {
                     assert!(
-                        bytes.contains(&serde_json::to_string(raw).unwrap()),
+                        snapshots().contains(&serde_json::to_string(raw).unwrap()),
                         "every prior observed rosterless raw remains losslessly recorded"
                     );
                 }
@@ -4562,7 +4578,7 @@ mod tests {
                     .phase,
                 crate::agent_registry::RegistryPhase::Active
             );
-            let final_record = std::fs::read_to_string(&registry_path).unwrap();
+            let final_record = snapshots();
             for raw in &observed_raws {
                 assert!(final_record.contains(&serde_json::to_string(raw).unwrap()));
             }

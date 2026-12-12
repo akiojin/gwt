@@ -519,7 +519,7 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
 /// Issue #4394 AC-1 / AC-5: a GUI restart brings back exactly one PM window.
 ///
 /// The incident canvas held three windows in this store's own `pm/worktree`
-/// while `pm.json` named only one of them. The #3607 gate compares stores, so
+/// while `agents.json` named only one of them. The #3607 gate compares stores, so
 /// all three came back and two unregistered PMs kept posting rulings.
 #[test]
 fn restore_brings_back_only_the_registered_pm_of_the_stores_pm_worktree() {
@@ -1747,7 +1747,7 @@ fn pm_process_refresh_rejects_a_foreign_worktree_before_any_mutation() {
     let project_dir = gwt_core::paths::gwt_project_dir_for_repo_path(&repo_a);
     let scratch = project_dir.join("project-state/pm-scratch/tasks/todo.md");
     let identity = project_dir.join("project-state/pm-worktree-identity.json");
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         prefs.worktree_freshness = Some(gwt::pm_registry::PmWorktreeFreshness {
             state: gwt::pm_registry::PmWorktreeFreshnessState::Fresh,
@@ -1917,7 +1917,7 @@ fn pm_process_refresh_persists_inspect_unknown_when_identity_storage_is_unsafe()
         fs::read(&external).expect("external identity remains"),
         b"external identity must remain unchanged\n"
     );
-    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .expect("reload PM prefs")
         .worktree_freshness
         .expect("identity storage failure freshness");
@@ -1950,7 +1950,7 @@ fn pm_safe_boundary_persists_inspect_unknown_for_corrupt_local_identity() {
     gwt::pm_registry::refresh_pm_worktree_at_safe_boundary(&outcome.worktree)
         .expect_err("safe boundary must reject corrupt local identity");
 
-    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .expect("reload PM prefs")
         .worktree_freshness
         .expect("identity inspection failure freshness");

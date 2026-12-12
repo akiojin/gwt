@@ -657,6 +657,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema4)
         }
+        "agent.registry.restore_schema5" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema5)
+        }
         "agent.registry.status" => {
             reject_unknown_params(params, &["source_key"], &envelope.operation)?;
             let source_key: Option<String> = serde_json::from_value(
@@ -4801,6 +4805,8 @@ mod tests {
         assert!(parse_operation("agent.registry.restore_schema3", &json!({"force":true})).is_err());
         assert!(parse_operation("agent.registry.restore_schema4", &json!({})).is_ok());
         assert!(parse_operation("agent.registry.restore_schema4", &json!({"force":true})).is_err());
+        assert!(parse_operation("agent.registry.restore_schema5", &json!({})).is_ok());
+        assert!(parse_operation("agent.registry.restore_schema5", &json!({"force":true})).is_err());
         assert!(parse_operation("agent.registry.status", &json!({})).is_ok());
         assert!(parse_operation(
             "agent.registry.status",
@@ -8856,7 +8862,7 @@ mod tests {
             crate::pm_registry::pm_repository_key(&pm)
         );
         crate::pm_registry::save_pm_prefs(
-            &project.join("project-state/pm.json"),
+            &project.join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: "pm-session".into(),
