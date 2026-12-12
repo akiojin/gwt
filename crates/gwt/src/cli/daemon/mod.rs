@@ -479,6 +479,10 @@ fn start_daemon<E: CliEnv>(
             // flush its readiness lines while the serve loop is still
             // running. Returning the buffer-only `out` here would mean
             // those lines are visible only after shutdown.
+            // Issue #8121: this process serves every Work update of the
+            // project, so it appends them instead of rewriting the history.
+            #[cfg(not(test))]
+            gwt_core::workspace_projection::enable_work_items_overlay_writes();
             server::serve_blocking(scope, endpoint_path, startup_intent, env.stdout())
         }
     }

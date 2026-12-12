@@ -552,9 +552,20 @@ fn sync_issue_cache_from_remote_with_page_cache(
     let cache = Cache::new(cache_root.to_path_buf());
     let ledger = BudgetLedger::global();
     let policy = ThrottlePolicy::current();
+    // Issue #8121: most listed Issues are unchanged. Decide that from the
+    // metadata file and the shared summary list, without opening the body,
+    // the comments, or the SPEC sections of every Issue on every scan.
+    let cached_bodies = cache.list_summaries().map_err(|err| err.to_string())?;
+    let cached_bodies = cached_bodies
+        .iter()
+        .map(|summary| (summary.number, summary.body.as_str()))
+        .collect::<BTreeMap<_, _>>();
     for listed_snapshot in &snapshots {
         gwt_core::operation_deadline::ensure_remaining("Issue cache entry")
             .map_err(|error| error.to_string())?;
+        if listed_snapshot_needs_no_write(&cache, &cached_bodies, listed_snapshot, reuse_pages) {
+            continue;
+        }
         // A targeted read may be newer than a page retained by a failed scan.
         // Bind the comparison to this generation so a concurrent writer wins.
         let generation = cache
@@ -622,19 +633,23 @@ fn sync_issue_cache_from_remote_with_page_cache(
         })
         .map(|snapshot| snapshot.number)
         .collect::<BTreeSet<_>>();
-    for entry in cache.list_entries().map_err(|err| err.to_string())? {
-        let number = entry.snapshot.number;
+    // The census reads state and labels only, so the summary list suffices.
+    for entry in cache
+        .list_summaries()
+        .map_err(|err| err.to_string())?
+        .iter()
+    {
+        let number = IssueNumber(entry.number);
         let queued = queued_numbers.contains(&number);
         let queue_labeled = entry
-            .snapshot
             .labels
             .iter()
             .any(|label| label.eq_ignore_ascii_case("gwt-queued"));
         if queued {
-            if entry.snapshot.state == IssueState::Open && queue_labeled {
+            if entry.state == IssueState::Open && queue_labeled {
                 continue;
             }
-        } else if entry.snapshot.state != IssueState::Open || !queue_labeled {
+        } else if entry.state != IssueState::Open || !queue_labeled {
             continue;
         }
         // Read generation before reloading the entry. A writer between either
@@ -683,6 +698,46 @@ fn sync_issue_cache_from_remote_with_page_cache(
     }
     write_issue_cache_refresh_meta_at(cache_root, ISSUE_CACHE_TTL, fetched_at)?;
     Ok(())
+}
+
+/// Whether the refresh loop would leave this listed Issue untouched. Every
+/// `true` mirrors one of the loop's own `continue` decisions; `false` falls
+/// through to the full read, so an unreadable or racing entry stays correct.
+fn listed_snapshot_needs_no_write(
+    cache: &Cache,
+    cached_bodies: &BTreeMap<u64, &str>,
+    listed: &IssueSnapshot,
+    reuse_pages: bool,
+) -> bool {
+    let Some(cached_body) = cached_bodies.get(&listed.number.0) else {
+        return false;
+    };
+    let Some(meta) = cache.load_meta(listed.number) else {
+        return false;
+    };
+    if UtcTimestamp::parse_from_rfc3339(&meta.updated_at)
+        .ok()
+        .zip(UtcTimestamp::parse_from_rfc3339(&listed.updated_at.0).ok())
+        .is_some_and(|(cached, listed)| cached > listed)
+    {
+        return true;
+    }
+    if meta.updated_at != listed.updated_at.0 {
+        return false;
+    }
+    if is_spec_issue(listed) {
+        return meta.author_login.is_some();
+    }
+    reuse_pages
+        && meta.generation.is_some()
+        && meta.comment_ids.is_empty()
+        && listed.comments.is_empty()
+        && meta.number == listed.number.0
+        && meta.author_login == listed.author_login
+        && meta.title == listed.title
+        && meta.labels == listed.labels
+        && (meta.state == "closed") == (listed.state == IssueState::Closed)
+        && *cached_body == listed.body
 }
 
 /// Refresh exactly one Issue snapshot, including comments required by

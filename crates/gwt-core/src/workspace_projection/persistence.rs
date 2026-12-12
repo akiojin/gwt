@@ -2273,7 +2273,7 @@ fn load_split_root_workspace_state_for_preflight_locked(
     work_event_root: &Path,
     current_path: &Path,
     work_items_path: &Path,
-) -> Result<(WorkspaceProjection, WorkItemsProjection, bool)> {
+) -> Result<(WorkspaceProjection, Arc<WorkItemsProjection>, bool)> {
     let mut projection = match load_workspace_projection_from_path(current_path)? {
         Some(projection) => projection,
         None => WorkspaceProjection::default_for_project(project_state_root),
@@ -2285,16 +2285,16 @@ fn load_split_root_workspace_state_for_preflight_locked(
         work_event_root,
         work_items_path,
     ) {
-        if let Some(work_items) = load_workspace_work_items_from_path(&source)? {
+        if let Some(work_items) = load_shared_workspace_work_items_from_path(&source)? {
             return Ok((projection, work_items, true));
         }
     }
     Ok((
         projection,
-        WorkItemsProjection {
+        Arc::new(WorkItemsProjection {
             updated_at: UtcTimestamp::now(),
             work_items: Vec::new(),
-        },
+        }),
         false,
     ))
 }
@@ -2445,11 +2445,7 @@ fn transact_workspace_state_for_work_event_root_with_commit_policy<T>(
                 allow_successor_supersession,
                 update,
             )?;
-            transaction.external_commit = Some(ExternalWorkspaceCommit {
-                operation_id: external_operation_id.to_string(),
-                phase: ExternalWorkspaceCommitPhase::Prepared,
-                reconciliation_work_items_path: None,
-            });
+            transaction.stage_external_commit(external_operation_id)?;
             write_new_workspace_state_transaction_markers(&transaction)?;
             Ok(result)
         },
@@ -2558,6 +2554,11 @@ struct PendingWorkspaceStateTransaction {
     projection: WorkspaceProjection,
     #[serde(default)]
     work_items: Option<WorkItemsProjection>,
+    /// Issue #8121: the stored form of `work_items` when the marker holds the
+    /// Works this transaction changed in place of all of them. A marker keeps
+    /// the form it was first written in, so its payload hash stays the same.
+    #[serde(skip)]
+    work_items_delta: Option<works_overlay::WorkItemsDelta>,
     #[serde(default)]
     events_path: Option<PathBuf>,
     #[serde(default)]
@@ -2568,6 +2569,144 @@ struct PendingWorkspaceStateTransaction {
     journal_entries: Vec<WorkspaceJournalEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_commit: Option<ExternalWorkspaceCommit>,
+}
+
+impl PendingWorkspaceStateTransaction {
+    /// Stage this transaction behind `operation_id`'s external commit.
+    fn stage_external_commit(&mut self, operation_id: &str) -> Result<()> {
+        self.external_commit = Some(ExternalWorkspaceCommit {
+            operation_id: operation_id.to_string(),
+            phase: ExternalWorkspaceCommitPhase::Prepared,
+            reconciliation_work_items_path: None,
+        });
+        self.work_items_delta = self.marker_delta()?;
+        Ok(())
+    }
+
+    /// The Works this transaction changed, when its marker may store those
+    /// in place of the whole history.
+    fn marker_delta(&self) -> Result<Option<works_overlay::WorkItemsDelta>> {
+        match self.work_items.as_ref() {
+            Some(work_items) => works_overlay::delta_for_marker(
+                &self.work_items_path,
+                self.work_items_precondition.as_deref(),
+                work_items,
+            ),
+            None => Ok(None),
+        }
+    }
+
+    /// The stored form of a marker that holds `delta` in place of the Works.
+    fn delta_marker<'a>(
+        &'a self,
+        delta: &'a works_overlay::WorkItemsDelta,
+    ) -> PendingWorkspaceStateTransactionDeltaMarker<'a> {
+        PendingWorkspaceStateTransactionDeltaMarker {
+            version: self.version,
+            transaction_id: &self.transaction_id,
+            current_path: &self.current_path,
+            work_items_path: &self.work_items_path,
+            current_precondition: &self.current_precondition,
+            work_items_precondition: &self.work_items_precondition,
+            projection: &self.projection,
+            work_items: None,
+            work_items_delta: delta,
+            events_path: &self.events_path,
+            events: &self.events,
+            journal_path: &self.journal_path,
+            journal_entries: &self.journal_entries,
+            external_commit: &self.external_commit,
+        }
+    }
+}
+
+/// Issue #8121: a marker that stores the Works its transaction changed, in
+/// place of `work_items`, relative to the Works `work_items_precondition`
+/// names. Field for field the stored form of
+/// [`PendingWorkspaceStateTransaction`] otherwise.
+#[derive(Serialize)]
+struct PendingWorkspaceStateTransactionDeltaMarker<'a> {
+    version: u32,
+    transaction_id: &'a Option<String>,
+    current_path: &'a Path,
+    work_items_path: &'a Path,
+    current_precondition: &'a Option<String>,
+    work_items_precondition: &'a Option<String>,
+    projection: &'a WorkspaceProjection,
+    work_items: Option<()>,
+    work_items_delta: &'a works_overlay::WorkItemsDelta,
+    events_path: &'a Option<PathBuf>,
+    events: &'a [WorkEvent],
+    journal_path: &'a Option<PathBuf>,
+    journal_entries: &'a [WorkspaceJournalEntry],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_commit: &'a Option<ExternalWorkspaceCommit>,
+}
+
+/// Every stored marker form: the whole transaction, or its delta form.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPendingWorkspaceStateTransaction {
+    version: u32,
+    #[serde(default)]
+    transaction_id: Option<String>,
+    current_path: PathBuf,
+    work_items_path: PathBuf,
+    #[serde(default)]
+    current_precondition: Option<String>,
+    #[serde(default)]
+    work_items_precondition: Option<String>,
+    projection: WorkspaceProjection,
+    #[serde(default)]
+    work_items: Option<WorkItemsProjection>,
+    #[serde(default)]
+    work_items_delta: Option<works_overlay::WorkItemsDelta>,
+    #[serde(default)]
+    events_path: Option<PathBuf>,
+    #[serde(default)]
+    events: Vec<WorkEvent>,
+    #[serde(default)]
+    journal_path: Option<PathBuf>,
+    #[serde(default)]
+    journal_entries: Vec<WorkspaceJournalEntry>,
+    #[serde(default)]
+    external_commit: Option<ExternalWorkspaceCommit>,
+}
+
+/// Decode a stored marker. A delta marker's Works are rebuilt from the Works
+/// its precondition names; against any other state the transaction is already
+/// published or superseded, and it carries no Works to write, exactly as a
+/// whole marker whose precondition no longer holds writes none.
+fn decode_pending_workspace_state_transaction(
+    bytes: &[u8],
+) -> Result<PendingWorkspaceStateTransaction> {
+    let stored: StoredPendingWorkspaceStateTransaction = serde_json::from_slice(bytes)
+        .map_err(|error| classify_json_decode_error("workspace state transaction json", error))?;
+    let work_items = match (stored.work_items, stored.work_items_delta.as_ref()) {
+        (Some(work_items), _) => Some(work_items),
+        (None, Some(delta)) => works_overlay::materialize_delta(
+            &stored.work_items_path,
+            stored.work_items_precondition.as_deref(),
+            delta,
+        )?,
+        (None, None) => None,
+    };
+    Ok(PendingWorkspaceStateTransaction {
+        version: stored.version,
+        transaction_id: stored.transaction_id,
+        current_path: stored.current_path,
+        work_items_path: stored.work_items_path,
+        current_precondition: stored.current_precondition,
+        work_items_precondition: stored.work_items_precondition,
+        projection: stored.projection,
+        work_items,
+        work_items_delta: stored.work_items_delta,
+        events_path: stored.events_path,
+        events: stored.events,
+        journal_path: stored.journal_path,
+        journal_entries: stored.journal_entries,
+        external_commit: stored.external_commit,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -2766,6 +2905,10 @@ mod coordinator_read_retry_hook {
 fn workspace_state_file_fingerprint(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
 
+    // Issue #8121: Works are their file plus the overlay beside it.
+    if let Some(fingerprint) = works_overlay::logical_fingerprint(path)? {
+        return Ok(fingerprint);
+    }
     match fs::read(path) {
         Ok(bytes) => {
             let mut hasher = Sha256::new();
@@ -2856,11 +2999,7 @@ pub fn transact_workspace_state_at_with_commit<T>(
             false,
             update,
         )?;
-        transaction.external_commit = Some(ExternalWorkspaceCommit {
-            operation_id: external_operation_id.to_string(),
-            phase: ExternalWorkspaceCommitPhase::Prepared,
-            reconciliation_work_items_path: None,
-        });
+        transaction.stage_external_commit(external_operation_id)?;
         write_new_workspace_state_transaction_markers(&transaction)?;
         Ok(result)
     })?;
@@ -3030,8 +3169,12 @@ fn external_workspace_transaction_payload_hash(
 ) -> Result<String> {
     use sha2::{Digest, Sha256};
 
-    let mut value = serde_json::to_value(transaction)
-        .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
+    // The hash covers the payload as its marker stores it.
+    let mut value = match transaction.work_items_delta.as_ref() {
+        Some(delta) => serde_json::to_value(transaction.delta_marker(delta)),
+        None => serde_json::to_value(transaction),
+    }
+    .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
     if let Some(phase) = value.pointer_mut("/external_commit/phase") {
         *phase = serde_json::Value::String("prepared".to_string());
     }
@@ -3192,6 +3335,7 @@ fn build_workspace_state_transaction_locked<T>(
     }
 
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: workspace_state_transaction_version_for_events_path(
             (!events.is_empty()).then_some(events_path),
         ),
@@ -3370,6 +3514,7 @@ pub fn update_workspace_projection_with_journal_for_work_event_root(
             None => Vec::new(),
         };
         let transaction = PendingWorkspaceStateTransaction {
+            work_items_delta: None,
             version: workspace_state_transaction_version_for_events_path(events_path.as_deref()),
             transaction_id: Some(Uuid::new_v4().to_string()),
             current_path: current_path.clone(),
@@ -3633,6 +3778,7 @@ pub fn update_workspace_projection_with_journal_for_resolved_work_target_with_pr
             Vec::new()
         };
         let transaction = PendingWorkspaceStateTransaction {
+            work_items_delta: None,
             version: workspace_state_transaction_version_for_events_path(events_path.as_deref()),
             transaction_id: Some(Uuid::new_v4().to_string()),
             current_path: current_path.clone(),
@@ -4767,8 +4913,26 @@ fn read_workspace_work_items_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// [`load_workspace_work_items_from_path`] for a reader that does not change
+/// the Works: a host shares the projection it holds instead of copying it.
+fn load_shared_workspace_work_items_from_path(
+    path: &Path,
+) -> Result<Option<Arc<WorkItemsProjection>>> {
+    if works_overlay::reads_enabled() {
+        let _io = io_profile::span(ProjectionIoPhase::Load);
+        return works_overlay::shared_works(path);
+    }
+    Ok(load_workspace_work_items_from_path(path)?.map(Arc::new))
+}
+
 pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
     let _io = io_profile::span(ProjectionIoPhase::Load);
+    if works_overlay::reads_enabled() {
+        // Issue #8121: a host reuses the projection it already decoded.
+        return Ok(
+            works_overlay::logical_works(path)?.map(|works| works.projection.as_ref().clone())
+        );
+    }
     read_workspace_work_items_bytes(path)?
         .map(|bytes| decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?))
         .transpose()
@@ -4789,6 +4953,11 @@ fn validate_watcher_work_items_from_path(
     path: &Path,
     accepted: &Mutex<Option<[u8; 32]>>,
 ) -> Result<()> {
+    if works_overlay::reads_enabled() {
+        // Issue #8121: the host's shared projection was decoded from exactly
+        // these files, or is decoded now.
+        return works_overlay::logical_works(path).map(|_| ());
+    }
     let Some(bytes) = read_workspace_work_items_bytes(path)? else {
         return Ok(());
     };
@@ -4799,7 +4968,8 @@ fn validate_watcher_work_items_from_path(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         != Some(digest)
     {
-        decode_workspace_work_items(path, &bytes, &detachments)?;
+        // The overlay is validated by every reader that folds it in.
+        decode_workspace_work_items_with_overlay(path, &bytes, &detachments, None)?;
         *accepted
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(digest);
@@ -4812,13 +4982,35 @@ fn decode_workspace_work_items(
     bytes: &[u8],
     detachments: &ContainerDetachments,
 ) -> Result<WorkItemsProjection> {
+    let overlay = works_overlay::read_overlay_bytes(path)?;
+    decode_workspace_work_items_with_overlay(path, bytes, detachments, overlay.as_deref())
+}
+
+/// Decode `works.json` bytes and fold in the overlay records captured with
+/// them (Issue #8121).
+fn decode_workspace_work_items_with_overlay(
+    path: &Path,
+    bytes: &[u8],
+    detachments: &ContainerDetachments,
+    overlay: Option<&[u8]>,
+) -> Result<WorkItemsProjection> {
+    let mut items = strict_decode_work_items(path, bytes)?;
+    works_overlay::apply_to_raw(path, bytes, overlay, &mut items)?;
+    finish_decoded_work_items(&mut items, detachments);
+    Ok(items)
+}
+
+fn strict_decode_work_items(path: &Path, bytes: &[u8]) -> Result<WorkItemsProjection> {
     let _io = io_profile::span(ProjectionIoPhase::Load);
     #[cfg(any(test, feature = "test-support"))]
     run_before_work_items_decode();
     #[cfg(debug_assertions)]
     mark_playwright_work_items_decode_started(path);
-    let mut items: WorkItemsProjection = serde_json::from_slice(bytes)
-        .map_err(|error| WorkspaceStateLoadError::json(path, error))?;
+    serde_json::from_slice(bytes).map_err(|error| WorkspaceStateLoadError::json(path, error).into())
+}
+
+/// The read-time migrations every decoded projection goes through.
+fn finish_decoded_work_items(items: &mut WorkItemsProjection, detachments: &ContainerDetachments) {
     for item in &mut items.work_items {
         if item.title == "Workspace" {
             item.title = "Work".to_string();
@@ -4831,10 +5023,9 @@ fn decode_workspace_work_items(
         }
     }
     items.refresh_derived_progress_summaries();
-    remove_detached_containers(&mut items, detachments);
+    remove_detached_containers(items, detachments);
     // Issue #4508: derive summaries before compaction freezes the replay base.
     items.compact_inline_events();
-    Ok(items)
 }
 
 #[cfg(debug_assertions)]
@@ -4864,6 +5055,15 @@ fn mark_playwright_work_items_decode_started(path: &Path) {
     let _ = fs::write(directory.join("resumed"), b"resumed\n");
 }
 
+/// [`load_or_synthesize_workspace_work_items`] for a reader that does not
+/// change the Works: a host shares the projection it holds instead of
+/// copying the whole history (Issue #8121).
+pub fn load_or_synthesize_shared_workspace_work_items(
+    repo_path: &Path,
+) -> Result<Arc<WorkItemsProjection>> {
+    load_or_synthesize_workspace_work_items_profiled(repo_path).map(|(work_items, _, _)| work_items)
+}
+
 pub fn load_or_synthesize_workspace_work_items(repo_path: &Path) -> Result<WorkItemsProjection> {
     let current_path = gwt_workspace_projection_path_for_repo_path(repo_path);
     let journal_path = gwt_workspace_journal_path_for_repo_path(repo_path);
@@ -4881,7 +5081,7 @@ pub fn load_or_synthesize_workspace_work_items(repo_path: &Path) -> Result<WorkI
 fn load_or_synthesize_workspace_work_items_profiled(
     repo_path: &Path,
 ) -> Result<(
-    WorkItemsProjection,
+    Arc<WorkItemsProjection>,
     WorkItemsLoadProfile,
     Option<WorkItemsFileSignature>,
 )> {
@@ -4894,8 +5094,20 @@ fn load_or_synthesize_workspace_work_items_profiled(
             &current_path,
             &work_items_path,
             |lock_wait_micros| {
+                if works_overlay::reads_enabled() {
+                    // Issue #8121: the host shares one decoded projection.
+                    if let Some(snapshot) = works_overlay::snapshot(&work_items_path)? {
+                        let signature = work_items_file_signature(&work_items_path);
+                        return Ok((
+                            WorkItemsReadSnapshot::Logical(snapshot),
+                            lock_wait_micros,
+                            signature,
+                        ));
+                    }
+                }
                 let snapshot = match fs::read(&work_items_path) {
                     Ok(bytes) => WorkItemsReadSnapshot::Persisted {
+                        overlay: works_overlay::read_overlay_bytes(&work_items_path)?,
                         bytes,
                         detachments: load_container_detachments(&work_items_path)?,
                     },
@@ -4921,10 +5133,20 @@ fn load_or_synthesize_workspace_work_items_profiled(
             },
         )?;
     let projection = match snapshot {
-        WorkItemsReadSnapshot::Persisted { bytes, detachments } => {
-            decode_workspace_work_items(&work_items_path, &bytes, &detachments)?
+        WorkItemsReadSnapshot::Persisted {
+            bytes,
+            detachments,
+            overlay,
+        } => Arc::new(decode_workspace_work_items_with_overlay(
+            &work_items_path,
+            &bytes,
+            &detachments,
+            overlay.as_deref(),
+        )?),
+        WorkItemsReadSnapshot::Logical(snapshot) => {
+            works_overlay::resolve(&work_items_path, snapshot)?.projection
         }
-        WorkItemsReadSnapshot::Synthesized(projection) => projection,
+        WorkItemsReadSnapshot::Synthesized(projection) => Arc::new(projection),
     };
     Ok((
         projection,
@@ -4944,7 +5166,9 @@ enum WorkItemsReadSnapshot {
     Persisted {
         bytes: Vec<u8>,
         detachments: ContainerDetachments,
+        overlay: Option<Vec<u8>>,
     },
+    Logical(works_overlay::LogicalWorksSnapshot),
     Synthesized(WorkItemsProjection),
 }
 
@@ -4952,6 +5176,8 @@ enum WorkItemsReadSnapshot {
 /// the lock. Missing files and empty files are deliberately distinct CAS inputs.
 pub(crate) struct WorkItemsIntakeSnapshot {
     files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// Issue #8121: the overlay that extends the captured `works.json`.
+    overlay: (PathBuf, Option<Vec<u8>>),
     has_local_path: bool,
 }
 
@@ -4975,8 +5201,11 @@ impl WorkItemsIntakeSnapshot {
             .into_iter()
             .map(|path| Ok((path.clone(), read_intake_snapshot_file(&path)?)))
             .collect::<Result<_>>()?;
+        let overlay_path = works_overlay::overlay_path(works_path);
+        let overlay = read_intake_snapshot_file(&overlay_path)?;
         let snapshot = Self {
             files,
+            overlay: (overlay_path, overlay),
             has_local_path: local_path.is_some(),
         };
         snapshot.check_container_repair_snapshot()?;
@@ -4999,12 +5228,16 @@ impl WorkItemsIntakeSnapshot {
                 )));
             }
         }
-        for (path, expected) in &self.files {
+        for (path, expected) in self.captured_files() {
             if read_intake_snapshot_file(path)? != *expected {
                 return Err(GwtError::WorkEventsIntakeSnapshotChanged);
             }
         }
         Ok(())
+    }
+
+    fn captured_files(&self) -> impl Iterator<Item = &(PathBuf, Option<Vec<u8>>)> {
+        self.files.iter().chain(std::iter::once(&self.overlay))
     }
 
     pub(crate) fn commit_container_repair(
@@ -5054,8 +5287,11 @@ impl WorkItemsIntakeSnapshot {
                     Ok((path, bytes))
                 })
                 .collect::<Result<_>>()?;
+            let overlay_path = works_overlay::overlay_path(works_path);
+            let overlay = read_intake_snapshot_file(&overlay_path)?;
             Ok(Self {
                 files,
+                overlay: (overlay_path, overlay),
                 has_local_path: local_path.is_some(),
             })
         })
@@ -5076,7 +5312,14 @@ impl WorkItemsIntakeSnapshot {
         let (path, bytes) = &self.files[0];
         bytes
             .as_ref()
-            .map(|bytes| decode_workspace_work_items(path, bytes, &detachments))
+            .map(|bytes| {
+                decode_workspace_work_items_with_overlay(
+                    path,
+                    bytes,
+                    &detachments,
+                    self.overlay.1.as_deref(),
+                )
+            })
             .transpose()
     }
 
@@ -5087,8 +5330,10 @@ impl WorkItemsIntakeSnapshot {
         bytes
             .as_ref()
             .map(|bytes| {
-                serde_json::from_slice(bytes)
-                    .map_err(|error| WorkspaceStateLoadError::json(path, error).into())
+                let mut raw: WorkItemsProjection = serde_json::from_slice(bytes)
+                    .map_err(|error| WorkspaceStateLoadError::json(path, error))?;
+                works_overlay::apply_to_raw(path, bytes, self.overlay.1.as_deref(), &mut raw)?;
+                Ok(raw)
             })
             .transpose()
     }
@@ -5111,7 +5356,7 @@ impl WorkItemsIntakeSnapshot {
     /// A size mismatch already rules out publication. Matching sizes still
     /// require the final byte comparison under the writer lock.
     pub(crate) fn input_length_changed(&self) -> bool {
-        self.files.iter().any(|(path, captured)| {
+        self.captured_files().any(|(path, captured)| {
             fs::metadata(path).is_ok_and(|current| {
                 current.is_file()
                     && captured.as_ref().map(|bytes| bytes.len() as u64) != Some(current.len())
@@ -5175,10 +5420,20 @@ impl WorkItemsIntakeSnapshot {
             self.apply_detachments(&mut projection)?;
         }
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
-        let replaced = self.files[0].1.as_deref().map(|previous| {
-            let raw = ReplacedWorkItemsPublication::decode_projection(previous);
-            ReplacedWorkItemsPublication::new(previous, raw, proofs)
-        });
+        let replaced = self.files[0]
+            .1
+            .as_deref()
+            .map(|previous| {
+                let raw = ReplacedWorkItemsPublication::decode_projection(previous);
+                ReplacedWorkItemsPublication::logical(
+                    &self.files[0].0,
+                    previous,
+                    raw,
+                    proofs,
+                    self.overlay.1.as_deref(),
+                )
+            })
+            .transpose()?;
         let (mut accepted, promotable) =
             projected_close_events_for_publication(&projection, replaced.as_ref(), inherit)?;
         let base_appends = plan_close_proof_base(&self.files[0].0, &mut accepted, promotable)?;
@@ -5196,7 +5451,7 @@ impl WorkItemsIntakeSnapshot {
     pub(crate) fn commit(&self, prepared: Option<&PreparedWorkItemsPublication>) -> Result<()> {
         let works_path = &self.files[0].0;
         with_workspace_work_items_lock(works_path, || {
-            for (path, expected) in &self.files {
+            for (path, expected) in self.captured_files() {
                 if read_intake_snapshot_file(path)? != *expected {
                     return Err(GwtError::WorkEventsIntakeSnapshotChanged);
                 }
@@ -5326,6 +5581,8 @@ struct WorkItemsFileSignature {
     mtime: std::time::SystemTime,
     size: u64,
     detachments: Option<(std::time::SystemTime, u64)>,
+    /// Issue #8121: updates appended beside an unchanged `works.json`.
+    overlay: Option<(std::time::SystemTime, u64)>,
 }
 
 fn work_items_file_signature(path: &Path) -> Option<WorkItemsFileSignature> {
@@ -5334,6 +5591,9 @@ fn work_items_file_signature(path: &Path) -> Option<WorkItemsFileSignature> {
         mtime: metadata.modified().ok()?,
         size: metadata.len(),
         detachments: fs::metadata(container_detachments_path(path))
+            .ok()
+            .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len()))),
+        overlay: fs::metadata(works_overlay::overlay_path(path))
             .ok()
             .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len()))),
     })
@@ -5383,11 +5643,13 @@ impl WorkItemsCache {
                 },
             ));
         }
+        // Issue #8121: the stale copy must not keep the host's shared
+        // projection from being updated in place.
+        self.entries.remove(&work_items_path);
         let (projection, profile, signature) =
             load_or_synthesize_workspace_work_items_profiled(repo_path)?;
         #[cfg(test)]
         run_after_profiled_work_items_load();
-        let projection = std::sync::Arc::new(projection);
         self.store_shared(&work_items_path, projection.clone(), signature);
         Ok((projection, profile))
     }
@@ -5503,6 +5765,10 @@ fn save_workspace_work_items_projection_with_close_proofs(
     inherit: bool,
 ) -> Result<()> {
     let _io = io_profile::span(ProjectionIoPhase::Save);
+    // Issue #8121: a small update is appended beside the file it extends.
+    if inherit && works_overlay::try_append(path, projection)? {
+        return Ok(());
+    }
     // An ordinary save refuses a syntactically corrupt file before anything
     // else. Issue #8111: that strict decode is also the only decode of the
     // replaced projection, which grows with the Work history.
@@ -5534,9 +5800,19 @@ fn save_workspace_work_items_projection_with_close_proofs(
         }
     };
     let previous_proofs = read_intake_snapshot_file(&proofs_path)?;
+    let overlay = works_overlay::read_overlay_bytes(path)?;
     let replaced = previous_bytes
         .as_deref()
-        .map(|bytes| ReplacedWorkItemsPublication::new(bytes, raw, previous_proofs.as_deref()));
+        .map(|bytes| {
+            ReplacedWorkItemsPublication::logical(
+                path,
+                bytes,
+                raw,
+                previous_proofs.as_deref(),
+                overlay.as_deref(),
+            )
+        })
+        .transpose()?;
     let detachments = load_container_detachments(path)?;
     let has_detached_refs = projection.work_items.iter().any(|item| {
         detachments.get(&item.id).is_some_and(|removed| {
@@ -5910,10 +6186,7 @@ fn find_pending_workspace_state_transaction(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        let transaction: PendingWorkspaceStateTransaction = serde_json::from_slice(&bytes)
-            .map_err(|error| {
-                classify_json_decode_error("workspace state transaction json", error)
-            })?;
+        let transaction = decode_pending_workspace_state_transaction(&bytes)?;
         validate_pending_workspace_state_transaction(&transaction, marker_path)?;
 
         let Some(existing) = selected.as_ref() else {
@@ -6046,6 +6319,7 @@ fn workspace_state_transactions_match_except_external_publication_state(
         && left.work_items_precondition == right.work_items_precondition
         && left.projection == right.projection
         && left.work_items == right.work_items
+        && left.work_items_delta == right.work_items_delta
         && left.events_path == right.events_path
         && left.events == right.events
         && left.journal_path == right.journal_path
@@ -6148,8 +6422,23 @@ fn write_workspace_state_transaction_markers(
         transaction,
         &pending_workspace_state_transaction_path(&transaction.current_path),
     )?;
-    let bytes = serde_json::to_vec_pretty(transaction)
-        .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
+    // Issue #8121: a marker stores the Works its transaction changed. An
+    // externally coordinated transaction settles that form when it is staged
+    // and keeps it, because its receipt hashes the stored payload.
+    let computed;
+    let delta = match transaction.work_items_delta.as_ref() {
+        Some(delta) => Some(delta),
+        None if transaction.external_commit.is_none() => {
+            computed = transaction.marker_delta()?;
+            computed.as_ref()
+        }
+        None => None,
+    };
+    let bytes = match delta {
+        Some(delta) => serde_json::to_vec_pretty(&transaction.delta_marker(delta)),
+        None => serde_json::to_vec_pretty(transaction),
+    }
+    .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
     let coordinator_path = pending_workspace_state_transaction_coordinator_path(transaction);
     let mut marker_paths = pending_workspace_state_transaction_paths(transaction);
     marker_paths.sort_by_key(|path| coordinator_path.as_ref() != Some(path));
@@ -8755,6 +9044,13 @@ const MAX_CACHED_CLOSE_CANDIDATES: usize = 4096;
 #[path = "close_recovery_index.rs"]
 mod close_recovery_index;
 
+#[path = "works_overlay.rs"]
+mod works_overlay;
+pub use works_overlay::{
+    apply_stored_workspace_work_items_overlay, enable_work_items_overlay_writes,
+    enable_work_items_shared_reads, workspace_work_items_overlay_path,
+};
+
 struct LocalCloseCandidateOffsets {
     works_path: PathBuf,
     events_path: PathBuf,
@@ -8949,7 +9245,7 @@ fn recover_unprojected_workspace_work_events_locked(
             let mut bases = HashMap::new();
             let mut missing = 0usize;
             for event in &durable_events {
-                let proven = snapshot.events.get(&event.work_item_id);
+                let proven = snapshot.get(&event.work_item_id);
                 let Ok(digest) = close_event_projection_digest(event) else {
                     missing += 1;
                     continue;
@@ -9413,6 +9709,7 @@ pub fn update_workspace_projection_with_journal_paths_at(
         projection.project_root = project_root.to_path_buf();
         let entry = projection.apply_update(update, updated_at);
         let transaction = PendingWorkspaceStateTransaction {
+            work_items_delta: None,
             version: WORKSPACE_STATE_TRANSACTION_VERSION,
             transaction_id: Some(Uuid::new_v4().to_string()),
             current_path: current_path.to_path_buf(),
@@ -10178,7 +10475,15 @@ fn workspace_close_projection_proofs_path(works_path: &Path) -> PathBuf {
     works_path.with_extension("close-proofs.json")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The longest input this thread has hashed for a close proof.
+    static CLOSE_PROJECTION_LONGEST_HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn close_projection_hash(bytes: &[u8]) -> String {
+    #[cfg(test)]
+    CLOSE_PROJECTION_LONGEST_HASHED.with(|longest| longest.set(longest.get().max(bytes.len())));
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -10349,8 +10654,41 @@ impl ReplacedWorkItemsPublication {
         serde_json::from_slice(bytes).ok()
     }
 
+    /// The publication a save replaces as its readers saw it: the stored
+    /// bytes with the overlay records that extend them (Issue #8121).
+    fn logical(
+        works_path: &Path,
+        bytes: &[u8],
+        mut raw: Option<WorkItemsProjection>,
+        proofs: Option<&[u8]>,
+        overlay: Option<&[u8]>,
+    ) -> Result<Self> {
+        let overrides = match raw.as_mut() {
+            Some(raw) => works_overlay::apply_to_raw(works_path, bytes, overlay, raw)?,
+            None => works_overlay::ProofOverrides::new(),
+        };
+        let mut replaced = Self::new(bytes, raw, proofs);
+        if let Some(proof) = replaced.proof.as_mut() {
+            works_overlay::apply_proof_overrides(&mut proof.events, overrides);
+        }
+        Ok(replaced)
+    }
+
     fn new(bytes: &[u8], raw: Option<WorkItemsProjection>, proofs: Option<&[u8]>) -> Self {
         let hash = close_projection_hash(bytes);
+        let proof = proofs.and_then(|proofs| {
+            close_projection_snapshot_for_hash(&hash, proofs)
+                .ok()
+                .flatten()
+        });
+        Self::with_hash(hash, raw, proof)
+    }
+
+    fn with_hash(
+        hash: String,
+        raw: Option<WorkItemsProjection>,
+        proof: Option<CloseProjectionSnapshot>,
+    ) -> Self {
         let raw = raw.map(|raw| {
             let mut events = BTreeMap::new();
             let events = collect_projected_close_events(&raw, &mut events)
@@ -10360,11 +10698,6 @@ impl ReplacedWorkItemsPublication {
                     other => other.to_string(),
                 });
             (raw, events)
-        });
-        let proof = proofs.and_then(|proofs| {
-            close_projection_snapshot_for_hash(&hash, proofs)
-                .ok()
-                .flatten()
         });
         Self { hash, raw, proof }
     }
@@ -10412,7 +10745,11 @@ fn has_matching_close_projection_snapshot(
 
 fn load_matching_close_projection_snapshot(
     works_path: &Path,
-) -> Result<Option<CloseProjectionSnapshot>> {
+) -> Result<Option<works_overlay::CloseProof>> {
+    if works_overlay::reads_enabled() {
+        // Issue #8121: a host already holds these Works and their proof.
+        return works_overlay::held_close_proof(works_path);
+    }
     let proofs_path = workspace_close_projection_proofs_path(works_path);
     validate_workspace_local_close_path(&proofs_path)?;
     let bytes = read_intake_snapshot_file(works_path)?;
@@ -10420,7 +10757,15 @@ fn load_matching_close_projection_snapshot(
     let (Some(bytes), Some(proofs)) = (bytes, proofs) else {
         return Ok(None);
     };
-    close_projection_snapshot_for_hash(&close_projection_hash(&bytes), &proofs)
+    let Some(snapshot) =
+        close_projection_snapshot_for_hash(&close_projection_hash(&bytes), &proofs)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(works_overlay::CloseProof::new(
+        snapshot.events,
+        works_overlay::proof_overrides(works_path, &bytes)?,
+    )))
 }
 
 fn collect_projected_close_events(
@@ -10836,7 +11181,10 @@ fn publish_work_items_with_close_proofs(
     // Works write leaves current evidence usable; a completed write selects
     // next evidence. Existing transaction recovery needs no new wire fields.
     write_atomic(&proofs_path, &prepared.proofs)?;
-    write_atomic(path, &prepared.projection)
+    write_atomic(path, &prepared.projection)?;
+    // Issue #8121: the publication holds every overlay record. One that
+    // outlives a failed removal names the replaced bytes and is ignored.
+    works_overlay::discard(path)
 }
 
 fn validate_exact_work_machine_local_close_events_read_only(
@@ -10869,7 +11217,7 @@ fn validate_exact_work_machine_local_close_events_read_only(
             let proven = compacted_proof
                 .as_ref()
                 .and_then(Option::as_ref)
-                .and_then(|snapshot| snapshot.events.get(&item.id));
+                .and_then(|snapshot| snapshot.get(&item.id));
             let digest = close_event_projection_digest(&durable_event)?;
             if proven.and_then(|events| events.get(&durable_event.id)) == Some(&digest) {
                 continue;
