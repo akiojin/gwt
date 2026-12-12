@@ -3029,7 +3029,8 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--active/);
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--blocked/);
   assert.match(indexHtml, /<span class="op-status-strip__label">Running<\/span>/);
-  assert.match(indexHtml, /<span class="op-status-strip__label">Errors<\/span>/);
+  // Issue #8516: the strip counts agent runtime errors, not error notifications.
+  assert.match(indexHtml, /<span class="op-status-strip__label" title="Agents with runtime errors\. Error notifications are counted on the notification bell\.">Agent errors<\/span>/);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });
@@ -4856,4 +4857,22 @@ test("Issue #7646: the shared header opens the agent ledger", () => {
   assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
   // Issue #7649: the rail's Agents is the project's agents screen.
   assert.match(appSource, /surface === "agents" \? openAgents\("project"\) : openSurface\(surface\)/);
+});
+
+// Issue #8516: the strip never wraps or overflows; long values are cut with an
+// ellipsis (full text in title) and low-priority cells give way on narrow widths.
+test("Status strip stays on one line, ellipsizes long values and hides secondary cells when narrow", () => {
+  const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+  const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
+  const rule = selector => css.match(new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`))?.[2] || "";
+  assert.match(rule(".op-status-strip"), /overflow:\s*hidden/);
+  assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
+  assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
+  assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
+  assert.match(css, /@media \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
+  const { document } = parseHTML(indexHtml);
+  for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
+    assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
+  }
+  assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued Issues automatically/);
 });

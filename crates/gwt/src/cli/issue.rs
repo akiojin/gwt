@@ -15857,8 +15857,10 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let server_stop = Arc::clone(&stop);
         let server = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(1);
-            while !server_stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            // SPEC #4740: the daemon serves until the test stops it. A lifetime
+            // measured from spawn turned a slow second client into a cache
+            // fallback (`unknown_issue`) under load.
+            while !server_stop.load(Ordering::Acquire) {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -15964,7 +15966,7 @@ mod tests {
         );
         // Issue #7569: the daemon still counts a live pane after its launch
         // binding disappears. A stale Open row is only an observation.
-        let prefs_before_stop = std::fs::read(&prefs_path).expect("prefs before stop");
+        let prefs_before_stop = std::fs::read(&prefs_path);
         let mut stop_out = String::new();
         let stop_result = run(
             &mut env,
@@ -15982,6 +15984,7 @@ mod tests {
         stop.store(true, Ordering::Release);
         server.join().expect("live daemon joins");
         result.expect("status");
+        let prefs_before_stop = prefs_before_stop.expect("prefs before stop");
 
         let status: serde_json::Value = serde_json::from_str(out.trim()).expect("status JSON");
         assert_eq!(status["queue"], serde_json::json!([]));
@@ -22608,8 +22611,10 @@ command = "my-agent-cli"
         let stop = Arc::new(AtomicBool::new(false));
         let server_stop = Arc::clone(&stop);
         let server = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while !server_stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            // SPEC #4740: every caller raises `stop` right after its CLI call
+            // returns, so the signal alone ends the accept loop. A deadline
+            // counted from spawn made a slow caller find no daemon at all.
+            while !server_stop.load(Ordering::Acquire) {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

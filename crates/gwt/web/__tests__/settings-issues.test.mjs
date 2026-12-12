@@ -9,6 +9,7 @@ import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
 import * as uiContent from "../ui-content.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "../hook-center-panel.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js";
+import { shortIdentifier } from "../time-format.js";
 
 const source = readFileSync(new URL("../settings-surface.js", import.meta.url), "utf8");
 const candidateChoices = {
@@ -43,7 +44,7 @@ function selectValue(control, value) {
   option.selected = true;
 }
 function load(name, bindings = {}) {
-  bindings = { setControlExplanation, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
+  bindings = { setControlExplanation, shortIdentifier, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
   const open = source.indexOf("{", source.indexOf(")", start));
@@ -805,7 +806,9 @@ test("shared member tuning preserves custom values and target revision without c
   model.value = 'unlisted'; model.dispatchEvent(new Event('input'));
   assert.deepEqual(edits[0], [{ model: 'unlisted' }, { composing: false }]);
   assert.equal(panel.querySelector('[data-profile-field]'), null);
-  assert.match(panel.textContent, /exact-token/);
+  // Issue #8515: the revision is shortened; the exact token stays on hover.
+  assert.equal(panel.querySelector('[data-member-tuning-revision]').title, 'exact-token');
+  assert.doesNotMatch(panel.textContent, /exact-token/);
 });
 
 test("implementation execution controls preserve inheritance and offer only supported permission skipping", () => {

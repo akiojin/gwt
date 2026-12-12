@@ -159,7 +159,7 @@ test("the Notifications entry is the bell: unread count, error emphasis and draw
   chrome.setNotifications({ count: 120, hasError: true, open: true });
   assert.equal(bell.querySelector(".app-head__count").textContent, "99+", "the count is clamped");
   assert.equal(bell.dataset.hasError, "true", "state token emphasis hook");
-  assert.equal(bell.getAttribute("aria-label"), "Notifications (120 unread, includes errors)");
+  assert.equal(bell.getAttribute("aria-label"), "Notifications (120 unread, includes error notifications)");
   assert.equal(bell.getAttribute("aria-expanded"), "true");
 });
 

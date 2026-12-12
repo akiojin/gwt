@@ -974,14 +974,14 @@ exit 67
     const detail = surface.locator(".roster-detail");
     await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
     await detail.locator('[data-action="select-pm"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.launch_profile.agent_id).toBe("codex");
     const selectedPmSettings = JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings;
     await surface.locator('[data-tab="past"]').click();
     await page.locator("#op-pm-settings-button").click();
     await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
     await expect(surface.locator('[data-role="pm-project-operations"]')).toBeVisible();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
+    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(detail).toContainText("Saved Project Manager profile");
     expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings).toEqual(selectedPmSettings);
     expect(selectedPmSettings)

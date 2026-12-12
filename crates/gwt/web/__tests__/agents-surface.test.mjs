@@ -240,7 +240,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   assert.deepEqual([...preview.querySelectorAll(".roster-history-config")].map(node => node.textContent), [...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent));
   assert.equal(f.surface.selectMember("m2"), true);
   assert.ok(f.document.activeElement === f.surface.element.querySelector('.roster-row[data-member-id="m2"]'), "selection restores keyboard focus to the new selected row");
-  assert.deepEqual([...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent), ["—", "—", "—", "—"]);
+  assert.deepEqual([...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent), ["Not measured", "Not measured", "Not measured", "Not measured"]);
   assert.equal(f.surface.element.querySelector(".roster-detail .roster-open"), null, "idle members have no current terminal link");
   assert.equal(f.surface.selectMember("missing"), false);
 });
@@ -264,7 +264,8 @@ test("Agents current pill, row task and Now task open the exact assignment, whil
   assert.ok(task.isConnected && f.document.activeElement === task, "ordinary frames retain the native keyboard target");
   assert.equal(task.textContent, "Updated purpose");
   assert.equal(row.querySelector("h3").textContent, "Updated member");
-  assert.equal(row.querySelector(".roster-row-stats .roster-stat:last-child b").textContent, "6K");
+  // Issue #8512: statistics are shown in the member details only, not in the row.
+  assert.equal(row.querySelector(".roster-stat"), null);
   f.rosterModel.update(state => ({ ...state, members: [...state.members].reverse() })); f.flush();
   assert.deepEqual([...row.parentElement.children].map(node => node.dataset.memberId), ["m2", "m1"]);
   f.rosterModel.update(state => ({ ...state, members: [...state.members].reverse() })); f.flush();
@@ -985,15 +986,79 @@ test("PM entries reveal Team from Past with known and unknown members", async ()
 });
 
 
-test("Agents labels its project execution and opens the existing shared PM editor", async () => {
+// Issue #8511: the project execution line is not a PM state and leaves Agents;
+// the PM operations sit at the top of Team, above member registration.
+test("Agents shows no project execution line and puts the PM operations above registration", async () => {
   const { createProjectExecutionPolicyModel } = await import('../project-execution-policy-model.js');
   const policy = createProjectExecutionPolicyModel('alpha');
   const f = await fixture({ executionModel: policy.model });
-  assert.match(f.surface.element.querySelector('[data-project-execution-status]')?.textContent || '', /Alpha.*Unknown/);
-  let request = null; f.document.addEventListener('settings:open', event => { request = event.detail; });
-  [...f.surface.element.querySelectorAll('button')].find(button => button.textContent === 'Project Manager settings').click();
-  assert.deepEqual(request, { target: 'project-manager', surface_owner: 'pm' });
-  assert.deepEqual(f.added, []); f.surface.dispose();
+  assert.equal(f.surface.element.querySelector('[data-project-execution-status]'), null);
+  assert.ok(![...f.surface.element.querySelectorAll('button')].some(button => button.textContent === 'Project Manager settings'));
+  const team = f.surface.element.querySelector('.roster-team');
+  assert.equal(team.firstElementChild.dataset.role, 'pm-project-operations');
+  f.surface.dispose();
+});
+
+// Issue #8513: 0 differs from "not measured", the capacity names what it counts,
+// and the PM detail says which reasoning a launch actually uses.
+test("Agents tells 0 from not measured, names the member count, and states the PM's launch reasoning", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, issue_count: 0, pm_project_key: "project", traits: { reasoning_level: "high" } } : member) })); f.flush();
+  const statValues = () => [...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent);
+  f.surface.selectMember("m1"); f.flush();
+  assert.equal(statValues()[0], "0", "a measured zero reads 0");
+  const note = () => f.surface.element.querySelector(".roster-detail [data-effective-reasoning]");
+  assert.equal(note().hidden, false);
+  assert.match(note().textContent, /Reasoning at launch: High, from Traits\. It overrides the profile's Reasoning\./);
+  f.surface.selectMember("m2"); f.flush();
+  assert.deepEqual(statValues(), ["Not measured", "Not measured", "Not measured", "Not measured"]);
+  assert.ok(!note() || note().hidden, "an implementation member has no PM launch reasoning");
+  const capacity = f.surface.element.querySelector(".roster-capacity").textContent;
+  assert.doesNotMatch(capacity, /Concurrent capacity/);
+  assert.match(capacity, /Members available for implementation/);
+  assert.match(capacity, /not a limit on how many run at once/);
+  f.surface.dispose();
+});
+
+// Issue #8514: every disabled control says why, the only PM cannot be deleted
+// before the dialog opens, the configured PM is a badge, and an uploaded image
+// can be previewed and removed.
+test("Agents explains every disabled control and blocks deleting the PM before the dialog", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, pm_project_key: "project" } : member) })); f.flush();
+  const reason = button => button.getAttribute("aria-description") || "";
+  const register = f.surface.element.querySelector('.roster-capacity [data-action="add"]');
+  assert.equal(register.disabled, true);
+  assert.match(reason(register), /Enter a display name/, "Register says why before the name field is touched");
+  const row = id => f.surface.element.querySelector(`.roster-row[data-member-id="${id}"]`);
+  const up = row("m1").querySelector('[data-action="move-up"]'), down = row("m2").querySelector('[data-action="move-down"]');
+  assert.equal(up.disabled, true); assert.match(reason(up), /already first/i);
+  assert.equal(down.disabled, true); assert.match(reason(down), /already last/i);
+  const remove = row("m1").querySelector('[data-action="remove"]');
+  assert.equal(remove.disabled, true, "the Project Manager cannot be deleted from the row");
+  assert.match(reason(remove), /is the Project Manager.*Select another Project Manager first/);
+  assert.equal(row("m2").querySelector('[data-action="remove"]').disabled, false);
+  assert.equal(reason(row("m2").querySelector('[data-action="remove"]')), "", "an enabled control carries no disabled reason");
+  f.surface.selectMember("m1"); f.flush();
+  const detail = f.surface.element.querySelector(".roster-detail");
+  assert.equal(detail.querySelector('[data-action="select-pm"]')?.hidden ?? true, true, "the configured PM is not a button");
+  assert.equal(detail.querySelector("[data-pm-badge]").textContent, "Configured Project Manager");
+  const save = detail.querySelector('[data-action="save-traits"]');
+  assert.equal(save.disabled, true); assert.match(reason(save), /No changes to save/);
+  f.surface.selectMember("m2"); f.flush();
+  const selectPm = detail.querySelector('[data-action="select-pm"]');
+  assert.equal(selectPm.hidden, false);
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
+    ? { ...member, avatar: { kind: "upload", image: "data:image/png;base64,iVBORw0KGgo=" } } : member) })); f.flush();
+  const removeImage = detail.querySelector('[data-action="remove-avatar-image"]');
+  assert.equal(removeImage.hidden, false);
+  assert.ok(detail.querySelector('[data-avatar-choice="upload"] img'), "the chosen image is previewed");
+  removeImage.click();
+  assert.deepEqual(f.avatarsSaved.at(-1), ["m2", { kind: "default" }]);
+  assert.ok(detail.querySelector('[data-action="choose-avatar-image"]'), "an explicit control chooses an image");
+  f.surface.dispose();
 });
 
 // Issue #7646 AC-3: the ledger order is the assignee priority, so every row
@@ -1235,5 +1300,17 @@ test("the ledger draws an uploaded avatar, refuses a bad file and returns to a p
   assert.equal(root.querySelector('.roster-row[data-member-id="m1"] .roster-avatar').textContent, "🦉");
   assert.equal(root.querySelector('.roster-row[data-member-id="m1"] .roster-avatar img'), null);
   assert.equal(choice("upload").textContent, "＋");
+  f.surface.dispose();
+});
+
+// Issue #8515: the member ID is shortened; the full value stays in the title.
+test("Agents shows a short member ID with the full ID on hover", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, member_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", agent_member_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" } : member) })); f.flush();
+  f.surface.selectMember("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"); f.flush();
+  const id = f.surface.element.querySelector(".roster-member-id");
+  assert.equal(id.textContent, "Member ID: 0f1e2d3c");
+  assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
   f.surface.dispose();
 });

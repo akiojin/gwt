@@ -243,7 +243,8 @@ export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0
   const attention = attentionSummary || needsHumanLabel;
   cell.dataset.state = view.state;
   cell.setAttribute("aria-label", [`Open Issues: ${view.value}`, attention].filter(Boolean).join(". "));
-  cell.setAttribute("title", ["Open Issues", view.title, attention].filter(Boolean).join(" | "));
+  // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
+  cell.setAttribute("title", ["Open Issues", view.title, attention, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "));
   if (view.alert) {
     cell.classList.add("op-status-strip__cell--alert");
   } else {
