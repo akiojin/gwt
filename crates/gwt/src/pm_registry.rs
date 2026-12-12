@@ -1,7 +1,7 @@
 //! PM agent singleton registration and settings (SPEC-3431).
 //!
 //! `<gwt_project_dir>/project-state/pm.json` is the source of truth for
-//! FR-001 (per-project PM singleton), FR-002 (auto-start opt-out), and the
+//! FR-001 (per-project PM singleton), pause state, and the
 //! FR-003 restart-backoff bookkeeping. The writer mirrors Issues
 //! prefs transaction: a stable sibling `.lock` inode serializes cross-process
 //! read-modify-write (GUI and gwtd both write this file), and the
@@ -12,6 +12,8 @@
 //! session is still alive is decided by the caller (GUI pane registry or
 //! gwt-agent session store), not by this module, so the singleton invariant
 //! stays testable without a running pane.
+
+mod machine_settings;
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -192,7 +194,34 @@ pub fn pm_agent_is_supported(agent_id: &str) -> bool {
     PM_SUPPORTED_AGENTS.contains(&agent_id)
 }
 
-/// Project-scoped PM settings that survive deregistration.
+/// A Restart changes the reservation and launch profile. Only the provider
+/// conversation from this PM worktree can cross that boundary. Both the GUI
+/// draft and the owner validate the saved identity before a NEW reservation.
+pub fn pm_restart_handle(
+    agent_id: &gwt_agent::AgentId,
+    worktree: &Path,
+    sessions: &Path,
+    source_id: &str,
+) -> Result<String, String> {
+    gwt_agent::validate_session_id_path_component(source_id)?;
+    let source = gwt_agent::Session::load(&sessions.join(format!("{source_id}.toml")))
+        .map_err(|_| "The previous PM session could not be read.")?;
+    if source.id != source_id
+        || gwt_core::paths::normalize_windows_child_process_path(&source.worktree_path)
+            != gwt_core::paths::normalize_windows_child_process_path(worktree)
+    {
+        return Err("The saved session does not match this PM worktree.".into());
+    }
+    if &source.agent_id != agent_id {
+        return Err("The configured agent has changed.".into());
+    }
+    source
+        .exact_resume_session_id()
+        .map(str::to_owned)
+        .ok_or_else(|| "The previous PM session has no conversation ID.".into())
+}
+
+/// Effective settings combine machine policy and project-local pause and policy files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PmSettings {
     /// Issue #3812: pause only autonomous PM cycles; keep the conversation registered.
@@ -445,7 +474,8 @@ impl PmStartBlockKind {
             Self::LaunchFailed => {
                 "Close any Project Manager window that is still open, then press \
                  Restart Project Manager in Settings. Restarting discards the \
-                 reservation of a Project Manager that is no longer running."
+                 reservation of a Project Manager that is no longer running and \
+                 tries to resume its conversation."
             }
         }
     }
@@ -5123,7 +5153,7 @@ pub struct PmStoreRegistration {
 ///
 /// `~/.gwt/projects/<hash>` is a *store* scope. One repository can own two
 /// stores once scope resolution splits (#3466), and each store then keeps its
-/// own `pm.json` with its own `auto_start` — neither can see the other, so
+/// own `pm.json` registration — neither can see the other, so
 /// "one PM per project" silently became "one PM per store". The git common dir
 /// is the scope that does not split.
 pub fn pm_repository_key(path: &Path) -> Option<PathBuf> {
@@ -5315,6 +5345,16 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
 }
 
 fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
+    let mut prefs = read_project_prefs(path)?;
+    machine_settings::overlay(path, &mut prefs.settings)?;
+    Ok(prefs)
+}
+
+pub fn take_pm_settings_migration_notice(root: &Path) -> io::Result<Option<String>> {
+    machine_settings::notice(&pm_prefs_path_for_repo_path(root))
+}
+
+fn read_project_prefs(path: &Path) -> io::Result<PmPrefs> {
     if !path.exists() {
         return Ok(PmPrefs::default());
     }
@@ -5332,8 +5372,21 @@ fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
 }
 
 fn save_pm_prefs_unlocked(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
-    let content = serde_json::to_string_pretty(prefs).map_err(io::Error::other)?;
-    durable_atomic_write(path, content.as_bytes())
+    let mut document = serde_json::to_value(prefs).map_err(io::Error::other)?;
+    if machine_settings::is_managed(path) {
+        if let Some(settings) = document
+            .get_mut("settings")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            settings.remove("auto_start");
+            settings.remove("loop_interval_secs");
+            settings.remove("launch_profile");
+        }
+    }
+    durable_atomic_write(
+        path,
+        &serde_json::to_vec_pretty(&document).map_err(io::Error::other)?,
+    )
 }
 
 pub fn load_pm_prefs(path: &Path) -> io::Result<PmPrefs> {
@@ -5346,7 +5399,9 @@ pub fn with_pm_prefs_snapshot<T>(
     path: &Path,
     operation: impl FnOnce(&PmPrefs) -> io::Result<T>,
 ) -> io::Result<T> {
-    with_pm_prefs_lock(path, || operation(&load_pm_prefs_unlocked(path)?))
+    with_pm_prefs_lock(path, || {
+        machine_settings::with_lock(path, || operation(&load_pm_prefs_unlocked(path)?))
+    })
 }
 
 /// Content identity of the persisted input, including None and version selectors.
@@ -5355,7 +5410,7 @@ pub fn pm_profile_revision(prefs: &PmPrefs) -> String {
     format!("pm-profile-v1:{}", hex::encode(Sha256::digest(raw)))
 }
 
-/// One exact project profile CAS; selection remains fenced until durable save returns.
+/// One exact machine profile CAS; selection remains fenced until durable save returns.
 pub fn set_selected_pm_profile(
     root: &Path,
     member_id: &str,
@@ -5364,40 +5419,44 @@ pub fn set_selected_pm_profile(
 ) -> io::Result<PmPrefs> {
     let path = pm_prefs_path_for_repo_path(root);
     with_pm_prefs_lock(&path, || {
-        let mut prefs = load_pm_prefs_unlocked(&path)?;
-        crate::agent_registry::with_configured_pm_guard(
-            &gwt_core::paths::project_scope_hash(root),
-            member_id,
-            || {
-                if pm_profile_revision(&prefs) != expected_revision {
-                    return Err(io::Error::new(
+        machine_settings::with_lock(&path, || {
+            let mut prefs = load_pm_prefs_unlocked(&path)?;
+            crate::agent_registry::with_configured_pm_guard(
+                &gwt_core::paths::project_scope_hash(root),
+                member_id,
+                || {
+                    if pm_profile_revision(&prefs) != expected_revision {
+                        return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
                         "This PM profile changed elsewhere. Reload, review your draft and retry.",
                     ));
-                }
-                if !pm_agent_is_supported(&profile.agent_id) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Choose a tool that supports the managed PM skill",
-                    ));
-                }
-                let mut profile = profile.normalized();
-                let previous = prefs.settings.launch_profile_or_default();
-                if previous.agent_id == profile.agent_id {
-                    profile.version = previous.version;
-                }
-                gwt_agent::validate_native_tuning(
-                    &profile.agent_id,
-                    profile.model.as_deref(),
-                    profile.reasoning.as_deref(),
-                )
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-                prefs.settings.launch_profile = Some(profile);
-                // A retry of an uncertain prior rename still confirms durability.
-                save_pm_prefs_unlocked(&path, &prefs)?;
-                Ok(prefs.clone())
-            },
-        )
+                    }
+                    if !pm_agent_is_supported(&profile.agent_id) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Choose a tool that supports the managed PM skill",
+                        ));
+                    }
+                    let mut profile = profile.normalized();
+                    let previous = prefs.settings.launch_profile_or_default();
+                    if previous.agent_id == profile.agent_id {
+                        profile.version = previous.version;
+                    }
+                    gwt_agent::validate_native_tuning(
+                        &profile.agent_id,
+                        profile.model.as_deref(),
+                        profile.reasoning.as_deref(),
+                    )
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+                    prefs.settings.launch_profile = Some(profile);
+                    // A retry of an uncertain prior rename still confirms durability.
+                    if !machine_settings::store(&path, &prefs.settings)? {
+                        save_pm_prefs_unlocked(&path, &prefs)?;
+                    }
+                    Ok(prefs.clone())
+                },
+            )
+        })
     })
 }
 
@@ -5412,8 +5471,26 @@ pub fn selected_pm_profile_snapshot(root: &Path, member_id: &str) -> io::Result<
     })
 }
 
+/// Save project state. Only the first seed of an empty installation
+/// supplies machine defaults. Shared edits must read the current policy
+/// under its writer lock through mutate_pm_prefs or set_selected_pm_profile.
 pub fn save_pm_prefs(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
-    with_pm_prefs_lock(path, || save_pm_prefs_unlocked(path, prefs))
+    with_pm_prefs_lock(path, || {
+        machine_settings::ensure_migrated(path, Some(&prefs.settings))?;
+        save_pm_prefs_unlocked(path, prefs)
+    })
+}
+
+/// Preserve legacy settings before replacing project state. Do not acquire
+/// the machine writer lock again inside an existing policy transaction.
+fn with_pm_state_writer<T>(
+    path: &Path,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    with_pm_prefs_lock(path, || {
+        machine_settings::ensure_migrated(path, None)?;
+        operation()
+    })
 }
 
 /// Keep worker operations and retired PM sessions out of PM window chrome.
@@ -5423,7 +5500,7 @@ pub(crate) fn record_pm_title_activity(
     activity: crate::pm_activity::PmActivity,
     updated_at_ms: u64,
 ) -> io::Result<bool> {
-    with_pm_prefs_lock(path, || {
+    with_pm_state_writer(path, || {
         let mut prefs = load_pm_prefs_unlocked(path)?;
         if session_id.is_empty()
             || !prefs
@@ -5450,10 +5527,25 @@ pub fn mutate_pm_prefs<T>(
     mutation: impl FnOnce(&mut PmPrefs) -> T,
 ) -> io::Result<(PmPrefs, T)> {
     with_pm_prefs_lock(path, || {
-        let mut prefs = load_pm_prefs_unlocked(path)?;
-        let result = mutation(&mut prefs);
-        save_pm_prefs_unlocked(path, &prefs)?;
-        Ok((prefs, result))
+        machine_settings::with_lock(path, || {
+            let mut prefs = load_pm_prefs_unlocked(path)?;
+            let before = prefs.clone();
+            let result = mutation(&mut prefs);
+            if machine_settings::store(path, &prefs.settings)? {
+                let mut local = before;
+                local.settings.auto_start = prefs.settings.auto_start;
+                local.settings.loop_interval_secs = prefs.settings.loop_interval_secs;
+                local
+                    .settings
+                    .launch_profile
+                    .clone_from(&prefs.settings.launch_profile);
+                if local == prefs {
+                    return Ok((prefs, result));
+                }
+            }
+            save_pm_prefs_unlocked(path, &prefs)?;
+            Ok((prefs, result))
+        })
     })
 }
 
@@ -5470,7 +5562,7 @@ pub fn set_pm_auto_start(repo_path: &Path, enabled: bool) -> io::Result<PmPrefs>
 /// registration, auto-start and Issues state remain intact.
 pub fn set_pm_paused(repo_path: &Path, paused: bool) -> io::Result<PmPrefs> {
     let path = pm_prefs_path_for_repo_path(repo_path);
-    with_pm_prefs_lock(&path, || {
+    with_pm_state_writer(&path, || {
         let mut prefs = load_pm_prefs_unlocked(&path)?;
         if prefs.settings.paused == paused {
             return Ok(prefs);
@@ -5516,7 +5608,7 @@ pub fn try_register_pm(
     candidate: PmRegistration,
     is_live: impl Fn(&PmRegistration) -> bool,
 ) -> io::Result<(PmPrefs, PmRegisterOutcome)> {
-    with_pm_prefs_lock(path, || {
+    with_pm_state_writer(path, || {
         let mut prefs = load_pm_prefs_unlocked(path)?;
         let outcome = match prefs.registration.take() {
             Some(existing) if is_live(&existing) => {
@@ -5539,7 +5631,7 @@ pub fn try_register_pm(
 /// `session_id`. Returns whether a matching registration was removed.
 /// Settings (auto_start) survive deregistration.
 pub fn deregister_pm(path: &Path, session_id: &str) -> io::Result<(PmPrefs, bool)> {
-    with_pm_prefs_lock(path, || {
+    with_pm_state_writer(path, || {
         let mut prefs = load_pm_prefs_unlocked(path)?;
         let matches = prefs
             .registration
@@ -6731,6 +6823,68 @@ mod tests {
         let prefs: PmPrefs =
             serde_json::from_str("{\"settings\":{}}").expect("parse empty settings");
         assert!(prefs.settings.auto_start);
+    }
+
+    #[test]
+    fn machine_pm_settings_migrate_last_active_project_and_keep_pause_local() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let older = home.path().join("older");
+        let current = home.path().join("current");
+        let first = pm_prefs_path_for_repo_path(&older);
+        let last = pm_prefs_path_for_repo_path(&current);
+        // File write order must not override actual PM activity.
+        for (path, agent, paused, day, interval) in [
+            (&last, "codex", false, "09", 90),
+            (&first, "claude", true, "05", 40),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut prefs = PmPrefs::default();
+            prefs.settings.paused = paused;
+            prefs.settings.auto_start = paused;
+            prefs.settings.loop_interval_secs = interval;
+            prefs.settings.launch_profile = Some(PmLaunchProfile {
+                agent_id: agent.into(),
+                ..PmLaunchProfile::default_profile()
+            });
+            fs::write(path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+            fs::write(
+                path.with_file_name("pm-loop.json"),
+                serde_json::json!({
+                    "last_user_prompt_at": format!("2026-12-{day}T00:00:00Z")
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let settings = load_pm_prefs(&first).unwrap().settings;
+        assert!(settings.paused);
+        assert!(!settings.auto_start);
+        assert_eq!(settings.loop_interval_secs, 90);
+        assert_eq!(settings.launch_profile_or_default().agent_id, "codex");
+        assert!(!load_pm_prefs(&last).unwrap().settings.paused);
+        let notice = take_pm_settings_migration_notice(&older).unwrap().unwrap();
+        assert!(notice.contains("claude") && notice.contains("40"));
+        assert!(take_pm_settings_migration_notice(&current)
+            .unwrap()
+            .is_none());
+        let stale_project_snapshot = load_pm_prefs(&first).unwrap();
+        let legacy = fs::read(&first).unwrap();
+        set_pm_auto_start(&older, true).unwrap();
+        mutate_pm_prefs(&last, |prefs| prefs.settings.loop_interval_secs = 120).unwrap();
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            legacy,
+            "machine edits leave old project files alone"
+        );
+        save_pm_prefs(&first, &stale_project_snapshot).unwrap();
+        assert!(load_pm_prefs(&last).unwrap().settings.auto_start);
+        assert_eq!(
+            load_pm_prefs(&first).unwrap().settings.loop_interval_secs,
+            120
+        );
+        assert!(load_pm_prefs(&first).unwrap().settings.paused);
+        assert!(take_pm_settings_migration_notice(&older).unwrap().is_none());
     }
 
     #[test]

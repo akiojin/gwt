@@ -1451,6 +1451,7 @@ pub(crate) enum ManualLaunchGenerationDisposition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchWizardOrigin {
     ManualLaunchAgent,
+    AddAgent,
     Knowledge,
     StartWork,
     IssueMonitor,
@@ -1868,6 +1869,8 @@ pub(crate) struct ProjectRuntimeState {
     /// entry is consumed by native launch completion to project the owner's
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
+    pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
+    pub(crate) startup_pm_wait_issues: HashSet<u64>,
     /// Repositories whose explicit PM-capable pane close has been accepted but
     /// whose durable deregistration is still running. Automatic ensure must
     /// not reload the predecessor registration and respawn it in this gap.
@@ -1936,6 +1939,8 @@ pub(crate) fn initial_project_states(
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    startup_pm_wait_until: None,
+                    startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
@@ -5029,6 +5034,8 @@ impl AppRuntime {
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    startup_pm_wait_until: None,
+                    startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
@@ -10118,6 +10125,10 @@ impl AppRuntime {
         let Some(context) = self.project_context_for_root(project_root) else {
             return Vec::new();
         };
+        let drain_changed = self.project_state(&context).is_some_and(|state| {
+            let cached = state.issue_monitor_status_cache.borrow();
+            cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
+        });
         self.remember_issue_monitor_status(Some(project_root), &status);
         let mut events = self.project_attention_events(
             project_root,
@@ -10128,6 +10139,9 @@ impl AppRuntime {
             context.project_key.clone(),
             BackendEvent::IssueMonitorStatus { status },
         ));
+        if drain_changed {
+            events.push(self.hub_state_broadcast());
+        }
         // The daemon repeats an unchanged inbox only occasionally. Its status
         // arrives on every tick and is the observation PM delivery retries on.
         let inbox = self
@@ -11988,7 +12002,7 @@ impl AppRuntime {
             | FrontendEvent::CycleFocus { .. }
             | FrontendEvent::SaveUiTrace { .. }
             | FrontendEvent::OpenPmAgent { .. }
-            | FrontendEvent::RestartPmAgent
+            | FrontendEvent::RestartPmAgent { .. }
             | FrontendEvent::AgentRoster { .. }
             | FrontendEvent::AgentSchedule { .. }
             | FrontendEvent::AgentSwitch { .. }
@@ -12065,6 +12079,7 @@ impl AppRuntime {
             FrontendEvent::SetProjectAutonomy {
                 project_key: Some(key),
                 running,
+                force_stop,
             } => {
                 let Some(context) = self
                     .project_contexts()
@@ -12073,7 +12088,7 @@ impl AppRuntime {
                 else {
                     return Vec::new();
                 };
-                self.set_project_autonomy_events(&context, client_id, running)
+                self.set_project_autonomy_events(&context, client_id, running, force_stop)
             }
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
@@ -12765,7 +12780,9 @@ impl AppRuntime {
                     },
                 },
             ),
-            FrontendEvent::RestartPmAgent => self.restart_pm_agent_events(context),
+            FrontendEvent::RestartPmAgent { new_conversation } => {
+                self.restart_pm_agent_events(context, &client_id, new_conversation)
+            }
             FrontendEvent::OpenProjectDialog => self.open_project_dialog_events(&client_id),
             FrontendEvent::SelectCloneProjectParent => {
                 self.select_clone_project_parent_events(&client_id)
@@ -13337,6 +13354,7 @@ impl AppRuntime {
             FrontendEvent::SetProjectAutonomy {
                 project_key,
                 running,
+                force_stop,
             } => {
                 if project_key
                     .as_deref()
@@ -13345,7 +13363,7 @@ impl AppRuntime {
                     tracing::warn!(project_key = %context.project_key, "rejected project stop/start for another project");
                     return Vec::new();
                 }
-                self.set_project_autonomy_events(context, client_id, running)
+                self.set_project_autonomy_events(context, client_id, running, force_stop)
             }
             FrontendEvent::SetIssueMonitorAutonomousMode { enabled } => {
                 let publication = self.publish_project_issue_monitor_control(
@@ -14301,18 +14319,159 @@ impl AppRuntime {
         context: &ProjectContext,
         client_id: ClientId,
         running: bool,
+        force_stop: Option<gwt::issue_monitor::ProjectForceStop>,
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::new();
+        if let Some(force) = force_stop {
+            if running {
+                return events;
+            }
+            self.invalidate_issue_monitor_list(&context.project_root);
+            return self.project_force_stop_worker(context, client_id, Some(force));
+        }
         let assignment_ready = !running || issue_monitor_has_launch_profile(&context.project_root);
         if assignment_ready {
             events.extend(self.set_pm_paused_events(context, !running));
         }
-        events.extend(self.handle_frontend_event_for_project(
-            context,
-            client_id,
-            FrontendEvent::SetIssueMonitorEnabled { enabled: running },
-        ));
+        if running {
+            events.extend(self.handle_frontend_event_for_project(
+                context,
+                client_id,
+                FrontendEvent::SetIssueMonitorEnabled { enabled: true },
+            ));
+        } else {
+            self.invalidate_issue_monitor_list(&context.project_root);
+            let publication = self.publish_project_issue_monitor_control(
+                context,
+                serde_json::json!({ "enabled": false, "project_drain": true }),
+            );
+            events.extend(self.issue_monitor_authorizing_control_result_events(
+                context,
+                &client_id,
+                publication,
+                "project-stop",
+                |monitor| {
+                    monitor
+                        .begin_project_drain()
+                        .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                    Ok(())
+                },
+            ));
+        }
         events.push(self.hub_state_broadcast());
+        events
+    }
+
+    /// A refresh after an intervening control reads the status only. It must
+    /// never repeat the user-confirmed stop.
+    fn project_force_stop_worker(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        force: Option<gwt::issue_monitor::ProjectForceStop>,
+    ) -> Vec<OutboundEvent> {
+        let Some(state) = self.project_state(context) else {
+            return Vec::new();
+        };
+        let revision = (
+            state.issue_monitor_list_revision.get(),
+            state.issue_monitor_status_revision.get(),
+        );
+        let mut events = Vec::new();
+        let root = context.project_root.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let worker_client = client_id.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            // Both the ownership checks and the resulting snapshot can
+            // wait on other writers. Keep them off the GUI event loop.
+            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                std::time::Instant::now() + ISSUE_MONITOR_COMMIT_BUDGET,
+            );
+            let mut error =
+                force.and_then(|target| gwt::cli::force_stop_project_launch(&root, target).err());
+            let status = match gwt::load_issue_monitor_prefs(
+                &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+            ) {
+                Ok(prefs) => {
+                    let monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
+                    Some(Box::new(monitor.status_view()))
+                }
+                Err(cause) => {
+                    error.get_or_insert_with(|| {
+                        format!("Could not refresh project stop status: {cause}")
+                    });
+                    None
+                }
+            };
+            proxy.send(UserEvent::ProjectForceStopComplete {
+                project_root: root,
+                client_id: worker_client,
+                revision,
+                error,
+                status,
+            });
+        }) {
+            events.push(Self::project_force_stop_error(
+                client_id,
+                format!("Could not start the project stop worker: {error}"),
+            ));
+        }
+        events
+    }
+
+    fn project_force_stop_error(client_id: ClientId, message: String) -> OutboundEvent {
+        OutboundEvent::reply(
+            client_id,
+            BackendEvent::IssueMonitorToast {
+                level: "error".into(),
+                message,
+                issue_number: None,
+                host_notice: false,
+                notification_transition: None,
+                notification_transition_id: None,
+            },
+        )
+    }
+
+    pub(crate) fn project_force_stop_complete_events(
+        &self,
+        project_root: &Path,
+        client_id: ClientId,
+        revision: (u64, u64),
+        error: Option<String>,
+        status: Option<Box<gwt::IssueMonitorStatusView>>,
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if let Some(message) = error {
+            events.push(Self::project_force_stop_error(client_id.clone(), message));
+        }
+        if let Some(mut status) = status {
+            let Some(state) = self.project_state(&context) else {
+                return events;
+            };
+            // As in issue_monitor_list_prepared_events, a control invalidates
+            // the read, while a newer published status already owns the UI.
+            if state.issue_monitor_list_revision.get() != revision.0 {
+                events.extend(self.project_force_stop_worker(&context, client_id, None));
+                return events;
+            }
+            if state.issue_monitor_status_revision.get() != revision.1 {
+                let Some(current) = state.issue_monitor_status_cache.borrow().clone() else {
+                    return events;
+                };
+                *status = current;
+            } else {
+                self.remember_issue_monitor_status(Some(project_root), &status);
+            }
+            events.push(OutboundEvent::project(
+                context.project_key,
+                BackendEvent::IssueMonitorStatus { status },
+            ));
+            events.push(self.hub_state_broadcast());
+        }
         events
     }
 
@@ -14322,8 +14481,8 @@ impl AppRuntime {
             .issue_monitor_status_cache
             .borrow()
             .as_ref()
-            .map(|status| (status.enabled, status.active_count));
-        let (monitor_enabled, active_agents) = match cached {
+            .map(|status| (status.enabled, status.active_count, status.drain.clone()));
+        let (monitor_enabled, active_agents, drain) = match cached {
             Some(observed) => observed,
             None => {
                 let prefs = gwt::load_issue_monitor_prefs(
@@ -14333,7 +14492,11 @@ impl AppRuntime {
                 let enabled = prefs.enabled;
                 let monitor =
                     gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-                (enabled, monitor.active_issue_numbers().len())
+                (
+                    enabled,
+                    monitor.active_issue_numbers().len(),
+                    monitor.project_drain(),
+                )
             }
         };
         let pm_paused = gwt::pm_registry::load_pm_prefs(
@@ -14346,6 +14509,7 @@ impl AppRuntime {
             monitor_enabled,
             pm_paused,
             active_agents: u32::try_from(active_agents).unwrap_or(u32::MAX),
+            drain,
         })
     }
 
@@ -16530,6 +16694,9 @@ impl AppRuntime {
         }
         let current = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let client_cell: RemoteLaunchClientCell = Arc::new(Mutex::new(None));
+        let pm_restart_resume = matches!(&request, RemoteOwnerLaunchRequest::Agent { config, .. }
+                    if config.session_mode == gwt_agent::SessionMode::Resume
+                        && config.env_vars.contains_key("GWT_PM_EXPECTED_MEMBER_ID"));
         let manual_request = matches!(&request,
             RemoteOwnerLaunchRequest::Agent { metadata, .. } if metadata.manual_successor.is_some())
         .then(|| request.clone());
@@ -16668,6 +16835,7 @@ impl AppRuntime {
                 owner_pane_id: owner_pane_id.clone(),
                 client_cell: client_cell.clone(),
                 cancel_ack: cancel_ack.clone(),
+                pm_restart_resume,
                 manual_request,
                 manual_wizard: None,
             },
@@ -16947,6 +17115,7 @@ impl AppRuntime {
             .remove(&window_id)
             .expect("current exact owner completion");
         pending.launch_in_flight = false;
+        let pending_pm_restart_resume = pending.pm_restart_resume;
         self.pending_auto_resume_sources.remove(&window_id);
         self.inflight_launches.retain(|_, (id, _)| id != &window_id);
         let mut wizard_events = Vec::new();
@@ -16993,24 +17162,43 @@ impl AppRuntime {
         }
         // Issue #7542: a failed PM launch leaves the project without a PM.
         // Say so as a PM failure instead of leaving it among Agent errors.
-        let pm_launch_failed = self.project_state(&context).is_some_and(|state| {
-            state.pending_pm_launches.get(&window_id) == Some(&context.project_root)
-        }) && match &result {
-            Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => {
-                self.record_pm_launch_failure(&context, &window_id, &failure.detail)
+        let pm_failure = self
+            .project_state(&context)
+            .filter(|state| {
+                state.pending_pm_launches.get(&window_id) == Some(&context.project_root)
+            })
+            .and(match &result {
+                Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => {
+                    Some(&failure.detail)
+                }
+                Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => Some(detail),
+                Ok(RemoteOwnerLaunchOutcome::CompensatedFailure(failure)) => Some(&failure.error),
+                Ok(RemoteOwnerLaunchOutcome::Failed { failure, .. }) => Some(&failure.detail),
+                Err(error) => Some(error),
+                _ => None,
+            });
+        let mut pm_restart_retry = None;
+        if let Some(detail) = pm_failure {
+            // An RPC error can leave the exact launch in cleanup. Only the
+            // worker's ACK (including proof it never sent the request) permits
+            // reuse. Completed owner failure receipts need no cancellation.
+            if pending_pm_restart_resume
+                && result.is_err()
+                && !cancel_ack
+                    .try_lock()
+                    .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
+            {
+                self.report_pm_launch_failure(&context, &window_id, detail);
+            } else if pending_pm_restart_resume {
+                if let Some(state) = self.project_state_mut(&context) {
+                    state.pending_pm_launches.remove(&window_id);
+                }
+                pm_restart_retry = Some(Self::user_facing_launch_error_detail(detail));
+            } else {
+                self.record_pm_launch_failure(&context, &window_id, detail);
             }
-            Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => {
-                self.record_pm_launch_failure(&context, &window_id, detail)
-            }
-            Ok(RemoteOwnerLaunchOutcome::CompensatedFailure(failure)) => {
-                self.record_pm_launch_failure(&context, &window_id, &failure.error)
-            }
-            Ok(RemoteOwnerLaunchOutcome::Failed { failure, .. }) => {
-                self.record_pm_launch_failure(&context, &window_id, &failure.detail)
-            }
-            Err(error) => self.record_pm_launch_failure(&context, &window_id, error),
-            _ => false,
-        };
+        }
+        let pm_launch_failed = pm_failure.is_some();
         let owner_events = (|| {
             match result {
                 Ok(RemoteOwnerLaunchOutcome::RetainedManualFailure(failure)) => self
@@ -17439,7 +17627,12 @@ impl AppRuntime {
             }
         })();
         wizard_events.extend(owner_events);
-        if pm_launch_failed {
+        if let Some(reason) = pm_restart_retry {
+            wizard_events.extend(self.ensure_pm_agent_for_tab(
+                &context.tab_id,
+                pm::PmEnsureTrigger::RestartFallback(reason),
+            ));
+        } else if pm_launch_failed {
             wizard_events.extend(self.pm_status_broadcast_events(&context));
         }
         wizard_events

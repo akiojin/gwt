@@ -38,6 +38,7 @@ pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
+pub use issue::force_stop_project_launch;
 mod issue_spec;
 mod json_envelope;
 pub mod launch_packet;

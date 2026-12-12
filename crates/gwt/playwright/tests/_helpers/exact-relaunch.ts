@@ -678,7 +678,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     try {
       const prefs = JSON.parse(await readFile(path, "utf8"));
       const registration = prefs.registration;
-      pm = { path, state: "present", auto_start: prefs.settings?.auto_start,
+      const machine = JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8"));
+      pm = { path, state: "present", auto_start: machine.settings.auto_start,
         registration: registration ? {
           session_id: registration.session_id, agent_id: registration.agent_id,
           worktree_path: registration.worktree_path, consecutive_crashes: registration.consecutive_crashes,

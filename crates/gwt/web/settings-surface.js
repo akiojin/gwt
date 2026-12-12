@@ -1384,12 +1384,12 @@ export function createSettingsSurface({
         if (!createProjectAutonomyControl) return null;
         body.projectAutonomyControl ??= createProjectAutonomyControl({
           projectTitle: () => body.dataset.settingsProjectName || "",
-          send: running => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running }),
+          send: (running, force_stop) => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }) }),
         });
         body.projectAutonomyDispatch = dispatch;
         const pmPaused = projectAutonomyPmModel.read().paused;
         body.projectAutonomyControl.update(status ? {
-          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0,
+          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0, drain: status.drain,
         } : null);
         return body.projectAutonomyControl;
       }

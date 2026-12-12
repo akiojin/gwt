@@ -1331,6 +1331,9 @@ pub struct IssueMonitorPrefs {
     /// Missing values in pre-journal prefs intentionally deserialize as zero.
     #[serde(default)]
     pub effect_authority_epoch: u64,
+    /// Project drain deadline survives refresh and daemon restart (#8552).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_deadline_ms: Option<i64>,
     /// Durable side-effect journal. Empty is omitted to preserve the compact
     /// shape of existing prefs files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1514,6 +1517,7 @@ impl Default for IssueMonitorPrefs {
             merged_issue_settlements: Vec::new(),
             autonomous_tuning: AutonomousTuning::default(),
             autonomous_records: Vec::new(),
+            stop_deadline_ms: None,
             effect_authority_epoch: 0,
             pending_effects: Vec::new(),
             consumed_ci_reruns: BTreeSet::new(),
@@ -2119,6 +2123,9 @@ pub enum IssueMonitorLaunchSessionStrategy {
     #[default]
     ResumeIfSafe,
     FreshRequired,
+    /// One explicit request for a new Session. The original Monitor delivery
+    /// and its binding belong to the already running implementation.
+    ExplicitAlongside,
 }
 
 /// Typed failure metadata carried across the AppRuntime/daemon/Monitor
@@ -3477,12 +3484,26 @@ pub struct IssueMonitorInboxItem {
 /// them apart is whether they also name the claim, delivery, and window that
 /// are live *right now*. Every component is compared, including its absence —
 /// omitting the window id of a launched agent is a mismatch, not a wildcard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorStopTarget {
     pub issue_number: u64,
     pub claim_id: Option<String>,
     pub delivery_id: Option<String>,
     pub window_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDrain {
+    pub deadline_ms: i64,
+    pub targets: Vec<IssueMonitorStopTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unbound_issues: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectForceStop {
+    pub deadline_ms: i64,
+    pub target: IssueMonitorStopTarget,
 }
 
 /// Issue #4084 AC-1: why a launched agent window is idle.
@@ -4391,6 +4412,8 @@ pub struct IssueMonitorStatusView {
     #[serde(default)]
     pub other_terminal_queue_count: usize,
     pub active_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain: Option<ProjectDrain>,
     /// Distinct Issues requiring a human response in the current observation.
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
@@ -6038,6 +6061,7 @@ pub struct IssueMonitorState {
     /// SPEC #3200 Phase 7: authority generation and durable remote-effect
     /// journal, mirrored losslessly by [`IssueMonitorPrefs`].
     #[serde(default)]
+    stop_deadline_ms: Option<i64>,
     effect_authority_epoch: u64,
     #[serde(default)]
     pending_effects: Vec<PendingIssueMonitorEffect>,
@@ -9506,6 +9530,7 @@ impl IssueMonitorState {
             autonomous_mode: false,
             auto_close_merged_issues: None,
             merged_issue_settlements: BTreeMap::new(),
+            stop_deadline_ms: None,
             effect_authority_epoch: 0,
             pending_effects: Vec::new(),
             consumed_ci_reruns: BTreeSet::new(),
@@ -9709,6 +9734,7 @@ impl IssueMonitorState {
                 .merged_issue_settlements
                 .insert(settlement.issue_number, settlement);
         }
+        state.stop_deadline_ms = prefs.stop_deadline_ms;
         state.effect_authority_epoch = prefs.effect_authority_epoch;
         state.pending_effects = prefs.pending_effects;
         state.consumed_ci_reruns = prefs.consumed_ci_reruns;
@@ -9885,6 +9911,7 @@ impl IssueMonitorState {
             autonomous_mode: self.autonomous_mode,
             auto_close_merged_issues: self.auto_close_merged_issues,
             merged_issue_settlements: self.merged_issue_settlements.values().cloned().collect(),
+            stop_deadline_ms: self.stop_deadline_ms,
             effect_authority_epoch: self.effect_authority_epoch,
             pending_effects: self.pending_effects.clone(),
             consumed_ci_reruns: self.consumed_ci_reruns.clone(),
@@ -12507,6 +12534,7 @@ impl IssueMonitorState {
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
+        self.stop_deadline_ms = None;
         self.config.enabled = enabled;
         self.launch_auth_required = false;
         if !enabled {
@@ -12538,12 +12566,28 @@ impl IssueMonitorState {
     /// and appends compensation for every outcome-ambiguous claim/arm attempt.
     /// A checked epoch overflow rejects the complete transition.
     pub fn set_enabled_with_effect_revocation(&mut self, enabled: bool) -> Option<u64> {
+        self.transition_monitor_enabled(enabled, false)
+    }
+
+    /// Project Stop drains launched seats. A plain monitor OFF still resets
+    /// launch management (#3627), including the bindings it no longer owns.
+    pub fn begin_project_drain(&mut self) -> Option<u64> {
+        self.transition_monitor_enabled(false, true)
+    }
+
+    fn transition_monitor_enabled(&mut self, enabled: bool, drain: bool) -> Option<u64> {
+        const DRAIN_MS: i64 = 5 * 60 * 1000;
+        let deadline = || gwt_core::timestamp::UtcTimestamp::now().timestamp_millis() + DRAIN_MS;
         if self.config.enabled == enabled {
+            if drain {
+                self.stop_deadline_ms.get_or_insert_with(deadline);
+            }
             return Some(self.effect_authority_epoch);
         }
         let pending_claims = self.pending_claim_issue_numbers();
         let next_epoch = self.advance_effect_authority_epoch()?;
 
+        self.stop_deadline_ms = drain.then(deadline);
         self.config.enabled = enabled;
         self.launch_auth_required = false;
         if !enabled {
@@ -12621,7 +12665,14 @@ impl IssueMonitorState {
                     .map(|delivery| delivery.issue_number),
             );
             self.queued_launch_session_strategies.clear();
-            self.clear_launched_window_bindings();
+            if drain {
+                self.active_launches
+                    .extend(self.launched_windows.keys().copied());
+                self.active_launches.sort_unstable();
+                self.active_launches.dedup();
+            } else {
+                self.clear_launched_window_bindings();
+            }
         }
         Some(next_epoch)
     }
@@ -13295,6 +13346,41 @@ impl IssueMonitorState {
         true
     }
 
+    pub fn project_drain(&self) -> Option<ProjectDrain> {
+        let deadline_ms = self.stop_deadline_ms?;
+        if self.config.enabled {
+            return None;
+        }
+        let mut active = self.active_issue_numbers();
+        if active.is_empty() {
+            return None;
+        }
+        // Physical occupancy alone cannot authorize stopping a generation.
+        // Remove one matching observation for each exact launch we can target.
+        for number in &self.active_launches {
+            if let Some(index) = active.iter().position(|observed| observed == number) {
+                active.remove(index);
+            }
+        }
+        Some(ProjectDrain {
+            deadline_ms,
+            unbound_issues: active,
+            targets: self
+                .active_launches
+                .iter()
+                .map(|&issue_number| {
+                    let identity = self.launch_identity(issue_number);
+                    IssueMonitorStopTarget {
+                        issue_number,
+                        claim_id: identity.claim_id,
+                        delivery_id: identity.delivery_id,
+                        window_id: identity.window_id,
+                    }
+                })
+                .collect(),
+        })
+    }
+
     pub fn active_count(&self) -> usize {
         self.active_issue_numbers().len()
     }
@@ -13434,6 +13520,7 @@ impl IssueMonitorState {
         if crate::update_settings::configured().is_ok_and(|value| value == Some(false)) {
             self.release_disabled_automatic_update_drain();
         }
+        self.stop_deadline_ms = disk.stop_deadline_ms;
         self.effect_authority_epoch = disk.effect_authority_epoch;
         self.pending_effects = disk.pending_effects.clone();
         self.consumed_ci_reruns
@@ -16999,6 +17086,7 @@ impl IssueMonitorState {
             unqueued_open_count,
             other_terminal_queue_count,
             active_count: self.active_count(),
+            drain: self.project_drain(),
             needs_human_count,
             max_active_agents: self.effective_max_active_agents(),
             max_active_agents_override: self.max_active_agents_policy().0,
@@ -22902,6 +22990,38 @@ impl IssueMonitorState {
         launches
     }
 
+    /// A persisted priority is a queue ordering hint, never a repeatable
+    /// instruction to add a second agent. Only a launch_now control calls this.
+    pub(crate) fn request_explicit_issue_launch(&mut self, number: u64, now: &str) {
+        if !self.config.enabled
+            || !self.gui_connected
+            || !self.has_monitor_pane_for_issue(number)
+            || self.pending_launch_delivery_id(number).is_some()
+            || self
+                .pending_launches
+                .iter()
+                .any(|launch| launch.issue_number == number)
+            || self.launch_admission_is_held_at(now)
+            || self.launch_source_exclusion(number).is_some()
+            || self.launch_dependency_exclusion(number).is_some()
+            || self.launch_auth_required
+        {
+            return;
+        }
+        let kind = self
+            .inbox_item(number)
+            .map_or(LinkedIssueKind::Issue, |item| {
+                issue_monitor_linked_issue_kind(&item.issue)
+            });
+        self.pending_launches.push_back(IssueMonitorLaunchRequest {
+            issue_number: number,
+            branch_name: knowledge_launch_target_branch_name(kind, number),
+            linked_issue_kind: kind,
+            delivery_id: None,
+            launch_session_strategy: IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+        });
+    }
+
     pub fn take_pending_launch_requests(&mut self) -> Vec<IssueMonitorLaunchRequest> {
         let durable_issue_numbers = self
             .pending_launch_deliveries
@@ -23084,7 +23204,12 @@ impl IssueMonitorState {
             })
             .map(|delivery| delivery.issue_number)
             .chain(self.pending_launches.iter().filter_map(|request| {
-                (!durable.contains(&request.issue_number)).then_some(request.issue_number)
+                // An explicit additional Session did not reserve the slot
+                // already occupied by the running implementation.
+                (request.launch_session_strategy
+                    != IssueMonitorLaunchSessionStrategy::ExplicitAlongside
+                    && !durable.contains(&request.issue_number))
+                .then_some(request.issue_number)
             }))
             .filter(|issue_number| self.active_launches.contains(issue_number))
             .collect()

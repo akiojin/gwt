@@ -6815,7 +6815,11 @@ a.gwt-hub__project:hover,
   font-size: var(--type-xs);
 }
 .project-autonomy__state[data-state="running"] { color: var(--color-state-active); }
-.project-autonomy__state[data-state="stop_pending"] { color: var(--color-state-needs); }
+.project-autonomy__state[data-state="stop_pending"] {
+  color: var(--color-state-needs);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .project-stop-subject { font-weight: 600; }
 
 .gwt-hub__orphan {

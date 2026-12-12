@@ -4281,6 +4281,7 @@ fn assert_genesis_receipt_cleanup_failure(close_before_enqueue: bool, close_befo
                 owner_pane_id: captured.id.clone(),
                 client_cell,
                 cancel_ack,
+                pm_restart_resume: false,
                 manual_request: None,
                 manual_wizard: None,
             },
@@ -11705,7 +11706,7 @@ fn assert_pm_ensure_spawns_from_default_branch(
             prefs.settings.launch_profile = Some(profile);
         })
         .unwrap();
-        runtime.ensure_pm_agent_for_tab("tab-1", super::pm::PmEnsureTrigger::Restart);
+        runtime.ensure_pm_agent_for_tab("tab-1", super::pm::PmEnsureTrigger::Restart(None));
         tasks.lock().unwrap().pop().unwrap()();
         drain_pm_worktree_preparation(&mut runtime, &recorded_events);
         let successor = runtime.tab("tab-1").unwrap().workspace.persisted().windows[1].clone();

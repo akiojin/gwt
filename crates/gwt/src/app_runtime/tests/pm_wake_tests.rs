@@ -2065,10 +2065,10 @@ fn held_supervision_tick_is_discarded_until_the_current_interval_after_clear() {
         "Ctrl+C must not deliver a skipped tick"
     );
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    let mut prefs: serde_json::Value =
-        serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
-    prefs["settings"]["loop_interval_secs"] = 120.into();
-    fs::write(prefs_path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+    gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
+        prefs.settings.loop_interval_secs = 120;
+    })
+    .expect("update the machine-wide PM interval");
     let _clock =
         gwt_core::operation_deadline::ScopedOperationClock::set(start + Duration::from_secs(29));
     owner_fixture_block_on(owner.set_operation_clock(Some(start + Duration::from_secs(29))))

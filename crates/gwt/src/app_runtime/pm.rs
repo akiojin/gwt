@@ -305,7 +305,7 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
 /// launcher to start a stopped PM when clicked, and FR-003 promises a crash
 /// resumes. Collapsing both into one gate leaves the launcher and the Restart
 /// button silently dead with no way back short of editing pm.json by hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PmEnsureTrigger {
     /// Project open / startup restore. Honours the opt-out.
     Automatic,
@@ -314,7 +314,10 @@ pub(crate) enum PmEnsureTrigger {
     /// Profile restart after the predecessor registration was deliberately
     /// cleared. The accepted close still finalizes in the background, but its
     /// generic anti-respawn fence must not suppress this requested successor.
-    Restart,
+    Restart(Option<String>),
+    /// A single retry after a refused resume. Explain the chosen path only
+    /// after checking for a surviving registration.
+    RestartFallback(String),
 }
 
 /// Issue #4375: the spawn a PM worktree preparation is holding up.
@@ -331,6 +334,7 @@ pub(crate) enum PmWorktreeContinuation {
     /// detached worktree (research R-10) is created here; its lifecycle is
     /// bound to the PM registration.
     FreshSpawn {
+        restart_source: Option<String>,
         tab_id: String,
         project_root: PathBuf,
     },
@@ -486,10 +490,12 @@ impl AppRuntime {
             return Vec::new();
         }
         let project_root = tab.project_root.clone();
-        if trigger != PmEnsureTrigger::Restart
-            && self
-                .project_state_for_root(&project_root)
-                .is_some_and(|state| state.pending_pm_closes.contains_key(&project_root))
+        if !matches!(
+            trigger,
+            PmEnsureTrigger::Restart(_) | PmEnsureTrigger::RestartFallback(_)
+        ) && self
+            .project_state_for_root(&project_root)
+            .is_some_and(|state| state.pending_pm_closes.contains_key(&project_root))
         {
             tracing::info!(
                 project_root = %project_root.display(),
@@ -549,9 +555,16 @@ impl AppRuntime {
             }
         }
         if trigger == PmEnsureTrigger::Automatic && !prefs.settings.auto_start {
+            if let Some(deadline) = self
+                .project_state_for_root_mut(&project_root)
+                .and_then(|state| state.startup_pm_wait_until.as_mut())
+            {
+                *deadline = std::time::Instant::now();
+                self.queue_gui_slice_continue();
+            }
             tracing::info!(
                 project_root = %project_root.display(),
-                "PM ensure skipped: auto_start is opted out for this project"
+                "PM ensure skipped: auto_start is disabled on this machine"
             );
             return Vec::new();
         }
@@ -566,7 +579,7 @@ impl AppRuntime {
         }
         // Issue #3607 AC-1/AC-2: the singleton is per *repository*, not per
         // project store. One repository can own two stores after a scope split
-        // (#3466), and each store's `pm.json` — `auto_start` included — is
+        // (#3466), and each store's `pm.json` registration is
         // invisible to the other, so both auto-started and two PMs ended up
         // rewriting one repository's Issues order and launch orders.
         // Refusing here rather than at registration keeps the second store from
@@ -583,38 +596,45 @@ impl AppRuntime {
             );
             return self.focus_existing_live_work_agent_events(&window_id);
         }
-        let Some(registration) = prefs.registration else {
-            tracing::info!(
-                project_root = %project_root.display(),
-                "PM ensure: no registration yet, spawning the resident PM"
-            );
-            Self::clear_pm_start_block(&project_root);
-            return self.spawn_pm_agent(tab_id, &project_root);
-        };
-        // FR-003 crash-loop damper: while the backoff floor is in the future
-        // the automatic ladder must not respawn. Scoped to `Automatic` for the
-        // same reason as the auto_start opt-out above — FR-021 requires the
-        // explicit launcher/Restart click to start a stopped PM regardless.
-        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-        if trigger == PmEnsureTrigger::Automatic
-            && !pm_registry::pm_respawn_allowed(&registration, &now)
-        {
-            return Vec::new();
-        }
-        // Stale registration (FR-003): resume the same conversation when the
-        // durable session is still materializable; otherwise fall back to a
-        // fresh spawn whose completion replaces the stale registration.
-        let session_path = self
-            .sessions_dir
-            .join(format!("{}.toml", registration.session_id));
-        if let Ok(session) = gwt_agent::Session::load(&session_path) {
-            if session.worktree_path.exists() {
-                Self::clear_pm_start_block(&project_root);
-                return self.resume_registered_pm_session(tab_id, &project_root, session);
+        // FR-003: automatic restores respect crash backoff. An explicit
+        // launch or Restart can start a stopped PM immediately (FR-021).
+        if trigger == PmEnsureTrigger::Automatic {
+            if let Some(registration) = &prefs.registration {
+                let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+                if !pm_registry::pm_respawn_allowed(registration, &now) {
+                    return Vec::new();
+                }
             }
         }
+        let registered_session = prefs.registration.as_ref().and_then(|registration| {
+            let path = self
+                .sessions_dir
+                .join(format!("{}.toml", registration.session_id));
+            gwt_agent::Session::load(&path)
+                .ok()
+                .filter(|session| session.worktree_path.exists())
+        });
         Self::clear_pm_start_block(&project_root);
-        self.spawn_pm_agent(tab_id, &project_root)
+        let mut events = Vec::new();
+        if let PmEnsureTrigger::RestartFallback(reason) = &trigger {
+            if let Some(context) = self.project_context(tab_id) {
+                events.push(Self::pm_restart_notice(
+                    &context,
+                    reason,
+                    registered_session.is_some(),
+                ));
+            }
+        }
+        if let Some(session) = registered_session {
+            events.extend(self.resume_registered_pm_session(tab_id, &project_root, session));
+        } else {
+            let restart_source = match trigger {
+                PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => source,
+                _ => None,
+            };
+            events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source));
+        }
+        events
     }
 
     /// #4486 AC-7: persist why the PM did not start, for the refusals a
@@ -647,12 +667,6 @@ impl AppRuntime {
         window_id: &str,
         detail: &str,
     ) -> bool {
-        // Issue #7696: the launch has ended. Its Error window may stay open,
-        // but it must not read as a PM launch still in flight, or the retry
-        // below defers itself on every tick until a human closes that window.
-        if let Some(state) = self.project_state_mut(context) {
-            state.pending_pm_launches.remove(window_id);
-        }
         // Issue #7664: right after an update the machine Agent capacity
         // observation is briefly unavailable. That refusal clears by itself,
         // so retry the PM on the scheduled tick instead of giving up.
@@ -661,6 +675,22 @@ impl AppRuntime {
         {
             self.pending_pm_launch_retry_tabs
                 .push(context.tab_id.to_string());
+        }
+        self.report_pm_launch_failure(context, window_id, detail);
+        true
+    }
+
+    pub(super) fn report_pm_launch_failure(
+        &mut self,
+        context: &super::ProjectContext,
+        window_id: &str,
+        detail: &str,
+    ) {
+        // Issue #7696: the launch has ended. Its Error window may stay open,
+        // but it must not read as a PM launch still in flight, or the retry
+        // below defers itself on every tick until a human closes that window.
+        if let Some(state) = self.project_state_mut(context) {
+            state.pending_pm_launches.remove(window_id);
         }
         let detail = Self::user_facing_launch_error_detail(detail);
         tracing::error!(
@@ -686,7 +716,6 @@ impl AppRuntime {
                 ..Default::default()
             },
         );
-        true
     }
 
     /// Issue #7664: queue the automatic PM ensure again for every tab whose
@@ -796,10 +825,26 @@ impl AppRuntime {
                     &pm_registry::PmPrefs::default(),
                     running.as_ref(),
                 );
+                let mut events = vec![OutboundEvent::reply(&reply_to, status)];
+                match pm_registry::take_pm_settings_migration_notice(&root) {
+                    Ok(Some(message)) => events.push(OutboundEvent::reply(
+                        &reply_to,
+                        BackendEvent::IssueMonitorToast {
+                            host_notice: false,
+                            notification_transition: None,
+                            notification_transition_id: None,
+                            level: "info".into(),
+                            message,
+                            issue_number: None,
+                        },
+                    )),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "could not publish PM settings migration"),
+                }
                 proxy.send(UserEvent::AgentRosterDispatchPrepared {
                     context: worker_context.clone(),
                     pm_status_epoch: Some(pm_status_epoch.clone()),
-                    events: vec![OutboundEvent::reply(&reply_to, status)],
+                    events,
                 });
             });
         });
@@ -919,7 +964,7 @@ impl AppRuntime {
         self.pm_status_broadcast_events(context)
     }
 
-    /// SPEC-3431 FR-132: persist the active project's resident-loop interval.
+    /// SPEC-3431 FR-132: persist the machine's resident-loop interval.
     ///
     /// Reject before resolving or opening the preferences file so an invalid
     /// wire value cannot enter the shared read-modify-write path. A committed
@@ -1036,6 +1081,8 @@ impl AppRuntime {
     pub(crate) fn restart_pm_agent_events(
         &mut self,
         context: &super::ProjectContext,
+        client_id: &crate::ClientId,
+        new_conversation: bool,
     ) -> Vec<OutboundEvent> {
         if !self.project_context_is_current(context) {
             return Vec::new();
@@ -1044,14 +1091,45 @@ impl AppRuntime {
         let Some(project_root) = self.tab(&tab_id).map(|tab| tab.project_root.clone()) else {
             return Vec::new();
         };
+        // Restart clears registration before preparing the worktree. A second
+        // click cannot change the queued choice or the owner's accepted draft.
+        let starting = self.project_state(context).is_some_and(|state| {
+            state
+                .pending_pm_worktree_preparations
+                .contains(&project_root)
+                || state.pending_pm_launches.iter().any(|(window_id, root)| {
+                    root == &project_root
+                        && self
+                            .pending_launch_completions
+                            .get(window_id)
+                            .is_some_and(|launch| {
+                                launch.launch_in_flight && launch.current.load(Ordering::Acquire)
+                            })
+                })
+        });
+        if starting {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::IssueMonitorToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "warn".into(),
+                    message: "Restart request declined. The Project Manager is already starting. Wait for startup to finish and try again.".into(),
+                    issue_number: None,
+                },
+            )];
+        }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
         let registration = pm_registry::load_pm_prefs(&prefs_path)
             .ok()
             .and_then(|prefs| prefs.registration);
         let mut events = Vec::new();
+        let mut restart_source = None;
         if let Some(registration) = registration {
             match pm_registry::deregister_pm(&prefs_path, &registration.session_id) {
-                Ok(_) => self.sync_pm_session_cache(&project_root, None),
+                Ok((_, true)) => self.sync_pm_session_cache(&project_root, None),
+                Ok((_, false)) => return Vec::new(),
                 Err(error) => {
                     tracing::warn!(%error, "failed to clear the PM registration for a restart");
                     return Vec::new();
@@ -1060,10 +1138,15 @@ impl AppRuntime {
             if let Some(window_id) = self.live_pm_window_id(&registration.session_id) {
                 events.extend(self.close_window_events(&window_id));
             }
+            if !new_conversation {
+                restart_source = Some(registration.session_id);
+            }
         }
         // The ensure gate broadcasts the post-restart pm_status itself, so the
         // panel is refreshed exactly once rather than twice per restart.
-        events.extend(self.ensure_pm_agent_for_tab(&tab_id, PmEnsureTrigger::Restart));
+        events.extend(
+            self.ensure_pm_agent_for_tab(&tab_id, PmEnsureTrigger::Restart(restart_source)),
+        );
         events
     }
 
@@ -2629,6 +2712,9 @@ impl AppRuntime {
             }
             None => state.pm_sessions.remove(project_root).is_some(),
         };
+        if state.startup_pm_wait_until.is_some() && registration.is_some() {
+            self.queue_gui_slice_continue();
+        }
         if changed {
             if let Some(context) = self.project_context_for_root(project_root) {
                 // Works consumes the observer's role as well as WorkspaceState.
@@ -2776,8 +2862,14 @@ impl AppRuntime {
         events
     }
 
-    fn spawn_pm_agent(&mut self, tab_id: &str, project_root: &Path) -> Vec<OutboundEvent> {
+    fn spawn_pm_agent(
+        &mut self,
+        tab_id: &str,
+        project_root: &Path,
+        restart_source: Option<String>,
+    ) -> Vec<OutboundEvent> {
         self.spawn_pm_worktree_preparation(PmWorktreeContinuation::FreshSpawn {
+            restart_source,
             tab_id: tab_id.to_string(),
             project_root: project_root.to_path_buf(),
         })
@@ -2853,7 +2945,13 @@ impl AppRuntime {
                 PmWorktreeContinuation::FreshSpawn {
                     tab_id,
                     project_root,
-                } => self.spawn_prepared_pm_agent(&tab_id, &project_root, &worktree),
+                    restart_source,
+                } => self.spawn_prepared_pm_agent(
+                    &tab_id,
+                    &project_root,
+                    &worktree,
+                    restart_source.as_deref(),
+                ),
                 PmWorktreeContinuation::ResumeSession {
                     tab_id,
                     project_root: _,
@@ -2886,37 +2984,89 @@ impl AppRuntime {
         events
     }
 
-    /// The fresh silent spawn, once its worktree exists.
+    fn pm_restart_notice(
+        context: &super::ProjectContext,
+        reason: &str,
+        registered: bool,
+    ) -> OutboundEvent {
+        let action = if registered {
+            "Resuming the registered conversation."
+        } else {
+            "Starting a new conversation."
+        };
+        OutboundEvent::project(
+            context.project_key.clone(),
+            BackendEvent::IssueMonitorToast {
+                host_notice: false,
+                notification_transition: None,
+                notification_transition_id: None,
+                level: "warn".into(),
+                message: format!("The Project Manager could not resume the previous conversation. {reason} {action}"),
+                issue_number: None,
+            },
+        )
+    }
+
     fn spawn_prepared_pm_agent(
         &mut self,
         tab_id: &str,
         project_root: &Path,
         worktree: &Path,
+        restart_source: Option<&str>,
     ) -> Vec<OutboundEvent> {
-        let config = match Self::pm_new_launch_config(project_root, worktree) {
+        let (config, fallback) = match Self::pm_launch_draft(
+            project_root,
+            worktree,
+            restart_source.map(|id| (self.sessions_dir.as_path(), id)),
+        ) {
             Ok(config) => config,
             Err(error) => {
                 return self.pm_worktree_preparation_failed_events(project_root, &error);
             }
         };
+        let Some(context) = self.project_context(tab_id) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if let Some(reason) = fallback {
+            events.push(Self::pm_restart_notice(&context, &reason, false));
+        }
+        let resuming = config.session_mode == gwt_agent::SessionMode::Resume;
         let before = self.pm_window_ids(tab_id);
         match self.spawn_agent_window_with_identity(tab_id, config, None, None) {
-            Ok(events) => {
+            Ok(spawned) => {
                 self.mark_new_pm_windows(tab_id, &before, project_root);
-                events
+                events.extend(spawned);
+            }
+            Err(error) if resuming => {
+                events.push(Self::pm_restart_notice(
+                    &context,
+                    &Self::user_facing_launch_error_detail(&error),
+                    false,
+                ));
+                events.extend(self.spawn_prepared_pm_agent(tab_id, project_root, worktree, None));
             }
             Err(error) => {
                 tracing::warn!(error, "PM silent spawn failed");
-                Vec::new()
             }
         }
+        events
     }
 
-    /// Capture only the cheap readonly NEW draft; reservation stays owner-local.
+    #[cfg(test)]
     pub(crate) fn pm_new_launch_config(
         project_root: &Path,
         worktree: &Path,
     ) -> Result<gwt_agent::LaunchConfig, String> {
+        Self::pm_launch_draft(project_root, worktree, None).map(|(config, _)| config)
+    }
+
+    /// Reservation stays owner-local even for Restart with a native conversation.
+    fn pm_launch_draft(
+        project_root: &Path,
+        worktree: &Path,
+        restart: Option<(&Path, &str)>,
+    ) -> Result<(gwt_agent::LaunchConfig, Option<String>), String> {
         let prefs =
             pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
                 .map_err(|error| format!("PM launch profile is unavailable: {error}"))?;
@@ -2937,7 +3087,8 @@ impl AppRuntime {
         // skill that managed-asset materialization writes into this worktree.
         // Writing it here instead would be futile — the launch's own asset
         // refresh prunes unbundled `gwt-*` skills right after.
-        let mut config = Self::pm_launch_config(worktree, &profile);
+        let (mut config, fallback) =
+            Self::pm_launch_config_with_restart(worktree, &profile, restart);
         config.env_vars.insert(
             "GWT_PM_EXPECTED_MEMBER_ID".into(),
             member
@@ -2948,7 +3099,7 @@ impl AppRuntime {
             "GWT_PM_PROFILE_REVISION".into(),
             pm_registry::pm_profile_revision(&prefs),
         );
-        Ok(config)
+        Ok((config, fallback))
     }
 
     /// Issue #4375 AC-3: a PM worktree preparation that failed stays visible.
@@ -2989,7 +3140,15 @@ impl AppRuntime {
         .with_error_project_root(&context.project_root)]
     }
 
-    /// SPEC-3431 FR-026: the launch config for a fresh PM spawn.
+    #[cfg(test)]
+    pub(crate) fn pm_launch_config(
+        worktree: &Path,
+        profile: &pm_registry::PmLaunchProfile,
+    ) -> gwt_agent::LaunchConfig {
+        Self::pm_launch_config_with_restart(worktree, profile, None).0
+    }
+
+    /// SPEC-3431 FR-026: the launch config for a new PM reservation.
     ///
     /// Pure so the resolved agent/model can be asserted without spawning.
     /// The canonical worktree remains the config and Session identity; the
@@ -3003,13 +3162,20 @@ impl AppRuntime {
     /// is watching. Same reasoning as Issues'
     /// `force_skip_permissions_for_autonomous`, and likewise not a per-project
     /// choice — a PM that can be configured into a hang will eventually hang.
-    pub(crate) fn pm_launch_config(
+    pub(super) fn pm_launch_config_with_restart(
         worktree: &Path,
         profile: &pm_registry::PmLaunchProfile,
-    ) -> gwt_agent::LaunchConfig {
+        restart: Option<(&Path, &str)>,
+    ) -> (gwt_agent::LaunchConfig, Option<String>) {
         let profile = profile.clone().normalized();
         let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)
             .unwrap_or(gwt_agent::AgentId::ClaudeCode);
+        let conversation = restart
+            .map(|(sessions, source)| {
+                pm_registry::pm_restart_handle(&agent_id, worktree, sessions, source)
+                    .map(|handle| (source, handle))
+            })
+            .transpose();
         let mut builder = gwt_agent::AgentLaunchBuilder::new(agent_id)
             .working_dir(worktree.to_path_buf())
             .skip_permissions(true)
@@ -3024,6 +3190,19 @@ impl AppRuntime {
         if let Some(reasoning) = profile.reasoning.as_deref() {
             builder = builder.reasoning_level(reasoning);
         }
+        // The builder materializes provider-specific argv, so set the exact
+        // conversation before building, including Codex's resume subcommand.
+        let fallback = match conversation {
+            Ok(Some((source, handle))) => {
+                builder = builder
+                    .session_mode(gwt_agent::SessionMode::Resume)
+                    .resume_session_id(handle)
+                    .predecessor_session_id(source.to_owned());
+                None
+            }
+            Ok(None) => None,
+            Err(reason) => Some(reason),
+        };
         let mut config = builder.build();
         config.suppress_execution_control = true;
         if let Some(scratch) = pm_registry::pm_scratch_dir_for_pm_worktree(worktree) {
@@ -3032,7 +3211,7 @@ impl AppRuntime {
                 scratch.to_string_lossy().into_owned(),
             );
         }
-        config
+        (config, fallback)
     }
 }
 

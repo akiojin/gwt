@@ -9,6 +9,10 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerLaunchMetadata {
+    /// The GUI requested an additional fresh Session. This only controls
+    /// pane reuse and never authorizes replacing an execution holder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_alongside: bool,
     #[serde(default)]
     pub selected_agent_member_id: Option<String>,
     pub inherited_agent_name: Option<String>,

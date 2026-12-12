@@ -2222,6 +2222,10 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::CloneProjectStart { .. }
             | FrontendEvent::ReopenRecentProject { .. }
             | FrontendEvent::GetProjectExecutionStatus { .. }
+            | FrontendEvent::SetProjectAutonomy {
+                project_key: Some(_),
+                ..
+            }
             | FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
             | FrontendEvent::CancelCloseProject { .. }
@@ -2554,6 +2558,13 @@ enum UserEvent {
     },
     IssueMonitorListPrepared(Box<app_runtime::PreparedIssueMonitorList>),
     IssueMonitorLaneControlPrepared(Box<app_runtime::PreparedIssueMonitorLaneControl>),
+    ProjectForceStopComplete {
+        project_root: PathBuf,
+        client_id: ClientId,
+        revision: (u64, u64),
+        error: Option<String>,
+        status: Option<Box<gwt::IssueMonitorStatusView>>,
+    },
     IssueMonitorProfilesSaved(Box<app_runtime::IssueMonitorProfilesSaveCompletion>),
     /// SPEC-3431 T-093 (FR-012): a daemon inbox frame routed through the
     /// runtime so the PM wake path sees it before the broadcast.
@@ -3353,7 +3364,11 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
-        assert!(!hub_frontend_event_allowed(&FrontendEvent::RestartPmAgent));
+        assert!(!hub_frontend_event_allowed(
+            &FrontendEvent::RestartPmAgent {
+                new_conversation: false
+            }
+        ));
         assert!(!hub_frontend_event_allowed(&FrontendEvent::TerminalInput {
             id: "pane".to_string(),
             data: "input".to_string(),
@@ -3863,6 +3878,7 @@ mod tests {
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 0,
+            drain: None,
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,
@@ -12259,6 +12275,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::IssueMonitorListPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_list_prepared_events(*prepared));
+            }
+            Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, revision, error, status }) => {
+                clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, revision, error, status));
             }
             Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));

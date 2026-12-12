@@ -15,15 +15,16 @@ const MAX_U64 = 18446744073709551615n;
 const PATROL_HELP =
   "The Project Manager patrol follows the project stop/start in Settings > Issues and the project list. The conversation stays available while the project is stopped.";
 const AUTO_START_HELP =
-  "Start the Project Manager automatically when this project opens.";
+  "Start the Project Manager automatically when a project opens. This setting applies to all projects.";
 const LOOP_INTERVAL_HELP =
-  "Default: 60 seconds. Minimum: 10 seconds. Changes apply to the next cycle without restarting the Project Manager.";
+  "Default: 60 seconds. Minimum: 10 seconds. Changes apply to all projects on the next cycle without restarting the Project Manager.";
 const PROFILE_HELP =
-  "Agent, model, and effort changes apply after restart. Restarting starts a new conversation; history is not carried over.";
+  "Agent, model, and effort changes apply after restart for all projects. Changing agents requires a new conversation.";
 const RESTART_CONFIRM =
-  "Restart the Project Manager?\n\n"
-  + "The current PM session ends and a new conversation starts on the "
-  + "configured agent. History is not carried over.";
+  "Restart the Project Manager and resume the previous conversation?\n\n"
+  + "If the configured agent cannot resume it, a new conversation will start.";
+const RESTART_NEW_CONFIRM =
+  "Restart the Project Manager with a new conversation?\n\nHistory is not carried over.";
 function normalizedLoopInterval(value) {
   const decimal = String(value ?? "").trim();
   if (!/^\d+$/.test(decimal)) return String(DEFAULT_LOOP_INTERVAL_SECS);
@@ -229,13 +230,17 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       view.intervalInput,
       view.autoStartInput,
       view.restart,
+      view.restartNew,
     ]) {
       control.disabled = !canEdit();
     }
     // #4486 AC-7: when the PM is held back by something a Restart cannot
     // clear, the state line says so and names the operation that can. Leaving
     // the button live invites people to press it repeatedly while nothing changes.
-    if (pmState.kind === "blocked") view.restart.disabled = true;
+    if (pmState.kind === "blocked") {
+      view.restart.disabled = true;
+      view.restartNew.disabled = true;
+    }
     view.intervalError.hidden = true;
     view.intervalError.textContent = "";
     view.intervalInput.setAttribute("aria-invalid", "false");
@@ -312,6 +317,10 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     restart.type = "button";
     restart.dataset.role = "pm-restart";
     section.appendChild(restart);
+    const restartNew = el("button", "wizard-button", "Restart with New Conversation");
+    restartNew.type = "button";
+    restartNew.dataset.role = "pm-restart-new";
+    section.appendChild(restartNew);
 
     const pendingChip = el(
       "p",
@@ -355,9 +364,9 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     autoStartInput.type = "checkbox";
     autoStartInput.dataset.role = "pm-auto-start";
     autoField.appendChild(autoStartInput);
-    autoField.appendChild(el("span", "", "Auto start when this project opens"));
+    autoField.appendChild(el("span", "", "Auto start when a project opens"));
     // A preference for the next open, kept apart from the current state above.
-    section.appendChild(el("span", "settings-label", "When this project opens"));
+    section.appendChild(el("span", "settings-label", "When a project opens"));
     section.appendChild(autoField);
     section.appendChild(el("p", "settings-help", AUTO_START_HELP));
 
@@ -369,6 +378,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       [intervalInput, LOOP_INTERVAL_HELP, "pm-loop-interval"],
       [autoStartInput, AUTO_START_HELP, "pm-auto-start"],
       [restart, RESTART_CONFIRM, "pm-restart"],
+      [restartNew, RESTART_NEW_CONFIRM, "pm-restart-new"],
     ]) setControlExplanation(control, text, key);
     const explanations = bindControlExplanations({ document, root: container, id: `pm-control-explanation-${intervalError.id}` });
 
@@ -381,6 +391,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       intervalInput,
       pendingChip,
       restart,
+      restartNew,
       runningLine,
     };
 
@@ -392,15 +403,19 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
         enabled: Boolean(autoStartInput.checked),
       });
     });
-    restart.addEventListener("click", () => {
+    function restartPm(newConversation) {
       const state = model.read();
       if (!canEdit()) return;
       // Guard the action as well as the control: a stale render or a
       // programmatic click must not spend a restart on a block it cannot clear.
       if (state.startBlock && !state.startBlock.restartClearsIt) return;
-      if (!ask(RESTART_CONFIRM)) return;
-      dispatch({ kind: "restart_pm_agent" });
-    });
+      if (!ask(newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM)) return;
+      dispatch(newConversation
+        ? { kind: "restart_pm_agent", new_conversation: true }
+        : { kind: "restart_pm_agent" });
+    }
+    restart.addEventListener("click", () => restartPm(false));
+    restartNew.addEventListener("click", () => restartPm(true));
 
     return view;
   }

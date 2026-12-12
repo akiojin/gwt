@@ -1746,6 +1746,7 @@ mod tests {
                     request:
                         AgentFrontendRequest::IssueMonitorScanNow {
                             expected_project_scope: routed_scope,
+                            launch_now: None,
                         },
                 }) = dispatched
                 {

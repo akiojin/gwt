@@ -1631,6 +1631,24 @@ pub fn post_entry_outcome(worktree_root: &Path, entry: BoardEntry) -> Result<Boa
     append_event_outcome(worktree_root, &CoordinationEvent::MessageAppended { entry })
 }
 
+/// Revalidate transient input after waiting for the Board lock. The predicate
+/// must be non-blocking and must not acquire another lock.
+pub fn post_entry_if_current(
+    worktree_root: &Path,
+    mut entry: BoardEntry,
+    is_current: impl FnOnce() -> bool,
+) -> Result<Option<BoardPostOutcome>> {
+    entry.normalize_audience();
+    entry.normalize_recovery_origin();
+    with_append_lock(worktree_root, || {
+        if !is_current() {
+            return Ok(None);
+        }
+        append_event_locked_outcome(worktree_root, &CoordinationEvent::MessageAppended { entry })
+            .map(Some)
+    })
+}
+
 /// Append a caller-identified recovery entry exactly once.
 ///
 /// Legacy import, segmented-history identity scan, duplicate arbitration, and
@@ -1849,6 +1867,12 @@ fn append_event_outcome(
     worktree_root: &Path,
     event: &CoordinationEvent,
 ) -> Result<BoardPostOutcome> {
+    with_append_lock(worktree_root, || {
+        append_event_locked_outcome(worktree_root, event)
+    })
+}
+
+fn with_append_lock<T>(worktree_root: &Path, append: impl FnOnce() -> Result<T>) -> Result<T> {
     with_coordination_lock(worktree_root, "board.append", || {
         if exact_legacy_import_transaction_pending(&coordination_dir(worktree_root))? {
             return Err(GwtError::Other(
@@ -1857,7 +1881,7 @@ fn append_event_outcome(
             ));
         }
         ensure_repo_local_files(worktree_root)?;
-        append_event_locked_outcome(worktree_root, event)
+        append()
     })
 }
 

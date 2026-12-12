@@ -2700,7 +2700,7 @@ fn app_runtime_active_work_projection_resolves_branch_known_unassigned_agents_as
 }
 
 #[test]
-fn app_runtime_open_active_work_launch_wizard_focuses_existing_agent_for_branch() {
+fn app_runtime_open_active_work_launch_wizard_adds_another_agent_for_branch() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -2721,26 +2721,33 @@ fn app_runtime_open_active_work_launch_wizard_focuses_existing_agent_for_branch(
         .active_agent_sessions
         .insert(window_id.clone(), session);
 
-    let events = runtime.open_active_work_launch_wizard(
-        &runtime.test_context(),
-        "client-1",
-        "work/test",
-        None,
-    );
+    runtime.open_active_work_launch_wizard(&runtime.test_context(), "client-1", "work/test", None);
 
     assert!(runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
         .launch_wizard
-        .is_none());
-    assert!(events.iter().any(|event| matches!(
-        event,
-        OutboundEvent {
-            target: DispatchTarget::Project(_),
-            event: BackendEvent::WorkspaceState { .. },
-            ..
-        }
-    )));
+        .is_some());
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(temp.path().join("repo"))
+        .branch("work/test")
+        .build();
+    let resume = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(temp.path().join("repo"))
+        .branch("work/test")
+        .session_mode(gwt_agent::SessionMode::Resume)
+        .resume_session_id("saved-session".to_string())
+        .predecessor_session_id("stopped".to_string())
+        .build();
+    runtime.spawn_agent_window("tab-1", resume, None).unwrap();
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 1);
+    runtime
+        .spawn_requested_agent_window("tab-1", config, None, None, None, true)
+        .unwrap();
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 2);
+    assert!(runtime.active_agent_sessions.contains_key(&window_id));
 }
 
 #[test]
@@ -2908,6 +2915,7 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
                 owner_pane_id: captured.id.clone(),
                 client_cell: client_cell.clone(),
                 cancel_ack: cancel_ack.clone(),
+                pm_restart_resume: false,
                 manual_request: None,
                 manual_wizard: None,
             },

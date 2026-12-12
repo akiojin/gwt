@@ -625,7 +625,8 @@ test.describe("Surface rail", () => {
       ["pm-running-as", /agent, model and effort.*after restart/],
       ["pm-pending-chip", /Agent, model, and effort.*after restart/],
       ["pm-loop-interval", /Minimum: 10 seconds/], ["pm-auto-start", /automatically/],
-      ["pm-restart", /new conversation[\s\S]*configured agent/],
+      ["pm-restart", /resume the previous conversation/i],
+      ["pm-restart-new", /history is not carried over/i],
     ] as const) await explain(pm.locator(`[data-role="${role}"]`), pattern);
     await page.screenshot({ path: testInfo.outputPath("settings-control-explanations.png") });
     await pm.locator('[data-role="pm-autonomy-status"]').focus();

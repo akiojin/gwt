@@ -1768,8 +1768,85 @@ impl AppRuntime {
         events
     }
 
-    /// Spawn the admitted restores, requeue the policy-deferred ones, then run
-    /// the PM ensure and Issues tails that must follow the restores.
+    /// #8552 D-6: give the resident PM first use of its project. A decided
+    /// Issue may continue after the same 30 s budget as daemon startup.
+    /// A second surface-ready notification must not extend the deadline.
+    fn defer_issue_restore_for_pm(
+        &mut self,
+        tab_id: &str,
+        session: &gwt_agent::Session,
+        opening: bool,
+    ) -> bool {
+        let Some(issue) = session.linked_issue_number else {
+            return false;
+        };
+        if session.launch_route != gwt_agent::LaunchRoute::Autonomous {
+            return false;
+        }
+        let Some(context) = self.project_context(tab_id) else {
+            return false;
+        };
+        if self
+            .pm_session_for_root(&context.project_root)
+            .and_then(|session| self.live_pm_window_id(session))
+            .is_some()
+        {
+            return false;
+        }
+        let starting = opening || self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id);
+        let state = self.project_state_mut(&context).expect("current project");
+        if !starting && state.startup_pm_wait_until.is_none() {
+            return false;
+        }
+        state.startup_pm_wait_issues.insert(issue);
+        if state.startup_pm_wait_until.is_some() {
+            return true;
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        state.startup_pm_wait_until = Some(deadline);
+        #[cfg(not(test))]
+        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks;
+        #[cfg(test)]
+        let super::BlockingTaskSpawner::Tokio(handle) = &self.blocking_tasks
+        else {
+            return true;
+        };
+        let proxy = self.proxy.clone();
+        handle.spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            proxy.send(crate::UserEvent::GuiSliceContinue);
+        });
+        true
+    }
+
+    pub(crate) fn retry_startup_pm_waits(&mut self, now: Instant) -> Vec<OutboundEvent> {
+        let ready = self
+            .project_states
+            .values()
+            .filter_map(|state| {
+                let deadline = state.startup_pm_wait_until?;
+                let live = state
+                    .pm_sessions
+                    .get(&state.context.project_root)
+                    .and_then(|session| self.live_pm_window_id(session))
+                    .is_some();
+                (live || now >= deadline).then(|| state.context.clone())
+            })
+            .collect::<Vec<_>>();
+        if ready.is_empty() {
+            return Vec::new();
+        }
+        for context in ready {
+            if let Some(state) = self.project_state_mut(&context) {
+                state.startup_pm_wait_until = None;
+            }
+        }
+        // Recheck project consent, session lineage and maintenance policy.
+        self.startup_auto_resume_ready_events()
+    }
+
+    /// PM sessions go through restore before ensure so the singleton gate
+    /// sees the existing launch. Issue sessions follow after PM readiness.
     fn startup_auto_resume_admitted_events(
         &mut self,
         pending: Vec<(PendingStartupAutoResumeSession, bool)>,
@@ -1805,10 +1882,34 @@ impl AppRuntime {
                     .push(pending_session);
                 continue;
             }
+            // Keep the per-Issue delivery fence until admission succeeds.
+            // No delivery may overtake the pending source restore.
+            let released = pending_session
+                .session
+                .linked_issue_number
+                .is_some_and(|issue| {
+                    self.project_context(&pending_session.tab_id)
+                        .and_then(|context| self.project_state_mut(&context))
+                        .is_some_and(|state| {
+                            state.startup_pm_wait_issues.remove(&issue)
+                                && state.startup_pm_wait_until.is_none()
+                        })
+                });
             if !pending_session.session.worktree_path.is_dir() {
                 summary
                     .admission
                     .refuse(&pending_session.session.id, RestoreRefusal::WorktreeMissing);
+                continue;
+            }
+            if !released
+                && self.defer_issue_restore_for_pm(
+                    &pending_session.tab_id,
+                    &pending_session.session,
+                    false,
+                )
+            {
+                self.pending_startup_auto_resume_sessions
+                    .push(pending_session);
                 continue;
             }
             let session_id = pending_session.session.id.clone();
@@ -2297,6 +2398,16 @@ impl AppRuntime {
                     }
                     if self.restore_source_is_reserved(&session) {
                         admission.refuse(&session.id, RestoreRefusal::WorktreeAlreadyRestoring);
+                        continue;
+                    }
+                    if self.defer_issue_restore_for_pm(tab_id, &session, true) {
+                        self.pending_startup_auto_resume_sessions.push(
+                            PendingStartupAutoResumeSession {
+                                tab_id: tab_id.to_string(),
+                                session: *session,
+                                workspace_resume_context,
+                            },
+                        );
                         continue;
                     }
                     let session_id = session.id.clone();

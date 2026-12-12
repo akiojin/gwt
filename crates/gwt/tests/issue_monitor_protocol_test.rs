@@ -224,6 +224,7 @@ fn frontend_issue_monitor_events_use_snake_case_wire_shape() {
         event,
         FrontendEvent::AgentIssueMonitorScanNow {
             expected_project_scope,
+            launch_now: None,
         } if expected_project_scope == "scope-123"
     ));
 
@@ -297,6 +298,7 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 1,
+            drain: None,
             needs_human_count: Some(0),
             max_active_agents: 3,
             total_candidates: 8,

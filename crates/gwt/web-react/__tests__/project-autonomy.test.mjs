@@ -21,7 +21,7 @@ function mount(autonomy) {
   const sent = [];
   const root = createRoot(document.getElementById("root"));
   const render = next => act(() => root.render(React.createElement(ProjectAutonomy, {
-    autonomy: next, projectTitle: "gwt", onSetRunning: running => sent.push(running),
+    autonomy: next, projectTitle: "gwt", onSetRunning: (running, force) => sent.push(force ?? running),
   })));
   render(autonomy);
   const state = () => document.querySelector("[data-project-autonomy-state]");
@@ -79,4 +79,27 @@ test("only one half running is Partly running with Start and Stop; missing input
   const unknown = mount({ monitor_enabled: true, pm_paused: null });
   assert.equal(unknown.state().textContent, "Unknown");
   assert.equal(unknown.action(), null, "no action from a guessed state");
+});
+
+test("overdue stop lists work and confirms only the unchanged seat", () => {
+  const target = { issue_number: 42, window_id: "tab-1::agent-a", claim_id: "c1", delivery_id: "d1" };
+  const pending = { monitor_enabled: false, pm_paused: true, active_agents: 1, drain: { deadline_ms: 1, targets: [target] } };
+  const page = mount(pending);
+  assert.match(page.state().textContent, /#42.*agent-a/);
+  page.click(page.action());
+  assert.deepEqual(page.sent, []);
+  page.render({ ...pending, drain: { deadline_ms: 1, targets: [{ ...target, claim_id: "c2" }] } });
+  assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
+  page.render(pending);
+  assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
+  page.click(page.action());
+  page.click(page.document.querySelector("[data-project-stop-confirm]"));
+  assert.deepEqual(page.sent, [{ deadline_ms: 1, target }]);
+});
+
+test("an observed slot without launch identity is explained and never targeted", () => {
+  const page = mount({ monitor_enabled: false, pm_paused: true, active_agents: 1,
+    drain: { deadline_ms: 1, targets: [], unbound_issues: [43] } });
+  assert.match(page.state().textContent, /#43.*unverified/i);
+  assert.equal(page.action(), null);
 });
