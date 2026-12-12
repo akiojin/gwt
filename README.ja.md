@@ -683,6 +683,19 @@ PY
 `daemon.start` を envelope で送ります。managed hook は専用 argv transport の
 `gwtd hook event <Event>` / `gwtd hook provider-event <provider> <native-event>` を維持します。
 
+Agent registry の schema 4 は読めるが schema 5 は読めない旧 binary へ戻す場合は、
+デスクトップ app と daemon を終了してから、**新しい** `gwtd` で次を実行します
+（schema 5 は、各 project の Agent の割当・PM の選択・メンバーの履歴を、その project の record に持ちます）。
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema4","params":{}}
+JSON
+```
+
+全 project の Agent の状態を共有 registry に戻します。途中で止まった場合は、もう一度実行すると完了します。
+新しいデスクトップ app を次に起動すると、状態は再び各 project の record へ移ります。
+
 Agent registry の schema 3 だけを読める旧 binary へ戻す場合は、すべての Agent、
 デスクトップ app、daemon を終了してから、**新しい** `gwtd` で次を実行します。
 
