@@ -149,13 +149,21 @@ impl IssueMonitorPrefs {
     /// held, the first is kept so the wait names it. `None` when the project
     /// never saved a list, where an agent keeps the tool it was registered
     /// with.
-    fn first_environment_tool(&self, tools: Vec<String>) -> Option<String> {
+    fn first_environment_tool(
+        &self,
+        tools: Vec<String>,
+        mut usable: impl FnMut(&str) -> bool,
+    ) -> Option<String> {
         let now = gwt_core::timestamp::UtcTimestamp::now();
-        tools
-            .iter()
-            .find(|tool| hold_reset_after(&self.provider_quota_holds, tool, now).is_none())
-            .or(tools.first())
-            .cloned()
+        let mut held = None;
+        for tool in tools {
+            if hold_reset_after(&self.provider_quota_holds, &tool, now).is_some() {
+                held.get_or_insert(tool);
+            } else if usable(&tool) {
+                return Some(tool);
+            }
+        }
+        held.filter(|tool| usable(tool))
     }
 
     fn member_environment_order(&self, store: &Store, member_id: &str) -> Option<Vec<String>> {
@@ -176,7 +184,7 @@ impl IssueMonitorPrefs {
         mut usable: impl FnMut(&str) -> bool,
     ) -> Option<String> {
         let Some(tools) = self.member_environment_order(store, member_id) else {
-            return self.first_environment_tool(self.environment_tools_in(Some(store))?);
+            return self.first_environment_tool(self.environment_tools_in(Some(store))?, usable);
         };
         let now = gwt_core::timestamp::UtcTimestamp::now();
         tools.into_iter().find(|tool| {
@@ -620,6 +628,17 @@ mod tests {
             prefs.member_environment_tool(&store, member, |_| true)
         };
         assert_eq!(choice(&prefs, "m-codex").as_deref(), Some("claude"));
+        // #8552 D-4: the project order is the member's default order.
+        assert_eq!(
+            prefs
+                .member_environment_tool(&store, "m-codex", |tool| tool != "claude")
+                .as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            prefs.member_environment_tool(&store, "m-codex", |_| false),
+            None
+        );
         assert_eq!(choice(&prefs, "m-claude").as_deref(), Some("codex"));
         assert_eq!(
             prefs

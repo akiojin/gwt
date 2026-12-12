@@ -97,7 +97,10 @@ impl From<PaneRequestError> for SpecOpsError {
 /// Monitor scan. The request intentionally carries no project path; the
 /// agent WebSocket principal is the sole scope authority.
 #[cfg_attr(unix, allow(dead_code))]
-pub(super) fn request_issue_monitor_scan_now(project_root: &Path) -> Result<(), String> {
+pub(super) fn request_issue_monitor_scan_now(
+    project_root: &Path,
+    launch_now: Option<u64>,
+) -> Result<(), String> {
     let ws_url = pane_websocket_url_from_env().map_err(|error| {
         tracing::warn!(%error, "Issues GUI command endpoint is unavailable");
         "gui_command_unavailable".to_string()
@@ -113,12 +116,14 @@ pub(super) fn request_issue_monitor_scan_now(project_root: &Path) -> Result<(), 
     runtime.block_on(request_issue_monitor_scan_now_async(
         &ws_url,
         expected_project_scope.as_str(),
+        launch_now,
     ))
 }
 
 async fn request_issue_monitor_scan_now_async(
     ws_url: &str,
     expected_project_scope: &str,
+    launch_now: Option<u64>,
 ) -> Result<(), String> {
     let request = pane_websocket_request(ws_url).map_err(|error| {
         tracing::warn!(%error, "Issues GUI command request is unavailable");
@@ -132,18 +137,19 @@ async fn request_issue_monitor_scan_now_async(
             tracing::warn!(%error, code, "Issues GUI command connection failed");
             code.to_string()
         })?;
-    send_frontend_event(
-        &mut socket,
-        json!({
-            "kind": "agent_issue_monitor_scan_now",
-            "expected_project_scope": expected_project_scope,
-        }),
-    )
-    .await
-    .map_err(|error| {
-        tracing::warn!(%error, "Issues GUI scan request failed");
-        "scan_delivery_unknown".to_string()
-    })?;
+    let mut event = json!({
+        "kind": "agent_issue_monitor_scan_now",
+        "expected_project_scope": expected_project_scope,
+    });
+    if let Some(number) = launch_now {
+        event["launch_now"] = json!(number);
+    }
+    send_frontend_event(&mut socket, event)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Issues GUI scan request failed");
+            "scan_delivery_unknown".to_string()
+        })?;
     tokio::time::timeout(ISSUE_MONITOR_SCAN_RESULT_DEADLINE, async {
         loop {
             let value = next_issue_monitor_scan_json(&mut socket).await?;
@@ -4325,11 +4331,11 @@ mod tests {
             let ws_url = format!("ws://{address}/internal/pane-ws");
 
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123").await,
+                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
                 Ok(())
             );
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123").await,
+                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
                 Err("scan_already_in_flight".to_string())
             );
             server.await.expect("scan client mock task");
@@ -4378,11 +4384,11 @@ mod tests {
             let ws_url = format!("ws://{address}/internal/pane-ws");
 
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123").await,
+                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
                 Err("scan_delivery_unknown".to_string())
             );
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123").await,
+                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
                 Err("gui_capability_rejected".to_string())
             );
             server.await.expect("scan client mock task");

@@ -720,7 +720,7 @@ fn user_home() -> io::Result<PathBuf> {
 }
 
 /// Prepare the account's home and link only the provider's shared paths.
-/// Missing optional settings are skipped; history is shared from first use.
+/// Claude conversations stay in the home that owns them.
 pub fn prepare(tool: &str, account_id: &str) -> io::Result<PathBuf> {
     prepare_at(&user_home()?, tool, account_id)
 }
@@ -743,13 +743,64 @@ pub fn is_managed_home(tool: &str, account_id: &str, home: &Path) -> bool {
         .is_ok_and(|managed| managed.is_some_and(|(_, path)| path == home))
 }
 
+/// Read-only callers can still display legacy sessions from the default home.
+/// Never fall back to that home for a missing or invalid managed account.
+pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
+    let Some(account) = session.execution_account.as_ref() else {
+        return gwt_core::usage::claude::claude_home();
+    };
+    if account.env_key != "CLAUDE_CONFIG_DIR" || account.account_id.trim().is_empty() {
+        return None;
+    }
+    let Some(path) = account.credential_home.as_deref() else {
+        // The enrolled default account uses the same HOME as sign_in_state.
+        // On Windows the OS profile can differ from the launch environment.
+        return user_home().ok().map(|home| home.join(".claude"));
+    };
+    let home = Path::new(path);
+    if !is_managed_home("claude", &account.account_id, home) {
+        return None;
+    }
+    let projects = home.join("projects").symlink_metadata().ok()?;
+    (projects.is_dir() && !is_link(&projects)).then(|| home.to_owned())
+}
+
+/// Called after validating the selected account's managed home. Previously
+/// enrolled accounts may still have the original shared history link.
+pub(crate) fn prepare_claude_history(home: &Path) -> io::Result<()> {
+    private_claude_projects(&user_home()?, home)
+}
+
+fn private_claude_projects(user_home: &Path, home: &Path) -> io::Result<()> {
+    let projects = home.join("projects");
+    match projects.symlink_metadata() {
+        Ok(meta) if is_link(&meta) => {
+            // Older homes linked this one directory into the default account.
+            // Unlink the alias only, never follow it for deletion.
+            if projects.canonicalize()? != user_home.join(".claude/projects").canonicalize()? {
+                return Err(io::Error::other("Unexpected Claude projects link"));
+            }
+            #[cfg(windows)]
+            fs::remove_dir(&projects)?;
+            #[cfg(unix)]
+            fs::remove_file(&projects)?;
+        }
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => return Err(io::Error::other("Invalid Claude projects directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::create_dir_all(projects)
+}
+
 fn prepare_at(user_home: &Path, tool: &str, account_id: &str) -> io::Result<PathBuf> {
     let (agent, destination) = managed_home(user_home, tool, account_id, true)?
         .expect("creating the managed directory always yields a path");
     if let Some(name) = local_home_name(&agent) {
         let source = user_home.join(name);
-        let (settings, history): (&[&str], &str) = match agent {
-            AgentId::ClaudeCode => (
+        let shared: &[&str] = match agent {
+            AgentId::ClaudeCode => {
+                private_claude_projects(user_home, &destination)?;
                 &[
                     "settings.json",
                     "CLAUDE.md",
@@ -757,19 +808,23 @@ fn prepare_at(user_home: &Path, tool: &str, account_id: &str) -> io::Result<Path
                     "commands",
                     "skills",
                     "plugins",
-                ],
-                "projects",
-            ),
-            AgentId::Codex => (
-                &["config.toml", "AGENTS.md", "prompts", "skills", "rules"],
+                ]
+            }
+            AgentId::Codex => &[
+                "config.toml",
+                "AGENTS.md",
+                "prompts",
+                "skills",
+                "rules",
                 "sessions",
-            ),
-            AgentId::GrokBuild => (&["config.toml", "skills"], "sessions"),
+            ],
+            AgentId::GrokBuild => &["config.toml", "skills", "sessions"],
             _ => unreachable!("only tools with a local home share settings"),
         };
-        let history_path = source.join(history);
-        fs::create_dir_all(&history_path)?;
-        for name in settings.iter().copied().chain(std::iter::once(history)) {
+        if agent != AgentId::ClaudeCode {
+            fs::create_dir_all(source.join("sessions"))?;
+        }
+        for name in shared {
             let source = source.join(name);
             let target = destination.join(name);
             if source.exists()
@@ -1013,6 +1068,39 @@ mod tests {
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
         }
+    }
+
+    #[test]
+    fn claude_projects_are_private_even_after_a_legacy_share() {
+        let home = tempfile::tempdir().unwrap();
+        let source = home.path().join(".claude");
+        let shared = source.join("projects");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(source.join("CLAUDE.md"), "settings").unwrap();
+        let (_, old) = managed_home(home.path(), "claude", "old", true)
+            .unwrap()
+            .unwrap();
+        link_shared(&shared.canonicalize().unwrap(), &old.join("projects")).unwrap();
+        // Windows can fall back to an independent directory copy. Existing
+        // local files must survive, while neither home may see later writes.
+        fs::write(shared.join("original"), "default").unwrap();
+        let first = prepare_at(home.path(), "claude", "old").unwrap();
+        let second = prepare_at(home.path(), "claude", "new").unwrap();
+        assert!(!first.join("projects/original").exists());
+        assert!(!second.join("projects/original").exists());
+        assert_eq!(
+            fs::read_to_string(first.join("CLAUDE.md")).unwrap(),
+            "settings"
+        );
+        fs::write(first.join("projects/own"), "private").unwrap();
+        prepare_at(home.path(), "claude", "old").unwrap();
+        assert!(first.join("projects/own").is_file());
+        assert!(!shared.join("own").exists());
+        assert!(!second.join("projects/own").exists());
+        assert_eq!(
+            fs::read_to_string(shared.join("original")).unwrap(),
+            "default"
+        );
     }
 
     #[test]

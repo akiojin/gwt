@@ -2581,3 +2581,58 @@ fn startup_auto_resume_drain_evaluates_admission_off_the_gui_thread() {
         "the next worker sees the accepted view"
     );
 }
+
+#[test]
+fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
+    use super::super::startup::StartupAutoResumeAdmissionPrepared;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let tab = restore_fixture_tab("tab-1", &repo, &[("agent".into(), "saved".into())]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let worktree = temp.path().join("restored-worktree");
+    save_restore_fixture_session(
+        &runtime.sessions_dir,
+        "saved",
+        &worktree,
+        Some("native"),
+        None,
+    );
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let mut saved = runtime.pending_startup_auto_resume_sessions.pop().unwrap();
+    saved.session.linked_issue_number = Some(42);
+    saved.session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    runtime.pending_startup_pm_tabs.push("tab-1".into());
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved.clone(), true)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime.pending_auto_resume_sources.is_empty());
+    let deadline = runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_until
+        .unwrap();
+    runtime.retry_startup_pm_waits(deadline - std::time::Duration::from_secs(1));
+    assert!(!runtime.startup_auto_resume_admission_in_flight);
+    runtime.retry_startup_pm_waits(deadline);
+    assert!(
+        runtime.startup_auto_resume_admission_in_flight,
+        "recheck policy before resuming"
+    );
+    assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+
+    // The project view closed while we waited. A refused admission keeps the
+    // source queued, so a new delivery must still wait for this Issue.
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved, false)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_issues
+        .contains(&42));
+}

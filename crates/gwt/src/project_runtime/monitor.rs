@@ -863,7 +863,7 @@ impl MonitorLaunch {
                     .err()
                     .unwrap_or_else(|| "restored Monitor failure is unconfirmed".into()));
             }
-            self.closed(None)?;
+            self.closed(None, false)?;
             return Ok(after
                 .conflicting_launch_window_owner(self.issue()?, &self.id)
                 .is_none());
@@ -1139,6 +1139,7 @@ impl MonitorLaunch {
     pub fn closed(
         &self,
         terminal_failure: Option<&(String, Option<crate::IssueMonitorFailure>)>,
+        restart_account_dialog: bool,
     ) -> Result<(), String> {
         let mut monitor = self.read_monitor()?;
         let mut source = self
@@ -1170,6 +1171,15 @@ impl MonitorLaunch {
         let Some(source @ IssueMonitorAgentFailureSource::Bound { .. }) = source else {
             return Ok(());
         };
+        if restart_account_dialog && monitor.prefs().enabled {
+            if requeue_account_dialog(&self.root, &self.id, &source)? {
+                // The queue is durable. A missed wake can wait for the regular scan.
+                if let Err(error) = publish(&self.root, json!({"scan_now": {}})) {
+                    tracing::warn!(%error, "Claude recovery queued, Monitor wake failed");
+                }
+            }
+            return Ok(());
+        }
         if let Some((detail, failure)) = terminal_failure {
             if source.matches(&monitor, &self.id) {
                 let publication = publish(
@@ -1812,9 +1822,101 @@ pub(crate) fn deliver_existing_answer(
     })
 }
 
+fn requeue_account_dialog(
+    root: &Path,
+    id: &str,
+    source: &IssueMonitorAgentFailureSource,
+) -> Result<bool, String> {
+    let IssueMonitorAgentFailureSource::Bound {
+        issue_number,
+        identity,
+    } = source
+    else {
+        return Ok(false);
+    };
+    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let (_, released) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let mut monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        if !source.matches(&monitor, id) || !prefs.enabled {
+            return Ok(false);
+        }
+        let target = crate::IssueMonitorStopTarget {
+            issue_number: *issue_number,
+            claim_id: identity.claim_id.clone(),
+            delivery_id: identity.delivery_id.clone(),
+            window_id: identity.window_id.clone(),
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+        if !matches!(
+            monitor.failover_restart(
+                &target,
+                "Claude account confirmation required. Starting a fresh conversation.",
+                &now
+            ),
+            crate::IssueMonitorFailoverOutcome::Restarting { .. }
+        ) {
+            return Err(std::io::Error::other(
+                "Unable to release the blocked Claude launch",
+            ));
+        }
+        *prefs = monitor.prefs();
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(released)
+}
+
 #[cfg(test)]
 mod restore_tests {
     use super::*;
+
+    #[test]
+    fn account_dialog_requeues_only_the_observed_launch_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let root = dir.path().join("repo");
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let id = "project::agent";
+        let mut prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        prefs
+            .launched_issues
+            .push(crate::IssueMonitorLaunchedIssue {
+                issue_number: 42,
+                window_id: id.into(),
+            });
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        let source = IssueMonitorAgentFailureSource::Bound {
+            issue_number: 42,
+            identity: monitor.launch_identity(42),
+        };
+        requeue_account_dialog(&root, id, &source).unwrap();
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert!(saved.launched_issues.is_empty());
+        assert_eq!(
+            saved.queued_launch_session_strategies.get(&42),
+            Some(&crate::IssueMonitorLaunchSessionStrategy::FreshRequired)
+        );
+        prefs.launched_issues[0].window_id = "project::replacement".into();
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        requeue_account_dialog(&root, id, &source).unwrap();
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&path)
+                .unwrap()
+                .launched_issues[0]
+                .window_id,
+            "project::replacement"
+        );
+    }
 
     #[test]
     fn restored_launch_resolves_current_window_owner_instead_of_saved_issue() {

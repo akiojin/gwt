@@ -3278,6 +3278,7 @@ impl AgentDispatchCapture {
                         }
                         AgentFrontendRequest::IssueMonitorScanNow {
                             expected_project_scope,
+                            launch_now,
                         } => issue_monitor_scan_now_events(
                             &self.root,
                             &self.panes,
@@ -3285,6 +3286,7 @@ impl AgentDispatchCapture {
                             client_id,
                             &principal,
                             &expected_project_scope,
+                            launch_now,
                         ),
                         AgentFrontendRequest::PmSendInput { .. } => Vec::new(),
                     }
@@ -3577,6 +3579,7 @@ fn issue_monitor_scan_now_events(
     client_id: String,
     principal: &AgentSessionPrincipal,
     expected_scope: &str,
+    launch_now: Option<u64>,
 ) -> Vec<OutboundEvent> {
     let result =
         issue_monitor_scan_permission(root, panes, project_available, principal, expected_scope)
@@ -3586,7 +3589,10 @@ fn issue_monitor_scan_now_events(
                     root,
                     crate::runtime_daemon_events::issue_monitor_payload(
                         "control",
-                        serde_json::json!({"scan_now_if_idle":{}}),
+                        match launch_now {
+                            Some(number) => serde_json::json!({"launch_now": {"issue_number": number}}),
+                            None => serde_json::json!({"scan_now_if_idle":{}}),
+                        },
                         std::process::id(),
                     ),
                 )

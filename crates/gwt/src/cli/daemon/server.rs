@@ -2305,7 +2305,7 @@ fn spawn_issue_monitor_worker(
                                     completion.commit();
                                     // Fall through to the ordinary scan start below in this same driver pass.
                                 } else {
-                                    let immediate_admission = matches!(&control, IssueMonitorControl::ScanNow);
+                                    let immediate_admission = matches!(&control, IssueMonitorControl::ScanNow | IssueMonitorControl::LaunchNow(_));
                                     let review_deferred = matches!(&control, IssueMonitorControl::ReviewDispatchDeferred(_));
                                     let launch_ack = matches!(&control, IssueMonitorControl::Launched { .. });
                                     let window_snapshot = matches!(&control, IssueMonitorControl::WindowSnapshot { .. });
@@ -2456,7 +2456,7 @@ fn spawn_issue_monitor_worker(
                         break;
                     };
                     let review_deferred = matches!(&accepted.control, IssueMonitorControl::ReviewDispatchDeferred(_));
-                    let immediate_admission = matches!(&accepted.control, IssueMonitorControl::ScanNow);
+                    let immediate_admission = matches!(&accepted.control, IssueMonitorControl::ScanNow | IssueMonitorControl::LaunchNow(_));
                     let authority_epoch_before_retry = monitor.effect_authority_epoch();
                     let retry_baseline = monitor.clone();
                     let mut retry_result = try_apply_accepted_issue_monitor_control_with_disk_migration(
@@ -3548,6 +3548,7 @@ async fn wait_for_issue_monitor_scan(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum IssueMonitorControl {
     Enabled(bool),
+    ProjectDrain,
     IssueState {
         issue_number: u64,
         state: crate::IssueMonitorIssueState,
@@ -3644,11 +3645,11 @@ enum IssueMonitorControl {
         expected_config_token: String,
     },
     /// SPEC-3431 FR-006: request one immediate scan without changing any
-    /// state. The PM's `launch_now` writes the new priority order to prefs
-    /// (the SOT the driver re-reads each scan) and then sends this so the
-    /// order takes effect now instead of at the next interval tick. The
-    /// launch itself still goes through the ordinary claim/slot path.
+    /// state. This cannot authorize a second implementation session.
     ScanNow,
+    /// PM instruction, consumed once. A new Issue uses the regular scan,
+    /// while a running Issue keeps the original claim and window.
+    LaunchNow(u64),
     /// Internal receipt for a registered PM: only the sole driver can admit it.
     ScanNowIfIdle,
     /// Issue #3961 AC-4: release one provider's quota hold on the operator's
@@ -4212,7 +4213,9 @@ fn close_issue_monitor_control_lane(
 fn issue_monitor_control_is_authorizing(control: &IssueMonitorControl) -> bool {
     matches!(
         control,
-        IssueMonitorControl::Enabled(_) | IssueMonitorControl::AutonomousMode(_)
+        IssueMonitorControl::Enabled(_)
+            | IssueMonitorControl::ProjectDrain
+            | IssueMonitorControl::AutonomousMode(_)
     ) || matches!(
         control,
         IssueMonitorControl::ConfigSet {
@@ -4429,6 +4432,7 @@ fn try_apply_issue_monitor_control(
         return Some(false);
     }
     match control {
+        IssueMonitorControl::ProjectDrain => monitor.begin_project_drain().map(|_| true),
         IssueMonitorControl::Enabled(enabled) => monitor
             .set_enabled_with_effect_revocation(enabled)
             .map(|_| true),
@@ -4723,6 +4727,7 @@ fn apply_routine_issue_monitor_control(
 ) -> bool {
     match control {
         IssueMonitorControl::Enabled(_)
+        | IssueMonitorControl::ProjectDrain
         | IssueMonitorControl::AutonomousMode(_)
         | IssueMonitorControl::ConfigSet { .. }
         | IssueMonitorControl::ProfilesSet { .. }
@@ -4732,6 +4737,10 @@ fn apply_routine_issue_monitor_control(
         | IssueMonitorControl::WaitDeclared { .. } => false,
         // SPEC-3431 FR-006: scan-only; mutating nothing is the contract.
         IssueMonitorControl::ScanNow | IssueMonitorControl::ScanNowIfIdle => true,
+        IssueMonitorControl::LaunchNow(number) => {
+            monitor.request_explicit_issue_launch(number, now);
+            true
+        }
         IssueMonitorControl::IssueState {
             issue_number,
             state,
@@ -6459,6 +6468,90 @@ fn decode_issue_monitor_control(payload: serde_json::Value) -> Option<IssueMonit
 
 #[cfg(test)]
 #[test]
+fn explicit_launch_now_adds_one_session_without_rebinding_the_running_issue() {
+    let now = "2026-12-12T00:00:00Z";
+    let mut monitor = crate::IssueMonitorState::with_prefs(
+        Default::default(),
+        crate::IssueMonitorPrefs {
+            enabled: true,
+            max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents: 3,
+            launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                issue_number: 42,
+                window_id: "tab-1::agent-live".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    monitor.set_source_repository(Some(("example", "project")));
+    monitor.set_gui_connected(true);
+    monitor.record_monitor_runtime_counts(1, 1, [(42, 1)].into(), now);
+    let scan = |monitor: &mut crate::IssueMonitorState, payload| {
+        let control = decode_issue_monitor_control(serde_json::json!({
+            "event": "control", "source_pid": u32::MAX, "payload": payload
+        }))
+        .expect("launch control");
+        assert_eq!(
+            try_apply_issue_monitor_control(monitor, control, now),
+            Some(true)
+        );
+        monitor.take_pending_launch_requests()
+    };
+    assert!(scan(&mut monitor, serde_json::json!({"scan_now": {}})).is_empty());
+    let requests = scan(
+        &mut monitor,
+        serde_json::json!({"launch_now": {"issue_number": 42}}),
+    );
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].issue_number, 42);
+    assert_eq!(
+        serde_json::to_value(requests[0].launch_session_strategy).unwrap(),
+        "explicit_alongside"
+    );
+    assert!(requests[0].delivery_id.is_none());
+    assert!(scan(&mut monitor, serde_json::json!({"scan_now": {}})).is_empty());
+    assert_eq!(monitor.launched_window_issue("tab-1::agent-live"), Some(42));
+}
+
+#[cfg(test)]
+#[test]
+fn project_autonomy_drain_control_keeps_started_work_across_retries() {
+    let mut monitor = crate::IssueMonitorState::with_prefs(
+        Default::default(),
+        crate::IssueMonitorPrefs {
+            enabled: true,
+            launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                issue_number: 42,
+                window_id: "tab-1::agent-live".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    let control = decode_issue_monitor_control(serde_json::json!({
+        "event": "control", "source_pid": u32::MAX,
+        "payload": { "enabled": false, "project_drain": true },
+    }))
+    .unwrap();
+    assert!(issue_monitor_control_is_authorizing(&control));
+    let apply = |monitor: &mut crate::IssueMonitorState| {
+        assert_eq!(
+            try_apply_issue_monitor_control(monitor, control.clone(), "2026-12-12T00:00:00Z"),
+            Some(true)
+        );
+        monitor.project_drain().unwrap()
+    };
+    monitor.record_monitor_runtime_counts(1, 1, [(43, 1)].into(), "2026-12-12T00:00:00Z");
+    let first = apply(&mut monitor);
+    assert_eq!(first.targets[0].issue_number, 42);
+    assert_eq!(first.unbound_issues, vec![43]);
+    assert!(!monitor.prefs().enabled);
+    assert_eq!(apply(&mut monitor), first);
+    monitor.set_enabled_with_effect_revocation(true).unwrap();
+    assert!(monitor.project_drain().is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
     let payload = serde_json::json!({
         "event": "control", "source_pid": u32::MAX,
@@ -7213,6 +7306,13 @@ fn decode_issue_monitor_control_in_repo(
                 return None;
             }
             let payload = event.get("payload")?;
+            if let Some(launch) = payload.get("launch_now") {
+                let number = launch.get("issue_number")?.as_u64()?;
+                return (number > 0
+                    && payload.as_object()?.len() == 1
+                    && launch.as_object()?.len() == 1)
+                    .then_some(IssueMonitorControl::LaunchNow(number));
+            }
             if let Some(strict) = payload.get("scan_now_if_idle") {
                 return (payload.as_object()?.len() == 1 && strict.as_object()?.is_empty())
                     .then_some(IssueMonitorControl::ScanNowIfIdle);
@@ -7414,6 +7514,14 @@ fn decode_issue_monitor_control_in_repo(
                 });
             }
             if let Some(enabled) = payload.get("enabled").and_then(serde_json::Value::as_bool) {
+                if !enabled
+                    && payload
+                        .get("project_drain")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                {
+                    return Some(IssueMonitorControl::ProjectDrain);
+                }
                 return Some(IssueMonitorControl::Enabled(enabled));
             }
             if let Some(autonomous_mode) = payload

@@ -6343,7 +6343,13 @@ mod tests {
             agent_id: "codex".into(),
             ..Default::default()
         });
-        crate::pm_registry::save_pm_prefs(&pm_path, &prefs).unwrap();
+        crate::pm_registry::mutate_pm_prefs(&pm_path, |current| {
+            current
+                .settings
+                .launch_profile
+                .clone_from(&prefs.settings.launch_profile);
+        })
+        .unwrap();
         let revision = crate::pm_registry::pm_profile_revision(&prefs);
         let configured = SessionMemberSnapshot::load()
             .unwrap()
@@ -6523,7 +6529,13 @@ mod tests {
             codex_speed: None,
             fast_mode: None,
         });
-        crate::pm_registry::save_pm_prefs(&pm_path, &prefs).unwrap();
+        crate::pm_registry::mutate_pm_prefs(&pm_path, |current| {
+            current
+                .settings
+                .launch_profile
+                .clone_from(&prefs.settings.launch_profile);
+        })
+        .unwrap();
         let old_bytes = fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
         let profile_bytes = fs::read(&pm_path).unwrap();
         let restored =

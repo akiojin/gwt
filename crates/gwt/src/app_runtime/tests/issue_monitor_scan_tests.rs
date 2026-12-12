@@ -328,6 +328,7 @@ fn owner_scan_reply(
         caller.grant.as_ref().unwrap().clone(),
         AgentFrontendRequest::IssueMonitorScanNow {
             expected_project_scope,
+            launch_now: None,
         },
     ))
     .unwrap();

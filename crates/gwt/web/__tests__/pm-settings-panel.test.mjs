@@ -156,7 +156,7 @@ test("AC-6: PM Settings explains existing controls on focus and hover without ac
   for (const [role, meaning] of [
     ["pm-autonomy-status", /follows the project stop\/start/i],
     ["pm-loop-interval", /Minimum: 10 seconds/i],
-    ["pm-auto-start", /automatically.*opens/i], ["pm-restart", /new conversation/i],
+    ["pm-auto-start", /automatically.*opens.*all projects/i], ["pm-restart", /resume/i],
   ]) {
     const control = required(view, `[data-role="${role}"]`);
     const text = control.getAttribute("aria-description") || "";
@@ -581,13 +581,16 @@ test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を�
     false,
     "キャンセルしたら再起動しない",
   );
-  // 会話が引き継がれないことを明示する（Claude の履歴は Codex に載らない）。
-  assert.match(declined.confirmed[0], /new conversation/i);
+  assert.match(declined.confirmed[0], /resume/i);
 
   const accepted = fixture({ confirmAnswer: true });
   accepted.panel.applyStatus(RUNNING_STATUS);
   required(accepted.document, '[data-role="pm-restart"]').click();
   assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent" });
+  const fresh = required(accepted.document, '[data-role="pm-restart-new"]');
+  fresh.click();
+  assert.match(accepted.confirmed.at(-1), /history is not carried over/i);
+  assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
 test("Issue #7542: a failed PM launch is shown as not running and keeps Restart available", () => {
@@ -856,7 +859,7 @@ test("Agents shows exactly one PM state line, and the patrol line only while the
   const order = [...view.querySelectorAll('[data-role]')].map(node => node.dataset.role);
   assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-configured-profile"), "Restart sits with the PM state at the top");
   assert.ok(order.indexOf("pm-restart") < order.indexOf("pm-auto-start"));
-  assert.match(view.textContent, /When this project opens/, "Auto start is a next-open preference, apart from the state");
+  assert.match(view.textContent, /When a project opens/, "Auto start is a next-open preference, apart from the state");
 });
 
 // Issue #7646 AC-6 (A-26): project settings carry a row naming the PM that

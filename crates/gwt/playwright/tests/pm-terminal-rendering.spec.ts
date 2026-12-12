@@ -19,6 +19,32 @@ async function openPmTerminal(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
 }
 
+test("Issue #8552 Agents shows the PM account wait until input resumes", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.goto(appUrl);
+  await page.locator("#op-pm-entry").click();
+  const waiting = page.locator(".roster-pm-identity .roster-pm-wait");
+  const reason = "Claude Code requires confirmation to continue a session from another account";
+  await page.evaluate(detail => (window as any).__pmTerminalFixture.emit({
+    kind: "terminal_status", id: "pm-terminal", status: "waiting", detail,
+  }), reason);
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toHaveText(`Waiting for input · ${reason}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.screenshot({ path: info.outputPath(`pm-account-wait-${theme}.png`) });
+  await page.evaluate(() => (window as any).__pmTerminalFixture.emit({
+    kind: "terminal_status", id: "pm-terminal", status: "running",
+  }));
+  await expect(waiting).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test("Issue #7492 PM execution log starts when its delayed layout becomes available", async ({ page }, info) => {
   const errors: string[] = [];
   const theme = info.project.name.includes("light") ? "light" : "dark";

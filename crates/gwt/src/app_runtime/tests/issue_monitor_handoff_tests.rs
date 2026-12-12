@@ -243,7 +243,7 @@ fn issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor() {
             serde_json::from_slice::<serde_json::Value>(&env.stdout).unwrap(),
         )
     });
-    for _ in 0..2 {
+    for expected_launch in [None, Some(3165)] {
         gwt_core::test_support::recv_event(&notifications, "operator immediate scan request");
         let request = requests.lock().unwrap().remove(0);
         let UserEvent::AgentFrontend {
@@ -252,11 +252,13 @@ fn issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor() {
             request:
                 AgentFrontendRequest::IssueMonitorScanNow {
                     expected_project_scope,
+                    launch_now,
                 },
         } = request
         else {
             panic!("expected authenticated immediate scan");
         };
+        assert_eq!(launch_now, expected_launch);
         assert!(grant
             .principal()
             .authorizes_project_root(&fixture.project_root));
