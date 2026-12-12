@@ -13838,6 +13838,7 @@ fn is_transient_monitor_capacity_refusal(detail: &str) -> bool {
         || detail.starts_with("Machine Agent capacity is occupied;")
         || detail.starts_with("Machine Agent capacity observation is unavailable;")
         || detail.starts_with("Machine Agent census is uncertain;")
+        || crate::machine_agent_admission::is_manual_capacity_hold(detail)
 }
 
 fn retry_unclaimed_monitor_capacity(
@@ -14209,6 +14210,10 @@ mod worker_tests {
             "Machine Agent capacity is occupied; wait for an exact slot to be released",
             "Machine Agent capacity observation is unavailable; wait for the next fresh measurement",
             "Machine Agent census is uncertain; wait for its next observation",
+            // Issue #8551 decision (c): machine admission is the Monitor's
+            // only limit, so its Manual refusal waits like the others.
+            "Machine agent Manual limit reached: 1/1 live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto.",
+            "Machine agent Manual admission cannot verify live workers (census). Wait for a fresh live observation or switch to Auto.",
         ] {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
