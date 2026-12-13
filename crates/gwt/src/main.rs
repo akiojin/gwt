@@ -1731,6 +1731,55 @@ impl AgentRosterRefreshPacer {
     }
 }
 
+/// Issue #8121: the event loop recomputed every project's agent aggregate,
+/// tray snapshot and worker membership after each batch of events. That walks
+/// every stored window, so a working agent's terminal output alone kept the
+/// main thread busy. The first batch still refreshes at once; batches that
+/// land inside the interval share one refresh when it ends.
+const PROJECT_AGGREGATE_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(50);
+
+#[derive(Default)]
+struct ProjectAggregateRefreshPacer {
+    refreshed: Option<std::time::Instant>,
+    deferred: Option<std::time::Instant>,
+}
+
+impl ProjectAggregateRefreshPacer {
+    /// `true` when the caller refreshes now. `false` defers the refresh to the
+    /// end of the interval; [`Self::bound_wait`] makes the loop wake up for it.
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        match self.refreshed {
+            Some(refreshed)
+                if now.saturating_duration_since(refreshed)
+                    < PROJECT_AGGREGATE_REFRESH_INTERVAL =>
+            {
+                self.deferred = Some(refreshed + PROJECT_AGGREGATE_REFRESH_INTERVAL);
+                false
+            }
+            _ => {
+                self.refreshed = Some(now);
+                self.deferred = None;
+                true
+            }
+        }
+    }
+
+    /// Keep the loop from sleeping past an owed refresh.
+    fn bound_wait(&self, control_flow: &mut ControlFlow) {
+        let Some(deadline) = self.deferred else {
+            return;
+        };
+        match *control_flow {
+            ControlFlow::Wait => *control_flow = ControlFlow::WaitUntil(deadline),
+            ControlFlow::WaitUntil(existing) if deadline < existing => {
+                *control_flow = ControlFlow::WaitUntil(deadline)
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Issue #4406: Active Work rebuilds run off the GUI event loop, one per
 /// project at a time. Requests that land while one runs collapse into a single
 /// rerun, so a burst of background scan completions costs one rebuild.
@@ -2222,6 +2271,10 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::CloneProjectStart { .. }
             | FrontendEvent::ReopenRecentProject { .. }
             | FrontendEvent::GetProjectExecutionStatus { .. }
+            | FrontendEvent::SetProjectAutonomy {
+                project_key: Some(_),
+                ..
+            }
             | FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
             | FrontendEvent::CancelCloseProject { .. }
@@ -2554,6 +2607,13 @@ enum UserEvent {
     },
     IssueMonitorListPrepared(Box<app_runtime::PreparedIssueMonitorList>),
     IssueMonitorLaneControlPrepared(Box<app_runtime::PreparedIssueMonitorLaneControl>),
+    ProjectForceStopComplete {
+        project_root: PathBuf,
+        client_id: ClientId,
+        revision: (u64, u64),
+        error: Option<String>,
+        status: Option<Box<gwt::IssueMonitorStatusView>>,
+    },
     IssueMonitorProfilesSaved(Box<app_runtime::IssueMonitorProfilesSaveCompletion>),
     /// SPEC-3431 T-093 (FR-012): a daemon inbox frame routed through the
     /// runtime so the PM wake path sees it before the broadcast.
@@ -3353,7 +3413,11 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
-        assert!(!hub_frontend_event_allowed(&FrontendEvent::RestartPmAgent));
+        assert!(!hub_frontend_event_allowed(
+            &FrontendEvent::RestartPmAgent {
+                new_conversation: false
+            }
+        ));
         assert!(!hub_frontend_event_allowed(&FrontendEvent::TerminalInput {
             id: "pane".to_string(),
             data: "input".to_string(),
@@ -3863,6 +3927,7 @@ mod tests {
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 0,
+            drain: None,
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,
@@ -4911,6 +4976,42 @@ mod tests {
     }
 
     #[test]
+    fn project_aggregate_refresh_pacer_shares_one_refresh_within_the_interval() {
+        use tao::event_loop::ControlFlow;
+        let interval = crate::PROJECT_AGGREGATE_REFRESH_INTERVAL;
+        let start = std::time::Instant::now();
+        let mut pacer = crate::ProjectAggregateRefreshPacer::default();
+        assert!(pacer.admit(start), "the first batch refreshes at once");
+        let mut settled = ControlFlow::Wait;
+        pacer.bound_wait(&mut settled);
+        assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
+
+        // A burst inside the interval is deferred to one wake-up at its end.
+        assert!(!pacer.admit(start + interval / 4));
+        assert!(!pacer.admit(start + interval / 2));
+
+        // The loop may not sleep past the owed refresh, and keeps an earlier wake-up.
+        let mut control_flow = ControlFlow::Wait;
+        pacer.bound_wait(&mut control_flow);
+        assert_eq!(control_flow, ControlFlow::WaitUntil(start + interval));
+        let mut later = ControlFlow::WaitUntil(start + interval * 2);
+        pacer.bound_wait(&mut later);
+        assert_eq!(later, ControlFlow::WaitUntil(start + interval));
+        let mut earlier = ControlFlow::WaitUntil(start + interval / 2);
+        pacer.bound_wait(&mut earlier);
+        assert_eq!(earlier, ControlFlow::WaitUntil(start + interval / 2));
+        let mut exit = ControlFlow::Exit;
+        pacer.bound_wait(&mut exit);
+        assert_eq!(exit, ControlFlow::Exit);
+
+        // The wake-up refreshes and clears the debt.
+        assert!(pacer.admit(start + interval));
+        let mut idle = ControlFlow::Wait;
+        pacer.bound_wait(&mut idle);
+        assert_eq!(idle, ControlFlow::Wait);
+    }
+
+    #[test]
     fn board_refresh_queue_runs_one_refresh_per_project_and_collapses_changes() {
         // Issue #4406: a burst of Board changes (file watcher + daemon) must
         // not stack refreshes; the ones during a refresh collapse into one.
@@ -5729,12 +5830,19 @@ mod tests {
         events: &Arc<Mutex<Vec<UserEvent>>>,
         predicate: impl Fn(&[UserEvent]) -> bool,
     ) {
-        for _ in 0..800 {
+        // SPEC #4740: the recorded event decides the verdict. A runtime that
+        // never records it is stopped by the shared hang guard.
+        let started = std::time::Instant::now();
+        loop {
             {
                 let events = events.lock().expect("event log");
                 if predicate(&events) {
                     return;
                 }
+            }
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the recorded event decides the verdict.
+            if started.elapsed() >= gwt_core::deadline_budget::HANG_GUARD {
+                break;
             }
             // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
             std::thread::sleep(Duration::from_millis(25));
@@ -10735,6 +10843,10 @@ fn main() -> std::io::Result<()> {
         std::process::exit(exit_code.clamp(0, 255));
     }
 
+    // Issue #8121: the app re-reads the Works on every update and writes some
+    // itself, so it shares one decoded history and appends its updates.
+    gwt_core::workspace_projection::enable_work_items_overlay_writes();
+
     // Hydrate process PATH before any subprocess can spawn. macOS GUI launches
     // via launchd inherit a minimal PATH that omits /usr/local/bin and
     // /opt/homebrew/bin, breaking docker / gh / claude / codex / bunx / npx
@@ -10848,6 +10960,18 @@ fn main() -> std::io::Result<()> {
         Ok(false) => {}
         Err(error) => {
             tracing::warn!(%error, "shared Agent registry stays in schema 3 storage; migration failed");
+        }
+    }
+    // Issue #8551 AC-1: each project's Agent state moves into its own record,
+    // so a project's reservation stops waiting on the shared core lock.
+    match gwt::agent_registry::migrate_to_project_records() {
+        Ok(true) => tracing::info!(
+            backup = %gwt::agent_registry::schema4_backup_path().display(),
+            "shared Agent registry moved Agent state to project records"
+        ),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, "shared Agent registry keeps Agent state in the shared core; migration failed");
         }
     }
 
@@ -10999,6 +11123,18 @@ fn main() -> std::io::Result<()> {
     let mut startup_quit_requested = false;
     let mut board_projection_watchers = BoardProjectionWatcherRegistry::default();
     let mut workspace_projection_watchers = WorkspaceProjectionWatcherRegistry::default();
+    // Include unopened projects without blocking startup on a store-wide scan.
+    if let Err(error) = std::thread::Builder::new()
+        .name("project-write-cleanup".into())
+        .spawn(|| {
+            gwt_core::workspace_projection::prune_interrupted_project_writes(
+                &gwt_core::paths::gwt_projects_dir(),
+                gwt::process::host_process_liveness,
+            );
+        })
+    {
+        tracing::warn!(%error, "Could not start interrupted project write cleanup");
+    }
     // Issue #3505: GUI-owned scheduled scan cadence. Without this tick no
     // component in the production topology ever runs scheduled scans, so
     // autonomous launches silently never happen.
@@ -11411,12 +11547,15 @@ fn main() -> std::io::Result<()> {
     // Reuse the context-aware queue; roster refreshes do not retain Board views.
     let mut agent_roster_refresh_queue = BoardRefreshQueue::default();
     let mut agent_roster_refresh_pacer = AgentRosterRefreshPacer::default();
+    let mut project_aggregate_refresh_pacer = ProjectAggregateRefreshPacer::default();
 
     let mut dispatch_watchdog = dispatch_watchdog::DispatchWatchdog::start();
     let mut dispatch_perf = gwt::perf::dispatch::DispatchCollector::start();
     let transient_dispatch_clients = clients.clone();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        // Early returns below must not sleep past a deferred aggregate refresh.
+        project_aggregate_refresh_pacer.bound_wait(control_flow);
         let mut dispatch_timer = EventLoopDispatchTimer::start(&event, &mut dispatch_perf, &proxy);
         let mut watchdog_guard = dispatch_watchdog.enter(event_loop_dispatch_label(&event).as_str());
         let event = match event {
@@ -12229,6 +12368,9 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::IssueMonitorListPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_list_prepared_events(*prepared));
             }
+            Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, revision, error, status }) => {
+                clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, revision, error, status));
+            }
             Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));
             }
@@ -12814,6 +12956,7 @@ fn main() -> std::io::Result<()> {
             }
             Event::MainEventsCleared => {
                 clients.dispatch(app.reconcile_project_view_connections(&clients));
+                if project_aggregate_refresh_pacer.admit(std::time::Instant::now()) {
                 if let Ok(mut roots) = capacity_projects.write() {
                     *roots = app.capacity_observation_contexts();
                 }
@@ -12871,6 +13014,7 @@ fn main() -> std::io::Result<()> {
                         }
                     }
                 }
+                }
             }
             Event::LoopDestroyed => {
                 proxy.close();
@@ -12898,5 +13042,6 @@ fn main() -> std::io::Result<()> {
                 *control_flow = ControlFlow::WaitUntil(deadline);
             }
         }
+        project_aggregate_refresh_pacer.bound_wait(control_flow);
     });
 }

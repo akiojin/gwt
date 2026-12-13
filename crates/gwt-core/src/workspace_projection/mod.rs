@@ -33,6 +33,10 @@ pub(crate) use persistence::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub use persistence::ScopedWorkItemsDecodeObserver;
+pub use persistence::{
+    apply_stored_workspace_work_items_overlay, enable_work_items_overlay_writes,
+    enable_work_items_shared_reads, workspace_work_items_overlay_path,
+};
 
 pub use agents::{WorkKind, WorkspaceAgentSummary, SHELL_WORK_AGENT_ID};
 pub use close_log_fingerprint::{close_log_fingerprint, verified_close_log_fingerprint};
@@ -76,14 +80,15 @@ pub use persistence::{
     inspect_workspace_state_external_commit_recovery,
     inspect_workspace_state_external_commit_recovery_for_work_event_root,
     load_or_default_workspace_projection, load_or_default_workspace_projection_from_path,
-    load_or_synthesize_workspace_work_items, load_or_synthesize_workspace_work_items_from_paths,
-    load_recent_workspace_journal_entries, load_recent_workspace_journal_entries_from_path,
-    load_workspace_projection, load_workspace_projection_from_path, load_workspace_work_items,
+    load_or_synthesize_shared_workspace_work_items, load_or_synthesize_workspace_work_items,
+    load_or_synthesize_workspace_work_items_from_paths, load_recent_workspace_journal_entries,
+    load_recent_workspace_journal_entries_from_path, load_workspace_projection,
+    load_workspace_projection_from_path, load_workspace_work_items,
     load_workspace_work_items_from_path, mark_workspace_agent_stopped,
     mark_workspace_agent_stopped_at, mutate_existing_workspace_projection,
     mutate_existing_workspace_projection_for_cleanup, mutate_workspace_projection,
     mutate_workspace_projection_at, preserve_workspace_work_event_log_as_shards,
-    read_machine_local_workspace_work_events_from_path_read_only,
+    prune_interrupted_project_writes, read_machine_local_workspace_work_events_from_path_read_only,
     rebuild_work_items_from_events_for_repo, rebuild_work_items_from_events_paths,
     reconcile_worktree_work_items, reconcile_worktree_work_items_paths,
     record_workspace_backfill_event_paths, record_workspace_pr_metadata_for_execution,

@@ -494,6 +494,9 @@ pub fn resolved_tokio_command(
     #[allow(clippy::disallowed_methods)]
     let mut command = tokio::process::Command::new(&plan.program);
     configure_hidden_tokio_command(&mut command);
+    // Same order as `hidden_command`: the caller's pins first, so the scrub
+    // and the plan's removals and explicit values win.
+    apply_scoped_env(command.as_std_mut());
     for key in GIT_ENV_SCRUB_KEYS {
         command.env_remove(key);
     }
@@ -1054,6 +1057,44 @@ mod tests {
         assert_eq!(child_env("GWT_SPEC_4072_CHILD_HIDDEN"), Some(None));
         // HOME reaches a child only when the caller passes it explicitly.
         assert_eq!(child_env("HOME"), None);
+    }
+
+    /// The Tokio adapter resolves with the caller's pins, so its child has to
+    /// receive the same values as the synchronous adapter's child.
+    #[test]
+    fn resolved_tokio_command_hands_the_callers_env_overrides_to_the_child() {
+        let _pinned = crate::env::ScopedEnvOverride::set("GWT_SPEC_4072_CHILD_PROBE", "pinned");
+        let _hidden = crate::env::ScopedEnvOverride::unset("GWT_SPEC_4072_CHILD_HIDDEN");
+        let _home = crate::env::ScopedEnvOverride::set("HOME", "fixture-home");
+
+        let child_env = |command: &tokio::process::Command, name: &str| {
+            command
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == OsStr::new(name))
+                .map(|(_, value)| value.map(OsStr::to_os_string))
+        };
+
+        let request = || ProcessPlanRequest::new(std::env::current_exe().expect("test binary"));
+        let command = resolved_tokio_command(request()).expect("resolve the test binary");
+        assert_eq!(
+            child_env(&command, "GWT_SPEC_4072_CHILD_PROBE"),
+            Some(Some("pinned".into()))
+        );
+        assert_eq!(
+            child_env(&command, "GWT_SPEC_4072_CHILD_HIDDEN"),
+            Some(None)
+        );
+        assert_eq!(child_env(&command, "HOME"), None);
+
+        // An explicit request value still wins over the pin.
+        let explicit =
+            resolved_tokio_command(request().env("GWT_SPEC_4072_CHILD_PROBE", "explicit"))
+                .expect("resolve the test binary");
+        assert_eq!(
+            child_env(&explicit, "GWT_SPEC_4072_CHILD_PROBE"),
+            Some(Some("explicit".into()))
+        );
     }
 
     /// Regression test for Issue #3293: a child spawned through

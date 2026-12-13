@@ -856,15 +856,18 @@ fn the_changed_file_classifier_reads_a_merge_group_from_its_own_diff() {
     );
 }
 
-/// A release run creates a tag and uploads assets; cancelling it half-way
-/// leaves a partial release. Its group only serializes concurrent runs.
+/// Issue #8213: a newer push to the same ref cancels the release run in
+/// flight; the newer tree contains the cancelled one. Cancelling is safe
+/// because the release is created in one final step after every asset is
+/// ready (pinned by release_workflow_contract_test.rs), so a cancelled run
+/// leaves no draft behind.
 #[test]
-fn release_workflow_never_cancels_an_in_flight_release() {
+fn release_workflow_cancels_a_superseded_release_run() {
     let doc = workflow(RELEASE_WORKFLOW);
     let block = concurrency(RELEASE_WORKFLOW, &doc);
     assert!(
-        !cancel_in_progress(RELEASE_WORKFLOW, &block),
-        "{RELEASE_WORKFLOW}: cancel-in-progress must stay false"
+        cancel_in_progress(RELEASE_WORKFLOW, &block),
+        "{RELEASE_WORKFLOW}: cancel-in-progress must be true"
     );
 }
 
@@ -1007,11 +1010,12 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// Files allowed to mention `specs/`. The spec checks (`validate-specs` and
-/// Markdownlint, both in the always-running `Clippy & Rustfmt` job) are the
-/// only readers of the repository's spec files; the rest name another
-/// project's directory or a retired path in a comment. A new entry means a
-/// new reader: keep its job running on specs-only changes before listing it.
+/// Files allowed to mention `specs/`. The spec checks (`validate-specs`,
+/// `spec-bindings` and Markdownlint, all in the always-running
+/// `Clippy & Rustfmt` job) are the only readers of the repository's spec
+/// files; the rest name another project's directory or a retired path in a
+/// comment. A new entry means a new reader: keep its job running on
+/// specs-only changes before listing it.
 const SPECS_PATH_MENTIONS: &[&str] = &[
     ".github/workflows/lint.yml",
     "crates/gwt-core/runtime/test_chroma_index_runner.py",
@@ -1026,6 +1030,8 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/web/__tests__/surface-naming.test.mjs",
     "scripts/ci_specs_only.py",
     "scripts/test_ci_specs_only.py",
+    "scripts/spec-bindings.mjs",
+    "scripts/spec-bindings.test.mjs",
     "scripts/test_release_candidate.py",
     "scripts/validate-specs.mjs",
     "scripts/validate-specs.test.mjs",
@@ -1168,6 +1174,8 @@ fn the_spec_checks_run_on_every_change() {
     for needle in [
         "scripts/validate-specs.mjs",
         "scripts/validate-specs.test.mjs",
+        "scripts/spec-bindings.mjs",
+        "scripts/spec-bindings.test.mjs",
     ] {
         assert!(
             scripts.contains(needle),

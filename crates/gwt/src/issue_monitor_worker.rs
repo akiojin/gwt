@@ -10365,7 +10365,7 @@ exit 128
             &fake_git,
             r#"#!/bin/sh
 if [ "$1" = "remote" ] && [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then
-  sleep 2
+  sleep 60
   printf '%s\n' 'https://github.com/owner/repo.git'
   exit 0
 fi
@@ -10385,7 +10385,8 @@ exit 1
 
         assert!(error.to_string().contains("deadline"), "{error}");
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(1_500),
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a lookup that reports the deadline only after the stalled git's own 60s exit cannot return before 30s; no event exposes which happened.
+            started.elapsed() < std::time::Duration::from_secs(30),
             "hanging git outlived the deadline: {:?}",
             started.elapsed()
         );

@@ -2732,6 +2732,20 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
     assert!(runtime.issue_monitor_launch_preparations.is_empty());
 
     handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let deadline = runtime
+        .project_state_for_tab("tab-auto")
+        .unwrap()
+        .startup_pm_wait_until
+        .unwrap();
+    assert!(runtime.pending_auto_resume_sources.is_empty());
+    assert_eq!(
+        runtime.issue_monitor_launch_queue.len(),
+        1,
+        "a replay must not overtake the waiting restore"
+    );
+    with_inline_startup_admission(&mut runtime, |runtime| {
+        runtime.retry_startup_pm_waits(deadline)
+    });
 
     let agent_windows = runtime.tabs[0]
         .workspace

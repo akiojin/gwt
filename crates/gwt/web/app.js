@@ -1,5 +1,5 @@
 import { createLaunchOperationId } from "/launch-pending-controller.js";
-import { createProjectExecutionPolicyModel, createProjectViewReadiness } from "/project-execution-policy-model.js";
+import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from "/project-execution-policy-model.js";
 import { createCloseProjectController } from "/close-project-confirm-modal.js";
 import { createUiStateStore } from "/ui-state-store.js";
 import { createAgentActivityModel, createAgentRosterModel, createMemberTuningModel, createAgentScheduleModel, createAgentSwitchModel, selectWorksTelemetry } from "/agent-activity-model.js";
@@ -87,7 +87,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
-      import { createPmSettingsPanel } from "/pm-settings-panel.js";
+      import { createPmSettingsPanel, projectManagerState } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl } from "/project-autonomy.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
@@ -571,21 +571,25 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
+        const waitingDetails = Object.fromEntries([...detailMap].filter(([id]) => runtimeStates[id] === "waiting"));
         windowCatalogModel.update(state => {
           if (state.catalog.focusedId === focusedId
+              && JSON.stringify(state.catalog.waitingDetails || {}) === JSON.stringify(waitingDetails)
               && JSON.stringify(state.catalog.appState) === JSON.stringify(catalogAppState)
               && JSON.stringify(state.catalog.runtimeStates) === JSON.stringify(runtimeStates)) return state;
           return { ...state, catalog: {
-            appState: catalogAppState, runtimeStates, focusedId,
+            appState: catalogAppState, runtimeStates, waitingDetails, focusedId,
             version: state.catalog.version + 1,
           } };
         });
       }
 
-      function publishWindowCatalogRuntime(windowId, status) {
+      function publishWindowCatalogRuntime(windowId, status, waitingDetail) {
         if (reconcilingWindowCatalog) return;
-        windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status ? state : ({
+        windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status
+            && state.catalog.waitingDetails?.[windowId] === waitingDetail ? state : ({
           ...state, catalog: { ...state.catalog,
+            waitingDetails: { ...state.catalog.waitingDetails, [windowId]: waitingDetail },
             runtimeStates: { ...state.catalog.runtimeStates, [windowId]: status },
             version: state.catalog.version + 1,
           },
@@ -2591,7 +2595,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       let pmWindowId = null;
-      const pmLauncherModel = createUiStateStore({ workspace: null, paused: false });
+      const pmLauncherModel = createUiStateStore({ workspace: null, paused: false, pmStatus: null });
       // Issue #7728: unknown until the first pm_status, so Settings never
       // offers a stop/start action from a guessed PM state.
       const projectAutonomyPmModel = createUiStateStore({ paused: null });
@@ -2600,7 +2604,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         pmLauncherModel.update(state => ({ ...state, workspace }));
       }
 
-      pmLauncherModel.subscribe(state => state, ({ workspace, paused }) => {
+      pmLauncherModel.subscribe(state => state, ({ workspace, paused, pmStatus }) => {
         const windows = Array.isArray(workspace?.windows) ? workspace.windows : [];
         const pmWindow = windows.find((windowData) => windowData?.is_pm) || null;
         const previousPmId = pmWindowId;
@@ -2616,15 +2620,16 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const railEntry = document.getElementById("op-pm-entry");
         if (railEntry) {
           // FR-021: absent (never started / closed) vs stopped (pane present
-          // but its runtime exited) vs running.
-          const state = !pmWindow
-            ? "absent"
-            : pmWindow.status === "stopped" || pmWindow.status === "error"
-              ? "stopped"
-              : "running";
+          // but not running) vs running. Issue #8511: whether the PM runs comes
+          // from pm_status, the same source as the Agents PM state.
+          const pmState = pmStatus ? projectManagerState(pmStatus) : null;
+          const running = pmState ? pmState.kind === "running"
+            : pmWindow && pmWindow.status !== "stopped" && pmWindow.status !== "error";
+          const state = running ? "running" : pmWindow ? "stopped" : "absent";
           railEntry.dataset.pmState = state;
           railEntry.dataset.pmPaused = String(paused);
-          const status = state === "running" ? "" : ` (${state === "stopped" ? "stopped" : "not running"})`;
+          const status = state === "running" ? "" : pmState?.kind === "blocked" ? " (cannot start)"
+            : ` (${state === "stopped" ? "stopped" : "not running"})`;
           railEntry.title = `Project Manager${status} · Open Agents`;
           if (paused) railEntry.title += ". Autonomous loop paused";
         }
@@ -2778,7 +2783,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               windowRuntimeStateSinceMap.set(windowId, Date.now());
             }
             windowRuntimeStateMap.set(windowId, status);
-            publishWindowCatalogRuntime(windowId, status);
             if (detail) {
               detailMap.set(windowId, detail);
             } else if (
@@ -2791,6 +2795,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               detailMap.delete(windowId);
             }
             const effectiveDetail = detailMap.get(windowId) || "";
+            publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined);
             // SPEC-2356 Anshin Addendum (FR-040): only agent panes (the presets
             // that carry a waiting state) raise in-app attention toasts.
             if (windowData && presetSupportsWaitingStatus(windowData.preset)) {
@@ -4281,13 +4286,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const project = (appState?.tabs || []).find(tab => tab.project_key === routeProjectKey);
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
         },
-        onReloadProfile: () => requestAgentRoster(),
         onOpenAgents: memberId => { openSurface("agents"); agentsSurface?.openPmSettings(memberId); },
         onRender: () => agentsSurface?.syncPreview(),
         onOpenMember: memberId => { openSurface("agents"); agentsSurface.selectMember(memberId); },
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         confirm: (message) => window.confirm(message),
-        executionModel: projectExecutionPolicy.model, projectTitle: () => activeProjectTab()?.title || routeProjectKey,
       });
       pmSettingsPanel.bindEntryPoints({ document });
 
@@ -4734,7 +4737,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderPmEnvironments: renderPmExecutionEnvironments,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
-        createProjectAutonomyControl: options => createProjectAutonomyControl({ ...options, document }),
+        // Issue #8511: the project execution state lives with the project
+        // stop/start control, not on Agents.
+        createProjectAutonomyControl: options => {
+          const control = createProjectAutonomyControl({ ...options, document });
+          const releaseExecution = mountProjectExecutionStatus(control.element, projectExecutionPolicy.model, { projectTitle: options.projectTitle });
+          return { ...control, unmount() { releaseExecution(); control.unmount(); } };
+        },
       });
 
       function ensureWindow(windowData) {
@@ -5470,7 +5479,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             tuningController.applyPmTuningStatus(event);
             // SPEC-3431 FR-026: the whole panel state arrives in one snapshot.
             applyPmSettingsReceiveEvent(event);
-            pmLauncherModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
+            pmLauncherModel.update(state => ({ ...state, paused: Boolean(event.paused), pmStatus: event }));
             projectAutonomyPmModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
             break;
           case "issue_monitor_status":
@@ -6131,7 +6140,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         openSurface("works");
         return worksSurface.openWork(live);
       }
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionModel: projectExecutionPolicy.model, executionEnvironmentsModel, projectTitle: () => activeProjectTab()?.title || routeProjectKey, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, summaryModel: projectAgentSummaryModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onSelectPm: memberId => requestAgentRoster({ kind: "select_pm", member_id: memberId }),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),

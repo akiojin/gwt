@@ -168,7 +168,7 @@ fn windows_official_provider_launch_uses_installed_direct_runner() {
     let sessions_dir = fixture.profile.join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create isolated Session directory");
     let _hook_bin =
-        gwt_core::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", env!("CARGO_BIN_EXE_gwtd"));
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", env!("CARGO_BIN_EXE_gwtd"));
     let installed_bin = install_fixture_provider(&fixture, provider);
     let launch_env = launch_env_with_real_gwtd(&fixture, &installed_bin);
     let registry_requests_after_install = fixture.requests().len();
@@ -371,6 +371,22 @@ fn prepare_public_ws_agent_route(
         .expect("install isolated loopback npmrc for the real gwt route");
     let provider_session_id = format!("phase75-public-{}-installed", provider.agent_id().command());
     let mut source = Session::new(&workspace, "master", provider.agent_id());
+    if source.agent_id == AgentId::ClaudeCode {
+        // Resume the fixture's own default account. Production must refuse
+        // a Board origin without a recorded Claude account (#8552).
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+        )
+        .unwrap();
+        source.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: None,
+        });
+    }
     source.agent_session_id = Some(format!("source-{provider_session_id}"));
     source.tool_version = Some(npm_fixture.exact_version.clone());
     source

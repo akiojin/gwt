@@ -308,7 +308,7 @@
               hidden
             >0 in Issues</span>
           </div>
-          <div class="op-status-strip__cell op-status-strip__cell--idle">
+          <div class="op-status-strip__cell op-status-strip__cell--idle op-status-strip__cell--secondary">
             <span class="op-status-strip__label">Idle</span>
             <span class="op-status-strip__value" id="op-strip-idle" aria-label="Idle agents">0</span>
           </div>
@@ -317,10 +317,10 @@
             <span class="op-status-strip__value" id="op-strip-waiting" aria-label="Agents that need you, including stopped and errored agents">0</span>
           </div>
           <div class="op-status-strip__cell op-status-strip__cell--error">
-            <span class="op-status-strip__label">Errors</span>
+            <span class="op-status-strip__label" title="Agents with runtime errors. Error notifications are counted on the notification bell.">Agent errors</span>
             <span class="op-status-strip__value" id="op-strip-error" aria-label="Agents with runtime errors">0</span>
           </div>
-          <div class="op-status-strip__cell">
+          <div class="op-status-strip__cell op-status-strip__cell--secondary">
             <span class="op-status-strip__label">Work</span>
             <span class="op-status-strip__value" id="op-strip-branches" aria-label="Work">—</span>
           </div>
@@ -330,7 +330,7 @@
             id="op-strip-issue-monitor"
             data-state="disabled"
             aria-label="Open Issues: Off"
-            title="Open Issues | Auto-run: Off"
+            title="Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically."
           >
             <span class="op-status-strip__label">Auto-run</span>
             <span
@@ -355,7 +355,7 @@
               aria-label="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
             >Warming -- --</span>
           </div>
-          <div class="op-status-strip__cell" aria-hidden="true">
+          <div class="op-status-strip__cell op-status-strip__cell--secondary" aria-hidden="true">
             <span class="op-status-strip__value" id="op-strip-clock">--:--:--</span>
           </div>
         </footer>

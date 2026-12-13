@@ -521,8 +521,8 @@ pub(crate) fn validated_close_log_prefix(log: &Path, len: usize) -> usize {
 
 /// Record that every row of `content`, a capture of the close log, decoded
 /// strictly. Kept only while a record describes exactly that capture.
-pub(crate) fn record_close_log_validated(log: &Path, content: &str) {
-    Records::shared().record_validated(log, content.as_bytes());
+pub(crate) fn record_close_log_validated(log: &Path, content: &[u8]) {
+    Records::shared().record_validated(log, content);
 }
 
 #[cfg(test)]

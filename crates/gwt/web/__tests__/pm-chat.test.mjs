@@ -1696,6 +1696,35 @@ test('Chat ignores unrelated and expired send results while preserving the curre
   assert.equal(draft.value, 'Keep this message', 'a matching early refusal preserves the draft');
 });
 
+test('Send moves the conversation to the bottom and follows the reply; other arrivals keep a reader in history (Issue #8510)', () => {
+  const { root, model, view } = fixture();
+  view.showChat();
+  const log = root.querySelector('.pm-chat__conversation');
+  const height = () => 500 + 100 * log.querySelectorAll('article').length;
+  let top = 0;
+  Object.defineProperties(log, {
+    clientHeight: { get: () => 100 },
+    scrollHeight: { get: () => height() },
+    scrollTop: { get: () => top, set: value => { top = Math.max(0, Math.min(value, height() - 100)); } },
+  });
+  const message = (id, role) => ({ id, role, text: id });
+  const history = [message('a', 'user'), message('b', 'assistant')];
+  model.applyPmWindowReceiveEvent(conversation(history));
+  log.scrollTop = 100;
+  model.applyPmWindowReceiveEvent(conversation([...history, message('c', 'assistant')]));
+  assert.equal(log.scrollTop, 100, 'an arrival without a send does not move a reader in history');
+  const draft = root.querySelector('.pm-chat__draft');
+  draft.value = 'Show me the bottom';
+  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+  root.querySelector('.pm-chat__composer').dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  assert.equal(log.scrollTop, height() - 100, 'Send moves the conversation to the bottom');
+  const sent = [...history, message('c', 'assistant'), message('d', 'user')];
+  model.applyPmWindowReceiveEvent(conversation(sent));
+  assert.equal(log.scrollTop, height() - 100, 'the sent message is visible at the bottom');
+  model.applyPmWindowReceiveEvent(conversation([...sent, message('e', 'assistant')]));
+  assert.equal(log.scrollTop, height() - 100, 'the PM reply after the send is followed');
+});
+
 test('Chat composer is Operator-styled and stays below the scrolling conversation', async () => {
   const css = await readFile(new URL('../styles/components.css', import.meta.url), 'utf8');
   const rule = name => css.match(new RegExp(`\\.${name}\\s*\\{([^}]*)\\}`))?.[1] || '';

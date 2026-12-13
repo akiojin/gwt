@@ -988,7 +988,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(badge).toBeVisible();
     await expect(badge).toHaveText("12");
     await expect(badge).toHaveAttribute("data-has-error", "true");
-    await expect(bell).toHaveAttribute("aria-label", /12 unread, includes errors/);
+    await expect(bell).toHaveAttribute("aria-label", /12 unread, includes error notifications/);
 
     await bell.click();
     const drawer = page.locator("#notification-center");

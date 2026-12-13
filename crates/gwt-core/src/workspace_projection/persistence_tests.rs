@@ -69,6 +69,47 @@ pub(super) fn skip_test_sync(call: SyncCall) -> bool {
 }
 
 #[test]
+fn atomic_write_removes_scratch_after_failed_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("works.json");
+    fs::create_dir(&path).unwrap();
+    assert!(write_atomic(&path, b"replacement").is_err());
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn startup_prunes_only_abandoned_project_state_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("0123456789abcdef/project-state");
+    fs::create_dir_all(&state).unwrap();
+    let id = Uuid::new_v4();
+    let abandoned = [
+        format!(".works.json.tmp-42-{id}"),
+        format!(".pending-state-transaction.json.tmp-42-{id}"),
+    ];
+    let retained = [
+        format!(".works.json.tmp-43-{id}"),
+        format!(".works.json.tmp-44-{id}"),
+        format!(".pm.json.tmp-42-{id}"),
+        ".works.json.tmp-42-invalid".into(),
+        "pending-state-transaction.json".into(),
+        "works.json".into(),
+        ".works.json.lock".into(),
+    ];
+    for name in abandoned.iter().chain(&retained) {
+        fs::write(state.join(name), b"data").unwrap();
+    }
+    prune_interrupted_project_writes(temp.path(), |pid| match pid {
+        42 => Some(false),
+        43 => Some(true),
+        _ => None,
+    });
+    assert!(abandoned.iter().all(|name| !state.join(name).exists()));
+    assert!(retained.iter().all(|name| state.join(name).is_file()));
+}
+
+#[test]
 fn atomic_write_records_file_then_directory_sync_requests() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("current.json");
@@ -2789,6 +2830,7 @@ fn workspace_state_transaction_for_work_event_root_recovers_v1_single_root_marke
     let mut work_items = WorkItemsProjection::empty(now);
     work_items.apply_event(event.clone());
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 1,
         transaction_id: None,
         current_path: current_path.clone(),
@@ -2903,6 +2945,7 @@ fn split_root_recovery_with_pending_transaction_migrates_recovered_events() {
     let mut work_items = WorkItemsProjection::empty(now);
     work_items.apply_event(event.clone());
     let pending = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 1,
         transaction_id: None,
         current_path: current_path.clone(),
@@ -3880,6 +3923,7 @@ fn workspace_state_transaction_recovers_partial_commit_exactly_once() {
     let mut recovered_works = WorkItemsProjection::empty(now);
     recovered_works.apply_event(event.clone());
     let pending = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -3987,6 +4031,7 @@ fn pending_workspace_state_transaction_can_be_recovered_without_a_followup_mutat
     let mut recovered_works = WorkItemsProjection::empty(now);
     recovered_works.apply_event(event.clone());
     let pending = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: WORKSPACE_STATE_TRANSACTION_VERSION,
         transaction_id: Some("transaction-recovery-only".to_string()),
         current_path: current.clone(),
@@ -4050,6 +4095,7 @@ fn marker_path_contract_transaction(
     let work_items_path = temp.join("state/works.json");
     let project_root = temp.join("repo");
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version,
         transaction_id: Some(format!("marker-path-contract-v{version}")),
         current_path: current_path.clone(),
@@ -4235,6 +4281,7 @@ fn workspace_state_transaction_preserves_conflicting_transaction_marker_sets() {
     let now = "2026-07-25T11:15:00Z".parse::<UtcTimestamp>().unwrap();
     let projection = WorkspaceProjection::default_for_project(&root);
     let transaction_one = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some("conflicting-transaction-one".to_string()),
         current_path: current.clone(),
@@ -4297,6 +4344,7 @@ fn workspace_state_transaction_recovers_committed_copy_from_mixed_external_phase
     let mut work_items = WorkItemsProjection::empty(now);
     work_items.apply_event(event.clone());
     let prepared = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some("mixed-phase-transaction".to_string()),
         current_path: current.clone(),
@@ -4492,6 +4540,7 @@ fn ordinary_current_writer_recovers_pending_transaction_before_mutating() {
     let mut pending_works = WorkItemsProjection::empty(now);
     pending_works.apply_event(pending_event.clone());
     write_pending_transaction_markers(&PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -4549,6 +4598,7 @@ fn ordinary_work_event_writer_recovers_pending_transaction_before_appending() {
     let mut pending_works = WorkItemsProjection::empty(now);
     pending_works.apply_event(pending_event.clone());
     write_pending_transaction_markers(&PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -4622,6 +4672,7 @@ fn one_sided_pending_marker_never_overwrites_a_later_work_event() {
     save_workspace_work_items_projection_to_path(&works, &committed_works).unwrap();
 
     let pending = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -4696,6 +4747,7 @@ fn coordinator_only_pending_transaction_is_discovered_by_work_writer() {
     let mut pending_works = initial_works;
     pending_works.apply_event(pending_event.clone());
     let pending = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -4810,6 +4862,7 @@ fn coordinator_created_while_writer_waits_for_lock_is_recovered_before_operation
     let mut pending_works = initial_works;
     pending_works.apply_event(pending_event.clone());
     let pending = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -4862,6 +4915,7 @@ fn coordinator_only_incompatible_transaction_is_preserved_and_blocks_writer() {
     let root = temp.path().join("repo");
     let now = "2026-07-16T12:00:00Z".parse::<UtcTimestamp>().unwrap();
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: WORKSPACE_STATE_TRANSACTION_VERSION,
         transaction_id: Some("coordinator-only-incompatible".to_string()),
         current_path: current.clone(),
@@ -4910,6 +4964,7 @@ fn incompatible_global_coordinator_does_not_block_an_unrelated_project_writer() 
     let works_a = current_a.with_file_name("works.json");
     let root_a = temp.path().join("repo-a");
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: WORKSPACE_STATE_TRANSACTION_VERSION,
         transaction_id: Some("project-a-incompatible".to_string()),
         current_path: current_a,
@@ -4984,6 +5039,7 @@ fn split_root_coordinator_uses_writable_gwt_state_and_is_discoverable_by_both_wr
     );
 
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: WORKSPACE_STATE_TRANSACTION_VERSION,
         transaction_id: Some("split-root-writable-coordinator".to_string()),
         current_path: current.clone(),
@@ -5054,6 +5110,7 @@ fn pending_recovery_repairs_partial_jsonl_tails_before_exact_once_append() {
         updated_at: now,
     };
     write_pending_transaction_markers(&PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some(Uuid::new_v4().to_string()),
         current_path: current.clone(),
@@ -5150,6 +5207,7 @@ fn future_pending_transaction_is_preserved_and_blocks_writer() {
     let marker = pending_workspace_state_transaction_path(&current);
     let now = "2026-07-16T08:00:00Z".parse::<UtcTimestamp>().unwrap();
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: WORKSPACE_STATE_TRANSACTION_VERSION + 1,
         transaction_id: Some("future-transaction".to_string()),
         current_path: current.clone(),
@@ -5215,6 +5273,7 @@ fn nested_unknown_pending_transaction_payload_is_preserved_and_blocks_writer() {
         pr_state: None,
     });
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: WORKSPACE_STATE_TRANSACTION_VERSION,
         transaction_id: Some("nested-incompatible".to_string()),
         current_path: current.clone(),
@@ -16997,6 +17056,7 @@ fn retired_layout_transaction_refuses_before_markers_receipts_or_events() {
     let operation_id = "retired-operation";
     let now = UtcTimestamp::now();
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: 3,
         transaction_id: Some("retired-transaction".to_string()),
         current_path: current.clone(),
@@ -18823,4 +18883,50 @@ fn close_recovery_trusts_identities_promoted_to_the_base_store() {
         !root.contains("local-0"),
         "the root proof no longer lists a promoted identity"
     );
+}
+
+/// Issue #8121: publishing a close decodes only the close-log rows that can
+/// name its event once an earlier pass has decoded the others strictly.
+#[test]
+fn close_log_id_lookup_decodes_only_candidate_rows_of_the_validated_prefix() {
+    let at = UtcTimestamp::now();
+    let event = |id: &str| {
+        let mut event = WorkEvent::new(WorkEventKind::Done, "work-1", at);
+        event.id = id.to_string();
+        event
+    };
+    let row = |event: &WorkEvent| format!("{}\n", serde_json::to_string(event).unwrap());
+    let wanted = event("event/wanted");
+    let other = event("event-other");
+    // Stands in for a row that the strict decoder would have to read in full.
+    let unread = "{\"id\":\"event-unread\",\"unknown_field\":true}\n";
+    // A foreign writer may spell the same id through an escape.
+    let escaped = row(&wanted).replace("event/wanted", "event\\/\\u0077anted");
+    assert_ne!(escaped, row(&wanted));
+
+    let prefix = format!("{}{unread}{}{escaped}", row(&other), row(&wanted));
+    let content = format!("{prefix}{}{}", row(&other), row(&wanted));
+    let lookup = |content: &str, validated: usize| {
+        machine_local_close_events_with_ids(content.as_bytes(), validated, &["event/wanted"])
+    };
+
+    assert_eq!(
+        lookup(&content, prefix.len()).unwrap(),
+        vec![wanted.clone(), wanted.clone(), wanted.clone()],
+        "plain and escaped spellings in the prefix, then the later row, in log order"
+    );
+    assert!(
+        lookup(&content, 0).is_err(),
+        "without a validated prefix every row is decoded strictly"
+    );
+    assert!(
+        lookup(&content, prefix.len() - 1).is_err(),
+        "a prefix that does not end a row validates nothing"
+    );
+    let later = format!("{}{unread}", row(&wanted));
+    assert!(
+        lookup(&later, row(&wanted).len()).is_err(),
+        "rows after the validated prefix are decoded strictly"
+    );
+    assert_eq!(lookup("", 0).unwrap(), Vec::new());
 }

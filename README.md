@@ -662,6 +662,20 @@ the PR snapshot (`pr.current` uses `data:null` when no PR exists). Existing
 `pr.checks` and verification data contracts are preserved. Text-only operations
 may omit `data`. Prefer `data` to parsing `output` in new callers.
 
+After moving a repository, stop its running sessions and run `gwtd` in each
+moved worktree that has a generation ledger. Send the following JSON on stdin,
+using its former absolute path (on Windows, use forward slashes).
+
+```json
+{"schema_version":1,"operation":"execution.rebind","params":{"previous_worktree":"/old/path/to/worktree"}}
+```
+
+The old location must be absent. The checkout's execution files must match
+the previous trusted publication and the repository's current generation.
+Keep the original files if recovery is refused. Work events are checked
+separately during intake using the branch, relative names, sizes and modification
+times. Preserve timestamps when moving the repository.
+
 Failures include `error_category` and a stable `error_code`. Categories are
 `not_found` (for example `NOT_FOUND_ISSUE`), `conflict`
 (`CONFLICT_CONCURRENT_WRITE`), `permission` (`PERMISSION_DENIED`), `input`
@@ -713,6 +727,21 @@ operation list, generated from the same catalog. Ordinary operation argv such
 as `gwtd daemon start` is rejected; send `daemon.start` as an envelope instead.
 Managed hooks retain the dedicated argv transports `gwtd hook event <Event>`
 and `gwtd hook provider-event <provider> <native-event>`.
+
+To return to a binary that reads Agent registry schema 4 but not schema 5
+(schema 5 keeps each project's Agent assignments, PM selection, and member
+history in that project's record), stop the desktop app and daemons first.
+Using the **new** `gwtd`, run:
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema4","params":{}}
+JSON
+```
+
+This puts every project's Agent state back in the shared registry. If it is
+interrupted, run it again to finish. The next start of a newer desktop app
+moves the state back to project records.
 
 To return to a binary that only supports Agent registry schema 3, stop all
 Agents, the desktop app, and daemons first. Using the **new** `gwtd`, run:

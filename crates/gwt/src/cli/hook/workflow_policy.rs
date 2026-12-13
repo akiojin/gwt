@@ -673,6 +673,7 @@ pub(crate) fn is_identity_gate_exempt_operation(operation: &str) -> bool {
             operation,
             "execution.adopt"
             | "execution.repair"
+            | "execution.rebind"
             // Repair proves an existing Work's immutable source history;
             // a broken assignment must not prevent its own bounded recovery.
             | "workspace.work_repair"
@@ -2489,6 +2490,7 @@ JSON"#;
         for command in [
             envelope_command("execution.adopt", r#"{"reason":"relaunch takeover"}"#),
             envelope_command("execution.repair", r#"{"reason":"integrity failure"}"#),
+            envelope_command("execution.rebind", r#"{"previous_worktree":"/old/repo"}"#),
             envelope_command("execution.reopen", r#"{"reason":"blocker resolved"}"#),
             envelope_command(
                 "execution.settle_delivered",

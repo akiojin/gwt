@@ -21,11 +21,14 @@ use crate::{
 /// Unknown models retain passthrough; this is deliberately not a model catalog.
 pub fn codex_reasoning_effort<'a>(model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
     match (model, effort) {
-        (Some("gpt-6-astra"), Some("none" | "minimal")) => Some("low"),
-        (Some("gpt-6-astra"), Some(level @ ("low" | "medium" | "high" | "xhigh" | "max"))) => {
-            Some(level)
-        }
-        (Some("gpt-6-astra"), _) | (_, Some("ultracode")) => None,
+        (Some("gpt-6-astra" | "gpt-6.3-astra"), Some("none" | "minimal")) => Some("low"),
+        // Codex 0.177.3 also lists ultra and persistent for 6.3 Astra.
+        (Some("gpt-6.3-astra"), Some(level @ ("ultra" | "persistent"))) => Some(level),
+        (
+            Some("gpt-6-astra" | "gpt-6.3-astra"),
+            Some(level @ ("low" | "medium" | "high" | "xhigh" | "max")),
+        ) => Some(level),
+        (Some("gpt-6-astra" | "gpt-6.3-astra"), _) | (_, Some("ultracode")) => None,
         (_, level) => level,
     }
 }
@@ -2149,6 +2152,33 @@ mod tests {
                 .args
                 .windows(2)
                 .any(|pair| pair[0] == "-c" && pair[1] == expected));
+        }
+    }
+
+    #[test]
+    fn codex_astra_63_maps_legacy_efforts_and_accepts_ultra_with_fast() {
+        let model = "gpt-6.3-astra";
+        for effort in ["none", "minimal"] {
+            assert_eq!(
+                codex_reasoning_effort(Some(model), Some(effort)),
+                Some("low")
+            );
+        }
+        let config = AgentLaunchBuilder::new(AgentId::Codex)
+            .model(model)
+            .reasoning_level("ultra")
+            .codex_speed(CodexSpeed::Fast)
+            .build();
+        assert!(config.args.iter().any(|arg| arg == "--model=gpt-6.3-astra"));
+        for value in [
+            "model_reasoning_effort=ultra",
+            "service_tier=fast",
+            "features.fast_mode=true",
+        ] {
+            assert!(config
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == value));
         }
     }
 

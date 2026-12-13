@@ -756,11 +756,17 @@ fn build_fixture_runtime_with_budgets(
 
 pub type OwnerFixtureEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
 
+/// The thread-local environment an owner fixture carries to its own threads.
+///
+/// SPEC #4740: the hot-path Monitor control budget is in the list because the
+/// owner admits a PM scan request through it on one of these threads. A test
+/// that overrides it would otherwise leave the owner on the production 200ms.
 pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
     [
         "CODEX_HOME",
         "GROK_HOME",
         "PATH",
+        "GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS",
         gwt_agent::GWT_SESSION_ID_ENV,
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
         gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,

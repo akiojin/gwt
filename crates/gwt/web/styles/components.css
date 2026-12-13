@@ -1158,6 +1158,10 @@ body {
   border-top: 1px solid var(--color-border);
   z-index: 10;
   gap: var(--space-3);
+  /* Issue #8516: one line at any width; cells shrink and values ellipsize. */
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .op-status-strip__cell {
@@ -1166,6 +1170,15 @@ body {
   gap: var(--space-1);
   padding-right: var(--space-3);
   border-right: 1px solid var(--color-status-strip-divider);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* Issue #8516: lower-priority cells give way on narrow widths. */
+@media (max-width: 1100px) {
+  .op-status-strip__cell--secondary {
+    display: none;
+  }
 }
 
 button.op-status-strip__cell {
@@ -1196,6 +1209,9 @@ button.op-status-strip__cell {
 .op-status-strip__value {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .op-status-strip__live-dot {

@@ -136,6 +136,11 @@ jobs:
         with:
           # The merge commit under test and its parents.
           fetch-depth: 2
+      # AGENTS.md size/shadow guard: fails fast, before the heavy Rust
+      # setup, if the instruction file outgrows the agent budget again or a
+      # CLAUDE.md reappears at the root and shadows it.
+      - name: Check AGENTS.md size
+        run: node scripts/check-agents-md.mjs
       # Issue #5170 (specs/ci/pr-ci-throughput.md FR-021 / FR-022): this job
       # always runs because it holds the spec checks, but on a specs-only
       # pull request its Rust steps have nothing to check (5 of its 6
@@ -253,6 +258,36 @@ jobs:
         run: node --test scripts/validate-specs.test.mjs
       - name: Validate specs (spec-validate)
         run: node scripts/validate-specs.mjs
+      # specs/core/spec-management.md FR-022..FR-030 (#8568): schema, IDs,
+      # glob existence and the generated registry of specs/<area>/<id>.bind.yaml.
+      # The base is the first parent: the target branch tip on a pull request
+      # merge commit, the previous tip on a push. The registry is generated
+      # here and never committed (FR-007).
+      - name: Test spec bindings
+        run: node --test scripts/spec-bindings.test.mjs
+      - name: Check spec bindings (spec-bindings)
+        run: |
+          if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            node scripts/spec-bindings.mjs check --rev HEAD --base HEAD^1
+          else
+            node scripts/spec-bindings.mjs check --rev HEAD
+          fi
+      # FR-032..FR-035 (#8568 phase 2): specs and criteria the change touches,
+      # as warnings only; this step never fails on them. The PR title and body
+      # arrive through the environment, never through the script text.
+      - name: Report spec change impact
+        env:
+          SPEC_IMPACT_PR_TEXT: |-
+            ${{ github.event.pull_request.title }}
+            ${{ github.event.pull_request.body }}
+        run: |
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo "spec-bindings impact: no base commit; skipped"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/spec-bindings.mjs impact --rev HEAD --base HEAD^1 --pr-text-env SPEC_IMPACT_PR_TEXT --annotate
+          else
+            node scripts/spec-bindings.mjs impact --rev HEAD --base HEAD^1 --annotate
+          fi
 
   lint-windows:
     name: Clippy (Windows)

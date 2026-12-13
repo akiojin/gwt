@@ -3628,7 +3628,72 @@ fn issue_7696_failed_pm_launch_does_not_block_its_transient_retry() {
 }
 
 #[test]
+fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let worktree = temp.path().join("pm");
+    let mut source = gwt_agent::Session::new(worktree.clone(), "work", gwt_agent::AgentId::Codex);
+    source.agent_session_id = Some("old-conversation".into());
+    source.save(temp.path()).unwrap();
+    let mut profile = gwt::pm_registry::PmLaunchProfile::default_profile();
+    profile.agent_id = "codex".into();
+    let restart = Some((temp.path(), source.id.as_str()));
+    let (config, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    assert!(reason.is_none());
+    assert!(config
+        .args
+        .windows(2)
+        .any(|pair| pair == ["resume", "old-conversation"]));
+    assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    assert_eq!(
+        config.resume_session_id.as_deref(),
+        Some("old-conversation")
+    );
+    assert_eq!(
+        config.predecessor_session_id.as_deref(),
+        Some(source.id.as_str())
+    );
+    assert!(!config.env_vars.contains_key("GWT_AGENT_RESERVATION_ID"));
+
+    profile.agent_id = "claude".into();
+    let (changed, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    assert!(reason.is_some());
+    assert_eq!(changed.session_mode, gwt_agent::SessionMode::Normal);
+    assert!(changed.resume_session_id.is_none());
+}
+
+#[test]
 fn restart_pm_agent_keeps_the_worktree_and_respawns() {
+    check_pm_restart(false, false, None);
+}
+
+#[test]
+fn restart_pm_agent_defaults_to_resume_and_retries_a_refusal_once() {
+    check_pm_restart(true, false, Some(RestartFailure::Cleaned));
+}
+
+#[test]
+fn restart_pm_agent_does_not_retry_before_cleanup() {
+    check_pm_restart(true, false, Some(RestartFailure::CleanupPending));
+}
+
+#[test]
+fn restart_pm_agent_announces_registered_resume_after_cleanup() {
+    check_pm_restart(true, false, Some(RestartFailure::Registered));
+}
+
+#[test]
+fn restart_pm_agent_explicit_new_skips_the_saved_conversation() {
+    check_pm_restart(true, true, None);
+}
+
+enum RestartFailure {
+    Cleaned,
+    CleanupPending,
+    Registered,
+}
+
+fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<RestartFailure>) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3673,10 +3738,49 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
     )
     .expect("seed registration");
 
-    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::RestartPmAgent);
-
+    if saved {
+        let config = AppRuntime::pm_new_launch_config(&repo, &pm_worktree).unwrap();
+        let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
+        previous.id = "pm-session-live".into();
+        previous.agent_session_id = Some("previous-conversation".into());
+        previous.save(&runtime.sessions_dir).unwrap();
+    }
+    let request = if new_conversation {
+        serde_json::json!({"kind":"restart_pm_agent", "new_conversation":true})
+    } else {
+        serde_json::json!({"kind":"restart_pm_agent"})
+    };
+    runtime.handle_frontend_event(
+        "client-1".to_string(),
+        serde_json::from_value(request).unwrap(),
+    );
+    let check_duplicate = |runtime: &mut AppRuntime| {
+        if saved && !new_conversation {
+            let rejected = runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::RestartPmAgent {
+                    new_conversation: true,
+                },
+            );
+            assert!(rejected.iter().any(|event| matches!((&event.target, &event.event),
+                (DispatchTarget::Client(client), BackendEvent::IssueMonitorToast { level, message, .. })
+                    if client == "client-1" && level == "warn" && message.contains("Restart request declined")
+            )));
+        }
+    };
+    // The first request has cleared registration. Both the queued
+    // preparation and its subsequent owner launch still own the choice.
+    check_duplicate(&mut runtime);
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
-
+    check_duplicate(&mut runtime);
+    assert_eq!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("could not resume") && message.contains("new conversation")
+        )),
+        !saved,
+        "only a missing saved PM must explain the fallback"
+    );
     assert!(!events.is_empty(), "restart must produce events");
     assert!(
         pm_worktree.exists(),
@@ -3724,6 +3828,68 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
             .any(|outbound| matches!(outbound.event, BackendEvent::PmStatus { .. })),
         "the restart must broadcast pm_status"
     );
+    let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
+    let pending = &runtime.pending_launch_completions[&id];
+    assert_eq!(pending.pm_restart_resume, saved && !new_conversation);
+    if let Some(mode) = failure_mode {
+        if !matches!(mode, RestartFailure::Cleaned) {
+            gwt::pm_registry::try_register_pm(
+                &prefs_path,
+                pm_registration_fixture("pm-session-live", &pm_worktree),
+                |_| false,
+            )
+            .unwrap();
+        }
+        let mut cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let detail = if matches!(mode, RestartFailure::CleanupPending) {
+            cancellation.acknowledgement = Some(Err("cleanup pending".into()));
+            "Machine Agent capacity observation is unavailable; exact owner cleanup remains pending: cleanup pending"
+        } else {
+            "Original account unavailable"
+        };
+        let failure = super::super::RemoteOwnerLaunchComplete {
+            context: runtime.test_context(),
+            window_id: id,
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(detail.into()),
+        };
+        let events = runtime.handle_remote_owner_launch_complete(failure);
+        if matches!(mode, RestartFailure::CleanupPending) {
+            let state = runtime.project_state(&runtime.test_context()).unwrap();
+            assert!(state.pending_pm_worktree_preparations.is_empty());
+            assert!(state.pending_pm_launches.is_empty());
+            assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+            assert!(events.iter().any(|event| matches!(
+                &event.event,
+                BackendEvent::PmStatus {
+                    start_block: Some(_),
+                    ..
+                }
+            )));
+            return;
+        }
+        if matches!(mode, RestartFailure::Registered) {
+            assert!(events.iter().any(|event| matches!(&event.event,
+                BackendEvent::IssueMonitorToast { message, .. }
+                    if message.contains("Original account unavailable") && message.contains("Resuming the registered conversation")
+            )));
+            return;
+        }
+        assert!(events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("Original account unavailable") && message.contains("new conversation")
+        )));
+        drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+        let pending = &runtime.pending_launch_completions;
+        assert_eq!(pending.len(), 1);
+        assert!(!pending.values().next().unwrap().pm_restart_resume);
+    }
 }
 
 #[test]

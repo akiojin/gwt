@@ -797,7 +797,6 @@ fn collect_sessions_with_clock(
     let mut out = Vec::new();
     let dir = gwt_core::paths::gwt_sessions_dir();
     let codex_home = codex::codex_home();
-    let claude_home = claude::claude_home();
     let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir);
     let mut references = Vec::new();
     let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
@@ -936,7 +935,7 @@ fn collect_sessions_with_clock(
                     .map(|root| &root.path)
                     .or(codex_home.as_ref())
                     .cloned(),
-                UsageProvider::ClaudeCode => claude_home.clone(),
+                UsageProvider::ClaudeCode => gwt::account_homes::claude_session_home(&session),
                 _ => None,
             }
         };
@@ -1875,11 +1874,13 @@ mod tests {
             r#"{"claudeAiOauth":{"accessToken":"must-not-be-sent"}}"#,
         )
         .expect("write credentials");
-        let _path = gwt_core::test_support::ScopedEnvVar::set("PATH", &fixture.bun_bin);
-        let _path_ext = gwt_core::test_support::ScopedEnvVar::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", &fixture.profile);
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &fixture.bun_bin);
+        let _path_ext =
+            gwt_core::test_support::ScopedEnvOverride::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+        let _profile =
+            gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &fixture.profile);
         let _claude_home =
-            gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
         let config = UsageConfig {
             codex_enabled: true,
             claude_account_enabled: true,

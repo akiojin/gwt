@@ -122,8 +122,10 @@ test.describe("Project Manager Settings", () => {
         await expect(interval).toBeDisabled();
         await expect(sharedMount).toHaveValue("60");
         await expect(sharedMount).toBeDisabled();
-        await expect(autonomyStatus).toHaveText("Autonomous loop unavailable");
-        await expect(sharedStatus).toHaveText("Autonomous loop unavailable");
+        // Issue #8511: an unavailable PM is not patrolling; the state line says why.
+        await expect(autonomyStatus).toBeHidden();
+        await expect(sharedStatus).toBeHidden();
+        await expect(panel.locator('[data-role="pm-running-as"]')).toHaveText("Project Manager unavailable for this project.");
 
         const refreshCursor = await messageCursor(page);
         // Issue #4538: a Project tab re-hydrates through its own scope

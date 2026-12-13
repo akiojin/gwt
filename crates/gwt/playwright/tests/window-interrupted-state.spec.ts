@@ -213,7 +213,8 @@ test("Issue #7542: a failed PM launch is shown as not running with a working Res
     },
   });
   const panel = page.locator("#pm-start-block-mount");
-  const line = panel.locator('[data-role="pm-start-block"]');
+  // Issue #8511: the start block is the one PM state line.
+  const line = panel.locator('[data-role="pm-running-as"]');
   await expect(line).toBeVisible();
   await expect(line).toHaveText(
     "The Project Manager is not running: Configured PM still holds its reservation. "

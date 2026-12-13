@@ -2500,12 +2500,23 @@ fn apply_recorded_window_close_finalized(
     )
 }
 
+/// Wait for an event the runtime must record.
+///
+/// SPEC #4740: the recorded event decides the verdict. A runtime that never
+/// records it is stopped by the shared hang guard instead of a per-call limit
+/// a loaded runner can spend before the event arrives.
 fn wait_for_recorded_event(
     label: &str,
     events: &Arc<Mutex<Vec<UserEvent>>>,
     predicate: impl Fn(&[UserEvent]) -> bool,
 ) {
-    wait_for_recorded_event_with_timeout(label, events, Duration::from_secs(20), predicate);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only; the recorded event decides the verdict.
+    wait_for_recorded_event_with_timeout(
+        label,
+        events,
+        gwt_core::deadline_budget::HANG_GUARD,
+        predicate,
+    );
 }
 
 fn wait_for_recorded_event_with_timeout(
@@ -2822,6 +2833,7 @@ fn issue_monitor_autonomous_record(
         steering: None,
         review_dispatch_hold: None,
         last_failure_message: None,
+        transient_retry_streak: 0,
         delivering_since: None,
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
@@ -4269,6 +4281,7 @@ fn assert_genesis_receipt_cleanup_failure(close_before_enqueue: bool, close_befo
                 owner_pane_id: captured.id.clone(),
                 client_cell,
                 cancel_ack,
+                pm_restart_resume: false,
                 manual_request: None,
                 manual_wizard: None,
             },
@@ -11693,7 +11706,7 @@ fn assert_pm_ensure_spawns_from_default_branch(
             prefs.settings.launch_profile = Some(profile);
         })
         .unwrap();
-        runtime.ensure_pm_agent_for_tab("tab-1", super::pm::PmEnsureTrigger::Restart);
+        runtime.ensure_pm_agent_for_tab("tab-1", super::pm::PmEnsureTrigger::Restart(None));
         tasks.lock().unwrap().pop().unwrap()();
         drain_pm_worktree_preparation(&mut runtime, &recorded_events);
         let successor = runtime.tab("tab-1").unwrap().workspace.persisted().windows[1].clone();

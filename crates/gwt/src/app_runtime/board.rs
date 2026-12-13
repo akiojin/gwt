@@ -1101,7 +1101,9 @@ fn persist_workspace_board_milestone(
     from_refresh: bool,
 ) -> gwt_core::Result<(workspace_projection::WorkspaceProjection, bool)> {
     let projection = workspace_projection::load_or_default_workspace_projection(project_root)?;
-    let work_items = workspace_projection::load_or_synthesize_workspace_work_items(project_root)?;
+    // Read-only: share the Works this process holds instead of copying them.
+    let work_items =
+        workspace_projection::load_or_synthesize_shared_workspace_work_items(project_root)?;
     let event = workspace_projection::resolve_workspace_work_event_from_board_entry(
         &projection,
         &work_items,

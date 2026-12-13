@@ -7,6 +7,7 @@ pub(crate) mod agent_project_state;
 pub mod agent_registry;
 pub mod agent_registry_import;
 pub mod agent_resource_policy;
+pub mod agents_migration;
 pub mod docker_launch;
 pub mod launch_runtime;
 pub mod owner_recovery;

@@ -87,7 +87,7 @@ If duplicate search finds an existing owner SPEC, treat that SPEC as the decisio
 - Plain Issue creation is valid only for `ALIGNED` or `IMPLEMENTATION-GAP`.
 - `SPEC-GAP` and `SPEC-AMBIGUOUS` are stop rules until `gwt-discussion` produces a complete design or existing owner update path.
 - Issue-store design-required registration must apply the `gwt-spec` design-required tag and use `issue.spec.create`, `issue.spec.edit`, and a roundtrip `issue.spec.section` read.
-- File-store registration must deliver the spec file through a pull request that is never set to auto-merge, and must pass the registration checks in [spec file registration](spec-file.md) before the pull request is created.
+- For file-store registration, pass the checks in [spec file registration](spec-file.md) before opening a pull request. In `akiojin/gwt`, spec PRs covered by repository automation merge as soon as all required CI checks pass. Follow step 6 of that reference to confirm coverage. In other repositories, follow the project's approval and auto-merge rules.
 - Do not register the same design in both stores.
 
 ## Autonomous Eligibility Defaults

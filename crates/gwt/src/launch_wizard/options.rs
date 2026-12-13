@@ -2013,6 +2013,7 @@ mod tests {
             current_model_options("codex"),
             vec![
                 "gpt-6.1-sol",
+                "gpt-6.3-astra",
                 "gpt-6-astra",
                 "gpt-6.1-terra",
                 "gpt-6-sol",
@@ -2040,7 +2041,7 @@ mod tests {
     }
 
     // Issue #6933 AC-1/2: without a usable Codex cache the picker shows the
-    // bundled snapshot (2026-11-09 codex-cli 0.167.0 `list` rows) with
+    // bundled snapshot with
     // Codex's display names.
     #[test]
     fn codex_model_catalog_matches_bundled_snapshot() {
@@ -2052,6 +2053,7 @@ mod tests {
             rows,
             vec![
                 ("gpt-6.1-sol".into(), "GPT-6.1-Sol".into()),
+                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into()),
                 ("gpt-6-astra".into(), "GPT-6-Astra".into()),
                 ("gpt-6.1-terra".into(), "GPT-6.1 Terra".into()),
                 ("gpt-6-sol".into(), "GPT-6-Sol".into()),
@@ -2121,6 +2123,10 @@ mod tests {
 
         assert_eq!(codex_capability_row("gpt-6.1-sol"), (SIX.to_vec(), "low"));
         assert_eq!(
+            codex_capability_row("gpt-6.3-astra"),
+            (SIX.to_vec(), "medium")
+        );
+        assert_eq!(
             codex_capability_row("gpt-6-astra"),
             (FIVE.to_vec(), "medium")
         );
@@ -2146,6 +2152,7 @@ mod tests {
         // future snapshot cannot add a model whose effort ladder goes untested.
         let covered = [
             "gpt-6.1-sol",
+            "gpt-6.3-astra",
             "gpt-6-astra",
             "gpt-6.1-terra",
             "gpt-6-sol",

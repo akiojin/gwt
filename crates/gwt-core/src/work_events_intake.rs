@@ -496,7 +496,7 @@ pub fn ingest_work_event_sources_with_local_path(
         prepare_ingested_work_events(&snapshot, shared_sources, local_content, validated)?;
     // Every row of this capture decoded strictly, now or in an earlier pass.
     if let Some((path, content)) = local_log {
-        record_close_log_validated(path, content);
+        record_close_log_validated(path, content.as_bytes());
     }
     let prepared = projection
         .map(|projection| snapshot.prepare(projection))

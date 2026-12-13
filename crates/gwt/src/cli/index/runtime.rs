@@ -59,6 +59,22 @@ fn project_index_python_path() -> PathBuf {
     gwt_core::runtime::project_index_python_path()
 }
 
+/// HOME / USERPROFILE for a runner child whose caller pins its home.
+///
+/// The runner derives `~/.gwt` from HOME / USERPROFILE while this process
+/// resolves it through `gwt_home()`, and the common child boundary does not
+/// forward a pinned HOME (SPEC #4072). Without a pin this is empty and the
+/// child inherits the process environment unchanged.
+pub(crate) fn runner_home_env() -> Vec<(OsString, OsString)> {
+    gwt_config::home::gwt_home_override()
+        .map(|home| {
+            ["HOME", "USERPROFILE"]
+                .map(|key| (OsString::from(key), home.clone().into_os_string()))
+                .into()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn run_runner_status(
     context: &IndexContext,
 ) -> Result<std::process::Output, SpecOpsError> {
@@ -176,7 +192,10 @@ pub(crate) fn run_runner_rebuild_with_repair(
     #[cfg(test)]
     let args = rebuild_runner_fixture_args().unwrap_or(args);
     let mut command = gwt_core::process::hidden_command(&context.python);
-    command.args(args).current_dir(&context.project_root);
+    command
+        .args(args)
+        .envs(runner_home_env())
+        .current_dir(&context.project_root);
     if repair && action.label == "issues" {
         command.arg("--repair");
     }

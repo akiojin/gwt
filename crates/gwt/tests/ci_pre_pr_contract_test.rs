@@ -179,7 +179,7 @@ fn coverage_measures_the_requested_source_without_cancelling_its_caller() {
         .iter()
         .any(|s| s["run"].as_str() == Some("test \"$COVERAGE_SHARDS_RESULT\" = success")));
     assert!(steps.iter().any(|s| s["run"].as_str()
-        == Some("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 6")));
+        == Some("python3 scripts/ci_workspace_tests.py target/coverage-shards --shards 2")));
     let checkout = steps
         .iter()
         .find(|s| {
@@ -323,7 +323,7 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
     assert_eq!(shard["strategy"]["fail-fast"], false);
     assert_eq!(
         shard["strategy"]["matrix"]["shard"],
-        serde_yaml::from_str::<Value>("[1, 2, 3, 4, 5, 6]").unwrap()
+        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
     );
     assert_eq!(coverage["env"]["CARGO_PROFILE_DEV_DEBUG"], "0");
     assert_eq!(coverage["env"]["CARGO_PROFILE_TEST_DEBUG"], "0");
@@ -409,7 +409,7 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
         concat!(
             "GWT_COVERAGE_REVISION=\"$(git rev-parse HEAD)\"\n",
             "export GWT_COVERAGE_REVISION\n",
-            "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/6 --export-dir target/coverage-export -- --workspace --all-features\n"
+            "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/2 --export-dir target/coverage-export -- --workspace --all-features\n"
         )
     );
     assert_eq!(summary["env"]["LLVM_PROFILE_FILE_NAME"], "gwt-%8m.profraw");

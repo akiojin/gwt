@@ -14,6 +14,8 @@ fn forbid_real_gh_in_tests() {
 }
 
 fn main() -> ExitCode {
+    // Issue #8121: one command reads the Work list several times; decode it once.
+    gwt_core::workspace_projection::enable_work_items_shared_reads();
     let argv: Vec<String> = std::env::args().collect();
     #[cfg(windows)]
     if let Some(code) = windows_verification_recovery::run_private_role(&argv, |input| {
@@ -774,9 +776,11 @@ fn format_execution_help() -> String {
         "  JSON",
         "",
         "Operations:",
-        "  execution.status | execution.continue | execution.complete | execution.blocked | execution.adopt | execution.repair | execution.reopen | execution.release_prepared",
+        "  execution.status | execution.continue | execution.complete | execution.blocked | execution.adopt | execution.repair | execution.reopen | execution.release_prepared | execution.rebind",
         "",
         "Notes:",
+        "  After moving a checkout, run execution.rebind there with its former",
+        "  absolute path in params.previous_worktree. Stop sessions first.",
         "  Settlement binds to GWT_SESSION_ID; a successful build.complete also",
         "  settles the record for gwt-execute flows. Blocked is not done.",
         "  execution.adopt takes over another session's active record with an",

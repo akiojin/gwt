@@ -98,6 +98,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "agent.registry.restore_schema4",
+        aliases: &[],
+    },
+    Operation {
         name: "agent.registry.status",
         aliases: &[],
     },
@@ -264,6 +268,10 @@ pub const OPERATIONS: &[Operation] = &[
     Operation {
         name: "execution.no_action",
         aliases: &["execution.no-action"],
+    },
+    Operation {
+        name: "execution.rebind",
+        aliases: &[],
     },
     Operation {
         name: "execution.release_prepared",

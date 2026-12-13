@@ -423,6 +423,8 @@ pub(crate) struct ProviderCapacityResume {
 /// never carry the leases, grants or process handles that apply its effects.
 #[derive(Clone, Default)]
 pub struct RuntimePolicyState {
+    pub pending_account_post: Option<std::sync::Arc<()>>,
+    pub restart_account_dialog: bool,
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -433,8 +435,24 @@ pub struct RuntimePolicyState {
     pub last_heartbeat: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
+impl RuntimePolicyState {
+    pub fn retry_account_escalation(
+        &mut self,
+        episode: std::time::Instant,
+        now: std::time::Instant,
+    ) {
+        if self
+            .approval
+            .is_some_and(|p| p.account_dialog_since == Some(episode) && !p.resolution_started)
+        {
+            self.approval_settle_at = Some(now + std::time::Duration::from_secs(5));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct ApprovalPromptState {
+    pub account_dialog_since: Option<std::time::Instant>,
     pub active_fingerprint: Option<u64>,
     pub resolving_fingerprint: Option<u64>,
     pub resolution_started: bool,
@@ -586,6 +604,7 @@ pub fn classify_exit(
         input.has_agent_session,
     );
     if matches!(input.raw_status, Error | Stopped) {
+        state.pending_account_post = None;
         state.approval = None;
         state.approval_settle_at = None;
     }
@@ -620,6 +639,7 @@ pub struct ScreenPolicyInput<'a> {
 
 #[derive(Default)]
 pub struct ScreenPolicyOutcome {
+    pub recover_account_dialog: bool,
     pub detail: Option<String>,
     pub clear_detail: bool,
     pub failure: Option<crate::IssueMonitorFailure>,
@@ -636,6 +656,46 @@ pub fn observe_screen_policy(
         return outcome;
     }
     let provider = approval_provider(input.agent_id);
+    let account_wait = state
+        .approval
+        .and_then(|prompt| prompt.account_dialog_since)
+        .is_some();
+    if input
+        .screen
+        .is_some_and(|screen| crate::window_state::claude_account_dialog(provider, screen))
+    {
+        // An account transfer needs a human decision, never a tool approval.
+        // Do not classify scrollback behind it as a quota or API failure.
+        if !account_wait {
+            state.approval = Some(ApprovalPromptState {
+                account_dialog_since: Some(input.monotonic_now),
+                ..Default::default()
+            });
+            state.approval_settle_at =
+                Some(input.monotonic_now + std::time::Duration::from_secs(5));
+        } else if state
+            .approval_settle_at
+            .is_some_and(|due| input.monotonic_now >= due)
+        {
+            state.approval_settle_at = None;
+            outcome.recover_account_dialog = true;
+        }
+        state.quota_candidate_since = None;
+        state.api_error = None;
+        if !account_wait {
+            outcome.detail = Some(
+                "Claude Code requires confirmation to continue a session from another account"
+                    .into(),
+            );
+        }
+        return outcome;
+    }
+    if account_wait && input.screen.is_some() {
+        state.pending_account_post = None;
+        state.approval_settle_at = None;
+        state.approval = None;
+        outcome.clear_detail = true;
+    }
     let prompt = input
         .screen
         .and_then(|screen| crate::window_state::approval_prompt_fingerprint(provider, screen));
@@ -798,6 +858,90 @@ pub fn release_policy_quota(
 #[cfg(test)]
 mod tests {
     use crate as gwt;
+
+    #[test]
+    fn claude_account_dialog_wait_is_private_and_requires_the_current_complete_screen() {
+        use super::{
+            composed_policy_status, observe_screen_policy, RuntimePolicyState, ScreenPolicyInput,
+        };
+        use crate::{WindowPreset, WindowProcessStatus};
+
+        let mut state = RuntimePolicyState::default();
+        let observe = |state: &mut RuntimePolicyState, agent, screen: &str| {
+            observe_screen_policy(
+                state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: WindowPreset::Agent,
+                    agent_id: Some(agent),
+                    screen: Some(screen),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            )
+        };
+        let status = |state: &RuntimePolicyState| {
+            composed_policy_status(
+                state,
+                WindowProcessStatus::Running,
+                WindowPreset::Agent,
+                Some(WindowProcessStatus::Running),
+                true,
+            )
+        };
+        let partial =
+            "This session belongs to another\naccount\n❯ 1. Exit Claude Code\n  2. Change login";
+        let dialog = format!("{partial}\n  3. Copy to private@example.test and continue\nEnter to confirm · Esc to cancel");
+        observe(&mut state, "codex", &dialog);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+        observe(&mut state, "claude", partial);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+
+        let wait = observe(&mut state, "claude", &dialog);
+        assert_eq!(status(&state), WindowProcessStatus::Waiting);
+        assert_eq!(
+            wait.detail.as_deref(),
+            Some("Claude Code requires confirmation to continue a session from another account")
+        );
+        assert!(wait.permission_prompt.is_none() && wait.failure.is_none());
+        assert!(observe(&mut state, "claude", &dialog).detail.is_none());
+
+        let due = state.approval_settle_at.expect("account recheck armed");
+        let episode = state.approval.unwrap().account_dialog_since.unwrap();
+        let mut recheck = |at| {
+            observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: WindowPreset::Agent,
+                    agent_id: Some("claude"),
+                    screen: Some(&dialog),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: at,
+                },
+            )
+            .recover_account_dialog
+        };
+        assert!(!recheck(due - std::time::Duration::from_secs(1)));
+        assert!(recheck(due));
+        assert!(!recheck(due));
+        state.retry_account_escalation(episode, due);
+        assert!(state.approval_settle_at.unwrap() > due);
+
+        let remembered = dialog.replace(
+            "Enter to confirm",
+            "4. Don't ask again for A → B\nEnter to confirm",
+        );
+        observe(&mut state, "claude", &remembered);
+        assert_eq!(status(&state), WindowProcessStatus::Waiting);
+        let resumed = observe(&mut state, "claude", &format!("{remembered}\nWorking…"));
+        assert!(resumed.clear_detail);
+        assert_eq!(status(&state), WindowProcessStatus::Running);
+        state.retry_account_escalation(episode, due);
+        assert!(state.approval_settle_at.is_none());
+    }
 
     // Issue #7841 T-301: a limit a session hit belongs to the pool account
     // the session runs on; a session without one ran on the default account.

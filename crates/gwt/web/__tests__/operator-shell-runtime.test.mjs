@@ -1071,7 +1071,8 @@ test("Issue #7519: all four running counters read the same server aggregate", as
     assert.deepEqual(strip, expected, "the status strip renders the server summary");
     assert.deepEqual(heading, expected, "the Works heading renders the server summary");
     assert.deepEqual(title, { running: expected.running, block: expected.block }, "the tab title renders the server summary");
-    assert.equal(agents.element.querySelector(".roster-active").textContent, `Running ${expected.running}`);
+    // Issue #8512: the running count is shown once (strip and title), not on Agents.
+    assert.equal(agents.element.querySelector(".roster-active"), null);
     assert.equal(works.element.querySelector(".works-active"), null, "Works shows a single running count");
   }
   works.dispose(); agents.dispose();

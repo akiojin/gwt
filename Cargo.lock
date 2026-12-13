@@ -1791,6 +1791,7 @@ dependencies = [
  "hex",
  "ignore",
  "libc",
+ "memchr",
  "notify",
  "notify-debouncer-mini",
  "objc2-core-foundation",

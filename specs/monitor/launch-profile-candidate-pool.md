@@ -2,13 +2,15 @@
 id: launch-profile-candidate-pool
 title: 起動プロファイル候補プール — 起動時に使うプロファイルの候補管理と選択
 area: monitor
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on:
   - provider-usage-and-rate-limits
   - issue-monitor-autonomous-mode
 issues:
+  - 8541
+  - 8552
   - 3914
 supersedes_issues:
   - 3914
@@ -59,11 +61,11 @@ Issue Monitor の自動実行は、Issue ウィンドウ「Agent settings」に�
 - **FR-001**: `IssueMonitorPrefs` に `launch_profiles: Vec<IssueMonitorLaunchProfile>` を追加し、`launch_profile` を pool[0] の互換ミラーとして維持する。読み書きは `launch_profile_pool()` / `set_launch_profile_pool()` のみを経由する。
 - **FR-002**: `IssueMonitorLaunchProfile` に `prefer_for: Vec<String>` を、`IssueMonitorPrefs` に `launch_usage_threshold_percent: u8`（既定 80）を追加する。他のフィールドは変更しない。
 - **FR-003**: プールは agent_id 単位で一意。Agent Settings 保存は先頭候補の置換（#4079）。候補プール編集の追加・移動・削除は `profiles.set` と同じ全置換意味論で行い、既存 provider の省略フィールドを保持する。
-- **FR-004**: 純関数 `select_launch_profile(pool, holds, usage, threshold, work_tags, avoid_provider, now)` を実装する。手順: (1) hold 中と `limit_reached` の候補を除外、(2) `work_tags` と `prefer_for` の交差がある候補 → 汎用（`prefer_for` 空）→ 不一致の順に並べ、各群はプール順、(3) `avoid_provider` があればそれ以外で先に試す（soft）、(4) 順に走査し使用率が不明またはしきい値未満の最初の候補を採用、(5) 全候補がしきい値以上なら既知使用率の最小（同率はプール順）。除外で候補が尽きたときだけ None を返し、skip 理由の列を返す。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。使用量は観測専用。）（2026-12-10 のオーナー裁定との関係：割当は PM が Issue ごとに決め、スケジューラーに自動割当は無い（裁定の要点 (1)）。プールの候補を「担当」と読むなら、この行の、gwt が候補を自動で選ぶ・使えなければ別の候補で起動する部分は置き換えになる。候補を「担当の中の実行環境の並び」と読むなら、利用不能で次へ自動で進めてよいかは未決（specs/core/scheduler.md の未決事項 9、specs/monitor/launch-resolver.md の未決事項 F16）。どちらの読みかは決まっておらず、置き換えとは明記していない）
+- **FR-004**: 純関数 `select_launch_profile(pool, holds, usage, threshold, work_tags, avoid_provider, now)` を実装する。手順: (1) hold 中と `limit_reached` の候補を除外、(2) `work_tags` と `prefer_for` の交差がある候補 → 汎用（`prefer_for` 空）→ 不一致の順に並べ、各群はプール順、(3) `avoid_provider` があればそれ以外で先に試す（soft）、(4) 順に走査し使用率が不明またはしきい値未満の最初の候補を採用、(5) 全候補がしきい値以上なら既知使用率の最小（同率はプール順）。除外で候補が尽きたときだけ None を返し、skip 理由の列を返す。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。使用量は観測専用。）（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）
 - **FR-005**: hold は `provider_quota_holds` の reset_at が now より後のとき。使用率は `state == Ok` の `ProviderUsage` の FiveHour / Weekly（model 名に opus / sonnet を含むときは対応する weekly 窓も）の最大 used_percent。`Disabled` / `NoData` / `Unavailable` / `Stale` と telemetry の無い provider は不明として起動を止めない。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。）
 - **FR-006**: 純関数 `issue_monitor_work_tags` は `type:<タイトル先頭の Conventional Commits 種別>`、`kind:spec` / `kind:issue`、`label:<小文字ラベル>` の集合を返す。タグは `IssueMonitorLaunchRequest` / delivery に載せて GUI へ届ける。
-- **FR-007**: GUI の materialize（`silent_issue_monitor_launch_events_for_project`）はプールが非空なら選択関数を通し、空なら従来の LastSettings フォールバックを使う。先頭以外を選んだときは info toast と tracing で skip 理由を可視化する。選択関数が None（hold 無しの `limit_reached` のみ）を返したときは、その provider に hold を登録して Issue を再キューし、attempt を消費しない。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。）（2026-12-10 のオーナー裁定との関係：割当は PM が Issue ごとに決め、スケジューラーに自動割当は無い（裁定の要点 (1)）。プールの候補を「担当」と読むなら、この行の、gwt が候補を自動で選ぶ・使えなければ別の候補で起動する部分は置き換えになる。候補を「担当の中の実行環境の並び」と読むなら、利用不能で次へ自動で進めてよいかは未決（specs/core/scheduler.md の未決事項 9、specs/monitor/launch-resolver.md の未決事項 F16）。どちらの読みかは決まっておらず、置き換えとは明記していない）
-- **FR-008**: daemon 側 gate は「プールの provider が全て hold」のときだけ `quota_hold` にする。`reset_at` は最早の解除時刻。`retry_ready_for_saved_profile` は「hold 中の provider 以外に未 hold の候補がある」とき true。`hold_provider_usage_limit_core` の claim 取消は全 hold 時のみ。（2026-12-10 のオーナー裁定との関係：割当は PM が Issue ごとに決め、スケジューラーに自動割当は無い（裁定の要点 (1)）。プールの候補を「担当」と読むなら、この行の、gwt が候補を自動で選ぶ・使えなければ別の候補で起動する部分は置き換えになる。候補を「担当の中の実行環境の並び」と読むなら、利用不能で次へ自動で進めてよいかは未決（specs/core/scheduler.md の未決事項 9、specs/monitor/launch-resolver.md の未決事項 F16）。どちらの読みかは決まっておらず、置き換えとは明記していない）
+- **FR-007**: GUI の materialize（`silent_issue_monitor_launch_events_for_project`）はプールが非空なら選択関数を通し、空なら従来の LastSettings フォールバックを使う。先頭以外を選んだときは info toast と tracing で skip 理由を可視化する。選択関数が None（hold 無しの `limit_reached` のみ）を返したときは、その provider に hold を登録して Issue を再キューし、attempt を消費しない。（差異注記: Issue #4908 追補が、使用量しきい値と limit_reached による選択の要件を provider 切替について置き換える。）（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）
+- **FR-008**: daemon 側 gate は「プールの provider が全て hold」のときだけ `quota_hold` にする。`reset_at` は最早の解除時刻。`retry_ready_for_saved_profile` は「hold 中の provider 以外に未 hold の候補がある」とき true。`hold_provider_usage_limit_core` の claim 取消は全 hold 時のみ。（#8541 D-4 により候補は同じ担当の実行環境に限る。全候補が使えないときは specs/monitor/launch-resolver.md の FR-014 に従う。）
 - **FR-009**: `IssueMonitorStatusView` と `IssueMonitorAgentStatus` に `launch_profile_candidates[]`（index / agent_id / summary / prefer_for / held_until）と `provider_holds[]`、`usage_threshold_percent` を追加し、`launch_profile_summary` はプール 2 件以上で `auto (2): a / … | b / …` 形式にする。
 - **FR-010**: Issue ウィンドウに開閉できる候補プール設定パネルを設け、候補一覧（順位・summary・held バッジ・↑ ↓ ✕）・`Auto` バッジ・しきい値入力・行ごとの prefer_for 入力・`Add candidate` を描画する。FrontendEvent `issue_monitor_profiles_set` が sparse profile 列としきい値を送り、既存 `merge_issue_monitor_profiles_set` / validation / daemon `profiles_set` と同じ保存契約を使用する。最終候補の削除、重複・未知 agent、不正タグ、範囲外しきい値は拒否する。Agent Settings は既存の先頭置換を維持し、`launch-wizard-surface.js` と `launch_wizard/mod.rs` は変更しない。Operator token と既存 primitive を使う。
 - **FR-011**: gwtd JSON operation `issue.monitor.profiles`（read）と `issue.monitor.profiles.set`（write、全置換で冪等、`agent_id` 以外は既定値、`prefer_for` は `^(type|kind|label):[a-z0-9_.-]+$`、しきい値は 1..=100、空 / 重複 / 未知 agent は拒否）を追加する。書き込みは `config.set` と同型（daemon control frame + authority fence 無しの fallback）。`issue.monitor.config.set` は `usage_threshold_percent` も受け付ける。
@@ -145,3 +147,4 @@ Issue #4153 AC-1 through AC-7 own acceptance for this amendment. Hook trust, unk
 - v1 r1（2026-12-04）：初版。Issue #3914 から転記（#8148 第10弾）。#4908 追補による置き換えを差異注記として記録。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3914 のコメント 5956208496）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-014、AC-001〜AC-019、目的・対象外・用語・振る舞い。全候補が使えない場合の挙動は原典と逆だった。設計節は v1 に無く、新設した）。
 - v2 r2（2026-12-10、#8149）：FR-004・FR-007・FR-008 に、2026-12-10 のオーナー裁定（要点 (1)：割当は PM が決め、自動割当は無い）との関係を注記した。プールの候補を「担当」と読むか「担当の中の実行環境の並び」と読むかが決まっていないため、置き換えとは明記していない（specs/core/scheduler.md の未決事項 9、specs/monitor/launch-resolver.md の未決事項 F16）。文面と意味は変えていない。`prefer_for` の廃止（裁定 F02）に関わる行（FR-002・FR-004・FR-009〜FR-011 ほか）への明記は、この改訂に入れていない。
+- v3 r1（2026-12-12、#8541 D-4、#8552）：FR-004・FR-007・FR-008 の候補の意味と全候補が利用できない場合を確定した。

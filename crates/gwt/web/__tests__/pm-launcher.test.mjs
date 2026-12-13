@@ -16,6 +16,7 @@ import { parseHTML } from "linkedom";
 
 import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
 import { createUiStateStore } from "../ui-state-store.js";
+import { projectManagerState } from "../pm-settings-panel.js";
 import { projectPm } from "../app-chrome.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -220,7 +221,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   const start = appJs.indexOf("      const pmLauncherModel = createUiStateStore(");
   const end = appJs.indexOf("      function openHomeDecisions()", start);
   assert.ok(start >= 0 && end > start);
-  const { update, setPaused } = new Function("document", "createUiStateStore", "isWindowWithinViewport", `
+  const { update, setPaused, setStatus } = new Function("document", "createUiStateStore", "isWindowWithinViewport", "projectManagerState", `
     let pmWindowId = null;
     const readPmWindowState = () => ({ windows: {} });
     const applyPmDecisions = () => {};
@@ -229,8 +230,9 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
     return {
       update: updatePmLauncher,
       setPaused: paused => pmLauncherModel.update(state => ({ ...state, paused })),
+      setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, pmStatus })),
     };
-  `)(document, createUiStateStore, () => true);
+  `)(document, createUiStateStore, () => true, projectManagerState);
   const entry = document.getElementById("op-pm-entry");
 
   setPaused(true);
@@ -246,11 +248,19 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.equal(entry.dataset.pmState, "running");
   assert.equal(entry.dataset.pmPaused, "false");
   assert.doesNotMatch(entry.title, /autonomous loop paused/i);
+  // Issue #8511: once pm_status arrives it decides running, like Agents does.
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false });
+  assert.equal(entry.dataset.pmState, "stopped", "a running pane with a stopped PM is not shown as running");
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false,
+    start_block: { reason: "r", required_operation: "o", restart_clears_it: false } });
+  assert.match(entry.title, /cannot start/);
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: true });
+  assert.equal(entry.dataset.pmState, "running");
   assert.match(
     componentsCss,
     /\[data-pm-paused="true"\]\s+\.op-rail__pm-dot\s*\{[^}]*background:\s*var\(--color-state-idle\)/,
   );
-  assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\) \}\)\)/);
+  assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\), pmStatus: event \}\)\)/);
 });
 
 test("The PM rail opens Agents, which frames the exact PM terminal", () => {

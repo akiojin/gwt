@@ -71,7 +71,7 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = &html[strip_start..strip_end];
     assert!(strip.contains("data-role=\"connection-label\">Connected</span>"));
     for label in [
-        "Project", "Running", "Idle", "Blocked", "Errors", "Work", "Auto-run", "Load",
+        "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
     ] {
         assert!(
             strip.contains(&format!(
@@ -80,6 +80,8 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
             "status strip must label `{label}` in plain words"
         );
     }
+    // Issue #8516: the error cell counts agents, distinct from error notifications.
+    assert!(strip.contains(">Agent errors</span>"));
     for abbreviation in [
         ">ONLINE<",
         ">PROJECT<",
@@ -1728,7 +1730,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);\s*publishWindowCatalogRuntime\(windowId, status\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
         )
         .expect("valid regex");
 

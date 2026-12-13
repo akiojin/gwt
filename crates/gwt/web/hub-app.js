@@ -58,6 +58,7 @@ function openLoginTerminal(doc, element, onData) {
 const HUB_RESULT_KINDS = new Set([
   "hub_state",
   "orphan_daemon_result",
+  "issue_monitor_toast",
   "project_open_error",
   "project_opened",
   "clone_project_parent_selected",
@@ -332,7 +333,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function autonomyControl(project) {
     const control = createProjectAutonomyControl({
       document: doc, projectTitle: project.title || project.project_key,
-      send: running => send({ kind: "set_project_autonomy", project_key: project.project_key, running }),
+      send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
     });
     control.element.dataset.projectAutonomy = project.project_key;
     control.update(project.autonomy);
@@ -566,7 +567,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   openResults.subscribe(state => state, result => {
     if (!result) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result") showError(result.message);
+    else if (result.kind === "orphan_daemon_result" || result.kind === "issue_monitor_toast") showError(result.message);
     else showError(result.message || "Could not open the project.");
   });
 
@@ -577,7 +578,9 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;
     if (!event || !HUB_RESULT_KINDS.has(event.kind)) return;
-    if (event.kind === "orphan_daemon_result") {
+    if (event.kind === "issue_monitor_toast" && event.level === "error") {
+      openResults.update(() => ({ ...event }));
+    } else if (event.kind === "orphan_daemon_result") {
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "hub_state") {
       catalogResults.update(() => ({ ...event.hub }));

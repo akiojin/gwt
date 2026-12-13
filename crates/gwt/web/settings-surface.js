@@ -1,3 +1,4 @@
+import { shortIdentifier } from "./time-format.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
 // Owns the Settings window body (tabbed System / Custom Agents / Agent
 // Backends / Usage & Limits surface), the customAgentsModel /
@@ -676,7 +677,10 @@ export function renderMemberTuningControls(host, options) {
   const retryCatalog = host.querySelector('[data-action="retry-model-catalog"]');
   retryCatalog.hidden = !catalogStatus.textContent || !onReloadCatalog;
   retryCatalog.disabled = !onReloadCatalog;
-  host.querySelector("[data-member-tuning-revision]").textContent = target ? `Revision: ${target.canonical.revision}` : "Settings unavailable. Reload registered members.";
+  // Issue #8515: a short revision; the full hash stays on hover.
+  const revision = host.querySelector("[data-member-tuning-revision]"), shortRevision = target ? shortIdentifier(target.canonical.revision) : null;
+  revision.textContent = shortRevision ? `Revision: ${shortRevision.text}` : "Settings unavailable. Reload registered members.";
+  revision.title = shortRevision?.title || "";
   host.querySelector("[data-member-tuning-status]").textContent = !editable ? "Settings unavailable. Reload the current profile; your draft is retained." : target?.error || ({ saving: "Saving…", queued: "Saving…", saved: "Saved" }[target?.status] || "");
   const retry = host.querySelector('[data-action="retry-tuning"]'); retry.hidden = !target?.blocked; retry.disabled = !editable || !!target?.composing || !!target?.pending;
   host.querySelector('[data-action="reload-tuning"]').disabled = !onReload;
@@ -1380,12 +1384,12 @@ export function createSettingsSurface({
         if (!createProjectAutonomyControl) return null;
         body.projectAutonomyControl ??= createProjectAutonomyControl({
           projectTitle: () => body.dataset.settingsProjectName || "",
-          send: running => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running }),
+          send: (running, force_stop) => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }) }),
         });
         body.projectAutonomyDispatch = dispatch;
         const pmPaused = projectAutonomyPmModel.read().paused;
         body.projectAutonomyControl.update(status ? {
-          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0,
+          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0, drain: status.drain,
         } : null);
         return body.projectAutonomyControl;
       }

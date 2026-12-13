@@ -481,7 +481,7 @@ fn classified() {
     // test-hygiene: allow-wall-clock-deadline-extra not the marker
     timeout_at(deadline, work());
     let text = "// test-hygiene: allow-wall-clock-deadline forged reason";
-    wait_for_recorded_event(label, events, predicate);
+    wait_for_recorded_event_with_timeout(label, events, LIMIT, predicate);
     // test-hygiene: allow-wall-clock-deadline Exercise the actual expiry comparison.
     assert!(deadline <= Instant::now());
     // test-hygiene: allow-wall-clock-deadline
@@ -1779,7 +1779,12 @@ mod hygiene {
 
     fn time_call_regex() -> &'static Regex {
         static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\b(?:recv_timeout|timeout|timeout_at|wait_for_recorded_event(?:_with_timeout)?)\s*\(").unwrap())
+        RE.get_or_init(|| {
+            Regex::new(
+                r"\b(?:recv_timeout|timeout|timeout_at|wait_for_recorded_event_with_timeout)\s*\(",
+            )
+            .unwrap()
+        })
     }
 
     fn instant_now_regex() -> &'static Regex {
