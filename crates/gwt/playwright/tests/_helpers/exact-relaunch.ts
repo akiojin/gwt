@@ -7,20 +7,10 @@ import { delimiter, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Page, TestInfo } from "@playwright/test";
 import { watchExactRelaunchProcesses } from "./exact-relaunch-processes.cjs";
-import { inspectLiveFixtureProcess, queryWindowsProcess } from "./process-inspection.mjs";
+import { inspectLiveFixtureProcess, queryWindowsProcess, readLinuxProcessStat } from "./process-inspection.mjs";
 
 export async function readProcessState(pid: number): Promise<{ birth: number; parent: number } | null> {
-  if (process.platform === "linux") {
-    let raw: string;
-    try { raw = await readFile(`/proc/${pid}/stat`, "utf8"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
-    const end = raw.lastIndexOf(")");
-    if (end < 0) throw new Error(`Cannot parse PID ${pid} stat`);
-    const fields = raw.slice(end + 1).trim().split(/\s+/);
-    const parent = Number(fields[1]), birth = Number(fields[19]);
-    if (!Number.isSafeInteger(parent) || !Number.isSafeInteger(birth) || birth <= 0) throw new Error(`Unknown PID ${pid} identity`);
-    return { parent, birth };
-  }
+  if (process.platform === "linux") return readLinuxProcessStat(pid);
   const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart=", "-o", "ppid="], { encoding: "utf8", timeout: 5_000 });
   if (result.error) throw result.error;
   if (result.status === 1 && !result.stdout.trim() && !result.stderr.trim()) return null;
@@ -1020,9 +1010,17 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             }
             await delay(100);
           }
-          if (!owner.natural) throw new Error("Fixture owner natural reap not observed before deadline");
-        } catch {
-          ownerError = new Error("Fixture owner natural reap not observed before deadline");
+          if (!owner.natural) {
+            ownerError = new Error("Fixture owner natural reap not observed before deadline");
+          }
+        } catch (error) {
+          // A probe failure is not a missed deadline. Record only the error
+          // code or class: messages are never serialized into diagnostics.
+          const code = (error as NodeJS.ErrnoException)?.code;
+          const cause = typeof code === "string" ? code : error instanceof Error ? error.name : "unknown";
+          ownerHealthObservations.push({ at: new Date().toISOString(), phase: "waiting_for_owner_exit",
+            elapsed_ms: Math.round(performance.now() - waitStarted), status: "process_probe_failed", cause });
+          ownerError = new Error(`Fixture owner process probe failed (${cause})`);
         } finally {
           healthStopped = true;
           clearInterval(healthTimer);
