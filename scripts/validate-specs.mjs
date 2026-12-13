@@ -29,7 +29,7 @@ function unquote(value) {
 }
 
 /** Reads the fixed front matter keys; lists are block (`- x`) or flow (`[x]`). */
-function parseFrontMatter(text) {
+export function parseFrontMatter(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   if (!match) return null;
   const fields = {};
@@ -53,7 +53,7 @@ function parseFrontMatter(text) {
 }
 
 /** Drops fenced code blocks so examples inside them are not read as content. */
-function withoutFences(body) {
+export function withoutFences(body) {
   const kept = [];
   let fence = null;
   for (const line of body.split(/\r?\n/)) {
