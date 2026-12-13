@@ -25,6 +25,9 @@ pub(crate) fn runtime_publication_lock(sessions_dir: &Path) -> io::Result<fs::Fi
 
 pub const RUNTIME_NAMESPACE_MIN_AGE: Duration = Duration::from_secs(5 * 60);
 pub const RUNTIME_NAMESPACE_GC_INTERVAL: Duration = Duration::from_secs(60);
+/// How long a dead Host's sidecar is kept because its Session may still be
+/// recovered (Issue #8121, owner ruling 47).
+pub const RUNTIME_RECOVERY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RuntimeGcReport {
@@ -115,7 +118,7 @@ pub fn collect_stale_runtime_namespaces(
                 .ok_or("unknown_file")?;
             with_session_path_lease(sessions_dir, id, |state| {
                 let result = (|| {
-                    session_is_disposable(state)?;
+                    session_is_disposable(state, recovery_expired(file, now))?;
                     let publication = runtime_publication_lock(sessions_dir)
                         .map_err(|_| "publication_unavailable")?;
                     publication
@@ -188,15 +191,28 @@ fn eligible_files(
             .and_then(|id| id.to_str())
             .ok_or("unknown_file")?;
         let state = crate::inspect_session_path(&sessions_dir.join(format!("{id}.toml")));
-        session_is_disposable(state)?;
+        session_is_disposable(state, recovery_expired(&file, now))?;
         files.push(file);
     }
     Ok(files)
 }
 
-fn session_is_disposable(state: SessionPathState) -> Result<(), &'static str> {
+/// Whether `file`, left by a dead Host, has outlived the recovery retention.
+fn recovery_expired(file: &Path, now: SystemTime) -> bool {
+    fs::symlink_metadata(file)
+        .is_ok_and(|metadata| old_enough(&metadata, now, RUNTIME_RECOVERY_RETENTION).is_ok())
+}
+
+/// `recovery_expired`: the runtime file has outlived the retention, so a
+/// Session that could still be recovered no longer keeps it. The Session
+/// record itself is never removed here.
+fn session_is_disposable(
+    state: SessionPathState,
+    recovery_expired: bool,
+) -> Result<(), &'static str> {
     match state {
         SessionPathState::Missing => Ok(()),
+        SessionPathState::Present(_) if recovery_expired => Ok(()),
         SessionPathState::Present(session)
             if !session.restore_window_on_startup && session.status == AgentStatus::Stopped =>
         {
@@ -260,6 +276,7 @@ fn sidecar_is_disposable(
         "execution-launch-recovery",
     ] {
         match fs::symlink_metadata(sessions_dir.join(directory).join(format!("{id}.json"))) {
+            Ok(_) if old_enough(&metadata, now, RUNTIME_RECOVERY_RETENTION).is_ok() => {}
             Ok(_) => return Err("session_recovery"),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err("session_unavailable"),

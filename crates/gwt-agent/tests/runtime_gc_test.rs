@@ -191,6 +191,56 @@ fn runtime_gc_retains_live_unknown_recent_and_restore_namespaces() {
     assert!(root.path().join("terminal.toml").exists());
 }
 
+/// Issue #8121: a dead Host's sidecar kept for recovery is read by every
+/// Session census. It is kept for the retention, not for ever; the Session
+/// record and its recovery receipt stay.
+#[test]
+fn runtime_gc_reclaims_recovery_namespaces_after_the_retention() {
+    use gwt_agent::runtime_gc::RUNTIME_RECOVERY_RETENTION;
+
+    let root = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let expired = now - RUNTIME_RECOVERY_RETENTION;
+    let kept = expired + Duration::from_secs(60);
+    for (pid, id, modified) in [
+        (1, "restore-expired", expired),
+        (2, "restore-kept", kept),
+        (3, "receipt-expired", expired),
+        (4, "receipt-kept", kept),
+    ] {
+        namespace(root.path(), pid, id, modified);
+    }
+    for id in ["restore-expired", "restore-kept"] {
+        let mut session = Session::new(root.path(), "main", AgentId::Codex);
+        session.id = id.into();
+        session.status = AgentStatus::Running;
+        session.restore_window_on_startup = true;
+        session.save(root.path()).unwrap();
+    }
+    fs::create_dir(root.path().join("execution-launch-recovery")).unwrap();
+    for id in ["receipt-expired", "receipt-kept"] {
+        let receipt = root
+            .path()
+            .join(format!("execution-launch-recovery/{id}.json"));
+        fs::write(receipt, "{}").unwrap();
+    }
+
+    let report = collect_stale_runtime_namespaces(root.path(), now, AGE, |_| Some(false)).unwrap();
+    assert_eq!(report.reclaimed, 2, "{:?}", report.reasons);
+    assert_eq!(report.reasons["session_recovery"], 2);
+    for pid in [1, 3] {
+        assert!(!gwt_agent::runtime_state_dir_for_pid(root.path(), pid).exists());
+    }
+    for pid in [2, 4] {
+        assert!(gwt_agent::runtime_state_dir_for_pid(root.path(), pid).exists());
+    }
+    assert!(root.path().join("restore-expired.toml").exists());
+    assert!(root
+        .path()
+        .join("execution-launch-recovery/receipt-expired.json")
+        .exists());
+}
+
 #[test]
 fn runtime_gc_retains_uncertain_sidecars_and_pending_recovery() {
     let root = tempfile::tempdir().unwrap();
