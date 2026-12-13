@@ -7252,7 +7252,13 @@ fn apply_workspace_state_transaction_locked(
         // A tracked close is audit evidence; complete shared-source rebuilds
         // deliberately ignore it. Publish the same accepted event in the home
         // close stream before clearing this marker, including during recovery.
-        let existing = read_machine_local_workspace_work_events_from_path(path)?;
+        let ids = transaction
+            .events
+            .iter()
+            .filter(|event| event.kind == WorkEventKind::Done)
+            .map(|event| event.id.as_str())
+            .collect::<Vec<_>>();
+        let existing = read_machine_local_close_events_with_ids(path, &ids)?;
         let mut missing = Vec::new();
         for event in transaction
             .events
@@ -10300,14 +10306,6 @@ fn is_workspace_work_event_writer_temp_residue(path: &Path) -> bool {
     is_lowercase_sha256_hex(hash) && !suffix.is_empty()
 }
 
-// The machine-local close log owns lifecycle truth, so recovery must reject
-// every schema that this release cannot apply. Tail repair remains local to
-// this writer-owned log and never runs for shared/tracked rebuild input.
-fn read_machine_local_workspace_work_events_from_path(path: &Path) -> Result<Vec<WorkEvent>> {
-    repair_jsonl_tail(path)?;
-    read_machine_local_workspace_work_events_from_path_read_only(path)
-}
-
 // Confirm-only authority readback must validate the writer-owned ledger
 // without repairing its tail or otherwise changing durable bytes.
 pub fn read_machine_local_workspace_work_events_from_path_read_only(
@@ -10324,6 +10322,71 @@ pub fn read_machine_local_workspace_work_events_from_path_read_only(
         .filter(|line| !trim_ascii_json_line(line).is_empty())
         .map(decode_machine_local_close_event)
         .collect()
+}
+
+// The machine-local close log owns lifecycle truth, so recovery must reject
+// every schema that this release cannot apply. Tail repair remains local to
+// this writer-owned log and never runs for shared/tracked rebuild input.
+//
+/// The close log's events whose id is one of `ids`, in log order (Issue
+/// #8121). Publishing a close only needs to know whether the log already
+/// holds that event, yet decoding every row cost about half a second of CPU
+/// per close on a busy host. Rows an earlier pass decoded strictly are decoded
+/// again only when they can name such an id; later rows are still decoded
+/// strictly, and are then recorded as validated.
+fn read_machine_local_close_events_with_ids(path: &Path, ids: &[&str]) -> Result<Vec<WorkEvent>> {
+    repair_jsonl_tail(path)?;
+    let _io = io_profile::span(ProjectionIoPhase::CloseStreamLoad);
+    let content = match super::read_close_log(path) {
+        Ok((content, _)) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let validated = super::validated_close_log_prefix(path, content.len());
+    let events = machine_local_close_events_with_ids(&content, validated, ids)?;
+    super::record_close_log_validated(path, &content);
+    Ok(events)
+}
+
+/// [`read_machine_local_close_events_with_ids`] over the log's bytes, of which
+/// `content[..validated]` holds rows that already decoded strictly.
+pub(super) fn machine_local_close_events_with_ids(
+    content: &[u8],
+    validated: usize,
+    ids: &[&str],
+) -> Result<Vec<WorkEvent>> {
+    let at_line_end = validated == 0 || content.get(validated - 1) == Some(&b'\n');
+    let (prefix, rest) = content.split_at(if at_line_end { validated } else { 0 });
+    // A validated row names an id either the way serde_json writes it or
+    // through an escape that only `\u` and `\/` can spell differently.
+    let mut needles = vec![br"\u".to_vec(), br"\/".to_vec()];
+    for id in ids {
+        needles.push(
+            serde_json::to_vec(id)
+                .map_err(|error| GwtError::Other(format!("close event id json: {error}")))?,
+        );
+    }
+    let mut candidates = BTreeSet::new();
+    for needle in &needles {
+        for hit in memchr::memmem::find_iter(prefix, needle) {
+            candidates.insert(memchr::memrchr(b'\n', &prefix[..hit]).map_or(0, |end| end + 1));
+        }
+    }
+    let mut events = Vec::new();
+    let candidates = candidates.into_iter().map(|start| {
+        let end = memchr::memchr(b'\n', &prefix[start..]).map_or(prefix.len(), |end| start + end);
+        &prefix[start..end]
+    });
+    let rest = rest
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !trim_ascii_json_line(line).is_empty());
+    for line in candidates.chain(rest) {
+        let event = decode_machine_local_close_event(line)?;
+        if ids.contains(&event.id.as_str()) {
+            events.push(event);
+        }
+    }
+    Ok(events)
 }
 
 fn decode_machine_local_close_event(line: &[u8]) -> Result<WorkEvent> {

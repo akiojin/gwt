@@ -18884,3 +18884,49 @@ fn close_recovery_trusts_identities_promoted_to_the_base_store() {
         "the root proof no longer lists a promoted identity"
     );
 }
+
+/// Issue #8121: publishing a close decodes only the close-log rows that can
+/// name its event once an earlier pass has decoded the others strictly.
+#[test]
+fn close_log_id_lookup_decodes_only_candidate_rows_of_the_validated_prefix() {
+    let at = UtcTimestamp::now();
+    let event = |id: &str| {
+        let mut event = WorkEvent::new(WorkEventKind::Done, "work-1", at);
+        event.id = id.to_string();
+        event
+    };
+    let row = |event: &WorkEvent| format!("{}\n", serde_json::to_string(event).unwrap());
+    let wanted = event("event/wanted");
+    let other = event("event-other");
+    // Stands in for a row that the strict decoder would have to read in full.
+    let unread = "{\"id\":\"event-unread\",\"unknown_field\":true}\n";
+    // A foreign writer may spell the same id through an escape.
+    let escaped = row(&wanted).replace("event/wanted", "event\\/\\u0077anted");
+    assert_ne!(escaped, row(&wanted));
+
+    let prefix = format!("{}{unread}{}{escaped}", row(&other), row(&wanted));
+    let content = format!("{prefix}{}{}", row(&other), row(&wanted));
+    let lookup = |content: &str, validated: usize| {
+        machine_local_close_events_with_ids(content.as_bytes(), validated, &["event/wanted"])
+    };
+
+    assert_eq!(
+        lookup(&content, prefix.len()).unwrap(),
+        vec![wanted.clone(), wanted.clone(), wanted.clone()],
+        "plain and escaped spellings in the prefix, then the later row, in log order"
+    );
+    assert!(
+        lookup(&content, 0).is_err(),
+        "without a validated prefix every row is decoded strictly"
+    );
+    assert!(
+        lookup(&content, prefix.len() - 1).is_err(),
+        "a prefix that does not end a row validates nothing"
+    );
+    let later = format!("{}{unread}", row(&wanted));
+    assert!(
+        lookup(&later, row(&wanted).len()).is_err(),
+        "rows after the validated prefix are decoded strictly"
+    );
+    assert_eq!(lookup("", 0).unwrap(), Vec::new());
+}
