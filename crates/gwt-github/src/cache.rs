@@ -191,6 +191,36 @@ fn summary_cache() -> &'static Mutex<Vec<SummaryCacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// The most entries [`loaded_entries`] keeps before it starts over.
+const LOADED_ENTRY_LIMIT: usize = 1024;
+
+/// An entry as this process last loaded it, beside the files it was read from.
+struct LoadedEntry {
+    /// `meta.json` verbatim. Every cache writer publishes a new generation in
+    /// it, and it names the comments that belong to the entry.
+    meta: Vec<u8>,
+    /// The body and every comment the load looked for, present or not, as
+    /// they stood before they were read.
+    payloads: Vec<(PathBuf, Option<SummaryFileStamp>)>,
+    entry: CacheEntry,
+}
+
+impl LoadedEntry {
+    fn stands(&self, meta: &[u8]) -> bool {
+        self.meta == meta
+            && self.payloads.iter().all(|(path, stamp)| {
+                SummaryFileStamp::read(path).is_ok_and(|current| current == *stamp)
+            })
+    }
+}
+
+/// Loaded entries by Issue directory and comment scope (Issue #8121).
+fn loaded_entries() -> &'static Mutex<std::collections::HashMap<(PathBuf, bool), LoadedEntry>> {
+    static LOADED: OnceLock<Mutex<std::collections::HashMap<(PathBuf, bool), LoadedEntry>>> =
+        OnceLock::new();
+    LOADED.get_or_init(Mutex::default)
+}
+
 /// Proof that a complete Issue snapshot was validated against GitHub.
 ///
 /// `generation` is opaque to callers. Internally it binds the receipt to the
@@ -816,8 +846,26 @@ impl Cache {
         if !dir.is_dir() {
             return None;
         }
-        let body = read_payload_string(&dir.join("body.md")).ok()?;
         let meta_bytes = read_payload(&dir.join("meta.json")).ok()?;
+        let key = (dir, artifact_comments_only);
+        if let Some(loaded) = loaded_entries()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .filter(|loaded| loaded.stands(&meta_bytes))
+        {
+            return Some(loaded.entry.clone());
+        }
+        let dir = &key.0;
+        // Stamp each file before reading it: a file replaced in between then
+        // differs from its stamp, and the next load reads it again.
+        let mut payloads = Vec::new();
+        let mut stamped = |path: PathBuf| {
+            let stamp = SummaryFileStamp::read(&path).ok().flatten();
+            payloads.push((path.clone(), stamp));
+            path
+        };
+        let body = read_payload_string(&stamped(dir.join("body.md"))).ok()?;
         let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
 
         // Use the same header and index parser as SpecBody. A legacy SPEC
@@ -850,7 +898,7 @@ impl Cache {
                 {
                     continue;
                 }
-                let path = comments_dir.join(format!("{cid}.md"));
+                let path = stamped(comments_dir.join(format!("{cid}.md")));
                 if let Ok(body) = read_payload_string(&path) {
                     comments.push(CommentSnapshot {
                         id: CommentId(*cid),
@@ -862,6 +910,9 @@ impl Cache {
                     });
                 }
             }
+        } else if !meta.comment_ids.is_empty() {
+            // Listed comments are missing with their directory; watch for it.
+            stamped(comments_dir);
         }
 
         let snapshot = IssueSnapshot {
@@ -912,11 +963,26 @@ impl Cache {
                 (empty, spec_parse_error)
             }
         };
-        Some(CacheEntry {
+        let entry = CacheEntry {
             snapshot,
             spec_body,
             spec_parse_error,
-        })
+        };
+        let mut loaded = loaded_entries()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loaded.len() >= LOADED_ENTRY_LIMIT && !loaded.contains_key(&key) {
+            loaded.clear();
+        }
+        loaded.insert(
+            key,
+            LoadedEntry {
+                meta: meta_bytes,
+                payloads,
+                entry: entry.clone(),
+            },
+        );
+        Some(entry)
     }
 
     /// List every readable cache entry stored under the cache root.
@@ -1404,6 +1470,66 @@ mod summary_tests {
             .unwrap();
         assert!(full.spec_parse_error.is_some());
         assert_eq!(projected.spec_parse_error, full.spec_parse_error);
+    }
+
+    /// Issue #8121: the Issue scan loads every SPEC candidate on every pass.
+    /// An entry whose files stand as they were read is not read again.
+    #[test]
+    fn an_unchanged_entry_is_loaded_without_reading_its_payloads_again() {
+        let temp = TempDir::new().unwrap();
+        let body = "<!-- gwt-spec id=1 version=1 -->\n<!-- sections:\nplan=comment:1\n-->";
+        let artifact = "<!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->";
+        fixture(temp.path(), 1, body, artifact);
+        let dir = temp.path().join("1");
+        let meta_len = fs::read(dir.join("meta.json")).unwrap().len();
+        let cache = Cache::new(temp.path().to_path_buf());
+        let load = || {
+            let _ = take_payload_reads();
+            let entry = cache.load_entry(IssueNumber(1)).unwrap();
+            (entry, take_payload_reads().bytes)
+        };
+
+        let (first, cold) = load();
+        assert_eq!(cold, meta_len + body.len() + artifact.len());
+        let (again, warm) = load();
+        assert_eq!(again, first);
+        assert_eq!(
+            warm, meta_len,
+            "only the metadata is read to judge the entry"
+        );
+        // The artifact-only view is its own reading of the same files.
+        let projected = cache
+            .load_entry_with_artifact_comments(IssueNumber(1))
+            .unwrap();
+        assert_eq!(projected, first);
+
+        // A comment replaced in place, with the metadata untouched.
+        let edited = artifact.replace("Plan", "Another plan");
+        fs::write(dir.join("comments/1.md"), &edited).unwrap();
+        let (reloaded, bytes) = load();
+        assert_eq!(bytes, meta_len + body.len() + edited.len());
+        assert_ne!(reloaded.spec_body, first.spec_body);
+
+        let rewritten = body.replace("version=1", "version=2");
+        fs::write(dir.join("body.md"), &rewritten).unwrap();
+        let (reloaded, _) = load();
+        assert_eq!(reloaded.snapshot.body, rewritten);
+
+        // The metadata alone decides which comments belong to the entry.
+        let meta_path = dir.join("meta.json");
+        let mut meta: CacheMeta = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta.title = "Renamed".to_owned();
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let (reloaded, _) = load();
+        assert_eq!(reloaded.snapshot.title, "Renamed");
+
+        // A comment the metadata lists but the disk lacks is watched too.
+        fs::remove_file(dir.join("comments/1.md")).unwrap();
+        let (missing, _) = load();
+        assert!(missing.snapshot.comments.is_empty());
+        fs::write(dir.join("comments/1.md"), artifact).unwrap();
+        let (restored, _) = load();
+        assert_eq!(restored.snapshot.comments.len(), 1);
     }
 
     #[test]
