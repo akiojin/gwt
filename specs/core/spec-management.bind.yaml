@@ -46,6 +46,20 @@ criteria:
   FR-031:
     impl:
       - scripts/spec-bindings.mjs
+  FR-032:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-033:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-034:
+    impl:
+      - scripts/spec-bindings.mjs
+      - .github/workflows/lint.yml
+  FR-035:
+    impl:
+      - scripts/spec-bindings.mjs
+      - .github/workflows/lint.yml
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -109,6 +123,26 @@ criteria:
     verify:
       - scripts/spec-bindings.test.mjs
   AC-017:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-018:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-019:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-020:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-021:
     impl:
       - scripts/spec-bindings.mjs
     verify:
