@@ -4,15 +4,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-import { buildRegistry, checkBindings, lookupFile, verifyRegistry } from "./spec-bindings.mjs";
+import { buildRegistry, checkBindings, impactOf, lookupFile, verifyRegistry } from "./spec-bindings.mjs";
 
 const HEADINGS = ["目的と対象範囲", "対象外", "用語", "振る舞い", "機能要件", "受け入れ基準", "非機能要件", "依存仕様", "変更履歴"];
 
-function spec(id, { status = "current", version = 1, criteria = ["FR-001", "AC-001"], invariants = [] } = {}) {
+function spec(id, { status = "current", version = 1, criteria = ["FR-001", "AC-001"], invariants = [], issues = [] } = {}) {
   const body = HEADINGS.map((heading) => {
     if (heading === "機能要件") return `## ${heading}\n\n${criteria.filter((c) => c.startsWith("FR")).map((c) => `- **${c}**: x`).join("\n")}\n`;
     if (heading === "受け入れ基準") return `## ${heading}\n\n${criteria.filter((c) => c.startsWith("AC")).map((c) => `- **${c}**: x`).join("\n")}\n`;
@@ -21,7 +22,7 @@ function spec(id, { status = "current", version = 1, criteria = ["FR-001", "AC-0
     }
     return `## ${heading}\n\nなし。\n`;
   }).join("\n");
-  return `---\nid: ${id}\ntitle: t\narea: core\nversion: ${version}\nrevision: 1\nstatus: ${status}\ndepends_on: []\nissues: []\n---\n\n${body}`;
+  return `---\nid: ${id}\ntitle: t\narea: core\nversion: ${version}\nrevision: 1\nstatus: ${status}\ndepends_on: []\nissues: [${issues.join(", ")}]\n---\n\n${body}`;
 }
 
 function git(root, ...args) {
@@ -246,5 +247,78 @@ test("AC-017: a meaning key on an invariant is a schema violation", () => {
   withRepo(files, ({ root, sha }) => {
     const { errors } = checkBindings(root, { rev: sha });
     assert.ok(errors.some((e) => e.includes("invariants.INV-001.kind") && e.includes("spec file")), errors.join("\n"));
+  });
+});
+
+// ---------------------------------------------------------------- phase 2
+
+const IMPACT = {
+  ...BASE,
+  "specs/core/alpha.md": spec("alpha", { invariants: ["INV-001"], issues: [8568] }),
+  "specs/core/alpha.bind.yaml":
+    "spec: alpha\ncriteria:\n  FR-001:\n    impl:\n      - src/a.js\n  AC-001:\n    impl:\n      - src/b.js\ninvariants:\n  INV-001:\n    from:\n      - src/a.js\n",
+  "docs/free.md": "free",
+};
+
+test("AC-018: a changed bound file names the spec, version, criteria and invariants", () => {
+  withRepo(IMPACT, ({ root, sha: base }) => {
+    const head = commit(root, { "src/a.js": "changed", "docs/free.md": "changed" });
+    const { impacts, warnings } = impactOf(root, { rev: head, base });
+    assert.deepEqual(impacts, [
+      { spec: "alpha", version: 1, revision: 1, files: ["src/a.js"], criteria: ["FR-001"], invariants: ["INV-001"], bindings: [] },
+    ]);
+    assert.ok(warnings.some((w) => w.includes("alpha") && w.includes("v1") && w.includes("src/a.js") && w.includes("FR-001") && w.includes("INV-001")), warnings.join("\n"));
+    assert.ok(!warnings.some((w) => w.includes("docs/free.md")));
+  });
+  withRepo(IMPACT, ({ root, sha: base }) => {
+    const head = commit(root, { "docs/free.md": "changed" });
+    assert.deepEqual(impactOf(root, { rev: head, base }), { impacts: [], warnings: [] });
+  });
+  withRepo(IMPACT, ({ root, sha: base }) => {
+    const head = commit(root, { "src/b.js": null });
+    const { impacts } = impactOf(root, { rev: head, base });
+    assert.deepEqual(impacts.map((i) => [i.spec, i.files, i.criteria]), [["alpha", ["src/b.js"], ["AC-001"]]]);
+  });
+});
+
+test("AC-019: a binding-only change names the criteria whose bindings changed", () => {
+  withRepo(IMPACT, ({ root, sha: base }) => {
+    const head = commit(root, {
+      "specs/core/alpha.bind.yaml":
+        "spec: alpha\ncriteria:\n  FR-001:\n    impl:\n      - src/a.js\n  AC-001:\n    impl:\n      - src/*.js\ninvariants:\n  INV-001:\n    from:\n      - src/a.js\n",
+    });
+    const { impacts, warnings } = impactOf(root, { rev: head, base });
+    assert.deepEqual(impacts, [{ spec: "alpha", version: 1, revision: 1, files: [], criteria: [], invariants: [], bindings: ["AC-001"] }]);
+    assert.ok(warnings.some((w) => w.includes("AC-001") && w.includes("binding")), warnings.join("\n"));
+    assert.ok(!warnings.some((w) => w.includes("FR-001")));
+  });
+});
+
+test("AC-020: a PR that references none of the spec issues is warned", () => {
+  withRepo(IMPACT, ({ root, sha: base }) => {
+    const head = commit(root, { "src/a.js": "changed" });
+    const unrelated = impactOf(root, { rev: head, base, prText: "fix: tweak (#1)" }).warnings;
+    assert.ok(unrelated.some((w) => w.includes("#8568") && w.includes("alpha")), unrelated.join("\n"));
+    const related = impactOf(root, { rev: head, base, prText: "fix: tweak\n\nRefs #8568" }).warnings;
+    assert.ok(!related.some((w) => w.includes("does not reference")), related.join("\n"));
+    const pushed = impactOf(root, { rev: head, base }).warnings;
+    assert.ok(!pushed.some((w) => w.includes("does not reference")), pushed.join("\n"));
+  });
+});
+
+test("AC-021: impact warnings never fail; an unreadable commit exits 2", () => {
+  const script = fileURLToPath(new URL("./spec-bindings.mjs", import.meta.url));
+  withRepo(IMPACT, ({ root, sha: base }) => {
+    const head = commit(root, { "src/a.js": "changed" });
+    const run = (...args) => {
+      try {
+        execFileSync(process.execPath, [script, "impact", "--root", root, ...args], { encoding: "utf8", stdio: "pipe" });
+        return 0;
+      } catch (error) {
+        return error.status;
+      }
+    };
+    assert.equal(run("--rev", head, "--base", base), 0);
+    assert.equal(run("--rev", head, "--base", "0123456789abcdef0123456789abcdef01234567"), 2);
   });
 });

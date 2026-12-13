@@ -10,8 +10,11 @@
 //   node scripts/spec-bindings.mjs check [--rev <rev>] [--base <rev>]
 //   node scripts/spec-bindings.mjs registry [--rev <rev>] [--out <file>]
 //   node scripts/spec-bindings.mjs lookup <path> [--rev <rev>]
+//   node scripts/spec-bindings.mjs impact --base <rev> [--rev <rev>]
+//       [--pr-text-env <VAR>] [--annotate]
 // --rev defaults to HEAD. --root <repo> overrides the repository root.
 // Exit codes: 0 ok, 1 check failed, 2 usage error or unreadable commit.
+// impact only warns (FR-035): it exits 0 unless a commit cannot be read.
 import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -200,6 +203,7 @@ function readSpec(path, text) {
     version: Number(fields.version),
     revision: Number(fields.revision),
     status: fields.status,
+    issues: (Array.isArray(fields.issues) ? fields.issues : []).map(Number).filter(Number.isInteger),
     criteria,
     invariants,
   };
@@ -543,6 +547,95 @@ export function checkBindings(root, { rev = "HEAD", base } = {}) {
   return { errors, warnings };
 }
 
+// ------------------------------------------------------------------ impact
+
+function changedPaths(root, base, head) {
+  const out = execFileSync("git", ["-C", root, "diff", "--name-status", "-M", "-z", base, head], {
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+  });
+  const fields = out.split("\0").filter((field) => field !== "");
+  const paths = [];
+  for (let index = 0; index < fields.length; ) {
+    const status = fields[index];
+    const count = /^[RC]/.test(status) ? 2 : 1;
+    paths.push(...fields.slice(index + 1, index + 1 + count));
+    index += 1 + count;
+  }
+  return [...new Set(paths)];
+}
+
+/** Specs and criteria a diff touches, as warnings only (FR-032..FR-035). */
+export function impactOf(root, { rev = "HEAD", base, prText } = {}) {
+  const head = readModel(root, rev);
+  const before = readModel(root, base);
+  const headRegistry = registryOf(head);
+  const baseRegistry = registryOf(before);
+  const headFiles = new Set(head.files);
+  const specOf = new Map([...before.specs, ...head.specs].map((spec) => [spec.id, spec]));
+  const rows = new Map();
+  const row = (id) => {
+    if (!rows.has(id)) rows.set(id, { files: new Set(), criteria: new Set(), invariants: new Set(), bindings: new Set() });
+    return rows.get(id);
+  };
+  // FR-032: changed files, looked up where they exist (head, else base).
+  for (const path of changedPaths(root, before.sha, head.sha)) {
+    if (path.startsWith("specs/")) continue;
+    const registry = headFiles.has(path) ? headRegistry : baseRegistry;
+    for (const match of registry.files[path] ?? []) {
+      const entry = row(match.spec);
+      entry.files.add(path);
+      for (const id of match.criteria) entry.criteria.add(id);
+      for (const id of match.invariants) entry.invariants.add(id);
+    }
+  }
+  // FR-033: criteria and invariants whose bindings changed.
+  const bindingsOf = (model) => new Map(model.bindings.map((entry) => [entry.spec.id, entry.binding]));
+  const was = bindingsOf(before);
+  const now = bindingsOf(head);
+  const current = new Set(head.specs.filter((spec) => spec.status === "current").map((spec) => spec.id));
+  for (const id of new Set([...was.keys(), ...now.keys()])) {
+    if (!current.has(id)) continue;
+    for (const section of ["criteria", "invariants"]) {
+      const a = was.get(id)?.[section] ?? {};
+      const b = now.get(id)?.[section] ?? {};
+      for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        if (JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null)) row(id).bindings.add(key);
+      }
+    }
+  }
+  const sorted = (set) => [...set].sort();
+  const impacts = [...rows.keys()].sort().map((id) => {
+    const spec = specOf.get(id);
+    const entry = rows.get(id);
+    return {
+      spec: id,
+      version: spec.version,
+      revision: spec.revision,
+      files: sorted(entry.files),
+      criteria: sorted(entry.criteria),
+      invariants: sorted(entry.invariants),
+      bindings: sorted(entry.bindings),
+    };
+  });
+  const warnings = [];
+  const referenced = new Set([...(prText ?? "").matchAll(/#(\d+)\b/g)].map((match) => Number(match[1])));
+  for (const impact of impacts) {
+    const spec = specOf.get(impact.spec);
+    const label = `spec ${impact.spec} v${impact.version} r${impact.revision} (${spec.path})`;
+    if (impact.files.length) {
+      const ids = [...impact.criteria, ...impact.invariants].join(", ");
+      warnings.push(`${label}: ${impact.files.join(", ")} changed; bound to ${ids}`);
+    }
+    if (impact.bindings.length) warnings.push(`${label}: binding changed for ${impact.bindings.join(", ")}`);
+    // FR-034: only when a PR title and body are given, and the spec names issues.
+    if (prText !== undefined && spec.issues.length && !spec.issues.some((issue) => referenced.has(issue))) {
+      warnings.push(`${label}: the PR does not reference any issue of the spec (${spec.issues.map((issue) => `#${issue}`).join(", ")})`);
+    }
+  }
+  return { impacts, warnings };
+}
+
 // --------------------------------------------------------------------- CLI
 
 function main(argv) {
@@ -576,11 +669,24 @@ function main(argv) {
     else process.stdout.write(text);
     return 0;
   }
+  if (command === "impact") {
+    const base = option("--base");
+    if (base === undefined) throw new Error("impact needs --base <rev>");
+    const textEnv = option("--pr-text-env");
+    const annotate = args.includes("--annotate");
+    const prText = textEnv === undefined ? undefined : (process.env[textEnv] ?? "");
+    const { warnings } = impactOf(root, { rev, base, prText });
+    for (const warning of warnings) console.log(annotate ? `::warning title=spec impact::${warning}` : `warning: ${warning}`);
+    console.log(`spec-bindings impact: ${warnings.length} warning(s); warnings never fail this step`);
+    return 0;
+  }
   if (command === "lookup" && args.length === 1) {
     process.stdout.write(`${JSON.stringify(lookupFile(root, rev, args[0]), null, 2)}\n`);
     return 0;
   }
-  console.error("usage: spec-bindings.mjs check [--rev <rev>] [--base <rev>] | registry [--rev <rev>] [--out <file>] | lookup <path> [--rev <rev>]");
+  console.error(
+    "usage: spec-bindings.mjs check [--rev <rev>] [--base <rev>] | registry [--rev <rev>] [--out <file>] | lookup <path> [--rev <rev>] | impact --base <rev> [--rev <rev>] [--pr-text-env <VAR>] [--annotate]",
+  );
   return 2;
 }
 
