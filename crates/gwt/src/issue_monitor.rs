@@ -15993,7 +15993,17 @@ impl IssueMonitorState {
     }
 
     fn observe_dependency_facts(&mut self, issue: &IssueMonitorIssue) {
-        self.set_dependency_facts(issue.number, IssueMonitorDependencyFacts::read(issue));
+        // Issue #8121: every prefs rebase records each reopened Issue again
+        // from the inbox. Inputs equal to the ones the last bulk observation
+        // read have the facts it derived.
+        let facts = self
+            .dependency_sources
+            .0
+            .get(&issue.number)
+            .filter(|source| source.matches(issue))
+            .map(|source| source.facts.clone())
+            .unwrap_or_else(|| IssueMonitorDependencyFacts::read(issue));
+        self.set_dependency_facts(issue.number, facts);
     }
 
     fn set_dependency_facts(&mut self, number: u64, facts: IssueMonitorDependencyFacts) {
@@ -31546,6 +31556,28 @@ mod tests {
         hashes();
         monitor.observe_dependency_candidates(&candidates);
         assert_eq!(hashes(), 1);
+    }
+
+    /// Issue #8121: every prefs rebase restores each reopened Issue as a
+    /// candidate from the inbox. Its inputs are the ones the scan read.
+    #[test]
+    fn a_candidate_recorded_with_the_inputs_the_scan_read_is_not_rehashed() {
+        let hashes = || DEPENDENCY_SOURCE_HASHES.with(|count| count.replace(0));
+        let mut candidate = issue(42);
+        candidate.body = Some("Blocked-by: #7".into());
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        monitor.observe_dependency_candidates(std::slice::from_ref(&candidate));
+        hashes();
+
+        monitor.record_candidate(candidate.clone());
+        assert_eq!(hashes(), 0);
+
+        candidate.body = Some("Blocked-by: #8".into());
+        monitor.record_candidate(candidate.clone());
+        assert_eq!(hashes(), 1, "changed inputs are read again");
+        let mut fresh = test_monitor(IssueMonitorConfig::default());
+        fresh.record_candidate(candidate);
+        assert_eq!(monitor.dependency_facts, fresh.dependency_facts);
     }
 
     #[test]
