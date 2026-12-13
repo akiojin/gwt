@@ -153,7 +153,11 @@ impl PmReportsReader {
         }
         // The daemon can publish without changing prefs. Observe only the small
         // fields this view uses; scan/heartbeat clocks do not invalidate it.
-        match crate::daemon_publisher::read_issue_monitor_status(repo) {
+        // Issue #8121: the load below builds the Current card from this same
+        // answer instead of asking the daemon a second time.
+        let monitor_status = crate::daemon_publisher::read_issue_monitor_status(repo);
+        let published = monitor_status.as_ref().ok().cloned();
+        match monitor_status {
             Ok(status) => inputs.push(SourceStamp::Monitor(status.map(|status| serde_json::json!({
                 "queue": status["queue"], "needs_human": status["needs_human"],
                 "needs_human_count": status["needs_human_count"],
@@ -169,7 +173,7 @@ impl PmReportsReader {
             readable.then_some(inputs),
             version,
             gwt_core::timestamp::UtcTimestamp::now(),
-            || load_with(repo, update, &mut reports),
+            || load_with(repo, update, &mut reports, published),
         );
         self.reports = reports;
         polled
@@ -560,13 +564,14 @@ fn load_decisions_stamped(
 
 #[cfg(test)]
 fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReportsData {
-    load_with(repo, update, &mut None)
+    load_with(repo, update, &mut None, None)
 }
 
 fn load_with(
     repo: &Path,
     update: Option<&gwt_core::update::UpdateState>,
     saved: &mut Option<ReportsPart>,
+    published_monitor_status: Option<Option<Value>>,
 ) -> PmReportsData {
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut data = PmReportsData::default();
@@ -593,7 +598,8 @@ fn load_with(
         .map(|session| (session.child_pid, session.child_started_at))
         .collect();
     data.uncertain = !inventory.uncertainties.is_empty();
-    let observation = snapshot_from_inventory(repo, update, now, &inventory);
+    let observation =
+        snapshot_from_inventory(repo, update, now, &inventory, published_monitor_status);
     match observation.current {
         Ok(current) => data.current = Some(current),
         Err(error) => {
@@ -726,12 +732,12 @@ mod tests {
         .unwrap();
         let mut saved = None;
 
-        let data = load_with(&repo, None, &mut saved);
+        let data = load_with(&repo, None, &mut saved, None);
         assert_eq!(data.reports, vec![first.clone()]);
         let loads = reports_part_loads();
         // A Current-card refresh (session or Issue-cache change) reloads the
         // card only: the report stores are untouched.
-        let again = load_with(&repo, None, &mut saved);
+        let again = load_with(&repo, None, &mut saved, None);
         assert_eq!(again.reports, vec![first.clone()]);
         assert_eq!(again.decisions, data.decisions);
         assert_eq!(reports_part_loads(), loads, "unchanged stores are reused");
@@ -743,7 +749,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let changed = load_with(&repo, None, &mut saved);
+        let changed = load_with(&repo, None, &mut saved, None);
         assert_eq!(changed.reports, vec![first, second]);
         assert_eq!(reports_part_loads(), loads + 1, "a new report is decoded");
     }
@@ -1006,6 +1012,22 @@ mod tests {
             refreshed,
             "peer/PR expiry must reload even with stable file stamps"
         );
+    }
+
+    /// Issue #8121: one poll asks the daemon for its status once; the Current
+    /// card is built from the answer the poll already holds.
+    #[test]
+    fn one_poll_reads_the_monitor_status_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let reads = crate::daemon_publisher::issue_monitor_status_reads_for_test;
+
+        let before = reads();
+        let polled = PmReportsReader::default().poll(&repo, None, None);
+        assert!(polled.is_some(), "a first poll loads the card");
+        assert_eq!(reads() - before, 1);
     }
 
     #[test]

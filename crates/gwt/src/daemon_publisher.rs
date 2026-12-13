@@ -633,11 +633,24 @@ pub fn read_issue_monitor_status(
     read_issue_monitor_status_with_timeout(project_root, DEFAULT_TIMEOUT)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ISSUE_MONITOR_STATUS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Status reads this thread has asked of the daemon.
+#[cfg(test)]
+pub(crate) fn issue_monitor_status_reads_for_test() -> usize {
+    ISSUE_MONITOR_STATUS_READS.with(std::cell::Cell::get)
+}
+
 /// CLI operations may wait beyond the GUI hot-path budget for an atomic snapshot.
 pub(crate) fn read_issue_monitor_status_with_timeout(
     project_root: &Path,
     timeout: Duration,
 ) -> Result<Option<Value>, IssueMonitorControlPublishError> {
+    #[cfg(test)]
+    ISSUE_MONITOR_STATUS_READS.with(|reads| reads.set(reads.get() + 1));
     let started = std::time::Instant::now();
     let Some(endpoint) = resolve_issue_monitor_endpoint_with_liveness(project_root, &is_alive)
         .map_err(|error| match error {
