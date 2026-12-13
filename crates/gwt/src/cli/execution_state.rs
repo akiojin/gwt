@@ -1115,6 +1115,19 @@ pub fn classify_exact_session_runtime(
     })
 }
 
+/// Issue #8582: classify the runtime of a Session whose durable record is
+/// gone or no longer speaks for the current ledger. The sidecars are matched
+/// by Session id alone; a sidecar that a reachable Host cannot account for
+/// still yields `Unknown`, and one left by a dead Host proves it is not running.
+pub fn classify_unrecorded_session_runtime(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> io::Result<ExactSessionRuntimeDisposition> {
+    classify_session_runtime(sessions_dir, session_id, false, |identity| {
+        identity.session_id == session_id
+    })
+}
+
 fn classify_session_runtime(
     sessions_dir: &Path,
     session_id: &str,
@@ -5461,6 +5474,41 @@ fn durable_session_binding_authorizes_generation(
             session_id,
             &binding.identity,
         ))
+}
+
+/// Issue #8582: a rebuilt execution store re-mints the owner's ledger as one
+/// legacy genesis generation, while the Session record it names as its initial
+/// Session still carries the binding of the ledger that was replaced. Such a
+/// record can never authorize the rebuilt generation, and it cannot fence it
+/// either: every transition it took part in belongs to the replaced ledger.
+/// A terminal predecessor then only needs proof that no Host is still running
+/// that Session, which the runtime census gives without the record's binding.
+fn rebuilt_generation_outlived_foreign_session(
+    sessions_dir: &Path,
+    ledger: &ExecutionGenerationLedger,
+    current: &ExecutionGeneration,
+    session: &gwt_agent::Session,
+) -> io::Result<bool> {
+    let rebuilt = current.identity.predecessor_generation_id.is_none()
+        && current
+            .identity
+            .session_binding_id
+            .starts_with("legacy-ecr-");
+    let Some(binding) = session.execution_binding.as_ref() else {
+        return Ok(false);
+    };
+    if !rebuilt
+        || ledger
+            .generations
+            .iter()
+            .any(|generation| generation.identity.generation_id == binding.identity.generation_id)
+    {
+        return Ok(false);
+    }
+    Ok(!matches!(
+        classify_unrecorded_session_runtime(sessions_dir, &session.id)?,
+        ExactSessionRuntimeDisposition::Live | ExactSessionRuntimeDisposition::Unknown
+    ))
 }
 
 /// Exact non-secret identity consumed by Session/verification projections.
@@ -10020,38 +10068,47 @@ pub fn prepare_exact_manual_launch_successor(
             |session_state| {
                 let manual_handoff = match session_state {
                     gwt_agent::SessionPathState::Present(session) => {
-                        if !durable_session_binding_authorizes_current_generation(
+                        if durable_session_binding_authorizes_current_generation(
                             context,
                             &ledger,
                             &projection.primary_session_id,
                             &session,
                         )? {
+                            let exact_session =
+                                gwt_agent::SessionExecutionIdentity::from_session(&session)
+                                    .map_err(invalid_generation_data)?
+                                    .ok_or_else(|| {
+                                        generation_conflict(
+                                "manual predecessor Session no longer carries exact execution identity",
+                            )
+                                    })?;
+                            if reconcile_active_launch_handshake_under_lease(
+                                sessions_dir,
+                                &exact_session,
+                            )? {
+                                return Err(io::Error::new(
+                                ErrorKind::PermissionDenied,
+                                "manual terminal predecessor is fenced by an in-flight Session authority transition",
+                            ));
+                            }
+                            gwt_agent::read_session_manual_handoff_under_lease(
+                                sessions_dir,
+                                &exact_session,
+                            )?
+                        } else if rebuilt_generation_outlived_foreign_session(
+                            sessions_dir,
+                            &ledger,
+                            &current,
+                            &session,
+                        )? {
+                            // Issue #8582: the record speaks for a ledger that
+                            // no longer exists, so it holds no fence here.
+                            None
+                        } else {
                             return Err(generation_conflict(
                                 "manual predecessor Session no longer authorizes the current generation",
                             ));
                         }
-                        let exact_session = gwt_agent::SessionExecutionIdentity::from_session(
-                            &session,
-                        )
-                        .map_err(invalid_generation_data)?
-                        .ok_or_else(|| {
-                            generation_conflict(
-                                "manual predecessor Session no longer carries exact execution identity",
-                            )
-                        })?;
-                        if reconcile_active_launch_handshake_under_lease(
-                            sessions_dir,
-                            &exact_session,
-                        )? {
-                            return Err(io::Error::new(
-                                ErrorKind::PermissionDenied,
-                                "manual terminal predecessor is fenced by an in-flight Session authority transition",
-                            ));
-                        }
-                        gwt_agent::read_session_manual_handoff_under_lease(
-                            sessions_dir,
-                            &exact_session,
-                        )?
                     }
                     gwt_agent::SessionPathState::Missing => None,
                     gwt_agent::SessionPathState::Error(error) => return Err(error),
@@ -21968,6 +22025,175 @@ mod tests {
                 .expect("an aborted successor must not fence the current generation");
         assert_eq!(prepared.status, ContinuationAttemptStatus::Prepared);
         assert_eq!(prepared.request.operation_id, second.operation_id);
+    }
+
+    /// Issue #8582: settle a legacy genesis generation Completed, then leave
+    /// its initial Session in the shape a store rebuild leaves behind: bound
+    /// to a generation of the replaced ledger and to a worktree path that no
+    /// longer exists.
+    fn rebuilt_completed_generation_with_foreign_session(
+        worktree: &Path,
+        owner: ExecutionOwnerKey,
+        session_id: &str,
+    ) -> (gwt_agent::ExecutionBindingIdentity, gwt_agent::Session) {
+        let mut active = active_record(session_id);
+        active.owner_number = owner.number;
+        save(worktree, &active).unwrap();
+        ensure_generation_ledger(worktree, owner, LegacyActiveDisposition::Live).unwrap();
+        let binding = current_execution_binding(worktree, owner).unwrap().unwrap();
+        persist_generation_session_binding(worktree, owner, session_id, binding);
+        assert!(matches!(
+            settle(worktree, session_id, ExecutionSettlement::Completed).unwrap(),
+            SettleResult::Settled(_)
+        ));
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let mut session =
+            gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+        session.worktree_path = worktree.join("moved-away");
+        let stale = session.execution_binding.as_mut().unwrap();
+        stale.identity.generation_id = "gen-of-the-replaced-ledger".to_string();
+        stale.identity.binding_id = "binding-of-the-replaced-ledger".to_string();
+        session.save(&sessions_dir).unwrap();
+        (
+            current_execution_binding(worktree, owner).unwrap().unwrap(),
+            session,
+        )
+    }
+
+    #[test]
+    fn rebuilt_completed_generation_prepares_a_successor_with_or_without_its_old_session() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        for (index, keep_record) in [true, false].into_iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+            let owner = ExecutionOwnerKey {
+                kind: generation_owner().kind,
+                number: generation_owner().number + 8582 + index as u64,
+            };
+            let session_id = format!("rebuilt-completed-predecessor-{index}");
+            let (binding, session) =
+                rebuilt_completed_generation_with_foreign_session(dir.path(), owner, &session_id);
+            // The Host that ran the old Session is gone; its sidecar stays.
+            let dead_host_pid = i32::MAX as u32;
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .unwrap()
+                .unwrap();
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Stopped,
+                &identity,
+                82,
+                1,
+                dead_host_pid,
+                1,
+            )
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions_dir,
+                dead_host_pid,
+                &session_id,
+            ))
+            .unwrap();
+            if !keep_record {
+                fs::remove_file(sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+            }
+            assert!(
+                !matches!(
+                    classify_unrecorded_session_runtime(&sessions_dir, &session_id).unwrap(),
+                    ExactSessionRuntimeDisposition::Live | ExactSessionRuntimeDisposition::Unknown
+                ),
+                "keep_record={keep_record}: a dead Host's sidecar proves the member is not running"
+            );
+            let request = successor_request(
+                &format!("rebuilt-completed-launch-{index}"),
+                "gwt-host-launch",
+                MANUAL_COMPLETED_OWNER_LAUNCH_SOURCE,
+            );
+            let prepared = prepare_exact_manual_launch_successor(
+                dir.path(),
+                owner,
+                &request,
+                ExactManualLaunchPredecessor {
+                    sessions_dir: &sessions_dir,
+                    session: None,
+                    runtime: None,
+                    binding: &binding,
+                    status: SuccessorPredecessorStatus::Completed,
+                    terminal_reason: "predecessor generation settled Completed before this launch",
+                },
+            )
+            .unwrap_or_else(|error| panic!("keep_record={keep_record}: {error}"));
+            assert_eq!(prepared.status, ContinuationAttemptStatus::Prepared);
+        }
+    }
+
+    #[test]
+    fn rebuilt_completed_generation_still_refuses_while_its_old_session_runs() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let owner = generation_owner();
+        let session_id = "rebuilt-completed-live-predecessor";
+        let (binding, session) =
+            rebuilt_completed_generation_with_foreign_session(dir.path(), owner, session_id);
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .unwrap()
+            .unwrap();
+        let live_pid = std::process::id();
+        let live_started_at = crate::process::host_process_start_time(live_pid).unwrap();
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            82,
+            live_started_at,
+            live_pid,
+            live_started_at,
+        )
+        .save(&gwt_agent::runtime_state_path_for_pid(
+            &sessions_dir,
+            live_pid,
+            session_id,
+        ))
+        .unwrap();
+        assert_eq!(
+            classify_unrecorded_session_runtime(&sessions_dir, session_id).unwrap(),
+            ExactSessionRuntimeDisposition::Live
+        );
+        let request = successor_request(
+            "rebuilt-completed-live-launch",
+            "gwt-host-launch",
+            MANUAL_COMPLETED_OWNER_LAUNCH_SOURCE,
+        );
+        let error = prepare_exact_manual_launch_successor(
+            dir.path(),
+            owner,
+            &request,
+            ExactManualLaunchPredecessor {
+                sessions_dir: &sessions_dir,
+                session: None,
+                runtime: None,
+                binding: &binding,
+                status: SuccessorPredecessorStatus::Completed,
+                terminal_reason: "predecessor generation settled Completed before this launch",
+            },
+        )
+        .expect_err("a running old Session keeps the generation fenced");
+        assert!(
+            error
+                .to_string()
+                .contains("no longer authorizes the current generation"),
+            "{error}"
+        );
     }
 
     /// Issue #4161 AC-3 / AC-4: a launch that died between preparing its

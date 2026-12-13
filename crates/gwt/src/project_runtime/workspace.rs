@@ -706,21 +706,17 @@ pub fn validate_superseded_member_runtimes(
                 _ => continue,
             }
         }
-        // Legacy/missing Sessions have no exact identity to classify. Only
-        // total sidecar absence proves that no Host is running one.
-        let namespaces = match std::fs::read_dir(sessions_dir.join("runtime")) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        for namespace in namespaces {
-            if namespace?
-                .path()
-                .join(format!("{session_id}.json"))
-                .try_exists()?
-            {
-                return Err(refuse());
-            }
+        // Issue #8582: a missing Session has no exact identity to classify,
+        // so its sidecars are matched by Session id. One left by a dead Host
+        // proves that nothing is running it; a reachable Host still refuses.
+        if matches!(
+            crate::cli::execution_state::classify_unrecorded_session_runtime(
+                sessions_dir,
+                session_id
+            )?,
+            ExactSessionRuntimeDisposition::Live | ExactSessionRuntimeDisposition::Unknown
+        ) {
+            return Err(refuse());
         }
     }
     Ok(())
@@ -1062,4 +1058,97 @@ pub fn paused_work_record_task(
             );
         }
     }))
+}
+
+#[cfg(test)]
+mod superseded_member_runtime_tests {
+    use super::*;
+
+    fn occupied_by(session_id: &str) -> gwt_core::workspace_projection::WorkItem {
+        let now = UtcTimestamp::now();
+        let mut event = gwt_core::workspace_projection::WorkEvent::new(
+            gwt_core::workspace_projection::WorkEventKind::Start,
+            "work-occupied",
+            now,
+        );
+        event.agent_session_id = Some(session_id.to_string());
+        serde_json::from_value(serde_json::json!({
+            "id": "work-occupied",
+            "title": "occupied successor",
+            "status_category": gwt_core::workspace_projection::WorkspaceStatusCategory::Idle,
+            "created_at": now,
+            "updated_at": now,
+            "events": [event],
+        }))
+        .expect("minimal Work item")
+    }
+
+    fn write_sidecar(sessions_dir: &Path, host_pid: u32, session_id: &str, started_at: u64) {
+        let mut session = gwt_agent::Session::new(
+            sessions_dir.join("moved-away"),
+            "work/issue-8582",
+            gwt_agent::AgentId::Codex,
+        );
+        session.id = session_id.to_string();
+        session.repo_hash = Some("0123456789abcdef".to_string());
+        session.linked_issue_number = Some(8582);
+        session.execution_binding = Some(gwt_agent::SessionExecutionBinding {
+            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            repo_hash: "0123456789abcdef".to_string(),
+            owner_kind: "issue".to_string(),
+            owner_number: 8582,
+            identity: gwt_agent::ExecutionBindingIdentity {
+                generation_id: "gen-of-the-replaced-ledger".to_string(),
+                binding_id: "binding-of-the-replaced-ledger".to_string(),
+                ledger_head_hash: "0".repeat(64),
+            },
+            capability_generation: 1,
+        });
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .unwrap()
+            .unwrap();
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            82,
+            started_at,
+            host_pid,
+            started_at,
+        )
+        .save(&gwt_agent::runtime_state_path_for_pid(
+            sessions_dir,
+            host_pid,
+            session_id,
+        ))
+        .unwrap();
+    }
+
+    /// Issue #8582: the member's Session record is gone, but the sidecar its
+    /// dead Host left behind proves that nothing is running it.
+    #[test]
+    fn missing_member_session_is_superseded_once_its_host_is_dead() {
+        let sessions = tempfile::tempdir().unwrap();
+        let session_id = "member-without-a-session-record";
+        write_sidecar(sessions.path(), i32::MAX as u32, session_id, 1);
+
+        validate_superseded_member_runtimes(sessions.path(), &occupied_by(session_id))
+            .expect("a dead Host cannot be running the member");
+    }
+
+    #[test]
+    fn missing_member_session_still_refuses_while_its_process_runs() {
+        let sessions = tempfile::tempdir().unwrap();
+        let session_id = "member-still-running";
+        let live_pid = std::process::id();
+        let started_at = crate::process::host_process_start_time(live_pid).unwrap();
+        write_sidecar(sessions.path(), live_pid, session_id, started_at);
+
+        let error = validate_superseded_member_runtimes(sessions.path(), &occupied_by(session_id))
+            .expect_err("a running member keeps the occupancy");
+        assert!(
+            error.to_string().contains("live or unprovable runtime"),
+            "{error}"
+        );
+    }
 }
