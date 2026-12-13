@@ -1,0 +1,115 @@
+# Bindings for specs/core/spec-management.md (FR-021). Changing only this
+# file never changes the spec's version or revision (FR-027).
+spec: spec-management
+criteria:
+  FR-001:
+    impl:
+      - scripts/validate-specs.mjs
+  FR-003:
+    impl:
+      - scripts/validate-specs.mjs
+  FR-004:
+    impl:
+      - scripts/validate-specs.mjs
+  FR-021:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-022:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-023:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-024:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-025:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-026:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-027:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-028:
+    impl:
+      - scripts/spec-bindings.mjs
+      - .github/workflows/lint.yml
+  FR-029:
+    impl:
+      - scripts/spec-bindings.mjs
+      - .github/workflows/lint.yml
+  FR-030:
+    impl:
+      - scripts/spec-bindings.mjs
+  FR-031:
+    impl:
+      - scripts/spec-bindings.mjs
+  AC-001:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-002:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-003:
+    excluded: 2026-12-10 のオーナー裁定で製品の受け入れ基準としては廃止済み
+  AC-007:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-008:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-009:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-010:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-011:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-012:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-013:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-014:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-015:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-016:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs
+  AC-017:
+    impl:
+      - scripts/spec-bindings.mjs
+    verify:
+      - scripts/spec-bindings.test.mjs

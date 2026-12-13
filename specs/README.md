@@ -11,6 +11,7 @@
 - 仕様 ID は全リポで一意で、版をまたいで不変。一度使った ID は再利用しない。
 - 各ファイルは YAML フロントマター（id／title／area／version／revision／status／depends_on／issues）を持ち、本文は固定見出し（目的と対象範囲／対象外／用語／振る舞い／機能要件／受け入れ基準／非機能要件／依存仕様／変更履歴）で書く。
 - `registry.yaml` はフロントマターから生成する派生物で、手で編集しない。PR にも含めない。
+- 基準とコードの紐づけは、仕様の隣の `<仕様ID>.bind.yaml` に置く（FR-021〜FR-031）。紐づけだけの変更では版も改訂番号も上げない。検査は `node scripts/spec-bindings.mjs check`、ファイルからの逆引きは `node scripts/spec-bindings.mjs lookup <パス>`、registry の生成は `node scripts/spec-bindings.mjs registry --out specs/registry.yaml`。
 
 ## 変更の流れ
 
