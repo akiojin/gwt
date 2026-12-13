@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -146,7 +146,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 - **FR-020**: `release.yml` は main への push と develop への push で発動する。main への push では、`Cargo.toml` からバージョンを読み取り、タグを作成し GitHub Release を作成する（正式リリース）。develop への push では、FR-RC1〜FR-RC5 に従って RC のタグとプレリリースを作成する。（Issue #8213 で develop の経路を追加）
 - **FR-021**: 5 プラットフォームの並列ビルドマトリックス（fail-fast: false）。
-- **FR-022**: ビルド成果物を GitHub Release にアップロードし、draft 状態を解除。
+- **FR-022**: 全ビルドが成功し、公開に必要な成果物がそろった後、最後の公開工程で GitHub Release を作成する。全アセットのアップロードが完了してから公開する。再実行時に同じタグの既存ドラフトがあれば、アセットをそろえて公開する。
 - **FR-023**: npm publish を実行（`@akiojin/gwt`）。
 - **FR-024**: `pr-source-check.yml` が main への PR を develop からのみ許可。※転記注記 (2) 参照：FR-RS2 により versioned release PR が条件付きで追加された。
 
@@ -188,7 +188,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RC1**: develop へのマージを契機に、RC リリースを出す。（Issue #8213）
 - **FR-RC2**: RC リリースと正式リリースは、チャンネルを分ける。RC は正式リリースの最新版として扱わない。RC は GitHub のプレリリースとして公開する。GitHub は、プレリリースを最新のリリースとして返さない。（Issue #8213「正式リリースとのチャンネルの切り分け」）
 - **FR-RC3**: RC リリースの版番号は、どのビルドから作られたかを 1 つに特定できる形で付ける。形は `vX.Y.Z-rc.N` とする。`X.Y.Z` は、直前の正式リリースからそのコミットまでの変更で決まる、次の正式リリースの版番号である（FR-RA2 の `bump=auto` と同じ決め方）。`N` は、その `X.Y.Z` の RC に 1 から順に付ける連番である。RC のタグは、その RC を作った develop のコミットに付ける。（Issue #8213「マージ／ビルド単位の採番」）
-- **FR-RC4**: RC はビルド単位で出す。Release ワークフローは develop への push ごとに起動し、実行中の 1 本と、待っている最新の 1 本だけを残す。待っていた push の変更は、次に走る RC に含まれる。次の場合は RC を出さない。(1) 直前の RC（その版番号の RC がまだ無ければ直前の正式リリース）から、変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。(2) Prepare Release が版番号を上げたコミットが develop にあり、その版番号の正式タグがまだ無い。（Issue #8213）
+- **FR-RC4**: RC はビルド単位で出す。Release ワークフローは develop への push ごとに起動し、同じブランチへの新しい push が以前の実行を取り消す。取り消された push の変更も後続のビルド対象に含まれる。タグ作成後、公開工程に入る前に取り消された場合はタグだけが残る。次の場合は RC を出さない。(1) 直前の RC（その版番号の RC がまだ無ければ直前の正式リリース）から、変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。(2) Prepare Release が版番号を上げたコミットが develop にあり、その版番号の正式タグがまだ無い。（Issue #8213）
 - **FR-RC5**: RC の配布物は、正式リリースと同じ資産（FR-001、installer-and-update の asset 契約）を持つ。RC のバイナリは、自分の版番号として RC の版番号を返す。develop の `Cargo.toml` の版番号は正式リリースの版番号のままにし、RC の版番号はビルド用の作業コピーの中だけで当てる。Windows の MSI の版番号は数字だけなので `X.Y.Z` とし、同じ版番号の MSI による置き換え（RC から次の RC、RC から正式リリース）を許す。（Issue #8213）
 - **FR-RC6**: 正式リリースは、RC からの昇格として作る。昇格する RC は、その時点で最新の RC とする。昇格の操作は、リリースを起動する人（オーナー）が Prepare Release を実行し、作られた Release PR を main へマージすることである。Prepare Release は、次のすべてを満たす場合に限り、版番号の更新へ進む。(1) 直前の正式リリースより後の RC が 1 つ以上ある。(2) 最新の RC が公開済みで、資産を持つ。(3) 最新の RC のコミットから develop の先頭までの変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。満たさない場合は、版番号のファイルを変える前に、理由を示して失敗する。版番号の更新を develop へ push する直前にも (3) を確かめ直す。（Issue #8213）
 - **FR-RC7**: 正式リリースの版番号は、昇格する RC の `X.Y.Z` 以上とする。それより低い版番号（`bump` の明示で下がる場合）の Prepare Release は失敗する。RC を使っている利用者が、その正式リリースへ進めなくなるためである。（Issue #8213）
@@ -221,7 +221,7 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - **AC-013**: Issue #5177 AC-2 source gate and release trigger are proven.（検証方法：テスト実行。原典 AC-RS2、原典ではチェック済み）
 - **AC-014**: Issue #5177 AC-3 requires no reverse synchronization because all version/source edits land on develop first.（検証方法：確認。原典 AC-RS3、原典ではチェック済み）
 - **AC-015**: Issue #5177 AC-4 workflow tests and actual release evidence are recorded.（検証方法：証跡確認。原典 AC-RS4、原典では未チェック）
-- **AC-016**: 配布物を変える PR が develop へマージされると、そのマージを含む RC のタグとプレリリースが自動で作られる。同時に待っていたマージは、同じ RC か次の RC に含まれる。（検証方法：ワークフローの実行結果の確認と、`release_workflow_contract_test` の `develop_pushes_publish_a_prerelease_candidate`）（Issue #8213、FR-RC1・FR-RC4）
+- **AC-016**: 配布物を変える PR が develop へマージされると、そのマージを含む RC のタグとプレリリースが自動で作られる。後続の push でビルドが取り消された場合、そのマージを含む後続の RC が公開される。（検証方法：ワークフローの実行結果の確認と、`release_workflow_contract_test` の `develop_pushes_publish_a_prerelease_candidate`）（Issue #8213、FR-RC1・FR-RC4）
 - **AC-017**: RC リリースが、正式リリースの最新版として取得されない。正式のチャンネルを向く利用者には、RC が更新の候補として出ない。（検証方法：RC を出した後の、正式チャンネルでの更新確認の結果）（Issue #8213）
 - **AC-018**: RC リリースの版番号から、元になったビルドのコミットを 1 つに特定できる。（検証方法：RC のタグが指すコミットとの突き合わせと、`scripts/test_release_candidate.py` の採番のテスト）（Issue #8213、FR-RC3）
 - **AC-019**: release workflow contract tests plus real Git fixture tests pass. One real versioned-head release merges while develop receives further merges, with unchanged release head and successful publication.（検証方法：テスト実行と実リリースの証跡確認。原典 Issue #5177 追補の Success criteria、元は ID なし、転記時に付番）
@@ -255,3 +255,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v2 r1（2026-12-09、#8149）：原典（Issue #1932 の spec コメント 5014660946）と箇条単位で照合し、仕様のどの行にも当たらなかった Issue #5177 追補の Success criteria 1 件を AC-019 として原文のまま追加した（差し替え 0 件、追加 1 件）。既存の行は変更なし。
 - v3 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定 I04 を反映し、FR-I04-1 と AC-I04-1 を追加した（シンボルはリリースごとに保管し、配布物に入れない）。 既存の文面は変えていない。
 - v4 r1（2026-12-10、#8213）：意味変更。2026-12-10 のオーナー決定（RC フローの実施の前倒し）を受けて、RC の定めを確定した。FR-RC2・FR-RC3 を具体の形（GitHub のプレリリース、`vX.Y.Z-rc.N`）へ書き換え、FR-RC4〜FR-RC10 と AC-020・AC-021 を追加し、FR-020 に develop の経路を足し、AC-016・AC-018 をビルド単位の定めに合わせた。昇格は「最新の RC が develop を覆うときだけ Prepare Release が進む」方式とし、特定の RC を指定する方式は採らなかった（未整理の点に記録）。決定の原文（DECISIONS.md）は本リポジトリから参照できず、Issue #8213 が引く文面までを確かめた。
+- v5 r1（2026-12-13、#8213）：FR-022・FR-RC4・AC-016 に、#8542 で配信した実行取り消しと公開工程の動作を反映した。
