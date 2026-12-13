@@ -410,16 +410,108 @@ fn repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandida
             return candidate.clone();
         }
     }
+    let Some(memo) = memo else {
+        return shared_repository_identity_candidate(repo_root);
+    };
     let candidate = repository_identity_candidate_uncached(repo_root);
-    if let Some(memo) = memo {
-        memo.candidates
-            .borrow_mut()
-            .insert(repo_root.to_path_buf(), candidate.clone());
+    memo.candidates
+        .borrow_mut()
+        .insert(repo_root.to_path_buf(), candidate.clone());
+    candidate
+}
+
+/// The most paths [`shared_repository_identity_candidate`] keeps before it
+/// starts over.
+const SHARED_CANDIDATE_LIMIT: usize = 4096;
+
+/// A candidate this process resolved, beside every input it was read from.
+struct SharedCandidate {
+    candidate: Option<RepoIdentityCandidate>,
+    environment: [Option<OsString>; 4],
+    stamps: Vec<(PathBuf, IdentityStamp)>,
+    canonical_paths: Vec<(PathBuf, PathBuf)>,
+}
+
+impl SharedCandidate {
+    /// The same check as [`RepoIdentityMemo::dependencies_unchanged`].
+    fn stands(&self) -> bool {
+        self.environment == identity_environment()
+            && self
+                .stamps
+                .iter()
+                .all(|(path, before)| identity_stamp(path).is_ok_and(|after| *before == after))
+            && self
+                .canonical_paths
+                .iter()
+                .all(|(path, before)| canonical_or_owned(path) == *before)
+    }
+}
+
+/// Issue #8121: outside a [`with_repo_identity_memo`] scope, periodic callers
+/// resolved the same paths again and again, reading and parsing the Git
+/// configuration chain each time. A resolved path is kept while its inputs
+/// stand; judging that costs their metadata only.
+fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandidate> {
+    static SHARED: std::sync::Mutex<Option<HashMap<PathBuf, SharedCandidate>>> =
+        std::sync::Mutex::new(None);
+    let lock = || {
+        SHARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(shared) = lock()
+        .as_ref()
+        .and_then(|shared| shared.get(repo_root))
+        .filter(|shared| shared.stands())
+    {
+        return shared.candidate.clone();
+    }
+    let (candidate, shared) = with_repo_identity_memo(|memo| {
+        let candidate = repository_identity_candidate_uncached(repo_root);
+        // An input that could not be stamped cannot be judged later.
+        let stamps = memo
+            .stamps
+            .borrow()
+            .iter()
+            .map(|(path, stamp)| Some((path.clone(), *stamp.as_ref().ok()?)))
+            .collect::<Option<Vec<_>>>();
+        let shared = stamps.map(|stamps| SharedCandidate {
+            candidate: candidate.clone(),
+            environment: memo.environment.clone(),
+            stamps,
+            canonical_paths: memo
+                .canonical_paths
+                .borrow()
+                .iter()
+                .map(|(path, canonical)| (path.clone(), canonical.clone()))
+                .collect(),
+        });
+        (candidate, shared)
+    });
+    let mut guard = lock();
+    let kept = guard.get_or_insert_with(HashMap::new);
+    match shared {
+        Some(shared) => {
+            if kept.len() >= SHARED_CANDIDATE_LIMIT && !kept.contains_key(repo_root) {
+                kept.clear();
+            }
+            kept.insert(repo_root.to_path_buf(), shared);
+        }
+        None => {
+            kept.remove(repo_root);
+        }
     }
     candidate
 }
 
+#[cfg(test)]
+thread_local! {
+    static CANDIDATE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn repository_identity_candidate_uncached(repo_root: &Path) -> Option<RepoIdentityCandidate> {
+    #[cfg(test)]
+    CANDIDATE_RESOLUTIONS.with(|count| count.set(count.get() + 1));
     let origin = origin_url_from_git_config(repo_root)?;
     if origin.is_empty() {
         return None;
@@ -1249,6 +1341,64 @@ mod tests {
             assert!(!memo.dependencies_unchanged());
         });
         assert_eq!(detect_repo_hash(&repo), Some(changed));
+    }
+
+    /// Issue #8121: periodic work resolves the same paths again and again.
+    /// A path whose inputs stand is not read and parsed a second time.
+    #[test]
+    fn an_unchanged_path_is_resolved_once_until_an_input_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let origin = |url: &str| {
+            fs::write(
+                repo.join(".git/config"),
+                format!("[remote \"origin\"]\n    url = {url}\n"),
+            )
+            .unwrap();
+        };
+        let resolutions = || CANDIDATE_RESOLUTIONS.with(std::cell::Cell::get);
+        let start = resolutions();
+
+        origin("git@github.com:example/first.git");
+        let first = compute_repo_hash("git@github.com:example/first.git");
+        assert_eq!(detect_repo_hash(&repo), Some(first.clone()));
+        assert_eq!(detect_repo_hash(&repo), Some(first));
+        assert_eq!(resolutions() - start, 1);
+
+        origin("git@github.com:example/second-one.git");
+        let second = compute_repo_hash("git@github.com:example/second-one.git");
+        assert_eq!(detect_repo_hash(&repo), Some(second));
+        assert_eq!(resolutions() - start, 2);
+
+        // "Not a repository" is an answer too, until the path becomes one.
+        let plain = dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(detect_repo_hash(&plain), None);
+        assert_eq!(detect_repo_hash(&plain), None);
+        assert_eq!(resolutions() - start, 3);
+        fs::create_dir_all(plain.join(".git")).unwrap();
+        fs::write(plain.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            plain.join(".git/config"),
+            "[remote \"origin\"]\n    url = git@github.com:example/third.git\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_repo_hash(&plain),
+            Some(compute_repo_hash("git@github.com:example/third.git"))
+        );
+
+        // An enclosing scope keeps its own record of what it read.
+        with_repo_identity_memo(|memo| {
+            let before = resolutions();
+            assert!(detect_repo_hash(&repo).is_some());
+            assert_eq!(resolutions() - before, 1);
+            assert!(memo.dependencies_unchanged());
+            origin("git@github.com:example/fourth.git");
+            assert!(!memo.dependencies_unchanged());
+        });
     }
 
     #[test]
