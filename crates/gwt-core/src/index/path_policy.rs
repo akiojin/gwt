@@ -125,13 +125,15 @@ impl IndexPathPolicy {
         });
         let mut ordinary_directories = HashMap::new();
         paths.retain(|path| {
-            if ordinary_root
-                && path.strip_prefix(root).is_ok_and(|relative| {
-                    self.is_builtin_denied_relative_path(relative, path)
-                        && ordinary_batch_path(root, relative, &mut ordinary_directories)
-                })
-            {
-                return false;
+            // A path of ordinary directories and an ordinary file under an
+            // ordinary root resolves to itself: its relative form is already
+            // the canonical one, whether the policy keeps or denies it.
+            if ordinary_root {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    if ordinary_batch_path(root, relative, &mut ordinary_directories) {
+                        return !self.is_builtin_denied_relative_path(relative, path);
+                    }
+                }
             }
             let rel = relative_path_with_canonical_root(root, &canonical_root, path);
             !self.is_builtin_denied_relative_path(&rel, path)
@@ -335,5 +337,27 @@ mod tests {
             .is_empty());
         let calls = PATH_CANONICALIZE_CALLS.with(|calls| calls.get() - before);
         assert_eq!(calls, 0, "ordinary denied files must not be canonicalized");
+    }
+
+    /// Issue #8121: the index poll filters every tracked file of every
+    /// worktree. A path made of ordinary directories and an ordinary file is
+    /// its own canonical form, kept or denied.
+    #[test]
+    fn builtin_path_batch_skips_canonicalizing_ordinary_kept_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src/nested");
+        fs::create_dir_all(&source).unwrap();
+        let kept = [source.join("first.rs"), source.join("second.rs")].to_vec();
+        for path in &kept {
+            fs::write(path, "fn main() {}").unwrap();
+        }
+        let missing = source.join("deleted.rs");
+        let mut paths = kept.clone();
+        paths.push(missing.clone());
+        let before = PATH_CANONICALIZE_CALLS.with(|calls| calls.get());
+        let filtered = default_index_path_policy().filter_builtin_denied_paths(dir.path(), paths);
+        let calls = PATH_CANONICALIZE_CALLS.with(|calls| calls.get() - before);
+        assert_eq!(filtered, [kept, vec![missing]].concat());
+        assert_eq!(calls, 1, "only the path that is not on disk is resolved");
     }
 }
