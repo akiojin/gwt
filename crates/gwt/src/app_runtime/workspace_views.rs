@@ -313,6 +313,9 @@ struct ActiveWorkProjectionPrepareInput {
     /// Shared with the project's refresh state so it survives across
     /// prepares; a capture replaces it with the manifest it produced.
     dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    /// Completed Works' execution diagnoses from the previous build (#8121),
+    /// shared with the project's refresh state like the manifest above.
+    completed_diagnoses: Arc<Mutex<Arc<CompletedWorkDiagnoses>>>,
     /// The project's newest requested generation, shared with its refresh
     /// state, and the generation this input runs as (#8121). `None` outside
     /// the refresh broker.
@@ -380,6 +383,91 @@ struct ActiveWorkProjectionDependencyManifest {
     /// Roots with their resolved scopes, sorted by root.
     roots: Vec<(PathBuf, gwt_core::paths::ProjectScope)>,
     units: ProjectionDependencyScanUnits,
+    /// Per root, a digest of the stamps of the files this capture enumerated
+    /// under it: its skill state and its trusted store, or the absent root.
+    worktree_digests: HashMap<PathBuf, u64>,
+}
+
+/// Issue #8121: a build diagnosed the execution state of every Work row, and
+/// most rows belong to Works that completed long ago. A completed Work's
+/// diagnosis is carried to the next build while the files it is read from
+/// stand: the worktree's skill state and trusted store, and the row's Session
+/// record, all of which the fingerprint capture has already stamped. Inputs
+/// outside those files (another worktree's owner ledger, a stop request, Git
+/// status) reach a carried row when it is diagnosed again, at the latest
+/// after this long.
+const COMPLETED_WORK_DIAGNOSIS_CARRY_MAX_AGE: Duration = Duration::from_secs(30);
+
+type CompletedWorkDiagnosisKey = (PathBuf, Option<String>);
+
+#[derive(Debug, Clone)]
+struct CarriedCompletedWorkDiagnosis {
+    dependencies: u64,
+    computed_at: Instant,
+    view: gwt::WorkspaceExecutionDiagnosisView,
+}
+
+type CompletedWorkDiagnoses = HashMap<CompletedWorkDiagnosisKey, CarriedCompletedWorkDiagnosis>;
+
+/// One build's use of the previous build's completed-Work diagnoses.
+struct CompletedWorkDiagnosisReuse<'a> {
+    previous: &'a CompletedWorkDiagnoses,
+    next: std::cell::RefCell<CompletedWorkDiagnoses>,
+    worktree_digests: &'a HashMap<PathBuf, u64>,
+    /// The capture's file stamps, sorted by path.
+    files: &'a [ProjectionDependencyStamp],
+    sessions_dir: &'a Path,
+    now: Instant,
+}
+
+impl CompletedWorkDiagnosisReuse<'_> {
+    fn diagnosis(
+        &self,
+        worktree: &Path,
+        session_id: Option<&str>,
+        diagnose: impl FnOnce() -> gwt::WorkspaceExecutionDiagnosisView,
+    ) -> gwt::WorkspaceExecutionDiagnosisView {
+        use std::hash::{Hash, Hasher};
+        let session_id = session_id.map(str::trim).filter(|id| !id.is_empty());
+        // A worktree the capture did not stamp has nothing to be judged by.
+        let Some(worktree_digest) = self.worktree_digests.get(worktree) else {
+            return diagnose();
+        };
+        let session_stamp = session_id.map(|id| {
+            let record = self.sessions_dir.join(format!("{id}.toml"));
+            self.files
+                .binary_search_by(|(path, _)| path.as_path().cmp(&record))
+                .ok()
+                .and_then(|index| self.files[index].1)
+        });
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (worktree_digest, session_stamp).hash(&mut hasher);
+        let dependencies = hasher.finish();
+        let key = (worktree.to_path_buf(), session_id.map(str::to_string));
+        let carried = self.previous.get(&key).filter(|carried| {
+            carried.dependencies == dependencies
+                && self.now.saturating_duration_since(carried.computed_at)
+                    < COMPLETED_WORK_DIAGNOSIS_CARRY_MAX_AGE
+        });
+        let entry = carried.cloned().unwrap_or_else(|| {
+            #[cfg(test)]
+            COMPLETED_WORK_DIAGNOSES_COMPUTED.with(|count| count.set(count.get() + 1));
+            CarriedCompletedWorkDiagnosis {
+                dependencies,
+                computed_at: self.now,
+                view: diagnose(),
+            }
+        });
+        let view = entry.view.clone();
+        self.next.borrow_mut().insert(key, entry);
+        view
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static COMPLETED_WORK_DIAGNOSES_COMPUTED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Enumerates projection dependency trees, reusing the units of a previous
@@ -554,6 +642,7 @@ impl ActiveWorkProjectionFingerprint {
         });
         let mut scan = ProjectionDependencyScan::new(previous, reusable);
         let mut directories = Vec::new();
+        let mut worktree_files = Vec::with_capacity(roots.len());
         for (directory, depth) in [
             (input.sessions_dir.clone(), 0),
             (runtime_state_dir.clone(), 0),
@@ -568,6 +657,7 @@ impl ActiveWorkProjectionFingerprint {
             if absent_roots.contains(root.as_path()) {
                 directories.push((root.clone(), None));
                 paths.push(root.clone());
+                worktree_files.push((root.clone(), vec![root.clone()]));
                 // Hook health also reads outside the worktree: the user
                 // home, the scope's work notes, an ancestor checkout.
                 paths.extend(
@@ -577,8 +667,8 @@ impl ActiveWorkProjectionFingerprint {
                 );
                 continue;
             }
-            let (files, stamps) = scan.scan(&root.join(".gwt/skill-state"), 2).ok()?;
-            paths.extend(files);
+            let (mut own_files, stamps) = scan.scan(&root.join(".gwt/skill-state"), 2).ok()?;
+            paths.extend(own_files.iter().cloned());
             directories.extend(stamps);
             paths.extend(
                 gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash),
@@ -597,9 +687,11 @@ impl ActiveWorkProjectionFingerprint {
                     &scope.hash,
                 );
                 let (files, stamps) = scan.scan(&trusted, 2).ok()?;
+                own_files.extend(files.iter().cloned());
                 paths.extend(files);
                 directories.extend(stamps);
             }
+            worktree_files.push((root.clone(), own_files));
         }
         paths.sort();
         paths.dedup();
@@ -611,6 +703,22 @@ impl ActiveWorkProjectionFingerprint {
             })
             .collect::<std::io::Result<Vec<_>>>()
             .ok()?;
+        let worktree_digests = worktree_files
+            .into_iter()
+            .map(|(root, mut own_files)| {
+                use std::hash::{Hash, Hasher};
+                own_files.sort();
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for path in own_files {
+                    let stamp = files
+                        .binary_search_by(|(stamped, _)| stamped.cmp(&path))
+                        .ok()
+                        .map(|index| files[index].1);
+                    (path, stamp).hash(&mut hasher);
+                }
+                (root, hasher.finish())
+            })
+            .collect();
         let manifest = Arc::new(ActiveWorkProjectionDependencyManifest {
             sessions_dir: input.sessions_dir.clone(),
             runtime_state_dir,
@@ -618,6 +726,7 @@ impl ActiveWorkProjectionFingerprint {
             hook_revision,
             roots,
             units: scan.built,
+            worktree_digests,
         });
         Some((Self { runtime, files }, directories, manifest))
     }
@@ -694,6 +803,7 @@ struct ActiveWorkProjectionProjectRefresh {
     close_cache_current: bool,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
     dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    completed_diagnoses: Arc<Mutex<Arc<CompletedWorkDiagnoses>>>,
     /// Mirrors `latest_generation` for the worker that is running (#8121).
     latest_generation_signal: Arc<std::sync::atomic::AtomicU64>,
     /// The PM status file state the last PM-driven rebuild was requested for
@@ -2220,6 +2330,7 @@ pub(crate) fn workspace_work_item_view_from_item(
         session_index,
         resume_branches,
         None,
+        None,
     )
 }
 
@@ -2231,7 +2342,10 @@ fn workspace_work_item_view_from_item_with_owner_ledgers(
     session_index: &std::collections::HashMap<&str, &gwt_agent::Session>,
     resume_branches: ResumeBranchIndex<'_>,
     owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
+    completed_diagnoses: Option<&CompletedWorkDiagnosisReuse<'_>>,
 ) -> gwt::WorkspaceHistoryView {
+    // Only a completed Work's diagnosis is carried between builds.
+    let completed_diagnoses = completed_diagnoses.filter(|_| item.completed_at.is_some());
     gwt::WorkspaceHistoryView {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -2257,6 +2371,7 @@ fn workspace_work_item_view_from_item_with_owner_ledgers(
                     item.agents.first().map(|agent| agent.session_id.as_str()),
                     session_index,
                     owner_ledgers,
+                    completed_diagnoses,
                 )
             })
             .collect(),
@@ -2356,6 +2471,7 @@ fn workspace_execution_container_view_from_ref(
     session_id: Option<&str>,
     session_index: &std::collections::HashMap<&str, &gwt_agent::Session>,
     owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
+    completed_diagnoses: Option<&CompletedWorkDiagnosisReuse<'_>>,
 ) -> gwt::WorkspaceExecutionContainerView {
     gwt::WorkspaceExecutionContainerView {
         branch: container.branch.clone(),
@@ -2367,15 +2483,21 @@ fn workspace_execution_container_view_from_ref(
         pr_url: container.pr_url.clone(),
         pr_state: container.pr_state.clone(),
         diagnosis: container.worktree_path.as_deref().map(|worktree| {
-            let session = session_id.and_then(|id| session_index.get(id.trim()).copied());
-            workspace_execution_diagnosis_view(
-                gwt::cli::execution_state::diagnose_for_projection_with_owner_ledgers(
-                    worktree,
-                    session_id,
-                    session,
-                    owner_ledgers,
-                ),
-            )
+            let diagnose = || {
+                let session = session_id.and_then(|id| session_index.get(id.trim()).copied());
+                workspace_execution_diagnosis_view(
+                    gwt::cli::execution_state::diagnose_for_projection_with_owner_ledgers(
+                        worktree,
+                        session_id,
+                        session,
+                        owner_ledgers,
+                    ),
+                )
+            };
+            match completed_diagnoses {
+                Some(reuse) => reuse.diagnosis(worktree, session_id, diagnose),
+                None => diagnose(),
+            }
         }),
     }
 }
@@ -3602,6 +3724,9 @@ fn prepare_active_work_projection_with_identities(
     if let Some((_, _, manifest)) = &captured {
         *lock_recover(&input.dependency_manifest) = Some(Arc::clone(manifest));
     }
+    let capture_manifest = captured
+        .as_ref()
+        .map(|(_, _, manifest)| Arc::clone(manifest));
     let dependencies = captured.map(|(fingerprint, directories, _)| (fingerprint, directories));
     if input.memo.as_ref().is_some_and(|memo| {
         memo.computed_at.elapsed() < ACTIVE_WORK_PROJECTION_MEMO_MAX_AGE
@@ -3678,6 +3803,17 @@ fn prepare_active_work_projection_with_identities(
             .collect::<Vec<_>>();
         let session_index = work_session_index(agent_sessions.iter().map(Arc::as_ref));
         let resume_branches = ResumeBranchIndex::scanned(input.work_known_branch_refs.as_ref());
+        let previous_diagnoses = Arc::clone(&lock_recover(&input.completed_diagnoses));
+        let completed_diagnoses = capture_manifest.as_deref().zip(dependencies.as_ref()).map(
+            |(manifest, (fingerprint, _))| CompletedWorkDiagnosisReuse {
+                previous: &previous_diagnoses,
+                next: Default::default(),
+                worktree_digests: &manifest.worktree_digests,
+                files: &fingerprint.files,
+                sessions_dir: &input.sessions_dir,
+                now: Instant::now(),
+            },
+        );
         // The per-Work views are the longest phase of a build; an overtaken
         // run leaves it at the next Work.
         let Some(workspaces) = work_items
@@ -3690,6 +3826,7 @@ fn prepare_active_work_projection_with_identities(
                         &session_index,
                         resume_branches,
                         Some(&owner_ledgers),
+                        completed_diagnoses.as_ref(),
                     )
                 })
             })
@@ -3697,6 +3834,10 @@ fn prepare_active_work_projection_with_identities(
         else {
             return Ok(None);
         };
+        // Rows this build did not produce are dropped with their Works.
+        *lock_recover(&input.completed_diagnoses) = Arc::new(
+            completed_diagnoses.map_or_else(Default::default, |reuse| reuse.next.into_inner()),
+        );
         let mut view = active_work_projection_from_saved_with_journal(
             projection,
             journal_entries,
@@ -5653,12 +5794,13 @@ impl AppRuntime {
         profile_context: Option<RuntimeHookProjectionProfileContext>,
     ) -> ActiveWorkProjectionPrepareInput {
         let project_root = tab.project_root.clone();
-        let (local_activity_refresh, dependency_manifest, latest_generation) = {
+        let (local_activity_refresh, dependency_manifest, completed_diagnoses, latest_generation) = {
             let mut broker = self.active_work_projection_refresh.borrow_mut();
             let project = broker.projects.entry(project_root.clone()).or_default();
             (
                 project.local_activity_refresh.clone(),
                 project.dependency_manifest.clone(),
+                project.completed_diagnoses.clone(),
                 project.latest_generation_signal.clone(),
             )
         };
@@ -5678,6 +5820,7 @@ impl AppRuntime {
             local_agent_owner: self.local_agent_activity_owner(&tab.id),
             local_activity_refresh,
             dependency_manifest,
+            completed_diagnoses,
             latest_generation,
             run_generation: None,
             sessions_dir: self.sessions_dir.clone(),
@@ -7079,6 +7222,7 @@ fn build_active_work_projection(
                     &session_index,
                     resume_branches,
                     Some(&owner_ledgers),
+                    None,
                 )
             })
             .collect::<Vec<_>>();
@@ -8820,6 +8964,7 @@ mod projection_fingerprint_manifest_tests {
             profile_context: None,
             memo: None,
             dependency_manifest: Arc::new(Mutex::new(None)),
+            completed_diagnoses: Arc::default(),
             latest_generation: Arc::default(),
             run_generation: None,
         }
@@ -8973,6 +9118,194 @@ mod projection_fingerprint_manifest_tests {
                 .any(|(path, stamp)| *path == gone.join(".claude") && stamp.is_some()),
             "an existing root is stamped path by path"
         );
+    }
+
+    /// Issue #8121: a completed Work's diagnosis is judged by the files under
+    /// its own worktree and by its own Session record, never by another
+    /// worktree's or another Session's.
+    #[test]
+    fn completed_work_diagnosis_is_carried_until_its_own_files_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        let worktree = |name: &str| {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(root.join(".gwt/skill-state")).unwrap();
+            root
+        };
+        let (mine, other) = (worktree("mine"), worktree("other"));
+        let items: gwt_core::workspace_projection::WorkItemsProjection =
+            serde_json::from_value(serde_json::json!({
+                "updated_at": "2026-11-11T01:58:19.711197Z",
+                "work_items": [{
+                    "id": "work-1",
+                    "title": "Done",
+                    "status_category": "done",
+                    "created_at": "2026-11-11T01:58:19.711197Z",
+                    "updated_at": "2026-11-11T01:58:19.711197Z",
+                    "execution_containers": [
+                        { "branch": "work/mine", "worktree_path": mine },
+                        { "branch": "work/other", "worktree_path": other },
+                    ],
+                }],
+            }))
+            .expect("work items fixture");
+        let session_record = |id: &str| input.sessions_dir.join(format!("{id}.toml"));
+        std::fs::write(session_record("session-mine"), "a = 1\n").unwrap();
+        std::fs::write(session_record("session-other"), "a = 1\n").unwrap();
+
+        let capture = || {
+            let (fingerprint, _, manifest) =
+                ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                    .expect("capture");
+            (fingerprint, manifest)
+        };
+        let view = |cause: &str| {
+            let mut view = workspace_execution_diagnosis_view(
+                gwt::cli::execution_state::diagnose_for_projection_with_owner_ledgers(
+                    &temp.path().join("nowhere"),
+                    None,
+                    None,
+                    None,
+                ),
+            );
+            view.binding_cause = cause.to_string();
+            view
+        };
+        // One build over `previous`: the diagnosis it reports for the row and
+        // the diagnoses it leaves for the next build.
+        let build = |previous: &CompletedWorkDiagnoses, now: Instant, fresh: &str| {
+            let (fingerprint, manifest) = capture();
+            let reuse = CompletedWorkDiagnosisReuse {
+                previous,
+                next: Default::default(),
+                worktree_digests: &manifest.worktree_digests,
+                files: &fingerprint.files,
+                sessions_dir: &input.sessions_dir,
+                now,
+            };
+            let reported = reuse
+                .diagnosis(&mine, Some(" session-mine "), || view(fresh))
+                .binding_cause;
+            (reported, reuse.next.into_inner())
+        };
+        let start = Instant::now();
+
+        let (reported, carried) = build(&Default::default(), start, "first");
+        assert_eq!(reported, "first");
+
+        // Another worktree's files and another Session's record are not this row's.
+        std::fs::write(other.join(".gwt/skill-state/execution-control.json"), "{}").unwrap();
+        std::fs::write(session_record("session-other"), "a = 22\n").unwrap();
+        let (reported, carried) = build(&carried, start, "second");
+        assert_eq!(reported, "first", "unrelated changes keep the diagnosis");
+
+        std::fs::write(mine.join(".gwt/skill-state/execution-control.json"), "{}").unwrap();
+        let (reported, carried) = build(&carried, start, "third");
+        assert_eq!(reported, "third", "the worktree's own record changed");
+
+        std::fs::write(session_record("session-mine"), "a = 22\n").unwrap();
+        let (reported, carried) = build(&carried, start, "fourth");
+        assert_eq!(reported, "fourth", "the row's own Session record changed");
+
+        let (reported, carried) = build(
+            &carried,
+            start + COMPLETED_WORK_DIAGNOSIS_CARRY_MAX_AGE - Duration::from_secs(1),
+            "fifth",
+        );
+        assert_eq!(reported, "fourth", "still inside the carry lifetime");
+        let (reported, _) = build(
+            &carried,
+            start + COMPLETED_WORK_DIAGNOSIS_CARRY_MAX_AGE,
+            "sixth",
+        );
+        assert_eq!(reported, "sixth", "a carried diagnosis expires");
+
+        // A worktree the capture never stamped is diagnosed every time.
+        let (fingerprint, manifest) = capture();
+        let reuse = CompletedWorkDiagnosisReuse {
+            previous: &Default::default(),
+            next: Default::default(),
+            worktree_digests: &manifest.worktree_digests,
+            files: &fingerprint.files,
+            sessions_dir: &input.sessions_dir,
+            now: start,
+        };
+        let unknown = temp.path().join("unstamped");
+        assert_eq!(
+            reuse
+                .diagnosis(&unknown, None, || view("live"))
+                .binding_cause,
+            "live"
+        );
+        assert!(reuse.next.into_inner().is_empty());
+    }
+
+    /// Issue #8121: only a completed Work's row is carried; an open Work is
+    /// diagnosed by every build.
+    #[test]
+    fn only_completed_works_carry_their_diagnosis() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        let root = temp.path().join("worktree");
+        std::fs::create_dir_all(&root).unwrap();
+        let items: gwt_core::workspace_projection::WorkItemsProjection =
+            serde_json::from_value(serde_json::json!({
+                "updated_at": "2026-11-11T01:58:19.711197Z",
+                "work_items": [{
+                    "id": "work-done",
+                    "title": "Done",
+                    "status_category": "done",
+                    "created_at": "2026-11-11T01:58:19.711197Z",
+                    "updated_at": "2026-11-11T01:58:19.711197Z",
+                    "completed_at": "2026-11-11T01:58:19.711197Z",
+                    "execution_containers": [{ "branch": "work/a", "worktree_path": root }],
+                }, {
+                    "id": "work-open",
+                    "title": "Open",
+                    "status_category": "active",
+                    "created_at": "2026-11-11T01:58:19.711197Z",
+                    "updated_at": "2026-11-11T01:58:19.711197Z",
+                    "execution_containers": [{ "branch": "work/a", "worktree_path": root }],
+                }],
+            }))
+            .expect("work items fixture");
+        let (fingerprint, _, manifest) =
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .expect("capture");
+        let computed = || COMPLETED_WORK_DIAGNOSES_COMPUTED.with(std::cell::Cell::get);
+        let sessions = std::collections::HashMap::new();
+        let mut previous = CompletedWorkDiagnoses::default();
+        for round in 0..2 {
+            let reuse = CompletedWorkDiagnosisReuse {
+                previous: &previous,
+                next: Default::default(),
+                worktree_digests: &manifest.worktree_digests,
+                files: &fingerprint.files,
+                sessions_dir: &input.sessions_dir,
+                now: Instant::now(),
+            };
+            let before = computed();
+            for item in &items.work_items {
+                let view = workspace_work_item_view_from_item_with_owner_ledgers(
+                    item,
+                    &sessions,
+                    ResumeBranchIndex::scanned(None),
+                    None,
+                    Some(&reuse),
+                );
+                assert!(view.execution_containers[0].diagnosis.is_some());
+            }
+            assert_eq!(
+                computed() - before,
+                usize::from(round == 0),
+                "the completed row is diagnosed through the carry once; the open row never is"
+            );
+            let next = reuse.next.into_inner();
+            assert_eq!(next.len(), 1, "only the completed row is carried");
+            previous = next;
+        }
     }
 }
 
