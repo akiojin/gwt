@@ -276,7 +276,6 @@ jobs:
       # as warnings only; this step never fails on them. The PR title and body
       # arrive through the environment, never through the script text.
       - name: Report spec change impact
-        if: ${{ !cancelled() }}
         env:
           SPEC_IMPACT_PR_TEXT: |-
             ${{ github.event.pull_request.title }}
