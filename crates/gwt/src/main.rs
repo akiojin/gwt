@@ -1731,6 +1731,55 @@ impl AgentRosterRefreshPacer {
     }
 }
 
+/// Issue #8121: the event loop recomputed every project's agent aggregate,
+/// tray snapshot and worker membership after each batch of events. That walks
+/// every stored window, so a working agent's terminal output alone kept the
+/// main thread busy. The first batch still refreshes at once; batches that
+/// land inside the interval share one refresh when it ends.
+const PROJECT_AGGREGATE_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(50);
+
+#[derive(Default)]
+struct ProjectAggregateRefreshPacer {
+    refreshed: Option<std::time::Instant>,
+    deferred: Option<std::time::Instant>,
+}
+
+impl ProjectAggregateRefreshPacer {
+    /// `true` when the caller refreshes now. `false` defers the refresh to the
+    /// end of the interval; [`Self::bound_wait`] makes the loop wake up for it.
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        match self.refreshed {
+            Some(refreshed)
+                if now.saturating_duration_since(refreshed)
+                    < PROJECT_AGGREGATE_REFRESH_INTERVAL =>
+            {
+                self.deferred = Some(refreshed + PROJECT_AGGREGATE_REFRESH_INTERVAL);
+                false
+            }
+            _ => {
+                self.refreshed = Some(now);
+                self.deferred = None;
+                true
+            }
+        }
+    }
+
+    /// Keep the loop from sleeping past an owed refresh.
+    fn bound_wait(&self, control_flow: &mut ControlFlow) {
+        let Some(deadline) = self.deferred else {
+            return;
+        };
+        match *control_flow {
+            ControlFlow::Wait => *control_flow = ControlFlow::WaitUntil(deadline),
+            ControlFlow::WaitUntil(existing) if deadline < existing => {
+                *control_flow = ControlFlow::WaitUntil(deadline)
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Issue #4406: Active Work rebuilds run off the GUI event loop, one per
 /// project at a time. Requests that land while one runs collapse into a single
 /// rerun, so a burst of background scan completions costs one rebuild.
@@ -4924,6 +4973,42 @@ mod tests {
         // The deferred request arrives when the interval ends and runs.
         assert_eq!(pacer.admit(&root, start + interval), Now);
         assert_eq!(pacer.admit(&root, start + interval), Defer(interval));
+    }
+
+    #[test]
+    fn project_aggregate_refresh_pacer_shares_one_refresh_within_the_interval() {
+        use tao::event_loop::ControlFlow;
+        let interval = crate::PROJECT_AGGREGATE_REFRESH_INTERVAL;
+        let start = std::time::Instant::now();
+        let mut pacer = crate::ProjectAggregateRefreshPacer::default();
+        assert!(pacer.admit(start), "the first batch refreshes at once");
+        let mut settled = ControlFlow::Wait;
+        pacer.bound_wait(&mut settled);
+        assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
+
+        // A burst inside the interval is deferred to one wake-up at its end.
+        assert!(!pacer.admit(start + interval / 4));
+        assert!(!pacer.admit(start + interval / 2));
+
+        // The loop may not sleep past the owed refresh, and keeps an earlier wake-up.
+        let mut control_flow = ControlFlow::Wait;
+        pacer.bound_wait(&mut control_flow);
+        assert_eq!(control_flow, ControlFlow::WaitUntil(start + interval));
+        let mut later = ControlFlow::WaitUntil(start + interval * 2);
+        pacer.bound_wait(&mut later);
+        assert_eq!(later, ControlFlow::WaitUntil(start + interval));
+        let mut earlier = ControlFlow::WaitUntil(start + interval / 2);
+        pacer.bound_wait(&mut earlier);
+        assert_eq!(earlier, ControlFlow::WaitUntil(start + interval / 2));
+        let mut exit = ControlFlow::Exit;
+        pacer.bound_wait(&mut exit);
+        assert_eq!(exit, ControlFlow::Exit);
+
+        // The wake-up refreshes and clears the debt.
+        assert!(pacer.admit(start + interval));
+        let mut idle = ControlFlow::Wait;
+        pacer.bound_wait(&mut idle);
+        assert_eq!(idle, ControlFlow::Wait);
     }
 
     #[test]
@@ -11462,12 +11547,15 @@ fn main() -> std::io::Result<()> {
     // Reuse the context-aware queue; roster refreshes do not retain Board views.
     let mut agent_roster_refresh_queue = BoardRefreshQueue::default();
     let mut agent_roster_refresh_pacer = AgentRosterRefreshPacer::default();
+    let mut project_aggregate_refresh_pacer = ProjectAggregateRefreshPacer::default();
 
     let mut dispatch_watchdog = dispatch_watchdog::DispatchWatchdog::start();
     let mut dispatch_perf = gwt::perf::dispatch::DispatchCollector::start();
     let transient_dispatch_clients = clients.clone();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        // Early returns below must not sleep past a deferred aggregate refresh.
+        project_aggregate_refresh_pacer.bound_wait(control_flow);
         let mut dispatch_timer = EventLoopDispatchTimer::start(&event, &mut dispatch_perf, &proxy);
         let mut watchdog_guard = dispatch_watchdog.enter(event_loop_dispatch_label(&event).as_str());
         let event = match event {
@@ -12868,6 +12956,7 @@ fn main() -> std::io::Result<()> {
             }
             Event::MainEventsCleared => {
                 clients.dispatch(app.reconcile_project_view_connections(&clients));
+                if project_aggregate_refresh_pacer.admit(std::time::Instant::now()) {
                 if let Ok(mut roots) = capacity_projects.write() {
                     *roots = app.capacity_observation_contexts();
                 }
@@ -12925,6 +13014,7 @@ fn main() -> std::io::Result<()> {
                         }
                     }
                 }
+                }
             }
             Event::LoopDestroyed => {
                 proxy.close();
@@ -12952,5 +13042,6 @@ fn main() -> std::io::Result<()> {
                 *control_flow = ControlFlow::WaitUntil(deadline);
             }
         }
+        project_aggregate_refresh_pacer.bound_wait(control_flow);
     });
 }
