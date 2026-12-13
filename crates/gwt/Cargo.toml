@@ -204,7 +204,7 @@ ctor = "1.0.13"
 # ordering fixture (patched to vendor/vt100 like gwt-terminal).
 vt100 = "0.16"
 # SPEC #6476 T-003l1u: self-signed coordinator TLS fixtures.
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [package.metadata.cargo-machete]
 # Platform-specific build.rs dependencies for the macOS process census and Windows resources.
