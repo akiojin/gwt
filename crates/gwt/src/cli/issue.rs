@@ -1372,6 +1372,16 @@ pub(crate) fn load_monitor_agent_status(
 ) -> Result<(crate::IssueMonitorAgentStatus, Option<serde_json::Value>), SpecOpsError> {
     let published = crate::daemon_publisher::read_issue_monitor_status(project_root)
         .map_err(|error| io_as_api_error(io::Error::other(error.to_string())))?;
+    monitor_agent_status_from_published(project_root, active_session_count, published)
+}
+
+/// [`load_monitor_agent_status`] for a caller that has just read the daemon's
+/// published status itself; `published` is that answer.
+pub(crate) fn monitor_agent_status_from_published(
+    project_root: &std::path::Path,
+    active_session_count: usize,
+    published: Option<serde_json::Value>,
+) -> Result<(crate::IssueMonitorAgentStatus, Option<serde_json::Value>), SpecOpsError> {
     let published = published
         .map(serde_json::from_value::<crate::IssueMonitorAgentStatus>)
         .transpose()

@@ -224,7 +224,7 @@ pub fn snapshot(
     let observed_at = gwt_core::timestamp::UtcTimestamp::now();
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
-    snapshot_from_inventory(repo, update, observed_at, &inventory).current
+    snapshot_from_inventory(repo, update, observed_at, &inventory, None).current
 }
 
 struct CurrentObservation {
@@ -238,13 +238,20 @@ fn snapshot_from_inventory(
     update: Option<&gwt_core::update::UpdateState>,
     observed_at: UtcTimestamp,
     inventory: &crate::session_inventory::SessionInventory,
+    // The daemon's published status, when the caller has just read it.
+    published_monitor_status: Option<Option<serde_json::Value>>,
 ) -> CurrentObservation {
-    let monitor = crate::cli::issue::load_monitor_agent_status(repo, inventory.sessions.len()).map(
-        |(mut status, _capacity)| {
-            crate::cli::issue::merge_board_escalations_into_needs_human(repo, &mut status);
-            status
-        },
-    );
+    let sessions = inventory.sessions.len();
+    let monitor = match published_monitor_status {
+        Some(published) => {
+            crate::cli::issue::monitor_agent_status_from_published(repo, sessions, published)
+        }
+        None => crate::cli::issue::load_monitor_agent_status(repo, sessions),
+    }
+    .map(|(mut status, _capacity)| {
+        crate::cli::issue::merge_board_escalations_into_needs_human(repo, &mut status);
+        status
+    });
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(repo);
     let title = |number| crate::issue_cache::load_issue_title_from_cache(&cache_root, number);
     let windows = inventory
