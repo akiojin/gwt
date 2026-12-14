@@ -4134,7 +4134,10 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
     assert_ne!(selected.agent_member_id, member.agent_member_id);
     let context = runtime.project_contexts()[0].clone();
     let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    fs::write(&path, b"unreadable PM profile").unwrap();
+    // Leave the shared roster generation readable while the PM profile is invalid.
+    let mut project: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    project["settings"] = serde_json::json!("unreadable PM profile");
+    fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
     for (id, available, action) in [
         (
             "unknown-read",
