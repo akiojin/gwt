@@ -1491,43 +1491,11 @@ test("AC-M1: approved header reads status, actions, then one filter row", async 
   surface.applyIssueMonitorStatus({});
   assert.equal(verification.textContent,"Unavailable", "missing observations clear stale measured values");
   surface.applyIssueMonitorStatus({enabled:true,state:"idle",active_count:1,max_active_agents:3,max_active_agents_override:3});
-  const limit = controls.querySelector('[data-action="monitor-limit"]');
-  assert.equal(limit.value,"3");
-  limit.value="4";
-  limit.dispatchEvent(new window.Event("change",{bubbles:true}));
-  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:4});
+  assert.ok(!controls.querySelector('[data-action="monitor-limit"]'));
+  assert.ok(!controls.querySelector('[data-action="monitor-limit-auto"]'));
   assert.equal(controls.querySelector('[data-role="monitor-state"]').dataset.state,"running");
-  limit.value="5";
-  limit.dispatchEvent(new window.Event("input",{bubbles:true}));
-  surface.applyIssueMonitorStatus({max_active_agents:3,max_active_agents_override:3});
-  assert.equal(limit.value,"5","periodic status retains the draft");
-  limit.dispatchEvent(new window.Event("change",{bubbles:true}));
-  assert.equal(limit.value,"3","change waits for server confirmation");
-  surface.applyIssueMonitorStatus({agent_roster_capacity:2,max_active_agents:1,max_active_agents_override:9});
-  assert.equal(limit.value,"2","roster-managed capacity takes priority over machine override");
-  assert.equal(limit.disabled,true);
-  surface.applyIssueMonitorStatus({max_active_agents:3,max_active_agents_override:3});
-  assert.equal(limit.disabled,false,"omitted roster capacity does not retain stale ownership");
-  limit.dispatchEvent(new window.Event("input",{bubbles:true}));
-  limit.dispatchEvent(new window.Event("blur"));
-  surface.applyIssueMonitorStatus({max_active_agents:6,max_active_agents_override:6});
-  assert.equal(limit.value,"6","an unchanged final draft cannot mask later confirmed updates");
-});
-
-test("Issue #6732: Agent limit can return to Auto while the roster owns project slots", async (t) => {
-  const { body, surface, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyIssueMonitorStatus({agent_roster_capacity:2,max_active_agents:2,max_active_agents_override:8});
-  const auto = body.querySelector('[data-action="monitor-limit-auto"]');
-  assert.ok(auto, "Agent limit exposes an Auto action");
-  assert.ok(auto.classList.contains("wizard-button") && auto.classList.contains("is-compact"));
-  assert.equal(auto.getAttribute("aria-label"), "Set Agent limit to Auto");
-  assert.equal(auto.disabled,false,"roster-managed slots do not prevent returning to Auto");
-  auto.click();
-  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:null});
-  assert.equal(auto.disabled,false,"the action waits for server confirmation");
-  surface.applyIssueMonitorStatus({agent_roster_capacity:2,max_active_agents:2,max_active_agents_override:null});
-  assert.equal(auto.disabled,true,"the confirmed automatic limit is already selected");
+  surface.applyIssueMonitorStatus({max_active_agents:3, agent_capacity:{own_live_agents:1, other_live_agents:2}});
+  assert.match(controls.querySelector('[data-role="agent-consumption"]').textContent,/This project 1 · Other projects 2/);
 });
 
 test("AC-M2: column rules, five-item Backlog and explicit card provenance match the mock", async (t) => {

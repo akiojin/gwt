@@ -525,6 +525,7 @@ export function renderMemberTuningControls(host, options) {
     const launchHost = launchFields ? host : host.appendChild(Object.assign(document.createElement("div"), { hidden: true }));
     if (!launchFields) launchHost.dataset.memberTuningLaunch = "";
     for (const [key, caption] of [["agent_id", "Tool"], ["model", "Model"], ["reasoning", "Reasoning"]]) {
+      if (key === "reasoning" && (target?.canonical.role === "pm" || (!target && launchFields))) continue;
       const label = document.createElement("label"); label.className = "settings-field";
       const text = document.createElement("span"); text.textContent = caption;
       const selectTool = key === "agent_id" && target?.canonical.role === "implementation";
@@ -1400,6 +1401,13 @@ export function createSettingsSurface({
       function renderProjectSettings(body) {
         const root = body.dataset.settingsProjectRoot || "";
         const current = projectSettingsSnapshot(body);
+        const limit = body.querySelector('[data-action="monitor-limit"]');
+        if (limit) {
+          const override = current.status?.max_active_agents_override;
+          limit.disabled = !current.status || activeProjectTab()?.project_root !== root;
+          if (!limit.dataset.draft) limit.value = String(override ?? "");
+          body.querySelector('[data-action="monitor-limit-auto"]').disabled = limit.disabled || override == null;
+        }
         const project = { project_root: root, name: body.dataset.settingsProjectName };
         const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
         for (const control of launchControls) {
@@ -1416,7 +1424,7 @@ export function createSettingsSurface({
         const dispatch = message => {
           // Project WebSockets own mutation authority. Never replay this
           // window's edit through a different active project's connection.
-          if (!root || activeProjectTab()?.project_root !== root) return;
+          if (!root || activeProjectTab()?.project_root !== root) return "unavailable";
           if (message.kind === "set_issue_monitor_allowed_labels") {
             message.request_id = ++nextLabelsRequest;
             issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root],
@@ -1432,7 +1440,7 @@ export function createSettingsSurface({
               panel.dataset.pendingRequest = String(message.request_id);
             }
           }
-          send(message);
+          return send(message);
         };
         // Issue #7741: the project's available execution environments.
         const environmentsPanel = body.querySelector("[data-settings-environments]");
@@ -1827,6 +1835,44 @@ export function createSettingsSurface({
         updateStatus.setAttribute("role", "status");
         updateSection.appendChild(updateStatus);
         panelSystem.appendChild(updateSection);
+        panelSystem.appendChild(createNode("h3", "settings-section-heading", "Performance"));
+        const performanceSection = createDiv("settings-section");
+        const limitLabel = createNode("label", "settings-field", "Agent limit");
+        const agentLimit = createNode("input", "settings-input");
+        agentLimit.type = "number";
+        agentLimit.min = "1";
+        agentLimit.step = "1";
+        agentLimit.placeholder = "Auto";
+        agentLimit.setAttribute("aria-label", "Agent limit");
+        agentLimit.dataset.action = "monitor-limit";
+        agentLimit.disabled = true;
+        limitLabel.appendChild(agentLimit);
+        const automatic = createNode("button", "wizard-button is-compact", "Auto");
+        automatic.type = "button";
+        automatic.dataset.action = "monitor-limit-auto";
+        automatic.setAttribute("aria-label", "Set Agent limit to Auto");
+        automatic.disabled = true;
+        const resetLimit = () => {
+          delete agentLimit.dataset.draft;
+          agentLimit.value = String(projectSettingsSnapshot(body).status?.max_active_agents_override ?? "");
+        };
+        const setLimit = value => {
+          if (body.dataset.settingsProjectRoot && activeProjectTab()?.project_root === body.dataset.settingsProjectRoot) {
+            send({ kind: "set_issue_monitor_max_active_agents", max_active_agents: value });
+          }
+          resetLimit();
+        };
+        agentLimit.addEventListener("input", () => { agentLimit.dataset.draft = "true"; });
+        agentLimit.addEventListener("blur", resetLimit);
+        agentLimit.addEventListener("change", () => {
+          const value = Number(agentLimit.value);
+          if (!agentLimit.disabled && Number.isSafeInteger(value) && value > 0) setLimit(value);
+          else resetLimit();
+        });
+        automatic.addEventListener("click", () => { if (!automatic.disabled) setLimit(null); });
+        performanceSection.append(limitLabel, automatic, createNode("p", "settings-help",
+          "Shared across all projects. Existing agents continue running when the limit changes."));
+        panelSystem.appendChild(performanceSection);
         // Issue #7646: members, their order and deletion live in the agent
         // ledger. Settings only links there.
         const ledgerSection = createDiv("settings-section");

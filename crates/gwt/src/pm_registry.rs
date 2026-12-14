@@ -15,7 +15,9 @@
 
 mod machine_settings;
 
-pub(crate) use machine_settings::migrate_legacy_pm_settings;
+pub(crate) use machine_settings::{
+    has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
+};
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -318,9 +320,12 @@ impl PmLaunchProfile {
 
     /// Issue #7647 (SPEC #7007 item 26): the reasoning level and speed of the
     /// agent serving as Project Manager, mapped to this profile's tool the way
-    /// an implementation session maps them. An unset trait keeps the
-    /// profile's value.
+    /// an implementation session maps them. The dedicated PM's reasoning
+    /// comes exclusively from Traits, including a deliberate reset to Auto.
     pub fn with_traits(mut self, traits: &crate::agent_names::AgentTraits) -> Self {
+        if traits.dedicated_pm {
+            self.reasoning = None;
+        }
         let mut candidate = crate::IssueMonitorLaunchProfile {
             model: self.model.clone(),
             reasoning: self.reasoning.clone(),
@@ -469,7 +474,7 @@ impl PmStartBlockKind {
                 "Finish the project migration for this tab, then reopen the project."
             }
             Self::RegistrationReview => {
-                "Choose Restart with New Conversation to leave the unverified registration in the migration backup."
+                "Repair the registration in Agents or choose Restart with New Conversation. The original Session is kept."
             }
             Self::PrefsUnreadable => {
                 "Repair the project store's agents.json, then reopen the project."
@@ -5540,7 +5545,7 @@ pub fn set_selected_pm_profile(
             crate::agent_registry::with_configured_pm_guard(
                 &gwt_core::paths::project_scope_hash(root),
                 member_id,
-                || {
+                |member| {
                     if pm_profile_revision(&prefs) != expected_revision {
                         return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
@@ -5554,6 +5559,9 @@ pub fn set_selected_pm_profile(
                         ));
                     }
                     let mut profile = profile.normalized();
+                    if member.traits.dedicated_pm {
+                        profile.reasoning = None;
+                    }
                     let previous = prefs.settings.launch_profile_or_default();
                     if previous.agent_id == profile.agent_id {
                         profile.version = previous.version;
@@ -5582,7 +5590,7 @@ pub fn selected_pm_profile_snapshot(root: &Path, member_id: &str) -> io::Result<
         crate::agent_registry::with_configured_pm_guard(
             &gwt_core::paths::project_scope_hash(root),
             member_id,
-            || Ok(prefs.clone()),
+            |_| Ok(prefs.clone()),
         )
     })
 }
@@ -5730,37 +5738,54 @@ pub fn pending_pm_review(path: &Path) -> io::Result<Option<crate::agents_migrati
     }
 }
 
-/// Only an explicit new conversation can set aside an unverified registration.
+/// An explicit new conversation can set aside an unverified registration.
 /// The Session, migration backup and current assignment remain untouched.
 pub fn set_aside_pm_review(
     path: &Path,
     expected: &crate::agents_migration::PmReview,
 ) -> io::Result<()> {
     with_pm_prefs_lock(path, || {
-        crate::agent_registry::with_agents_file_lock(path, || {
-            let mut doc: serde_json::Value =
-                serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
-            if !doc["registration"].is_null() || pending_pm_review(path)?.as_ref() != Some(expected)
-            {
-                return Err(io::Error::other(
-                    "PM registration changed. Refresh before restarting.",
-                ));
-            }
-            let fields = doc
-                .as_object_mut()
-                .ok_or_else(|| io::Error::other("Invalid PM state"))?;
-            fields.remove("pm_review");
-            if fields
-                .get("start_block")
-                .is_some_and(|b| b["kind"] == "registration_review")
-            {
-                fields.remove("start_block");
-            }
-            durable_atomic_write(
-                path,
-                &serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?,
-            )
-        })
+        write_repaired_pm_registration(path, None, Some(expected), None)
+    })
+}
+
+/// The caller holds pm.lock and has verified the exact registration and review.
+/// Merge against the latest Agents generation without replacing unrelated fields.
+pub(super) fn write_repaired_pm_registration(
+    path: &Path,
+    expected_registration: Option<&PmRegistration>,
+    expected_review: Option<&crate::agents_migration::PmReview>,
+    registration: Option<PmRegistration>,
+) -> io::Result<()> {
+    crate::agent_registry::with_agents_file_lock(path, || {
+        if read_project_prefs(path)?.registration.as_ref() != expected_registration
+            || pending_pm_review(path)?.as_ref() != expected_review
+        {
+            return Err(io::Error::other(
+                "PM registration changed. Refresh Agents before retrying.",
+            ));
+        }
+        let mut fields: serde_json::Map<String, serde_json::Value> = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+            Err(error) => return Err(error),
+        };
+        fields.remove("pm_review");
+        fields.remove("title_activity");
+        fields.insert(
+            "registration".into(),
+            serde_json::to_value(registration).map_err(io::Error::other)?,
+        );
+        if fields
+            .get("start_block")
+            .is_some_and(|b| b["kind"] == "registration_review")
+        {
+            fields.remove("start_block");
+        }
+        durable_atomic_write(
+            path,
+            &serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?,
+        )
     })
 }
 

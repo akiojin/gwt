@@ -3771,6 +3771,7 @@ pub(crate) fn prepare_owner_agent_admission(
                 worktree,
                 &token,
                 &crate::agent_registry::PmLaunchDraft {
+                    predecessor_session_id: config.predecessor_session_id.as_deref(),
                     member_id: (!expected.is_empty()).then_some(expected.as_str()),
                     profile_revision: &revision,
                     agent_id: config.agent_id.command(),
@@ -4741,6 +4742,7 @@ mod delivery_ack_tests {
             claim_id: "claim-5694".into(),
             claim_owner: "host/session".into(),
             selected_tier: None,
+            environment_switch: None,
             materializer_id: Some(materializer.into()),
             materializer_pid: Some(std::process::id()),
             materializer_window_id: Some(window_id.into()),

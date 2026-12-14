@@ -121,12 +121,23 @@ function pmStateOf(state) {
   return { kind: "stopped", text: "Not running" };
 }
 
-export function projectManagerState(status) {
-  const own = status?.available === true;
-  return pmStateOf(own ? normalizeStatus(status) : { available: false });
+function projectState(state, monitor, execution) {
+  const pm = pmStateOf(state);
+  const stopped = state.paused || ["stopped", "stopping"].includes(execution?.effective_state);
+  const patrol = pm.kind !== "running" ? ""
+    : stopped ? "Autonomous loop stopped with the project"
+    : monitor?.enabled === false ? "Issues monitoring stopped"
+    : execution?.degraded || execution?.effective_state === "unknown" ? "Project status unavailable"
+    : "Autonomous loop active";
+  return { ...pm, patrol };
 }
 
-export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {} } = {}) {
+export function projectManagerState(status, monitor, execution) {
+  const own = status?.available === true;
+  return projectState(own ? normalizeStatus(status) : { available: false }, monitor, execution);
+}
+
+export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {} } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
   const ask = typeof confirm === "function"
@@ -141,6 +152,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   const mounts = new Map();
   const boundDocuments = new Set();
   let nextErrorId = 0;
+  let monitorStatus = null, executionStatus = null;
+  let repairView = null;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -151,9 +164,98 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
   function releaseMount(container) {
     const view = mounts.get(container);
+    if (repairView === view) repairView = null;
+    view?.drain?.unmount();
     view?.unsubscribe?.();
     view?.explanations.dispose();
     mounts.delete(container);
+  }
+
+  // Show the same overdue targets and confirmation as Settings, without
+  // introducing another general Stop / Start switch on Agents.
+  function renderDrain(view) {
+    const status = monitorStatus;
+    if (!createProjectAutonomyControl || !canEdit() || !model.read().paused
+      || status?.enabled !== false || !status.drain || !(status.active_count > 0)) {
+      view.drain?.unmount();
+      view.drain = null;
+      view.drainHost.replaceChildren();
+      view.drainHost.hidden = true;
+      return;
+    }
+    if (!view.drain) {
+      view.drain = createProjectAutonomyControl({ document, projectTitle: projectName,
+        send: (running, force_stop) => {
+          if (!force_stop || running || !canEdit() || !view.drain) return "unavailable";
+          return dispatch({ kind: "set_project_autonomy", running, force_stop });
+        } });
+      view.drainHost.replaceChildren(view.drain.element);
+    }
+    view.drainHost.hidden = false;
+    view.drain.update({ monitor_enabled: false, pm_paused: true, active_agents: status.active_count, drain: status.drain });
+  }
+
+  function closeRepair() {
+    if (!repairView) return;
+    repairView.repairBody.replaceChildren();
+    repairView.repairBody.hidden = true;
+    repairView = null;
+  }
+
+  function applyRepair(event) {
+    if (!repairView || event?.project_key !== projectKey) return;
+    if (event.saved) return closeRepair();
+    const { repairBody } = repairView;
+    repairBody.replaceChildren();
+    const note = el("p", "settings-status", event.error || event.reason || "No invalid registration for this project.");
+    note.setAttribute("role", event.error ? "alert" : "status");
+    repairBody.append(note);
+    if (event.error || !event.revision) return;
+    const save = sessionId => {
+      if (repairView?.repairBody !== repairBody || !repairBody.isConnected || model.read().repairProjectKey !== projectKey) return;
+      const action = sessionId ? `Register Session ${sessionId} as Project Manager` : "Unlink the invalid PM registration";
+      if (!ask(`${action} for ${projectName() || projectKey}?\n\nSaved Sessions and other projects will be preserved.`)) return;
+      repairBody.replaceChildren(el("p", "settings-status", "Saving registration…"));
+      if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
+        repairBody.textContent = "Disconnected. Reopen Repair PM registration after reconnecting.";
+      }
+    };
+    if (event.reason) {
+      const unlink = el("button", "wizard-button", "Unlink invalid registration");
+      unlink.type = "button";
+      unlink.dataset.role = "pm-repair-unlink";
+      unlink.addEventListener("click", () => save(null));
+      repairBody.append(unlink);
+    }
+    if (event.candidates?.length) {
+      const label = el("label", "pm-repair-candidates", "Verified Sessions for this project");
+      const select = el("select", "settings-select");
+      select.dataset.role = "pm-repair-session";
+      select.append(newOption("", "Choose a Session…"));
+      for (const candidate of event.candidates) {
+        select.append(newOption(candidate.session_id, `${candidate.agent_id} · ${candidate.created_at} · ${candidate.session_id}`));
+      }
+      const register = el("button", "wizard-button", "Register selected Session");
+      register.type = "button";
+      register.dataset.role = "pm-repair-register";
+      register.disabled = true;
+      select.addEventListener("change", () => { register.disabled = !select.value; });
+      register.addEventListener("click", () => { if (!register.disabled && select.value) save(select.value); });
+      label.append(select);
+      repairBody.append(label, register);
+    } else {
+      repairBody.append(el("p", "settings-help", "No eligible Sessions. To start over, use Restart with New Conversation."));
+    }
+    const cancel = el("button", "text-button", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", closeRepair);
+    repairBody.append(cancel);
+  }
+
+  function newOption(value, text) {
+    const option = el("option", "", text);
+    option.value = value;
+    return option;
   }
 
   function pruneDetachedMounts() {
@@ -177,7 +279,26 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     view.watchingAvatar.hidden = !member.name;
     view.watchingName.textContent = member.name
       ? `${member.name} is this device's Project Manager.`
-      : "No Project Manager is designated yet.";
+      : "To create a Project Manager, open First-run setup in Settings.";
+  }
+
+  // Issue status and project execution events must not reset an interval
+  // being edited or dismiss its validation message.
+  function renderPatrol(view, patrol) {
+    view.autonomyStatus.hidden = !patrol;
+    view.autonomyStatus.textContent = patrol;
+    setControlExplanation(view.autonomyStatus,
+      `${patrol}. ${PATROL_HELP}`, "pm-autonomy-status");
+  }
+
+  function updatePatrol() {
+    const { patrol } = projectState(model.read(), monitorStatus, executionStatus);
+    for (const view of mounts.values()) {
+      if (view.autonomyStatus.textContent === patrol) continue;
+      renderPatrol(view, patrol);
+      view.explanations.refresh();
+      onRender();
+    }
   }
 
   function renderView(view, state) {
@@ -188,24 +309,24 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     if (state.runningReasoning) {
       runningProfile.push(`Effort: ${state.runningReasoning}`);
     }
-    const pmState = pmStateOf(state);
+    const pmState = projectState(state, monitorStatus, executionStatus);
     view.runningLine.dataset.pmState = pmState.kind;
     view.runningLine.textContent = pmState.kind === "running" && runningName
       ? `Running as: ${runningProfile.join(" · ")}`
       : pmState.text;
-    // The patrol only runs while the PM does; a stopped PM never reads as patrolling.
-    view.autonomyStatus.hidden = pmState.kind !== "running";
-    view.autonomyStatus.textContent = pmState.kind !== "running" ? ""
-      : state.paused ? "Autonomous loop stopped with the project" : "Autonomous loop active";
-    setControlExplanation(view.autonomyStatus,
-      `${view.autonomyStatus.textContent}. ${PATROL_HELP}`, "pm-autonomy-status");
+    renderPatrol(view, pmState.patrol);
+    renderDrain(view);
 
+    const differentMember = state.memberId && state.runningMemberId && state.memberId !== state.runningMemberId;
+    view.pendingChip.textContent = differentMember
+      ? "This conversation stays with its original agent. Use Restart with New Conversation to switch to the dedicated Project Manager."
+      : "Pending profile change — restart to apply.";
     view.pendingChip.hidden = !(
       state.isRunning
       && state.runningAgentId !== ""
       && state.configuredAgentId !== ""
       && (
-        state.memberId && state.runningMemberId && state.memberId !== state.runningMemberId
+        differentMember
         || state.configuredAgentId !== state.runningAgentId
         || (state.configuredModel !== "" && state.configuredModel !== state.runningModel)
         || (state.configuredReasoning !== "" && state.configuredReasoning !== state.runningReasoning)
@@ -213,6 +334,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     );
 
     const foreign = state.foreignProjectKey;
+    view.repair.disabled = !projectKey || state.repairProjectKey !== projectKey;
+    if (view.repair.disabled) closeRepair();
     // Issue #8513: the saved profile is shown once, in the PM member details
     // (the shared tuning target). This line only guides recovery when it is unknown.
     const profileKnown = state.available && state.profileRevision && state.configuredAgentId;
@@ -321,11 +444,18 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     restartNew.type = "button";
     restartNew.dataset.role = "pm-restart-new";
     section.appendChild(restartNew);
+    const repair = el("button", "wizard-button", "Repair PM registration");
+    repair.type = "button";
+    repair.dataset.role = "pm-repair";
+    const repairBody = el("div", "pm-repair-options");
+    const drainHost = el("div");
+    repairBody.hidden = drainHost.hidden = true;
+    section.append(repair, repairBody, drainHost);
 
     const pendingChip = el(
       "p",
       "settings-status",
-      "Pending profile change — restart to apply.",
+      "",
     );
     pendingChip.dataset.role = "pm-pending-chip";
     pendingChip.hidden = true;
@@ -383,6 +513,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const explanations = bindControlExplanations({ document, root: container, id: `pm-control-explanation-${intervalError.id}` });
 
     const view = {
+      repair, repairBody, drainHost,
       heading, navigate, profileStatus, openMember, watchingAvatar, watchingName,
       autoStartInput,
       autonomyStatus,
@@ -394,6 +525,15 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       restartNew,
       runningLine,
     };
+
+    repair.addEventListener("click", () => {
+      if (!projectKey || model.read().foreignProjectKey) return;
+      closeRepair();
+      repairView = view;
+      repairBody.hidden = false;
+      repairBody.append(el("p", "settings-status", "Checking PM registration…"));
+      dispatch({ kind: "get_pm_repair", project_key: projectKey });
+    });
 
     intervalInput.addEventListener("change", () => sendLoopInterval(view));
     autoStartInput.addEventListener("change", () => {
@@ -434,10 +574,10 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const own = !!projectKey && status?.project_key === projectKey && status.available === true
       && typeof status.paused === "boolean" && typeof status.auto_start === "boolean" && validInterval;
     model.update(previous => {
-      if (!own) return { ...previous, available: false,
+      if (!own) return { ...previous, available: false, repairProjectKey: status?.project_key,
         foreignProjectKey: status?.project_key && status.project_key !== projectKey ? status.project_key : null };
       const next = normalizeStatus(status);
-      return { ...next, foreignProjectKey: null };
+      return { ...next, repairProjectKey: status.project_key, foreignProjectKey: null };
     });
   }
 
@@ -461,6 +601,16 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       return this;
     },
     applyStatus: applyPmSettingsReceiveEvent,
+    applyRepair,
+    applyMonitorStatus(status) {
+      monitorStatus = status;
+      for (const view of mounts.values()) renderDrain(view);
+      updatePatrol();
+    },
+    applyExecutionStatus(status) {
+      executionStatus = status;
+      updatePatrol();
+    },
     setPmMember({ name = "", avatar = null } = {}) {
       pmMember.update(() => ({ name: String(name || "").trim(), avatar: avatar || null }));
     },

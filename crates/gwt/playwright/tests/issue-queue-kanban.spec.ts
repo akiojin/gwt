@@ -126,9 +126,9 @@ test.describe("Issues touch navigation", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.label)).toEqual(expect.arrayContaining(["Auto-refill", "Autonomous mode", "Agent limit", "Issues settings", "Refresh cached work items"]));
+      expect(measured.map(control => control.label)).toEqual(expect.arrayContaining(["Auto-refill", "Autonomous mode", "Issues settings", "Refresh cached work items"]));
       // Issue #7728: the Start/Stop button left with the project stop/start.
-      expect(measured).toHaveLength(8);
+      expect(measured).toHaveLength(6);
       for (const control of measured) {
         expect(control.width, `${control.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.height, `${control.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1228,12 +1228,8 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   expect(boxes[1]!.y+boxes[1]!.height).toBeLessThanOrEqual(boxes[2]!.y);
   expect(await root.evaluate(node=>[...node.children].slice(0,2).map(child=>child.className)))
     .toEqual(["knowledge-monitor-bar","workspace-toolbar kanban-toolbar is-stacked"]);
-  const limit=controls.getByRole("spinbutton",{name:"Agent limit",exact:true});
-  await expect(limit).toHaveValue("3");
-  await limit.fill("4");
-  await limit.press("Tab");
-  await expect.poll(()=>page.evaluate(()=>(window as any).__queueMessages.filter((message:any)=>message.kind === "set_issue_monitor_max_active_agents").at(-1))).toMatchObject({kind:"set_issue_monitor_max_active_agents",max_active_agents:4});
-  await expect(limit).toHaveValue("4");
+  await expect(controls.getByRole("spinbutton",{name:"Agent limit"})).toHaveCount(0);
+  await expect(controls.locator('[data-role="agent-consumption"]')).toContainText("This project");
   await expect(column(page,"backlog").locator(".knowledge-row")).toHaveCount(5);
   await expect(column(page,"backlog").locator(".issue-queue-rule")).toHaveText("Will not launch");
   await expect(column(page,"queued").locator(".issue-queue-rule")).toHaveText("Launches from top to bottom");
@@ -1478,7 +1474,7 @@ test("T-7b.2a: tier minimums and failures explain reported facts and clear on om
     { issue_number: 4, history_floor: 0, minimum_tier_override: 2, agent_failures: 3, next_minimum_tier: 2 },
   ] });
   const chips = row(page, 3).locator('[data-kind="tier"]');
-  await expect(chips).toHaveText(["Min tier 0", "2 agent failures → ≥ tier 1"]);
+  await expect(chips).toHaveText(["Min tier 0", "2 agent failures"]);
   await expect(row(page, 4).locator('[data-kind="tier"]')).toHaveCount(0);
   const select = row(page, 3).locator(".knowledge-row-select");
   const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
@@ -1491,6 +1487,7 @@ test("T-7b.2a: tier minimums and failures explain reported facts and clear on om
   await expect(select.locator('[tabindex="0"]')).toHaveCount(0);
   await chips.last().hover();
   await expect(popup).toContainText("2 classified agent failures");
+  await expect(popup).toContainText("Failures do not increase reasoning effort");
   await expect(popup).toContainText("Infrastructure and unknown failures are excluded");
   await page.screenshot({path: test.info().outputPath("issue-tier-chips.png")});
   const before = await page.evaluate(() => (window as any).__queueMessages.length);

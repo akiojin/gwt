@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
-import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { gotoLiveGwt, openLiveDedicatedPm, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { openWorks } from "./_helpers/works-entry";
 
 if (process.env.GWT_CI_HEADED_EVIDENCE === "1") {
@@ -516,11 +516,15 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot");
   await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("\r\nCOLD LIVE") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot\nCOLD LIVE");
+  // The injected faults leave a persistent banner over the PM controls.
+  const warning = page.locator(".render-degradation-banner");
+  await expect(warning).toBeVisible();
+  await warning.getByRole("button", { name: "Dismiss" }).click();
+  await expect(warning).toBeHidden();
   await openPmTerminal(page);
   await emit(page, "terminal_output", "\r\nLive after cold recovery");
   await expect.poll(() => text(page)).toContain("Live after cold recovery");
   expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
-  await expect(page.locator(".render-degradation-banner")).toBeVisible();
 
   const input = pm.locator(".xterm-helper-textarea");
   await input.focus();
@@ -993,15 +997,8 @@ exit 67
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
     await page.locator('.op-rail__surface[data-surface="agents"]').click();
     const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
-    await surface.getByRole("textbox", { name: "Name for new member" }).fill("Owned Codex PM");
-    await surface.locator('.roster-capacity [data-action="add"]').click();
-    const member = surface.locator(".roster-row").filter({ hasText: "Owned Codex PM" });
-    await expect(member).toHaveCount(1);
-    await member.click();
+    await openLiveDedicatedPm(page, "Owned Codex PM");
     const detail = surface.locator(".roster-detail");
-    await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
-    await detail.locator('[data-action="select-pm"]').click();
-    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     const pmSettings = async () => ({
       ...JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings,
       paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,

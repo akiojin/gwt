@@ -85,6 +85,9 @@ pub enum EnvironmentKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentEnvironmentPriority {
     pub environment_ids: Vec<String>,
+    /// Explicit consent follows the environment when the member's list is reordered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub downgrade_environment_ids: Vec<String>,
     pub reverted_to_project: bool,
 }
 
@@ -539,7 +542,25 @@ impl Store {
         member_id: &str,
         environment_ids: &[String],
     ) -> Result<(), Refusal> {
+        self.set_agent_list_with_downgrades(member_id, environment_ids, &[])
+    }
+
+    pub fn set_agent_list_with_downgrades(
+        &mut self,
+        member_id: &str,
+        environment_ids: &[String],
+        downgrade_environment_ids: &[String],
+    ) -> Result<(), Refusal> {
         self.validate_priority_ids(environment_ids)?;
+        self.validate_priority_ids(downgrade_environment_ids)?;
+        if downgrade_environment_ids
+            .iter()
+            .any(|id| !environment_ids.contains(id))
+        {
+            return Err(Refusal(
+                "Allow a downgrade only for an environment on this agent's list.".into(),
+            ));
+        }
         if environment_ids.is_empty() {
             self.agent_priorities.remove(member_id);
         } else {
@@ -547,6 +568,7 @@ impl Store {
                 member_id.to_owned(),
                 AgentEnvironmentPriority {
                     environment_ids: environment_ids.to_vec(),
+                    downgrade_environment_ids: downgrade_environment_ids.to_vec(),
                     reverted_to_project: false,
                 },
             );
@@ -559,6 +581,9 @@ impl Store {
         for priority in self.agent_priorities.values_mut() {
             let before = priority.environment_ids.len();
             priority.environment_ids.retain(|id| !deleted.contains(id));
+            priority
+                .downgrade_environment_ids
+                .retain(|id| !deleted.contains(id));
             if before > 0 && priority.environment_ids.is_empty() {
                 priority.reverted_to_project = true;
             }
@@ -1239,6 +1264,34 @@ mod tests {
         store.delete_account("codex");
         assert!(store.pm_environment_ids.is_empty());
         assert_eq!(pm_ids(&store), (false, vec!["claude"]));
+    }
+
+    #[test]
+    fn downgrade_consent_belongs_to_one_member_and_one_environment() {
+        let mut store = store_with(&["claude", "codex"]);
+        let priority = serde_json::json!({
+            "environment_ids": ["claude", "codex"],
+            "downgrade_environment_ids": ["codex"],
+            "reverted_to_project": false,
+        });
+        store
+            .set_agent_list_with_downgrades("one", &ids(&["claude", "codex"]), &ids(&["codex"]))
+            .unwrap();
+        assert!(store
+            .set_agent_list_with_downgrades("one", &ids(&["claude"]), &ids(&["codex"]))
+            .is_err());
+        store.set_agent_list("two", &ids(&["codex"])).unwrap();
+        assert!(store.agent_priorities["two"]
+            .downgrade_environment_ids
+            .is_empty());
+        assert_eq!(
+            serde_json::to_value(&store.agent_priorities["one"]).unwrap(),
+            priority
+        );
+        store.delete_account("codex");
+        let saved = serde_json::to_value(&store.agent_priorities["one"]).unwrap();
+        assert_eq!(saved["environment_ids"], serde_json::json!(["claude"]));
+        assert!(saved.get("downgrade_environment_ids").is_none());
     }
 
     #[test]

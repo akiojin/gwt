@@ -980,8 +980,8 @@ export function createKnowledgeKanbanSurface({
           const count = facts.agent_failures;
           const next = isTier(facts.next_minimum_tier);
           chips.push({ kind: "tier", key: "tier-failures",
-            label: `${count} agent failure${count === 1 ? "" : "s"}${next ? ` → ≥ tier ${facts.next_minimum_tier}` : ""}`,
-            explanation: `${count} classified agent failure${count === 1 ? "" : "s"}. Infrastructure and unknown failures are excluded. ${next
+            label: `${count} agent failure${count === 1 ? "" : "s"}`,
+            explanation: `${count} classified agent failure${count === 1 ? "" : "s"}. Infrastructure and unknown failures are excluded. Failures do not increase reasoning effort. ${next
               ? `Next automatic selection starts at minimum tier ${facts.next_minimum_tier} (tiers are zero-based); availability can select a higher tier.`
               : "The next automatic minimum tier has not been reported."}` });
         }
@@ -1481,19 +1481,10 @@ export function createKnowledgeKanbanSurface({
           scan.textContent = Number.isFinite(instant) ? `${new Date(instant).toISOString().slice(11,19)} UTC` : "Not yet";
           scan.title = status.last_scan_at || "No scan has been reported.";
         }
-        const limit = bar.querySelector('[data-action="monitor-limit"]');
-        if (limit) {
-          limit.disabled = status.agent_roster_capacity != null || status.max_active_agents_override == null;
-          if (!limit.dataset.draft || limit.disabled) {
-            delete limit.dataset.draft;
-            limit.value = String(status.agent_roster_capacity ?? status.max_active_agents_override ?? maxActive);
-          }
-          limit.title = limit.disabled ? "Automatic or roster-managed limit. Configure in Issues settings." : "Machine-wide agent limit; existing agents continue.";
-        }
-        const autoLimit = bar.querySelector('[data-action="monitor-limit-auto"]');
-        if (autoLimit) {
-          autoLimit.disabled = status.max_active_agents_override == null;
-          autoLimit.title = autoLimit.disabled ? "Automatic machine-wide agent limit is active." : "Use the automatic machine-wide agent limit; existing agents continue.";
+        const usage = bar.querySelector('[data-role="agent-consumption"]');
+        if (usage) {
+          const capacity = status.agent_capacity;
+          usage.textContent = `Agent limit ${status.max_active_agents_override ?? "Auto"} · This project ${capacity?.own_live_agents ?? "—"} · Other projects ${capacity?.other_live_agents ?? "—"}`;
         }
         // Issue #4366 AC-6b: the saved settings and the held fallback stay two
         // separate lines, now of the ⚙ tooltip.
@@ -1845,26 +1836,6 @@ export function createKnowledgeKanbanSurface({
             reportSurfaceError({ key, title: "Issues", message });
             openSurfaceNotice(key);
           }
-        });
-        bar.querySelector('[data-action="monitor-limit"]')?.addEventListener("input", event => {
-          event.currentTarget.dataset.draft = "true";
-        });
-        bar.querySelector('[data-action="monitor-limit"]')?.addEventListener("blur", event => {
-          delete event.currentTarget.dataset.draft;
-          renderIssueMonitorControls(body);
-        });
-        bar.querySelector('[data-action="monitor-limit"]')?.addEventListener("change", event => {
-          const input = event.currentTarget;
-          const status = issueMonitorModel.read().status;
-          const value = Number(input.value);
-          delete input.dataset.draft;
-          if (!input.disabled && Number.isInteger(value) && value > 0) {
-            send({kind:"set_issue_monitor_max_active_agents",max_active_agents:value});
-          }
-          input.value = String(status.agent_roster_capacity ?? status.max_active_agents_override ?? status.max_active_agents ?? 1);
-        });
-        bar.querySelector('[data-action="monitor-limit-auto"]')?.addEventListener("click", () => {
-          send({kind:"set_issue_monitor_max_active_agents",max_active_agents:null});
         });
         bar
           .querySelector('[data-action="monitor-auto-refill"]')
@@ -5829,8 +5800,7 @@ export function createKnowledgeKanbanSurface({
                       <span class="knowledge-monitor-switch__track" aria-hidden="true"><span class="knowledge-monitor-switch__knob"></span></span>
                       <span class="knowledge-monitor-switch__state">Off</span>
                     </button>
-                    <label class="issue-monitor-limit">Agent limit <input type="number" min="1" step="1" data-action="monitor-limit" aria-label="Agent limit" value="1" disabled /></label>
-                    <button type="button" class="wizard-button is-compact" data-action="monitor-limit-auto" aria-label="Set Agent limit to Auto" disabled>Auto</button>
+                    <span class="settings-help" data-role="agent-consumption"></span>
                     <button type="button" class="wizard-button is-compact" data-action="monitor-settings" aria-label="Issues settings">⚙ Issues settings</button>
                     <span class="project-autonomy__state" data-role="monitor-state" role="status" data-state="stopped">Not assigning</span>
                     <button type="button" class="wizard-button is-compact" data-action="monitor-diagnostics" aria-haspopup="dialog" hidden>Issues details</button>

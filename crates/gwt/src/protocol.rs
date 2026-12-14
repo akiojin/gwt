@@ -645,6 +645,14 @@ pub enum FrontendEvent {
         #[serde(default)]
         new_conversation: bool,
     },
+    GetPmRepair {
+        project_key: String,
+    },
+    RepairPmRegistration {
+        project_key: String,
+        revision: String,
+        session_id: Option<String>,
+    },
     OpenProjectDialog,
     SelectCloneProjectParent,
     GithubRepositorySearch {
@@ -1360,6 +1368,8 @@ pub enum FrontendEvent {
     SetAgentExecutionEnvironments {
         member_id: String,
         environment_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        downgrade_environment_ids: Vec<String>,
     },
     IssueMonitorProfilesSet {
         profiles: Vec<crate::IssueMonitorLaunchProfilePatch>,
@@ -3210,6 +3220,13 @@ pub enum BackendEvent {
         profile_revision: Option<String>,
         profile: Option<crate::pm_registry::PmLaunchProfile>,
     },
+    PmRepair {
+        project_key: String,
+        #[serde(flatten)]
+        state: crate::agent_registry::PmRepairState,
+        error: Option<String>,
+        saved: bool,
+    },
     PmStatus {
         project_key: String,
         configured_member_id: Option<String>,
@@ -4279,6 +4296,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "pm_repair",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "issue_monitor_profiles",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4750,6 +4772,7 @@ impl BackendEvent {
             BackendEvent::FleetPaneCloseResult { .. } => "fleet_pane_close_result",
             BackendEvent::WorkCloseResult { .. } => "work_close_result",
             BackendEvent::PmStatus { .. } => "pm_status",
+            BackendEvent::PmRepair { .. } => "pm_repair",
             BackendEvent::PmLaunchProfileResult { .. } => "pm_launch_profile_result",
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
@@ -6211,6 +6234,17 @@ mod tests {
             data_base64: "ZWNobw==".to_string(),
         };
         assert_eq!(event.delivery_policy().kind, "terminal_output");
+
+        let repair = BackendEvent::PmRepair {
+            project_key: "project".into(),
+            state: Default::default(),
+            error: None,
+            saved: true,
+        };
+        assert_eq!(
+            repair.delivery_policy().backpressure,
+            BackendEventBackpressurePolicy::ClientScopedSnapshot
+        );
     }
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.

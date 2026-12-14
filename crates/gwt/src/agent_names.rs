@@ -152,10 +152,35 @@ pub enum TraitSpeed {
     Fastest,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresetKind {
+    Implementation,
+    BugFix,
+    Design,
+    Verification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Proficiency {
+    #[serde(rename = "level_1")]
+    Level1,
+    #[serde(rename = "level_2")]
+    Level2,
+    #[serde(rename = "level_3")]
+    Level3,
+}
+
 /// What an agent is, whichever tool it runs on. An unset level or speed
 /// leaves the launched tool's own setting in place.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTraits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_kind: Option<PresetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proficiency: Option<Proficiency>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dedicated_pm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_level: Option<TraitReasoningLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,7 +268,8 @@ pub enum AgentAssignmentRole {
 
 impl AgentMember {
     pub fn implementation_eligible(&self) -> bool {
-        self.pm_project_key.is_none()
+        !self.traits.dedicated_pm
+            && self.pm_project_key.is_none()
             && self
                 .assignment
                 .as_ref()
@@ -1135,16 +1161,30 @@ pub(crate) fn apply_roster_action(
             if target >= roster.members.len() {
                 return Err(std::io::Error::other("This member is already last"));
             }
+            if roster.members[index].traits.dedicated_pm
+                || roster.members[target].traits.dedicated_pm
+            {
+                return Err(io::Error::other(
+                    "The dedicated Project Manager stays first",
+                ));
+            }
             roster.members.swap(index, target);
         }
         AgentRosterAction::SetTraits { member_id, traits } => {
             let traits = traits.normalized().map_err(std::io::Error::other)?;
-            roster
+            let member = roster
                 .members
                 .iter_mut()
                 .find(|member| member.agent_member_id == member_id)
-                .ok_or_else(|| std::io::Error::other("Agent member no longer exists"))?
-                .traits = traits;
+                .ok_or_else(|| std::io::Error::other("Agent member no longer exists"))?;
+            if member.traits.dedicated_pm != traits.dedicated_pm
+                || (traits.dedicated_pm && traits.preset_kind.is_some())
+            {
+                return Err(io::Error::other(
+                    "The dedicated Project Manager role is fixed",
+                ));
+            }
+            member.traits = traits;
         }
         AgentRosterAction::SetAvatar { member_id, avatar } => {
             let avatar = avatar.validated().map_err(std::io::Error::other)?;
@@ -1712,6 +1752,22 @@ fn reserve_project_member_inner(
     } else {
         None
     };
+    // A replacement materializer keeps the member but may choose a different
+    // tool. Record only this attempt's choice and notify on its ACK.
+    let record_switch = |prefs: &mut crate::IssueMonitorPrefs, member_id: &str| -> io::Result<()> {
+        if let (Some(number), Some(delivery), Some(tool)) =
+            (issue_number, delivery_id, requested_tool.as_deref())
+        {
+            if let Some(index) = prefs.pending_launch_deliveries.iter().position(|pending| {
+                pending.issue_number == number && pending.delivery_id == delivery
+            }) {
+                let store = crate::execution_environments::load()?;
+                prefs.pending_launch_deliveries[index].environment_switch =
+                    prefs.environment_switch(&store, member_id, tool);
+            }
+        }
+        Ok(())
+    };
     let dead = dead_project_assignments(root, &path, sessions_dir)?;
     let (_, member) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
         ensure_roster(root, prefs, &path, &seed, sessions_dir, requested_tool.as_deref()).map_err(std::io::Error::other)?;
@@ -1839,6 +1895,7 @@ fn reserve_project_member_inner(
             if resume.is_none() {
                 prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
             }
+            record_switch(prefs, &result.agent_member_id)?;
             return Ok(result);
         }
         for member in &mut roster.members {
@@ -1944,6 +2001,7 @@ fn reserve_project_member_inner(
         } else {
             prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
         }
+        record_switch(prefs, &result.agent_member_id)?;
         Ok(result)
     })
     .map_err(|error| error.to_string())?;
@@ -3668,6 +3726,70 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(identities(before), identities(after));
+    }
+
+    #[test]
+    fn delivery_reservation_rechecks_environment_switch_on_replay() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let member = &roster.members[0].agent_member_id;
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.execution_environments = ["codex", "claude"]
+                .map(|tool| crate::issue_monitor::ProjectExecutionEnvironment {
+                    environment_id: tool.into(),
+                    tool: tool.into(),
+                })
+                .to_vec();
+            prefs.pending_launch_deliveries.push(
+                serde_json::from_value(serde_json::json!({
+                    "delivery_id":"delivery", "issue_number":42, "claim_id":"claim",
+                    "branch_name":"work/issue-42", "linked_issue_kind":"issue",
+                    "created_at":"2026-12-14T01:00:00Z", "agent_member_id": member
+                }))
+                .unwrap(),
+            );
+            Ok(())
+        })
+        .unwrap();
+        let reserve = |tool| {
+            reserve_project_member_for_agent(
+                &root,
+                &sessions,
+                "reservation",
+                Some(42),
+                None,
+                Some("delivery"),
+                None,
+                tool,
+                Some(member),
+            )
+        };
+        let store = crate::execution_environments::path();
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, "{").unwrap();
+        assert!(reserve("claude").is_err(), "unreadable environment store");
+        assert_eq!(read_project_roster(&root, &sessions).unwrap(), roster);
+        std::fs::remove_file(&store).unwrap();
+        let first = reserve("codex").unwrap();
+        let pending = || {
+            crate::load_issue_monitor_prefs(&path)
+                .unwrap()
+                .pending_launch_deliveries
+                .remove(0)
+        };
+        assert_eq!(pending().environment_switch, None);
+        assert_eq!(reserve("claude").unwrap(), first);
+        assert_eq!(
+            pending().environment_switch,
+            Some(("codex".into(), "claude".into()))
+        );
+        assert_eq!(reserve("codex").unwrap(), first);
+        assert_eq!(pending().environment_switch, None);
     }
 
     #[test]

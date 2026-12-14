@@ -321,6 +321,7 @@ mod tests {
                     reasoning_level: Some(TraitReasoningLevel::Max),
                     speed: Some(TraitSpeed::Fastest),
                     personality: Some("Focus on implementation.\nSecond line.".to_string()),
+                    ..Default::default()
                 },
                 unavailable_reason: None,
                 profile: Some(LaunchWizardPreviousProfile {
@@ -335,6 +336,7 @@ mod tests {
                     reasoning_level: Some(TraitReasoningLevel::Standard),
                     speed: None,
                     personality: None,
+                    ..Default::default()
                 },
                 unavailable_reason: None,
                 profile: Some(profile("claude", None)),

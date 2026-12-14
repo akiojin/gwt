@@ -169,7 +169,7 @@ fn rejected_review_does_not_reach_deliver() {
     ));
     assert!(matches!(
         route_autonomous_gate(&inputs),
-        GateAction::Remediate(_)
+        GateAction::Hold(_)
     ));
 }
 

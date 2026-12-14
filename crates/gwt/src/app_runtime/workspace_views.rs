@@ -4579,24 +4579,17 @@ fn saved_manual_profile_revision(profile: &gwt::IssueMonitorLaunchProfile) -> St
 
 fn agent_roster_view(
     context: &ProjectContext,
-    prefs: &gwt::IssueMonitorPrefs,
     sessions: &[Arc<gwt_agent::Session>],
     entries: &[gwt_core::coordination::BoardEntry],
     past_complete: bool,
     sessions_dir: &Path,
 ) -> std::io::Result<gwt::AgentRosterView> {
     let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()?;
-    snapshot.configured_pm_member(&context.project_key)?;
-    // Local admission fields and all-project assignment summaries must describe
-    // the same registry generation, including when another project just changed.
-    let canonical = prefs
-        .agent_registry_revision
-        .map(|_| snapshot.project_snapshot(&context.project_key))
-        .transpose()?;
-    let prefs = canonical.as_ref().unwrap_or(prefs);
+    // Assignments, profiles and the roster must all describe one generation.
+    let prefs = snapshot.project_snapshot(&context.project_key)?;
     agent_roster_view_from_snapshot(
         context,
-        prefs,
+        &prefs,
         sessions,
         entries,
         past_complete,
@@ -5181,20 +5174,15 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()?;
-                let prefs = snapshot.project_snapshot(&context_owned.project_key)?;
                 let sessions = gwt_agent::session_ledger::load_sessions_shared(&sessions_dir)?;
                 let entries = roster_board_entries(&context_owned.project_root);
                 let complete = entries.is_ok();
-                agent_roster_view_from_snapshot(
+                agent_roster_view(
                     &context_owned,
-                    &prefs,
                     &sessions,
                     &entries.unwrap_or_default(),
                     complete,
                     &sessions_dir,
-                    Some(&snapshot),
-                    true,
                 )
             }))
             .unwrap_or_else(|_| Err(std::io::Error::other("Agent roster refresh interrupted")));
@@ -5391,7 +5379,6 @@ impl AppRuntime {
                         } else {
                             agent_roster_view(
                                 &context_owned,
-                                &prefs,
                                 &sessions,
                                 &entries.unwrap_or_default(),
                                 complete,
@@ -7521,6 +7508,42 @@ mod bounded_cache_merge_tests {
     }
 
     #[test]
+    fn roster_view_uses_current_project_records_without_legacy_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let context = ProjectContext {
+            tab_id: "project".into(),
+            project_key: gwt_core::paths::project_scope_hash(&root),
+            generation: 1,
+            project_root: root.clone(),
+        };
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let initial = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let read = || agent_roster_view(&context, &[], &[], true, &sessions).unwrap();
+        assert_eq!(read().revision, initial.revision);
+        let saved = gwt::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            gwt::agent_names::AgentRosterAction::Rename {
+                member_id: initial.members[0].agent_member_id.clone(),
+                name: "Updated member".into(),
+            },
+            Some(initial.revision),
+        )
+        .unwrap();
+        let fresh = read();
+        assert_eq!(fresh.revision, saved.revision);
+        assert_eq!(fresh.members[0].member.name, "Updated member");
+        let machine = gwt::agent_registry::path();
+        let state = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+        assert!(machine.is_file() && state.is_file());
+        assert!(!machine.with_file_name("agent-registry.json").exists());
+        assert!(!state.with_file_name("pm.json").exists());
+    }
+
+    #[test]
     fn roster_view_rejects_unreadable_registry_instead_of_fabricating_history() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -7532,21 +7555,11 @@ mod bounded_cache_merge_tests {
             generation: 1,
             project_root: root,
         };
-        let prefs = gwt::IssueMonitorPrefs {
-            agent_roster: Some(
-                serde_json::from_value(
-                    serde_json::json!({"schema_version":1,"revision":1,"members":[]}),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
         let path = gwt::agent_registry::path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"invalid registry").unwrap();
         let result = agent_roster_view(
             &context,
-            &prefs,
             &[],
             &[],
             true,
@@ -7560,7 +7573,6 @@ mod bounded_cache_merge_tests {
         gwt::agent_registry::SessionMemberSnapshot::load().expect("valid Prepared registry");
         let result = agent_roster_view(
             &context,
-            &prefs,
             &[],
             &[],
             true,
@@ -7587,6 +7599,28 @@ mod bounded_cache_merge_tests {
         .expect_err("a valid but uninitialized snapshot must return an error without panicking");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("not initialized"));
+    }
+
+    // History-only fixtures supply synthetic profiles directly to the projector.
+    fn fixture_roster_view(
+        context: &ProjectContext,
+        prefs: &gwt::IssueMonitorPrefs,
+        sessions: &[Arc<gwt_agent::Session>],
+        entries: &[gwt_core::coordination::BoardEntry],
+        past_complete: bool,
+        sessions_dir: &Path,
+    ) -> std::io::Result<gwt::AgentRosterView> {
+        let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()?;
+        agent_roster_view_from_snapshot(
+            context,
+            prefs,
+            sessions,
+            entries,
+            past_complete,
+            sessions_dir,
+            Some(&snapshot),
+            true,
+        )
     }
 
     // Issue #7649 AC-1: a history row names the reasoning the session was
@@ -7634,7 +7668,7 @@ mod bounded_cache_merge_tests {
         unregistered.reasoning_level = None;
         let history = |session: gwt_agent::Session| {
             serde_json::to_value(
-                agent_roster_view(
+                fixture_roster_view(
                     &context,
                     &prefs,
                     &[Arc::new(session)],
@@ -7721,7 +7755,7 @@ mod bounded_cache_merge_tests {
             "agent_id":"claude", "model":"tier-model"
         }))
         .unwrap()]];
-        let view = agent_roster_view(
+        let view = fixture_roster_view(
             &context,
             &prefs,
             &sessions,
@@ -7771,7 +7805,7 @@ mod bounded_cache_merge_tests {
         changed.launch_tiers[0][0].model = Some("other-tier-model".into());
         let projected_revision = |prefs: &gwt::IssueMonitorPrefs| {
             serde_json::to_value(
-                agent_roster_view(
+                fixture_roster_view(
                     &context,
                     prefs,
                     &sessions,
@@ -7812,7 +7846,7 @@ mod bounded_cache_merge_tests {
         unknown.agent_name = None;
         unknown.model = None;
         prefs.launch_profiles[0].agent_member_id = Some("another-member".into());
-        let unknown_view = agent_roster_view(
+        let unknown_view = fixture_roster_view(
             &context,
             &prefs,
             &[Arc::new(unknown)],
@@ -7845,7 +7879,7 @@ mod bounded_cache_merge_tests {
         // current member settings or a later Session update timestamp.
         let projected_history = |session: gwt_agent::Session| {
             serde_json::to_value(
-                agent_roster_view(
+                fixture_roster_view(
                     &context,
                     &prefs,
                     &[Arc::new(session)],
@@ -8425,7 +8459,7 @@ mod bounded_cache_merge_tests {
                 "schema_version": 1, "revision": 1, "members": []
             }))
             .unwrap();
-            let view = agent_roster_view(
+            let view = fixture_roster_view(
                 &context,
                 &gwt::IssueMonitorPrefs {
                     agent_roster: Some(roster),

@@ -958,6 +958,94 @@ impl AppRuntime {
         )]
     }
 
+    pub(super) fn pm_repair_events(
+        &self,
+        context: &super::ProjectContext,
+        client_id: &crate::ClientId,
+        project_key: String,
+        change: Option<(String, Option<String>)>,
+    ) -> Vec<OutboundEvent> {
+        let refuse = |message: &str| {
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::PmRepair {
+                    project_key: context.project_key.to_string(),
+                    state: Default::default(),
+                    error: Some(message.into()),
+                    saved: false,
+                },
+            )]
+        };
+        let Some(root) = self
+            .pm_project_root(context)
+            .filter(|_| project_key == context.project_key.as_str())
+        else {
+            return refuse("The active project changed. Reopen Agents and try again.");
+        };
+        if self.project_state(context).is_some_and(|s| {
+            s.pending_pm_worktree_preparations.contains(&root)
+                || s.pending_pm_launches
+                    .values()
+                    .any(|pending| pending == &root)
+        }) {
+            return refuse("The Project Manager is starting. Wait for startup to finish.");
+        }
+        let sessions = self.sessions_dir.clone();
+        let context = context.clone();
+        let proxy = self.proxy.clone();
+        let reply_to = client_id.clone();
+        let spawned = self.blocking_tasks.try_spawn(move || {
+            let writing = change.is_some();
+            let result = match change {
+                None => gwt::agent_registry::pm_repair_state(&root, &sessions),
+                Some((revision, session)) => gwt::agent_registry::repair_pm_registration(
+                    &root,
+                    &sessions,
+                    &revision,
+                    session.as_deref(),
+                )
+                .map(|()| Default::default()),
+            };
+            let error = result.as_ref().err().map(ToString::to_string);
+            proxy.send(UserEvent::PmRepairPrepared {
+                context,
+                client_id: reply_to,
+                event: BackendEvent::PmRepair {
+                    project_key,
+                    saved: writing && result.is_ok(),
+                    state: result.unwrap_or_default(),
+                    error,
+                },
+            });
+        });
+        if spawned.is_err() {
+            return refuse("The project is busy. Try again.");
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn pm_repair_prepared_events(
+        &mut self,
+        context: &super::ProjectContext,
+        client_id: &crate::ClientId,
+        event: BackendEvent,
+    ) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(context) {
+            return Vec::new();
+        }
+        let saved = matches!(event, BackendEvent::PmRepair { saved: true, .. });
+        let mut events = vec![OutboundEvent::reply(client_id, event)];
+        if saved {
+            let path = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+            if let Ok(prefs) = pm_registry::load_pm_prefs(&path) {
+                self.sync_pm_session_cache(&context.project_root, prefs.registration.as_ref());
+            }
+            events.extend(self.pm_status_broadcast_events(context));
+            self.refresh_agent_roster_for_project(context);
+        }
+        events
+    }
+
     fn pm_project_root(&self, context: &super::ProjectContext) -> Option<PathBuf> {
         if !self.project_context_is_current(context) {
             return None;
@@ -3118,13 +3206,16 @@ impl AppRuntime {
         worktree: &Path,
         restart: Option<(&Path, &str)>,
     ) -> Result<(gwt_agent::LaunchConfig, Option<String>), String> {
+        gwt::agent_registry::ensure_pm_for_launch()
+            .map_err(|error| format!("PM setup is unavailable: {error}"))?;
         let prefs =
             pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
                 .map_err(|error| format!("PM launch profile is unavailable: {error}"))?;
-        let member = gwt::agent_registry::SessionMemberSnapshot::load()
-            .and_then(|snapshot| {
-                snapshot.configured_pm_member(&gwt_core::paths::project_scope_hash(project_root))
-            })
+        let key = gwt_core::paths::project_scope_hash(project_root);
+        let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()
+            .map_err(|error| format!("PM selection is unavailable: {error}"))?;
+        let member = snapshot
+            .configured_pm_member(&key)
             .map_err(|error| format!("PM selection is unavailable: {error}"))?;
         let profile = prefs
             .settings
@@ -3140,6 +3231,13 @@ impl AppRuntime {
         // refresh prunes unbundled `gwt-*` skills right after.
         let (mut config, fallback) =
             Self::pm_launch_config_with_restart(worktree, &profile, restart);
+        let member = if config.predecessor_session_id.is_some() {
+            snapshot
+                .pm_launch_member(&key, restart)
+                .map_err(|error| format!("PM predecessor is unavailable: {error}"))?
+        } else {
+            member
+        };
         config.env_vars.insert(
             "GWT_PM_EXPECTED_MEMBER_ID".into(),
             member

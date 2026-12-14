@@ -5,7 +5,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 import { AVATAR_PRESETS, AVATAR_UPLOAD_TYPES, agentAvatar, prepareAvatarUpload } from "./agent-avatar.js";
 
-const configuredPm = member => !!member?.pm_project_key;
+const configuredPm = member => member?.traits?.dedicated_pm === true;
 // Issue #8514: a disabled control says why, on hover and to assistive tech.
 const IN_PROGRESS = "Another ledger change is in progress.";
 function explainDisabled(button, title, reason) {
@@ -13,7 +13,7 @@ function explainDisabled(button, title, reason) {
   button.title = reason ? `${title} — ${reason}` : title;
   if (reason) button.setAttribute("aria-description", reason); else button.removeAttribute("aria-description");
 }
-const holdsPmRole = member => !!member && (member.is_pm || !!member.pm_project_key || member.assignment?.role === "pm");
+const holdsPmRole = member => !!member && (member.is_pm || configuredPm(member) || member.assignment?.role === "pm");
 // Draw `member`'s avatar (Issues #7635 / #7636) into an existing node: an
 // uploaded image as an <img>, otherwise its glyph.
 function renderAgentAvatar(node, member) {
@@ -41,27 +41,32 @@ const activityPresentation = state => JSON.stringify([state.count, (state.agents
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
 // Issue #7647: an agent's fixed traits. The steps are common to every tool; the
 // launched tool takes the nearest step it has at or below the chosen one.
-const TRAIT_CHOICES = { reasoning_level: [["low", "Low"], ["standard", "Standard"], ["high", "High"], ["max", "Max"]],
+const TRAIT_CHOICES = {
+  preset_kind: [["implementation", "Implementation"], ["bug_fix", "Bug fix"], ["design", "Design"], ["verification", "Verification"]],
+  proficiency: [["level_1", "Level 1"], ["level_2", "Level 2"], ["level_3", "Level 3"]],
+  reasoning_level: [["low", "Low"], ["standard", "Standard"], ["high", "High"], ["max", "Max"]],
   speed: [["normal", "Normal"], ["fast", "Fast"], ["fastest", "Fastest"]] };
 const PERSONALITY_MAX_CHARS = 4000;
 const ENVIRONMENT_ORDER_RESTORED = "Returned to the project's order";
-const savedTraits = member => ({ reasoning_level: member?.traits?.reasoning_level || "", speed: member?.traits?.speed || "", personality: member?.traits?.personality || "" });
+const savedTraits = member => ({
+  preset_kind: member?.traits?.preset_kind || "", proficiency: member?.traits?.proficiency || "",
+  reasoning_level: member?.traits?.reasoning_level || "", speed: member?.traits?.speed || "", personality: member?.traits?.personality || "" });
 const traitLabel = (name, value) => TRAIT_CHOICES[name].find(([id]) => id === value)?.[1] || "";
 const traitsSummary = member => {
   const traits = savedTraits(member), excerpt = traits.personality.split("\n")[0].trim();
-  return [traits.reasoning_level && `Reasoning ${traitLabel("reasoning_level", traits.reasoning_level)}`,
+  return [traitLabel("preset_kind", traits.preset_kind), traitLabel("proficiency", traits.proficiency), traits.reasoning_level && `Reasoning ${traitLabel("reasoning_level", traits.reasoning_level)}`,
     traits.speed && `Speed ${traitLabel("speed", traits.speed)}`, excerpt].filter(Boolean).join(" · ");
 };
 const date = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "—";
 
 export function createAgentsSurface({ document, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
   tuningController, pmSettingsPanel, scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
-  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onSelectPm = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
+  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
   const element = document.createElement("section"); element.className = "agents-surface"; element.setAttribute("aria-label", "Agents");
   element.innerHTML = `<header class="roster-heading"><h2>Agents</h2><div class="roster-tabs" role="tablist" aria-label="Agent roster views" data-project-only><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
     <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden><span class="roster-pm-name"></span><span class="roster-pm-wait" hidden></span><span class="window-role-badge">PM</span><button type="button" class="wizard-button" data-action="pm-terminal">Open PM terminal</button></div>
     <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" aria-label="Project Manager operations"></section><div class="roster-capacity"><div><b class="roster-count">—</b><span> registered members<br>Members available for implementation <b class="roster-capacity-value">—</b></span><small class="settings-help roster-capacity-help">Registered members enabled for implementation work. It is not a limit on how many run at once.</small></div><div class="roster-capacity-scale"><div class="roster-capacity-bar" role="meter" aria-label="Registered members"><span class="roster-capacity-fill"></span><span class="roster-capacity-limit"></span></div><small class="roster-capacity-note"></small></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
-    <p class="roster-description">Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Works.</p><div class="roster-split"><div><div class="roster-list" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
+    <p class="roster-description">Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Works.</p><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
     <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden><div class="roster-past-kpis"></div><p class="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p><table><thead><tr><th>Agent</th><th>Kind</th><th>Issues</th><th>Period (UTC)</th><th>Posts</th></tr></thead><tbody></tbody></table><p class="roster-past-empty">No previous contributors are recorded.</p></section>`;
   const nameInput = element.querySelector('[aria-label="Name for new member"]');
   let nameTouched = false, registeredDraft = null;
@@ -405,6 +410,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const environments = view?.environments || [];
     const priority = memberPriority(memberId);
     const ids = priority?.environment_ids || [];
+    const allowed = priority?.downgrade_environment_ids || [];
     const list = panel.querySelector("ol"), picker = panel.querySelector("select");
     const disabled = !view || !!agentPriorityPending;
     const key = JSON.stringify([environments.map(({ id, name }) => [id, name]), ids]);
@@ -432,14 +438,31 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
             if (from < 0 || to < 0 || to >= next.length) return;
             if (offset) [next[from], next[to]] = [next[to], next[from]];
             else next.splice(from, 1);
-            onSetEnvironmentPriority(memberId, next);
+            onSetEnvironmentPriority(memberId, next, next.filter(value => memberPriority(memberId)?.downgrade_environment_ids?.includes(value)));
           });
           actions.append(button);
         }
-        row.append(title, actions);
+        const label = document.createElement("label");
+        label.className = "settings-checkbox-label";
+        const allow = document.createElement("input");
+        allow.type = "checkbox";
+        allow.className = "settings-checkbox";
+        allow.setAttribute("aria-label", `Allow downgrade for ${name}`);
+        allow.addEventListener("change", () => {
+          const current = memberPriority(memberId);
+          if (allow.disabled || !current?.environment_ids.includes(id) || executionEnvironmentsModel.read().agentPriorityPending) return;
+          const selected = current.environment_ids.filter(value => value === id ? allow.checked : current.downgrade_environment_ids?.includes(value));
+          onSetEnvironmentPriority(memberId, current.environment_ids, selected);
+        });
+        label.append(allow, "Allow downgrade");
+        row.append(title, label, actions);
         return row;
       }));
       panel.dataset.environmentKey = key;
+    }
+    for (const allow of list.querySelectorAll("input")) {
+      allow.disabled = disabled;
+      if (!agentPriorityPending) allow.checked = allowed.includes(allow.closest("li").dataset.environmentId);
     }
     list.hidden = ids.length === 0;
     const status = panel.querySelector("[role=status]");
@@ -475,21 +498,27 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       input.addEventListener("input", event => {
         if (selectedId === member.member_id && input.isConnected) edit(field.composing || event.isComposing === true);
       });
-      const selectPm = document.createElement("button"); selectPm.type = "button"; selectPm.dataset.action = "select-pm";
-      selectPm.addEventListener("click", () => { const latest = rosterModel.read().members.find(item => item.member_id === member.member_id); if (latest?.pm_project_key && latest.pm_project_key !== rosterModel.read().project_key) onNavigateProject(latest.pm_project_key); else if (latest && !holdsPmRole(latest)) onSelectPm(member.member_id); });
       const tuning = document.createElement("section"); tuning.dataset.memberTuning = "";
       const traits = document.createElement("section"); traits.className = "roster-traits"; traits.dataset.memberTraits = ""; traits.setAttribute("aria-label", "Traits");
-      traits.innerHTML = `<h4>Traits</h4><p class="settings-help">Fixed for this agent on every tool. A launch can override a value once; it never changes what is saved here.</p>${
-        Object.entries({ reasoning_level: "Reasoning level", speed: "Speed" }).map(([name, title]) => `<label class="settings-field roster-name-field">${title}<select aria-label="${title}" data-trait="${name}"><option value="">Tool default</option>${
+      traits.innerHTML = `<h4>Traits</h4><p class="settings-help">These settings are saved for every tool this agent uses.</p>${
+        Object.entries({ preset_kind: "Preset", proficiency: "Proficiency", reasoning_level: "Reasoning level", speed: "Speed" }).map(([name, title]) => `<label class="settings-field roster-name-field">${title}<select aria-label="${title}" data-trait="${name}"><option value="">${["proficiency", "preset_kind"].includes(name) ? "Not set" : "Tool default"}</option>${
           TRAIT_CHOICES[name].map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select></label>`).join("")
       }<label class="settings-field roster-name-field">Personality<textarea aria-label="Personality" data-trait="personality" rows="4" maxlength="${PERSONALITY_MAX_CHARS}" placeholder="Instructions this agent reads when a session starts"></textarea></label><p class="settings-help">The tool takes the nearest reasoning and speed step it has at or below the chosen one.</p><button type="button" data-action="save-traits">Save traits</button>`;
       field.traits = traits; field.traitsDraft = null;
       const draft = () => Object.fromEntries([...traits.querySelectorAll("[data-trait]")].map(control => [control.dataset.trait, control.value || ""]));
-      for (const control of traits.querySelectorAll("[data-trait]")) for (const type of ["change", "input"]) control.addEventListener(type, () => { field.traitsDraft = draft(); sync(); });
+      for (const control of traits.querySelectorAll("[data-trait]")) for (const type of ["change", "input"]) control.addEventListener(type, () => {
+        field.traitsDraft = draft();
+        if (control.dataset.trait === "preset_kind" && control.value) {
+          field.traitsDraft.reasoning_level = control.value === "implementation" ? "standard" : "high";
+        }
+        sync();
+      });
       traits.querySelector('[data-action="save-traits"]').addEventListener("click", () => {
         const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
         if (disposed || !latest || !field.traitsDraft || !rosterReady(roster) || roster.pending_roster) return;
         const next = { ...field.traitsDraft, personality: field.traitsDraft.personality.trim() };
+        if (configuredPm(latest)) delete next.preset_kind;
+        if (latest.traits?.dedicated_pm) next.dedicated_pm = true;
         onSetTraits(latest.member_id, Object.fromEntries(Object.entries(next).filter(([, value]) => value)));
       });
       if (executionEnvironmentsModel) {
@@ -506,7 +535,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
           const selected = priority.querySelector("select").value;
           const ids = memberPriority(member.member_id)?.environment_ids || [];
           if (selected && !ids.includes(selected) && !executionEnvironmentsModel.read().agentPriorityPending) {
-            onSetEnvironmentPriority(member.member_id, [...ids, selected]);
+            onSetEnvironmentPriority(member.member_id, [...ids, selected], memberPriority(member.member_id)?.downgrade_environment_ids || []);
           }
         });
         field.environmentPriority = priority;
@@ -557,7 +586,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
         showAvatarError(""); onSetAvatar(latest.member_id, { kind: "default" });
       });
       avatarPicker.append(avatarTitle, avatarChoices, chooseImage, removeImage, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
-      label.append(input); who.append(name, meta, label, status, retry, avatarPicker, selectPm, traits, tuning);
+      label.append(input); who.append(name, meta, label, status, retry, avatarPicker, traits, tuning);
       if (field.environmentPriority) who.append(field.environmentPriority);
       field.avatar = avatar(member); head.append(field.avatar, who);
     }
@@ -577,16 +606,13 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     field.status.hidden = !field.status.textContent;
     field.retry.hidden = !edit?.blocked;
     field.retry.disabled = edit?.composing || edit?.status === "invalid" || !!rosterModel.read().pending_name;
-    const selectPm = field.head.querySelector('[data-action="select-pm"]');
     const foreign = member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key;
     // Issue #8514: the configured Project Manager is a state, shown as a badge.
     let pmBadge = field.head.querySelector("[data-pm-badge]");
-    if (!pmBadge) { pmBadge = document.createElement("span"); pmBadge.className = "window-role-badge"; pmBadge.dataset.pmBadge = ""; pmBadge.textContent = "Configured Project Manager"; selectPm.before(pmBadge); }
+    if (!pmBadge) { pmBadge = document.createElement("span"); pmBadge.className = "window-role-badge"; pmBadge.dataset.pmBadge = ""; pmBadge.textContent = "Configured Project Manager"; field.traits.before(pmBadge); }
     const badge = !foreign && configuredPm(member);
-    pmBadge.hidden = !badge; selectPm.hidden = badge;
-    selectPm.textContent = foreign ? `Open Project Manager project ${member.pm_project_key}` : holdsPmRole(member) ? "Project Manager assignment retained" : "Select as Project Manager";
-    explainDisabled(selectPm, selectPm.textContent, foreign || badge ? null : !rosterReady(rosterModel.read()) || rosterModel.read().pending_roster ? IN_PROGRESS
-      : holdsPmRole(member) ? `${member.name} keeps a Project Manager assignment.` : member.assignment ? `${member.name} is assigned to work. Wait for it to finish.` : null);
+    pmBadge.hidden = !badge;
+    field.traits.querySelector('[data-trait="preset_kind"]').closest("label").hidden = configuredPm(member);
     const saved = savedTraits(member), same = draft => !!draft && Object.keys(saved).every(name => (name === "personality" ? draft[name].trim() : draft[name]) === saved[name]);
     // A draft stays until the ledger holds the same values, so a refused save loses nothing.
     if (same(field.traitsDraft)) field.traitsDraft = null;
@@ -626,8 +652,8 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const traitReasoning = savedTraits(member).reasoning_level;
     effective.hidden = role !== "pm";
     effective.textContent = role !== "pm" ? "" : traitReasoning
-      ? `Reasoning at launch: ${traitLabel("reasoning_level", traitReasoning)}, from Traits. It overrides the profile's Reasoning.`
-      : "Reasoning at launch: the profile's Reasoning. Traits set no reasoning level.";
+      ? `Reasoning at launch: ${traitLabel("reasoning_level", traitReasoning)}, from Traits.`
+      : "Reasoning at launch: tool default.";
     renderMemberTuningControls(field.head.querySelector("[data-member-tuning]"), { launchFields: role === "pm", target: foreign ? null : tuningController?.model.read().targets[`${role}:${member.member_id}`], choices: rosterModel.read().tuning_choices, onReload: foreign ? null : onReloadProfile, onReloadCatalog: foreign ? null : onReloadProfile,
       onEdit: (patch, options) => tuningController?.editTuning(role, member.member_id, patch, options),
       onRetry: () => tuningController?.retryTuning(role, member.member_id) });
@@ -676,7 +702,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   removalShell.setAttribute("aria-labelledby", "roster-delete-title"); removalShell.tabIndex = -1; removal.append(removalShell); document.body.append(removal);
   let removalId = null, releaseRemovalTrap = null, removalReturnFocus = null;
   const removalBlocker = member => holdsPmRole(member)
-    ? `${member.name} is the Project Manager${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` for project ${member.pm_project_key}` : " for this project"}. Select another Project Manager first, then delete this member.`
+    ? `${member.name} is the Project Manager${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` for project ${member.pm_project_key}` : " for this project"}. It cannot be removed.`
     : member.assignment || member.active_assignments?.length ? `${member.name} is assigned to work. Wait for that work to finish, then delete this member.` : null;
   function closeRemoval() {
     if (removalId === null) return;
@@ -739,6 +765,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
         button.addEventListener("click", () => {
           const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
           if (disposed || !latest || !rosterReady(roster) || roster.pending_roster) return;
+          if (configuredPm(latest)) return;
           if (action === "remove") openRemoval(latest.member_id, button);
           else onMoveMember(latest.member_id, action === "move-up" ? "up" : "down");
         });
@@ -757,13 +784,14 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     renderAgentAvatar(row.querySelector(".roster-avatar"), member);
     row.querySelector("h3").textContent = member.name;
     const order = row.querySelector(".roster-order"), held = !rosterReady(rosterModel.read()) || !!rosterModel.read().pending_roster;
+    order.hidden = configuredPm(member);
     order.setAttribute("aria-label", `Order and deletion for ${member.name}`);
     order.querySelector(".roster-order-position").textContent = String(index + 1);
     order.querySelector(".roster-order-position").title = "Assignment priority";
     for (const [action, label, edge] of [["move-up", `Move ${member.name} up`, index === 0 && `${member.name} is already first.`],
       ["move-down", `Move ${member.name} down`, index === count - 1 && `${member.name} is already last.`], ["remove", `Delete ${member.name}`, removalBlocker(member)]]) {
       const button = order.querySelector(`[data-action="${action}"]`);
-      button.setAttribute("aria-label", label); explainDisabled(button, label, held ? IN_PROGRESS : edge || null);
+      button.setAttribute("aria-label", label); explainDisabled(button, label, held ? IN_PROGRESS : edge || (configuredPm(member) ? "The Project Manager is fixed." : null));
     }
     const purpose = row.querySelector(".roster-purpose");
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
@@ -832,14 +860,19 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const reviewCount = renderReviews();
     element.querySelector(".roster-capacity-note").textContent = `Registered ${number(rosterReady(roster) ? members.length : null)} · Busy ${number(activity.count === null ? null : members.filter(member => liveWork(member)).length + reviewCount)} / Team ${memberCount} · Recommended capacity ${number(roster.recommended_capacity)}${finite(roster.recommended_capacity) && memberCount > roster.recommended_capacity ? " · Above recommended capacity" : ""}`;
     const error = element.querySelector(".roster-error"); error.textContent = roster.error || ""; error.hidden = !roster.error;
-    const list = element.querySelector(".roster-list"), memberIds = new Set(members.map(member => member.member_id));
+    const fixed = element.querySelector(".roster-fixed-pm"), workers = element.querySelector(".roster-workers");
+    const memberIds = new Set(members.map(member => member.member_id));
     for (const [id, { row }] of memberRows) if (!memberIds.has(id)) { row.remove(); memberRows.delete(id); }
     const focusedRow = document.activeElement?.closest(".roster-row");
-    let anchor = null;
-    for (const [index, member] of [...members.entries()].reverse()) {
-      const row = memberRow(member, index, members.length);
-      if (row !== focusedRow && (row.parentElement !== list || row.nextElementSibling !== anchor)) list.insertBefore(row, anchor);
-      anchor = row;
+    for (const list of [fixed, workers]) {
+      const rows = members.filter(member => configuredPm(member) === (list === fixed));
+      list.hidden = !rows.length;
+      let anchor = null;
+      for (const [index, member] of [...rows.entries()].reverse()) {
+        const row = memberRow(member, index, rows.length);
+        if (row.parentElement !== list || (row !== focusedRow && row.nextElementSibling !== anchor)) list.insertBefore(row, anchor);
+        anchor = row;
+      }
     }
     if (removalId !== null) renderRemoval();
     renderDetail(selected); renderPast(roster.past_contributors || [], roster.past_complete);

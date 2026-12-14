@@ -19,13 +19,23 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
 import { createMemberTuningModel } from "../agent-activity-model.js";
-import { createPmSettingsPanel } from "../pm-settings-panel.js";
+import { createPmSettingsPanel, projectManagerState } from "../pm-settings-panel.js";
 import { renderMemberTuningControls } from "../settings-surface.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
 const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
+
+test("PM patrol uses the same project and monitor state on both surfaces", () => {
+  const running = { available: true, is_running: true };
+  const patrol = (pm, enabled, effective_state) => projectManagerState(pm, { enabled }, { effective_state }).patrol;
+  assert.equal(patrol(running,true,"running"),"Autonomous loop active");
+  assert.equal(patrol(running,false,"running"),"Issues monitoring stopped");
+  assert.equal(patrol(running,true,"stopped"),"Autonomous loop stopped with the project");
+  assert.equal(patrol({...running, paused:true},true,"running"),"Autonomous loop stopped with the project");
+  assert.equal(patrol({...running,is_running:false},true,"running"),"");
+});
 
 const RUNNING_STATUS = {
   project_key: "project", configured_member_id: "pm-member", profile_revision: "profile-token",
@@ -754,6 +764,7 @@ test("unknown PM status disables shared profile authority, preserves the draft a
 
 test("PM pending change includes member identity even when tool/model/reasoning match", () => {
   const { document, panel } = fixture(); panel.applyStatus({ ...RUNNING_STATUS, running_member_id: 'previous-pm' });
+  assert.match(document.querySelector('[data-role="pm-pending-chip"]').textContent, /Restart with New Conversation/);
   assert.equal(document.querySelector('[data-role="pm-pending-chip"]').hidden, false);
 });
 
@@ -883,4 +894,79 @@ test("PM settings name the Project Manager looking after this project and follow
   panel.setPmMember({ name: "Aoi" }); flush();
   assert.match(row().textContent, /Aoi is this device's Project Manager/);
   assert.doesNotMatch(row().textContent, /Hikari/);
+});
+
+test("#8553: patrol and drain changes preserve pending interval edits and validation", () => {
+  const { panel, views: [view], sent } = fixture();
+  panel.applyStatus(RUNNING_STATUS);
+  const interval = required(view, '[data-role="pm-loop-interval"]');
+  interval.value = "7";
+  interval.dispatchEvent(changeEvent(view.ownerDocument));
+  panel.applyMonitorStatus({ enabled: false });
+  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Issues monitoring stopped");
+  panel.applyExecutionStatus({ effective_state: "stopped" });
+  assert.equal(required(view, '[data-role="pm-autonomy-status"]').textContent, "Autonomous loop stopped with the project");
+  assert.equal(interval.value, "7");
+  assert.equal(interval.getAttribute("aria-invalid"), "true");
+  assert.deepEqual(sent, []);
+});
+
+test("#8553: repair requires an explicit local Session and current registration revision", () => {
+  const { panel, views: [view], sent } = fixture();
+  const find = role => required(view, `[data-role="pm-repair${role}"]`);
+  assert.match(appJs, /case "pm_repair":\s*pmRepairModel.update/);
+  assert.match(appJs, /pmRepairModel.subscribe.*pmSettingsPanel.applyRepair\(event\)/);
+  panel.applyStatus({ ...RUNNING_STATUS, is_running: false });
+  find("").click();
+  assert.deepEqual(sent, [{ kind: "get_pm_repair", project_key: "project" }]);
+  const receipt = { project_key: "project", revision: "r1", reason: "Different project",
+    candidates: [{ session_id: "a", agent_id: "codex", created_at: "2026-12-14" }] };
+  panel.applyRepair({ ...receipt, project_key: "other" });
+  assert.doesNotMatch(view.textContent, /Different project/);
+  panel.applyRepair(receipt);
+  assert.match(view.textContent, /Different project/);
+  const select = find("-session");
+  assert.equal(select.options.length, 2);
+  assert.equal(find("-register").disabled, true);
+  select.options[1].selected = true;
+  select.dispatchEvent(changeEvent(view.ownerDocument));
+  find("-register").click();
+  assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r1", session_id: "a" });
+  panel.applyRepair({ ...receipt, error: "Registration changed" });
+  assert.match(view.textContent, /Registration changed/);
+  assert.equal(view.querySelector('[data-role="pm-repair-register"]'), null);
+  find("").click();
+  panel.applyRepair({ ...receipt, reason: null });
+  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+  find("").click();
+  panel.applyRepair({ ...receipt, revision: "r2", candidates: [] });
+  find("-unlink").click();
+  assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r2", session_id: null });
+  panel.applyRepair({ ...receipt, saved: true });
+  assert.equal(view.querySelector('[data-role="pm-repair-unlink"]'), null);
+});
+
+test("#8553: Agents offers the shared force-stop control only during a project drain", () => {
+  const { document } = parseHTML(html);
+  const sent = [];
+  const element = document.createElement("div");
+  let update, force;
+  const panel = createPmSettingsPanel({ document, projectKey: "project", send: event => sent.push(event),
+    createProjectAutonomyControl(options) {
+      force = options.send;
+      return { element, update: value => { update = value; }, unmount: () => element.remove() };
+    } });
+  const root = document.createElement("div");
+  document.body.append(root);
+  panel.mount(root);
+  panel.applyStatus({ ...RUNNING_STATUS, paused: true });
+  const drain = { deadline_ms: 100, targets: [{ issue_number: 1 }] };
+  panel.applyMonitorStatus({ enabled: false, active_count: 1, drain });
+  assert.equal(update.drain, drain);
+  assert.equal(element.isConnected, true);
+  const target = { deadline_ms: 100, target: drain.targets[0] };
+  force(false, target);
+  assert.deepEqual(sent, [{ kind: "set_project_autonomy", running: false, force_stop: target }]);
+  panel.applyMonitorStatus({ enabled: false, active_count: 0 });
+  assert.equal(element.isConnected, false);
 });

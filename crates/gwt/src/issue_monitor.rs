@@ -115,13 +115,12 @@ const WINDOWLESS_LAUNCH_TIMEOUT_MESSAGE: &str =
 const LEGACY_GIT_LAUNCH_FAILURE_PREFIX: &str =
     "Current branch is unavailable: Git error: Not a git repository: ";
 
-/// SPEC #4774: zero-based launch tier, independent of retry admission.
-pub fn tier_for(attempts: u32, is_spec: bool, floor: u8, tier_count: u8) -> u8 {
-    attempts
-        .min(u32::from(u8::MAX))
-        .max(u32::from(floor))
-        .max(u32::from(is_spec))
-        .min(u32::from(tier_count.saturating_sub(1))) as u8
+/// Agent presets FR-013: retries retain the chosen effort. Keep the attempt
+/// argument for callers reporting the historical failure count.
+pub fn tier_for(_attempts: u32, is_spec: bool, floor: u8, tier_count: u8) -> u8 {
+    floor
+        .max(u8::from(is_spec))
+        .min(tier_count.saturating_sub(1))
 }
 
 pub(crate) fn normalize_issue_monitor_provider(raw: &str) -> Option<String> {
@@ -2209,6 +2208,9 @@ pub struct PendingIssueMonitorLaunchDelivery {
     /// Selected for this exact materializer/window, never inferred from history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_tier: Option<u8>,
+    /// Preferred and admitted tools. A switch is reported only on this delivery's ACK.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_switch: Option<(String, String)>,
     pub branch_name: String,
     pub linked_issue_kind: LinkedIssueKind,
     pub claim_id: String,
@@ -19798,6 +19800,17 @@ impl IssueMonitorState {
     /// Issue #7697: the gate passed and is about to arm this PR itself, so a
     /// hold that has not been submitted yet must not disarm that arm.
     pub fn release_review_merge_hold(&mut self, issue_number: u64, pr_number: u64) {
+        // A successful rerun on the same SHA can resolve the gate without
+        // any new agent output. Leave unrelated PM requests intact.
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            if record.pr_number == Some(pr_number)
+                && record.steering.as_ref().is_some_and(|request| {
+                    request.reason == crate::issue_monitor_gate::FAILED_CHECK_STEERING
+                })
+            {
+                record.steering = None;
+            }
+        }
         let hold = format!("review-hold:{issue_number}:{pr_number}");
         self.pending_effects.retain(|effect| {
             effect.state != IssueMonitorEffectState::Prepared
@@ -23697,6 +23710,7 @@ impl IssueMonitorState {
                     delivery_id,
                     issue_number,
                     selected_tier: None,
+                    environment_switch: None,
                     branch_name,
                     linked_issue_kind,
                     claim_id,
@@ -23796,6 +23810,13 @@ impl IssueMonitorState {
         }
         if let Some(index) = consumed_delivery_index {
             if let Some(delivery) = self.pending_launch_deliveries.remove(index) {
+                if let Some((preferred, selected)) = delivery.environment_switch {
+                    self.request_autonomous_steering(
+                        issue_number,
+                        format!("Execution environment automatically switched from {preferred} to {selected}"),
+                        confirmed_at.unwrap_or(&delivery.created_at),
+                    );
+                }
                 if let Some(intent) = self.agent_switch_intents.values_mut().find(|intent| {
                     intent.stage == AgentSwitchStage::Resuming
                         && intent.source.assignment.issue_number == Some(issue_number)
@@ -23900,6 +23921,7 @@ impl IssueMonitorState {
             || delivery.materialized_window_id.as_deref() != Some(materializer_window_id)
         {
             delivery.selected_tier = None;
+            delivery.environment_switch = None;
         }
         if delivery.materializer_id.as_deref() == Some(materializer_id) {
             delivery.materializer_pid = Some(materializer_pid);
@@ -35612,7 +35634,7 @@ mod tests {
         for (classification, expected_tier) in [
             (IssueMonitorFailureClass::Infrastructure, 0),
             (IssueMonitorFailureClass::Unknown, 0),
-            (IssueMonitorFailureClass::Agent, 1),
+            (IssueMonitorFailureClass::Agent, 0),
         ] {
             monitor.record_classified_autonomous_failure(
                 42,
@@ -35644,7 +35666,7 @@ mod tests {
         let summary = &status.autonomous_issues[0];
         let facts = serde_json::to_value(&status).unwrap();
         assert_eq!(facts["tier_facts"][0]["agent_failures"], 1);
-        assert_eq!(facts["tier_facts"][0]["next_minimum_tier"], 1);
+        assert_eq!(facts["tier_facts"][0]["next_minimum_tier"], 0);
         assert_eq!(
             (
                 summary.attempts,
@@ -35669,7 +35691,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_tiers_admit_unconfigured_project_and_escalate_real_retry() {
+    fn auto_tiers_admit_unconfigured_project_and_preserve_reasoning_on_retry() {
         let mut monitor = launched_monitor(42, "tab-1::agent-42");
         let mut prefs = monitor.prefs();
         prefs.launch_auto = true;
@@ -35685,11 +35707,13 @@ mod tests {
                     select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
                 })
                 .unwrap()
-                .tier
         };
-        assert_eq!(choose(monitor.prefs()), 0);
+        let initial = choose(monitor.prefs());
+        assert_eq!(initial.tier, 0);
         monitor.record_autonomous_failure(42, "agent exited", "2026-09-29T00:00:00Z");
-        assert_eq!(choose(monitor.prefs()), 1);
+        let retry = choose(monitor.prefs());
+        assert_eq!(retry.tier, initial.tier);
+        assert_eq!(retry.profile.reasoning, initial.profile.reasoning);
         assert_ne!(monitor.status_view().state, "settings_required");
         assert_ne!(
             monitor.status_view().launch_profile_summary,
@@ -35859,15 +35883,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_tier_uses_attempts_spec_floor_and_caps_at_top() {
+    fn auto_tier_ignores_attempts_and_uses_spec_floor_and_caps_at_top() {
         for (attempts, is_spec, floor, expected) in [
             (0, false, 0, 0),
-            (1, false, 0, 1),
-            (2, false, 0, 2),
-            (3, false, 0, 2),
+            (1, false, 0, 0),
+            (2, false, 0, 0),
+            (3, false, 0, 0),
             (0, true, 0, 1),
             (1, true, 0, 1),
-            (2, true, 0, 2),
+            (2, true, 0, 1),
             (0, false, 2, 2),
             (1, false, 2, 2),
         ] {
@@ -39078,12 +39102,12 @@ mod tests {
             (
                 true,
                 body,
-                "CI failed or independent review rejected — remediate",
+                "CI failed or independent review rejected — PM decision required",
             ),
             (
                 false,
                 body,
-                "CI failed or independent review rejected — remediate",
+                "CI failed or independent review rejected — PM decision required",
             ),
             (
                 true,
@@ -39131,9 +39155,18 @@ mod tests {
                     gwt_git::pr_status::PrMergeability::Mergeable,
                 )
                 .unwrap();
-            let GateAction::Remediate(actual_reason) =
-                crate::issue_monitor_gate::route_autonomous_gate(&inputs)
-            else {
+            let action = crate::issue_monitor_gate::route_autonomous_gate(&inputs);
+            if current_body == body {
+                assert_eq!(action, GateAction::Hold(reason.into()));
+                monitor.request_autonomous_steering(5248, reason, IDLE_NOW);
+                let record = monitor.autonomous_record(5248).unwrap();
+                assert_eq!(record.phase, AutonomousPhase::Reviewing);
+                assert_eq!(record.attempts, 0);
+                assert!(record.retry_not_before.is_none());
+                assert_eq!(monitor.launched_window_id(5248).as_deref(), Some(window));
+                continue;
+            }
+            let GateAction::Remediate(actual_reason) = action else {
                 panic!("expected remediation")
             };
             assert_eq!(actual_reason, reason);
@@ -48151,6 +48184,8 @@ mod tests {
         // The selected tier belongs to this exact pre-spawn delivery, not max history.
         let mut wire = serde_json::to_value(monitor.prefs()).unwrap();
         wire["pending_launch_deliveries"][0]["selected_tier"] = serde_json::json!(0);
+        wire["pending_launch_deliveries"][0]["environment_switch"] =
+            serde_json::json!(["claude", "codex"]);
         wire["issue_tiers"]["42"] =
             serde_json::json!({"floor": 2, "launch_tier": 2, "landing_tier": null});
         monitor = test_monitor_with_prefs(
@@ -48189,6 +48224,10 @@ mod tests {
             "tab-1::agent-42",
             Some("launch:effect-42"),
         ));
+        assert!(monitor
+            .autonomous_record(42)
+            .and_then(|record| record.steering.as_ref())
+            .is_some_and(|request| request.reason.contains("claude to codex")));
         let acked = monitor.prefs();
         assert!(monitor.complete_active_launch_delivery(42, "tab-1::agent-42", None));
         assert_eq!(
@@ -56724,6 +56763,34 @@ mod tests {
                 )
             })
             .count()
+    }
+
+    #[test]
+    fn passing_gate_clears_only_its_own_steering_request() {
+        let mut monitor = autonomous_state();
+        monitor.begin_review(7, 99, "abc123");
+        monitor.record_review_verdict(7, true);
+        let now = "2026-12-14T01:00:00Z";
+        monitor.request_autonomous_steering(
+            7,
+            "CI failed or independent review rejected — PM decision required",
+            now,
+        );
+        monitor.release_review_merge_hold(7, 99);
+        assert!(monitor.autonomous_record(7).unwrap().steering.is_none());
+
+        monitor.request_autonomous_steering(7, "unrelated", now);
+        monitor.release_review_merge_hold(7, 99);
+        assert_eq!(
+            monitor
+                .autonomous_record(7)
+                .unwrap()
+                .steering
+                .as_ref()
+                .unwrap()
+                .reason,
+            "unrelated"
+        );
     }
 
     /// Issue #7697 AC-1/AC-3: an auto-merge requested on a PR whose current

@@ -1202,27 +1202,24 @@ test.describe("Works and Agents approved baseline", () => {
 
     const detail = roster(page).locator(".roster-detail");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
-    // Issue #7646 AC-5: any idle member can be designated; no eligibility is asked.
-    await expect(detail.locator('[data-action="pm-eligible"]')).toHaveCount(0);
-    await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
-    await detail.locator('[data-action="select-pm"]').click();
+    await expect(detail.locator('[data-action="pm-eligible"], [data-action="select-pm"]')).toHaveCount(0);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(detail.locator('[data-action="select-pm"]')).toBeHidden();
     // Issue #7646 AC-6 (A-26): the footer and the project settings' PM row
     // follow the designation.
     await expect(page.locator(".app-foot__pm")).toHaveText("PM: Cedar");
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Cedar is this device's Project Manager.");
-    const deleteCedar = roster(page).getByRole("button", { name: "Delete Cedar", exact: true });
-    await expect(deleteCedar).toBeDisabled();
-    await expect(deleteCedar).toHaveAttribute("aria-description", /Cedar is the Project Manager for this project\. Select another Project Manager first/);
+    await expect(roster(page).locator(".roster-fixed-pm .roster-row")).toHaveAttribute("data-member-id", "m-idle");
+    await expect(roster(page).locator(".roster-fixed-pm .roster-order")).toBeHidden();
     await page.screenshot({ path: info.outputPath("agent-ledger-pm-guard.png") });
 
     // Reassigning the Project Manager lifts the guard from the live state.
     await roster(page).getByLabel("Name for new member", { exact: true }).fill("Dahlia");
     await roster(page).locator('.roster-capacity [data-action="add"]').click();
     await roster(page).locator('.roster-row[data-member-id="m-added"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
-    await detail.locator('[data-action="select-pm"]').click();
+    await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-added"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(page.locator(".app-foot__pm")).toHaveText("PM: Dahlia");
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Dahlia is this device's Project Manager.");
@@ -1232,7 +1229,7 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("agent-ledger-delete-confirm.png") });
     await dialog.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect.poll(order).toEqual(["m-one", "m-two", "m-added"]);
+    await expect.poll(order).toEqual(["m-one", "m-two"]);
     expect(await mutations()).toEqual([{ kind: "move", member_id: "m-idle", direction: "up" }, { kind: "remove", member_id: "m-idle" }]);
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
 
@@ -1247,6 +1244,51 @@ test.describe("Works and Agents approved baseline", () => {
     await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
   });
 
+  test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
+    await page.locator('.project-bar [data-destination="agents"]').click();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRecovery());
+    const panel = roster(page).locator('[data-role="pm-project-operations"]');
+    await panel.getByRole("button", { name: "Repair PM registration" }).click();
+    const register = panel.getByRole("button", { name: "Register selected Session" });
+    await expect(register).toBeDisabled();
+    await expect(panel.getByRole("button", { name: "Unlink invalid registration" })).toBeVisible();
+    await panel.getByLabel("Verified Sessions for this project").selectOption("local-pm");
+    await expect(register).toBeEnabled();
+    const choices = panel.getByLabel("Verified Sessions for this project");
+    await expect.poll(() => choices.evaluate(node => node.clientWidth)).toBeGreaterThan(200);
+    await page.screenshot({ path: info.outputPath("pm-registration-repair.png") });
+    await page.setViewportSize({width: 400, height: 1000});
+    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
+    page.once("dialog", dialog => dialog.accept());
+    await register.click();
+    await expect(register).toHaveCount(0);
+    expect((await sent(page)).filter(message => message.kind === "repair_pm_registration")).toEqual([
+      { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: "local-pm" },
+    ]);
+    await panel.getByRole("button", { name: "Force stop #4777…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Force stop this agent?" });
+    await expect(dialog).toContainText("#4777 · agent-one");
+    // Disconnect inside the confirmation, before the delayed overlay appears.
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
+    await dialog.getByRole("button", { name: "Force stop", exact: true }).click();
+    await expect(page.getByText("Force stop was not sent.", { exact: false })).toBeVisible();
+    await page.clock.runFor(1100);
+    await page.evaluate(() => {
+      (window as any).__worksAgentsFixture.restoreWorksProof("clear");
+      (window as any).__worksAgentsFixture.pmRecovery();
+    });
+    await page.clock.resume();
+    await panel.getByRole("button", { name: "Force stop #4777…" }).click();
+    expect((await sent(page)).filter(message => message.kind === "set_project_autonomy")).toEqual([]);
+    await dialog.getByRole("button", { name: "Force stop", exact: true }).click();
+    await expect(page.getByText("Force stop was not sent.", { exact: false })).toBeHidden();
+    expect((await sent(page)).filter(message => message.kind === "set_project_autonomy")).toEqual([
+      { kind: "set_project_autonomy", running: false, force_stop: { deadline_ms: 1, target: { issue_number: 4777, window_id: "agent-one" } } },
+    ]);
+  });
+
   test("Issue #7647 the ledger shows and saves an agent's fixed traits", async ({ page }, info) => {
     await page.locator('.project-bar [data-destination="agents"]').click();
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
@@ -1259,7 +1301,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(traits.getByLabel("Reasoning level", { exact: true })).toHaveValue("");
     await expect(traits.getByLabel("Reasoning level", { exact: true }).locator("option")).toHaveText(["Tool default", "Low", "Standard", "High", "Max"]);
     await expect(traits.getByLabel("Speed", { exact: true }).locator("option")).toHaveText(["Tool default", "Normal", "Fast", "Fastest"]);
-    await expect(traits).toContainText("it never changes what is saved here");
+    await expect(traits).toContainText("saved for every tool");
     await expect(save).toBeDisabled();
     await expect(row.locator(".roster-row-traits")).toBeHidden();
 
@@ -1311,15 +1353,20 @@ test.describe("Works and Agents approved baseline", () => {
     await picker.selectOption("codex");
     await add.click();
     await expect(priority.getByRole("listitem")).toHaveCount(1);
+    const allow = priority.getByRole("checkbox", { name: "Allow downgrade for Codex pool" });
+    await expect(allow).not.toBeChecked();
+    await allow.check();
     await picker.selectOption("claude");
     await add.click();
     await panel.getByRole("button", { name: "Move up Claude pool" }).click();
     await expect(priority.locator(".project-environments__name")).toHaveText(["Claude pool", "Codex pool"]);
+    await expect(allow).toBeChecked();
     await panel.getByRole("button", { name: "Remove Codex pool" }).click();
     await expect(priority.locator(".project-environments__name")).toHaveText(["Claude pool"]);
     expect((await sent(page)).filter(message => message.kind === "set_agent_execution_environments")).toEqual(
-      [["codex"], ["codex", "claude"], ["claude", "codex"], ["claude"]].map(environment_ids => ({
+      [["codex"], ["codex"], ["codex", "claude"], ["claude", "codex"], ["claude"]].map((environment_ids, index) => ({
         kind: "set_agent_execution_environments", member_id: "m-idle", environment_ids,
+        downgrade_environment_ids: index > 0 && environment_ids.includes("codex") ? ["codex"] : [],
       })),
     );
 
@@ -1444,8 +1491,8 @@ test.describe("Works and Agents approved baseline", () => {
     let writes = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_tuning");
     expect(writes).toHaveLength(1); expect(writes[0].action.member_id).toBe("m-idle");
     expect(writes[0].action).not.toHaveProperty("agent_id"); expect(writes[0]).not.toHaveProperty("expected_revision");
-    await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
-    await detail.locator('[data-action="select-pm"]').click();
+    await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
+    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(roster(page).locator('.roster-row[data-member-id="m-idle"]')).toContainText("Project Manager");
     await detail.locator('[aria-label="Display name"]').fill("Cedar PM");
@@ -1463,8 +1510,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(detail.locator('.roster-history').filter({ hasText: "Assignment history" })).toBeVisible();
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
-    await detail.locator('[data-member-tuning-field="reasoning"]').scrollIntoViewIfNeeded();
-    await expect(detail.locator('[data-member-tuning-field="reasoning"]')).toBeInViewport();
+    await detail.locator('[data-trait="reasoning_level"]').scrollIntoViewIfNeeded();
+    await expect(detail.locator('[data-trait="reasoning_level"]')).toBeInViewport();
     await page.screenshot({ path: info.outputPath("agents-shared-pm-tuning-400.png") });
   });
 
@@ -1502,7 +1549,7 @@ async function installWorksAgentsBackend(page: Page) {
       member.saved_implementation_core_revision ||= `core-${member.agent_member_id}-1`;
     }
     let environments = [{ id: "codex", name: "Codex pool" }, { id: "claude", name: "Claude pool" }];
-    const agentPriorities: Record<string, { environment_ids: string[]; reverted_to_project: boolean }> = {};
+    const agentPriorities: Record<string, { environment_ids: string[]; downgrade_environment_ids?: string[]; reverted_to_project: boolean }> = {};
     const executionEnvironments = () => ({ kind: "execution_environments", view: { environments, agent_priorities: agentPriorities } });
     let pmMemberId: string | null = null, pmProfileRevision = 1;
     let pmProfile = { agent_id: "claude", model: null as string | null, reasoning: null as string | null };
@@ -1605,9 +1652,14 @@ async function installWorksAgentsBackend(page: Page) {
         if (message.kind === "list_custom_agents" && !holdCatalogs) this.emit({ kind: "custom_agent_list", agents: [] });
         if (message.kind === "get_execution_environments") this.emit(executionEnvironments());
         if (message.kind === "set_agent_execution_environments") {
-          agentPriorities[message.member_id] = { environment_ids: message.environment_ids, reverted_to_project: false };
+          agentPriorities[message.member_id] = { environment_ids: message.environment_ids, downgrade_environment_ids: message.downgrade_environment_ids, reverted_to_project: false };
           this.emit(executionEnvironments());
         }
+        if (message.kind === "get_pm_repair") {
+          this.emit({ kind: "pm_repair", project_key: projectKey, revision: "receipt-1",
+            reason: "Session belongs to another project", candidates: [{ session_id: "local-pm", agent_id: "codex", created_at: "2026-12-14" }] });
+        }
+        if (message.kind === "repair_pm_registration") this.emit({ kind: "pm_repair", project_key: projectKey, saved: true });
         if (message.kind === "set_pm_launch_profile") {
           const success = message.project_key === projectKey && message.member_id === pmMemberId && message.expected_profile_revision === `pm-${pmProfileRevision}`;
           if (success) { pmProfile = { agent_id: message.agent_id, model: message.model, reasoning: message.reasoning }; pmProfileRevision++; }
@@ -1631,7 +1683,6 @@ async function installWorksAgentsBackend(page: Page) {
             return;
           }
           if (message.action.kind !== "read" && message.expected_revision !== revision) { rejectedRevisions.push(message); this.emit(rosterSnapshot()); return; }
-          if (message.action.kind === "select_pm") { const member = members.find(member => member.agent_member_id === message.action.member_id); if (member && !member.assignment) { member.pm_eligible = true; for (const other of members) if (other.agent_member_id === pmMemberId) { other.is_pm = false; other.pm_project_key = null; } pmMemberId = member.agent_member_id; member.is_pm = true; member.pm_project_key = projectKey; revision++; this.emit(pmStatus()); } }
           if (message.action.kind === "add") { members.push({ agent_member_id: "m-added", agent_id: message.action.agent_id || "codex", name: message.action.name, pm_eligible: message.action.pm_eligible === true, created_at: "2026-10-25T00:00:00Z", last_issue_number: null, last_spec_number: null, assignment: null, provider: null, model: null, history: [], issue_count: 0, landed_count: 0, active_seconds: 0, tokens: 0 }); revision++; }
           if (message.action.kind === "move") { const index = members.findIndex(member => member.agent_member_id === message.action.member_id), target = index + (message.action.direction === "up" ? -1 : 1); if (index >= 0 && target >= 0 && target < members.length) { [members[index], members[target]] = [members[target], members[index]]; revision++; } }
           if (message.action.kind === "set_traits") { const member = members.find(member => member.agent_member_id === message.action.member_id); if (member) { member.traits = message.action.traits; revision++; } }
@@ -1690,6 +1741,25 @@ async function installWorksAgentsBackend(page: Page) {
           if (!connecting.length) throw new Error("transport has not created its reconnect socket");
           connecting.forEach(item => item.open());
         } else socket.emit(phase === "catalog" ? workspace() : activity());
+      },
+      setDedicatedPm(id: string) {
+        pmMemberId = id;
+        for (const member of members) {
+          member.is_pm = member.agent_member_id === id;
+          member.pm_project_key = member.is_pm ? projectKey : null;
+          member.traits = { ...member.traits, dedicated_pm: member.is_pm };
+        }
+        revision++;
+        socket.emit(rosterSnapshot());
+        socket.emit(pmStatus());
+      },
+      pmRecovery() {
+        socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {
+          kind: "registration_review", reason: "Session belongs to another project", restart_clears_it: false,
+          required_operation: "Check the registration.",
+        } });
+        socket.emit({ kind: "issue_monitor_status", status: { enabled: false, active_count: 1,
+          drain: { deadline_ms: 1, targets: [{ issue_number: 4777, window_id: "agent-one" }] } } });
       },
       pmUnknown() { socket.emit({ ...pmStatus(), profile_revision: null, configured_agent_id: null }); },
       holdCatalogs() { holdCatalogs = true; },

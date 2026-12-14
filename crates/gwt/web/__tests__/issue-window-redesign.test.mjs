@@ -819,7 +819,8 @@ test("T-7b.2a: tier chips show only reported minimums and agent failures with at
     { issue_number: 13, recorded_landing_tier: 0, history_floor: 1, agent_failures: 1 },
   ] });
   const chips = number => [...body.querySelectorAll(`[data-issue-number="${number}"] [data-kind="tier"]`)];
-  assert.deepEqual(chips(11).map(node => node.textContent), ["Min tier 0", "2 agent failures → ≥ tier 2"]);
+  assert.deepEqual(chips(11).map(node => node.textContent), ["Min tier 0", "2 agent failures"]);
+  assert.match(chips(11)[1].getAttribute("aria-description"), /Failures do not increase reasoning effort/);
   assert.deepEqual(chips(12), [], "override and counters alone do not prove launch-attempt history");
   assert.deepEqual(chips(13).map(node => node.textContent), ["1 agent failure"], "no invented next tier or Fixed from history floor");
   for (const chip of [...chips(11), ...chips(13)]) {

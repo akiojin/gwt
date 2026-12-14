@@ -132,7 +132,8 @@ function chromeView(state, handlers) {
 // designation falls back to the running window.
 export function projectPm(roster, pmWindow) {
   if (roster?.revision == null) return { name: "", avatar: null };
-  const designated = (roster?.members || []).find(member => member.pm_project_key && member.pm_project_key === roster.project_key);
+  const designated = roster.members?.find(member => member.traits?.dedicated_pm)
+    || roster.members?.find(member => member.pm_project_key && member.pm_project_key === roster.project_key);
   if (designated) return { name: String(designated.name || "").trim(), avatar: designated.avatar };
   const name = String(pmWindow?.agent_name || "").trim();
   // Issue #7635: names are unique in the ledger, so the PM's avatar is its member's.

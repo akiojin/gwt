@@ -12,13 +12,12 @@
  * Like the Fast mode live spec, the whole suite is gated on
  * GWT_PLAYWRIGHT_BASE_URL and stops before any real launch.
  */
-import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   acquireLiveGwtBackendLock,
   clearLiveLaunchWizard,
   gotoLiveGwt,
-  openLiveGwtProject,
+  openLiveDedicatedPm, openLiveGwtProject,
   sendLiveGwtEvent,
 } from "./_helpers/live-gwt";
 
@@ -175,7 +174,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test("PM settings persist a Grok launch profile and render pending restart state", async ({ page }, testInfo) => {
+  test("PM settings persist a Grok launch profile and render pending restart state", async ({ page }) => {
     const pageErrors: string[] = [], consoleErrors: string[] = [];
     page.on("pageerror", error => pageErrors.push(String(error)));
     page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
@@ -187,30 +186,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     const projectKey = new URL(page.url()).pathname.slice(3);
     expect(projectKey).toMatch(/^[a-f0-9]+$/);
     await expect.poll(() => currentPmStatus(page)).toMatchObject({ project_key: projectKey, auto_start: false, is_running: false });
-    const rosterMutation = async (kind: string, submit: () => Promise<void>) => {
-      const start = pmEditorRequests.length;
-      const after = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
-      await submit();
-      await expect.poll(() => pmEditorRequests.slice(start).find(request => request.kind === "agent_roster" && request.action?.kind === kind)?.request_id).toBeTruthy();
-      const request = pmEditorRequests.slice(start).find(request => request.kind === "agent_roster" && request.action?.kind === kind);
-      expect(request.project_key).toBe(projectKey);
-      const reply = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.sequence > after && entry.payload.request_id === requestId && ["agent_roster", "agent_roster_error"].includes(entry.payload.kind))?.payload,
-      { after, requestId: request.request_id }).then(handle => handle.jsonValue());
-      expect(reply.kind, reply.message || reply.roster?.error).toBe("agent_roster");
-      expect(reply.roster.project_key).toBe(projectKey); expect(reply.roster.error).toBeNull();
-      return reply.roster;
-    };
-    const memberName = `PM editor Grok ${testInfo.project.name}-${randomUUID().slice(0, 8)}`;
-    await surface.getByRole("textbox", { name: "Name for new member", exact: true }).fill(memberName);
-    const registered = await rosterMutation("add", () => surface.locator('.roster-capacity [data-action="add"]').click());
-    const member = registered.members.find((value: any) => value.name === memberName);
-    expect(member).toMatchObject({ enabled: true, assignment: null });
-    const memberId = member.agent_member_id;
-    expect(memberId).toMatch(/^[0-9a-f-]{36}$/i);
-    await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
-    const selected = await rosterMutation("select_pm", () => detail.locator('[data-action="select-pm"]').click());
-    expect(selected.members.find((value: any) => value.agent_member_id === memberId)?.pm_project_key).toBe(projectKey);
+    const memberId = await openLiveDedicatedPm(page, "Desktop PM");
     await expect.poll(() => currentPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId, is_running: false });
     let profileRevision = (await currentPmStatus(page)).profile_revision;
     expect(profileRevision).toBeTruthy();
@@ -251,7 +227,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     };
     const agent = detail.locator('[data-member-tuning-field="agent_id"]');
     const model = detail.locator('[data-member-tuning-field="model"]');
-    const effort = detail.locator('[data-member-tuning-field="reasoning"]');
+    const effort = detail.locator('[data-trait="reasoning_level"]');
     await saveProfile("agent_id", "claude");
     const claudeStatus = await currentPmStatus(page);
     const claudeCatalog = await page.evaluate(project => ((window as any).__gwtPlaywrightMessages || [])
@@ -262,23 +238,20 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     const claudeEfforts = (claudeModel?.reasoning_options || claudeCatalog.reasoning_options).map((choice: any) => choice.value);
     expect(claudeEfforts).toEqual(expect.arrayContaining(["auto", "low", "medium", "high"]));
     for (const foreign of ["none", "minimal", "ultra"]) expect(claudeEfforts).not.toContain(foreign);
-    await expect.poll(() => effort.locator("..").locator("datalist option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)))
-      .toEqual(claudeEfforts);
+    await expect(effort.locator("option")).toHaveText(["Tool default", "Low", "Standard", "High", "Max"]);
     await saveProfile("agent_id", "grok");
     await expect(agent).toHaveValue("grok");
     expect((await currentPmStatus(page)).agent_options).toContainEqual({ id: "grok", name: "Grok Build" });
     await expect(agent.locator("..").locator('datalist option[value="grok"]')).toHaveCount(1);
-    await expect.poll(() => effort.locator("..").locator("datalist option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)))
-      .toEqual(["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    await expect(effort.locator("option")).toHaveText(["Tool default", "Low", "Standard", "High", "Max"]);
     await saveProfile("model", "team/grok-code-fast");
-    await saveProfile("reasoning", "high");
     await expect(model).toHaveValue("team/grok-code-fast");
     await expect(effort).toHaveValue("high");
     await page.reload();
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     // Navigation needs the current project's hydrated PM identity.
     await expect.poll(() => currentPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId,
-      profile_revision: profileRevision, configured_agent_id: "grok", configured_model: "team/grok-code-fast", configured_reasoning: "high", is_running: false });
+      profile_revision: profileRevision, configured_agent_id: "grok", configured_model: "team/grok-code-fast", is_running: false });
     await page.locator(".pm-launcher-shell").hover();
     await page.getByRole("button", { name: "Project Manager settings" }).click();
     await expect(surface).toBeVisible();
@@ -321,7 +294,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     await page.reload();
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     await expect.poll(() => currentPmStatus(page)).toMatchObject({ configured_member_id: memberId, configured_agent_id: "grok",
-      configured_model: "team/grok-code-fast", configured_reasoning: "high", is_running: false });
+      configured_model: "team/grok-code-fast", is_running: false });
     expect(pmEditorRequests.filter(request => ["open_pm_agent", "restart_pm_agent"].includes(request.kind))).toEqual([]);
     expect(pageErrors).toEqual([]); expect(consoleErrors).toEqual([]);
   });

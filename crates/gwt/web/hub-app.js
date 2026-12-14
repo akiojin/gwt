@@ -332,7 +332,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   // Issue #7728: the Hub list and Settings mount the same stop/start surface.
   function autonomyControl(project) {
     const control = createProjectAutonomyControl({
-      document: doc, projectTitle: project.title || project.project_key,
+      document: doc, projectTitle: project.title || project.project_key, onForceStopResult: showError,
       send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
     });
     control.element.dataset.projectAutonomy = project.project_key;
@@ -594,6 +594,10 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   }
 
   function send(message) {
+    if (message.kind === "set_project_autonomy" && message.force_stop) {
+      if (socket?.readyState !== win.WebSocket.OPEN) return "unavailable";
+      try { socket.send(JSON.stringify(message)); return "sent"; } catch { return "unavailable"; }
+    }
     if (socket && socket.readyState === win.WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
       return "sent";

@@ -72,6 +72,38 @@ fn migrate(path: &Path) -> io::Result<Machine> {
     collect_policy(path, "agents.json")
 }
 
+/// D-8 chooses the source once. Creating the dedicated member must not choose
+/// again based on later activity, or race a machine profile edit.
+pub(crate) fn with_adopted_pm_settings<T>(
+    operation: impl FnOnce(Option<&str>, PmLaunchProfile) -> io::Result<T>,
+) -> io::Result<T> {
+    let path = gwt_core::paths::gwt_home().join("machine-state/pm-settings.json");
+    with_pm_prefs_lock(&path, || {
+        let mut machine = read(&path)?;
+        if !path.try_exists()? && machine.adopted_from.is_some() {
+            write(&path, &machine)?;
+        }
+        let profile = PmSettings {
+            launch_profile: machine.settings.launch_profile.clone(),
+            ..Default::default()
+        }
+        .launch_profile_or_default();
+        let result = operation(machine.adopted_from.as_deref(), profile)?;
+        // Commit Traits first. A crash before this write leaves the original
+        // value for retry, never a missing source for a partial conversion.
+        if machine
+            .settings
+            .launch_profile
+            .as_mut()
+            .and_then(|profile| profile.reasoning.take())
+            .is_some()
+        {
+            write(&path, &machine)?;
+        }
+        Ok(result)
+    })
+}
+
 fn collect_policy(path: &Path, name: &str) -> io::Result<Machine> {
     // An assignment-only agents.json has no PM policy. Reading it as a
     // default PmPrefs would discard the first PM's explicit settings.
@@ -167,6 +199,16 @@ fn read(path: &Path) -> io::Result<Machine> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => migrate(path),
         Err(error) => Err(error),
     }
+}
+
+/// Saving only auto-start policy does not designate a PM or a coding tool.
+pub(crate) fn has_pm_source() -> io::Result<bool> {
+    let path = gwt_core::paths::gwt_home().join("machine-state/pm-settings.json");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let machine = read(&path)?;
+    Ok(machine.adopted_from.is_some() || machine.settings.launch_profile.is_some())
 }
 
 fn write(path: &Path, machine: &Machine) -> io::Result<()> {

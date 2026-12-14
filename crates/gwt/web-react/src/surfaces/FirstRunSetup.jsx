@@ -108,19 +108,7 @@ export function FirstRunSetup({ store, actions }) {
               <span className="gwt-setup__row-title" id="gwt-setup-pm-label">{pm.row}</span>
               <span className="gwt-setup__row-detail">{pm.rowDetail}</span>
             </div>
-            <div className="gwt-setup__choices" role="radiogroup" aria-labelledby="gwt-setup-pm-label">
-              {pm.options.map(option => (
-                <label className="gwt-setup__choice" key={option.value} data-checked={String(pm.choice === option.value)}>
-                  <input
-                    type="radio"
-                    name="gwt-setup-pm"
-                    value={option.value}
-                    checked={pm.choice === option.value}
-                    onChange={() => actions.choose(option.value)}
-                  />
-                  <span>{option.label}</span>
-                </label>
-              ))}
+            <div className="gwt-setup__choices">
               {pm.naming ? (
                 // Uncontrolled, so an IME composition is never interrupted.
                 <input
