@@ -6984,14 +6984,19 @@ def _report_submission_size(submission: dict) -> int:
     return len(json.dumps(wire, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
 
 
+class _ReportDigestMismatch(ValueError):
+    """A version 2 journal line whose payload no longer matches its digest."""
+
+
 def _versioned_report_cards(envelope: Any, requests: set[str]) -> list[dict]:
     """Check the journal wire and project saved cards, without rerunning posting policy."""
     _report_fields(envelope, {"journal_schema", "payload", "payload_sha256"})
     payload = envelope["payload"]
     if (type(envelope["journal_schema"]) is not int or envelope["journal_schema"] != 2
-            or not isinstance(payload, str) or not isinstance(envelope["payload_sha256"], str)
-            or hashlib.sha256(payload.encode("utf-8")).hexdigest() != envelope["payload_sha256"]):
+            or not isinstance(payload, str) or not isinstance(envelope["payload_sha256"], str)):
         raise ValueError("invalid or unsupported PM report journal envelope")
+    if hashlib.sha256(payload.encode("utf-8")).hexdigest() != envelope["payload_sha256"]:
+        raise _ReportDigestMismatch("PM report journal payload does not match its digest")
     transaction = json.loads(payload, parse_constant=_reject_non_json_constant, object_pairs_hook=_report_json_object)
     _report_fields(transaction, {"submission", "receipt"})
     submission, receipt = transaction["submission"], transaction["receipt"]
@@ -7075,17 +7080,43 @@ def _versioned_report_cards(envelope: Any, requests: set[str]) -> list[dict]:
     return cards
 
 
+def _report_event_keys(payload: str) -> Optional[List[tuple]]:
+    """Event identities of a skipped payload, or None when it cannot be decoded."""
+    try:
+        events = json.loads(payload)["submission"]["events"]
+        keys = [(event["episode_id"], event["event_id"]) for event in events]
+    except (ValueError, TypeError, KeyError):
+        return None
+    if not all(isinstance(value, str) for key in keys for value in key):
+        return None
+    return keys
+
+
 def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Read posted Reports and instruction-backed Q&A for this project only."""
+    records, entries, _ = _read_report_records(repo_hash)
+    return records, entries
+
+
+def _read_report_records(
+    repo_hash: str,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Read posted Reports and instruction-backed Q&A for this project only.
 
     Peer-message projections are not PM report posts and are outside this
     corpus. Reject incomplete/corrupt ledgers before changing the active index.
+
+    Issue #8612 (ruling 54 (a), as the Rust reader does for #8602): a version 2
+    line whose payload no longer matches its digest is skipped, and so is a
+    later line that cannot replay without it. Both are returned with their line
+    numbers as the third value and warned on stderr; their bytes stay in place.
     """
     if not repo_hash:
-        return [], []
+        return [], [], []
     source = _gwt_home() / "projects" / repo_hash / "project-state" / "pm-reports.jsonl"
     reports = []
     entries = []
+    unreadable: List[Dict[str, Any]] = []
     try:
         content = source.read_bytes()
     except FileNotFoundError:
@@ -7099,11 +7130,49 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
                 raise ValueError("incomplete PM report record (missing newline)")
             seen = set()
             requests = set()
-            for line in text.split("\n"):
+            # The revision each event reached through replayed lines, and the
+            # skipped line an event traces back to (the Rust reader's replay).
+            revisions: Dict[tuple, int] = {}
+            tainted: Dict[tuple, int] = {}
+            undecoded_skip: Optional[int] = None
+            for number, line in enumerate(text.split("\n"), 1):
                 if not line.strip():
                     continue
                 row = json.loads(line, parse_constant=_reject_non_json_constant, object_pairs_hook=_report_json_object)
-                cards = _versioned_report_cards(row, requests) if isinstance(row, dict) and "journal_schema" in row else [row]
+                if isinstance(row, dict) and "journal_schema" in row:
+                    try:
+                        cards = _versioned_report_cards(row, requests)
+                    except _ReportDigestMismatch:
+                        keys = _report_event_keys(row["payload"])
+                        if keys is None:
+                            undecoded_skip = undecoded_skip or number
+                        else:
+                            for key in keys:
+                                tainted.setdefault(key, number)
+                        unreadable.append({"line": number, "reason": "digest_mismatch"})
+                        continue
+                    transaction = json.loads(row["payload"])
+                    pairs = list(zip(transaction["submission"]["events"], transaction["receipt"]["decisions"]))
+                    keys = [(event["episode_id"], event["event_id"]) for event, _ in pairs]
+                    if any(event["expected_revision"] != revisions.get(key, 0)
+                           for (event, _), key in zip(pairs, keys)):
+                        origins = [tainted[key] for key in keys if key in tainted]
+                        origin = min(origins) if origins else undecoded_skip
+                        # A stale line that builds on no skipped line keeps the
+                        # reader's existing behaviour.
+                        if origin is not None:
+                            requests.discard(transaction["submission"]["request_id"])
+                            for key in keys:
+                                tainted.setdefault(key, origin)
+                            unreadable.append({
+                                "line": number, "reason": "depends_on_unreadable", "depends_on": origin,
+                            })
+                            continue
+                    for (_, decision), key in zip(pairs, keys):
+                        if decision["reason"] != "unchanged":
+                            revisions[key] = decision["revision"]
+                else:
+                    cards = [row]
                 for report in cards:
                     if (
                         not isinstance(report, dict)
@@ -7140,6 +7209,12 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
             })
         except (OSError, UnicodeDecodeError, ValueError) as error:
             raise ValueError(f"invalid PM report corpus: {source}: {error}") from error
+        if unreadable:
+            print(
+                "Warning: PM report journal lines were skipped as unreadable: "
+                f"{[entry['line'] for entry in unreadable]} ({source}); their bytes are preserved",
+                file=sys.stderr,
+            )
 
     instructions, instruction_entries = _load_user_instruction_records(repo_hash)
     entries.extend(instruction_entries)
@@ -7170,7 +7245,7 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
             },
         })
     entries.sort(key=lambda entry: entry["path"])
-    return records, entries
+    return records, entries, unreadable
 
 
 def action_index_reports_v2(
@@ -7181,10 +7256,13 @@ def action_index_reports_v2(
     qos: str = "interactive",
 ) -> dict:
     """Index one document per posted report using the shared document diff."""
-    records, entries = _load_report_records(repo_hash)
-    return _index_repo_records_v2(
+    records, entries, unreadable = _read_report_records(repo_hash)
+    result = _index_repo_records_v2(
         repo_hash, "reports", records, entries, mode, db_root, project_root, qos,
     )
+    if isinstance(result, dict):
+        result["unreadable_lines"] = unreadable
+    return result
 
 
 def _extract_discussion_field(body: str, field: str) -> str:
