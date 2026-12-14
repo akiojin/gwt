@@ -470,8 +470,8 @@ pub(crate) fn resolve_pm(
     };
     let member = resolve_member(observed).ok_or("registered PM member is unavailable")?;
     if let Some((assigned_member, assignment)) = assigned {
-        if assigned_member != &member || pm_project.member_id.as_ref() != Some(&member) {
-            return Err("PM assignment disagrees with the selected or registered member".into());
+        if assigned_member != &member {
+            return Err("PM assignment disagrees with the registered member".into());
         }
         if assignment.session_id.as_deref() != Some(registration.session_id.as_str()) {
             return Err("PM assignment names another Session than pm.json".into());

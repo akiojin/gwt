@@ -356,14 +356,17 @@ fn ac1_every_registered_pm_converts_including_legacy_members_and_missing_account
 }
 
 #[test]
-fn reaped_pm_keeps_the_original_conversation_after_selecting_a_successor() {
+fn selecting_a_successor_preserves_the_registered_pm_before_and_after_reaping() {
     let fixture = build();
     let registry_path = fixture.home.join("machine-state/agent-registry.json");
     let mut registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
     let successor = member_id(PM_CASES[2].key);
+    // Reap both legacy and current reservations, and keep a third one intact.
     for case in &PM_CASES[..2] {
+        registry["project_assignments"][case.key] = json!({});
+    }
+    for case in [&PM_CASES[0], &PM_CASES[1], &PM_CASES[3]] {
         let key = case.key;
-        registry["project_assignments"][key] = json!({});
         registry["pm_projects"][key]["member_id"] = json!(successor);
         write_json(&registry_path, &registry);
 
@@ -373,7 +376,9 @@ fn reaped_pm_keeps_the_original_conversation_after_selecting_a_successor() {
         );
         let project = agents(&fixture, key);
         assert_eq!(project.pm_member_id.as_ref(), Some(&successor));
-        assert_eq!(project.pm.unwrap().member_id, member_id(key));
+        let pm = project.pm.unwrap();
+        assert_eq!(pm.member_id, member_id(key));
+        assert_eq!(pm.session_id, pm_session_id(key));
     }
 }
 

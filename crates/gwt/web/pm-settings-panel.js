@@ -239,7 +239,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     // the button live invites people to press it repeatedly while nothing changes.
     if (pmState.kind === "blocked") {
       view.restart.disabled = true;
-      view.restartNew.disabled = true;
+      view.restartNew.disabled = !canEdit() || state.startBlock.kind !== "registration_review";
     }
     view.intervalError.hidden = true;
     view.intervalError.textContent = "";
@@ -408,8 +408,10 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!canEdit()) return;
       // Guard the action as well as the control: a stale render or a
       // programmatic click must not spend a restart on a block it cannot clear.
-      if (state.startBlock && !state.startBlock.restartClearsIt) return;
-      if (!ask(newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM)) return;
+      const review = newConversation && state.startBlock?.kind === "registration_review";
+      if (state.startBlock && !state.startBlock.restartClearsIt && !review) return;
+      const question = newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM;
+      if (!ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question)) return;
       dispatch(newConversation
         ? { kind: "restart_pm_agent", new_conversation: true }
         : { kind: "restart_pm_agent" });

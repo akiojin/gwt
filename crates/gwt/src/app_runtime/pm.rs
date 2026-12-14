@@ -1147,6 +1147,14 @@ impl AppRuntime {
             .and_then(|prefs| prefs.registration);
         let mut events = Vec::new();
         let mut restart_source = None;
+        if new_conversation && registration.is_none() {
+            if let Ok(Some(review)) = pm_registry::pending_pm_review(&prefs_path) {
+                if let Err(error) = pm_registry::set_aside_pm_review(&prefs_path, &review) {
+                    tracing::warn!(%error, "failed to set aside an unverified PM registration");
+                    return Vec::new();
+                }
+            }
+        }
         if let Some(registration) = registration {
             match pm_registry::deregister_pm(&prefs_path, &registration.session_id) {
                 Ok((_, true)) => self.sync_pm_session_cache(&project_root, None),

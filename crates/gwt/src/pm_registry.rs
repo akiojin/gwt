@@ -469,7 +469,7 @@ impl PmStartBlockKind {
                 "Finish the project migration for this tab, then reopen the project."
             }
             Self::RegistrationReview => {
-                "Review the quarantined Project Manager registration in Agents before restarting."
+                "Choose Restart with New Conversation to leave the unverified registration in the migration backup."
             }
             Self::PrefsUnreadable => {
                 "Repair the project store's agents.json, then reopen the project."
@@ -5639,6 +5639,40 @@ pub fn pending_pm_review(path: &Path) -> io::Result<Option<crate::agents_migrati
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Only an explicit new conversation can set aside an unverified registration.
+/// The Session, migration backup and current assignment remain untouched.
+pub fn set_aside_pm_review(
+    path: &Path,
+    expected: &crate::agents_migration::PmReview,
+) -> io::Result<()> {
+    with_pm_prefs_lock(path, || {
+        crate::agent_registry::with_agents_file_lock(path, || {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
+            if !doc["registration"].is_null() || pending_pm_review(path)?.as_ref() != Some(expected)
+            {
+                return Err(io::Error::other(
+                    "PM registration changed. Refresh before restarting.",
+                ));
+            }
+            let fields = doc
+                .as_object_mut()
+                .ok_or_else(|| io::Error::other("Invalid PM state"))?;
+            fields.remove("pm_review");
+            if fields
+                .get("start_block")
+                .is_some_and(|b| b["kind"] == "registration_review")
+            {
+                fields.remove("start_block");
+            }
+            durable_atomic_write(
+                path,
+                &serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?,
+            )
+        })
+    })
 }
 
 /// FR-001 singleton gate: register `candidate` unless a live PM already

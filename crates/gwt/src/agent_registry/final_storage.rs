@@ -16,8 +16,15 @@ fn generation_id(key: &str, agents: &ProjectAgents) -> io::Result<String> {
 }
 
 pub(super) fn read_standalone(key: &str, generation: &str) -> io::Result<ProjectAgents> {
-    let file: Value =
-        serde_json::from_slice(&fs::read(record_path(key))?).map_err(io::Error::other)?;
+    decode_standalone(key, generation, &fs::read(record_path(key))?)
+}
+
+pub(super) fn decode_standalone(
+    key: &str,
+    generation: &str,
+    bytes: &[u8],
+) -> io::Result<ProjectAgents> {
+    let file: Value = serde_json::from_slice(bytes).map_err(io::Error::other)?;
     let agents: ProjectAgents =
         serde_json::from_value(file["standalone"][generation].clone()).map_err(io::Error::other)?;
     if generation_id(key, &agents)? != generation {
@@ -194,7 +201,7 @@ fn backup(file: &Path) -> PathBuf {
     file.with_extension("schema5-backup.json")
 }
 
-fn pm_keys() -> io::Result<BTreeSet<String>> {
+fn project_keys_with(file: fn(&str) -> PathBuf) -> io::Result<BTreeSet<String>> {
     let mut keys = BTreeSet::new();
     let dir = gwt_core::paths::gwt_projects_dir();
     if !dir.try_exists()? {
@@ -206,7 +213,7 @@ fn pm_keys() -> io::Result<BTreeSet<String>> {
             continue;
         }
         let key = entry.file_name().to_string_lossy().into_owned();
-        if ProjectKey::parse(&key).is_ok() && old_pm(&key).try_exists()? {
+        if ProjectKey::parse(&key).is_ok() && file(&key).try_exists()? {
             keys.insert(key);
         }
     }
@@ -250,7 +257,7 @@ fn read_registry(file: &Path) -> io::Result<Option<Registry>> {
 }
 
 fn conversion_keys() -> io::Result<BTreeSet<String>> {
-    let mut projects = pm_keys()?;
+    let mut projects = project_keys_with(old_pm)?;
     if let Some(registry) = read_registry(&old_core())? {
         projects.extend(registry.sources.into_keys());
         projects.extend(registry.pm_projects.into_keys());
@@ -479,6 +486,10 @@ pub fn migrate_to_final_storage() -> io::Result<bool> {
         if registry.store.project_records
             && registry
                 .pm_projects
+                .values()
+                .all(|pm| pm.legacy_sessions.is_empty())
+            && registry
+                .pm_projects
                 .keys()
                 .chain(registry.project_assignments.keys())
                 .all(|key| registry.enrolled(key))
@@ -518,7 +529,9 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
             "Stop all Agents and verify that no Session is live before restoring schema 5",
         ));
     }
-    let _writers = writer_guards(&plan.projects)?;
+    let mut keys = project_keys_with(record_path)?;
+    keys.extend(plan.projects.iter().cloned());
+    let _writers = writer_guards(&keys)?;
     if plan.core {
         read_registry(&backup(&old_core()))?.ok_or_else(|| invalid("Missing Agent backup"))?;
     }
@@ -534,18 +547,34 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
     }
     // On a retry the live roster may already have been removed. Derive the
     // same set of later enrollments from the saved core on every attempt.
-    let mut later = BTreeSet::new();
+    // PM preferences alone can create agents.json without a roster entry.
+    // Only actual Issues enrollments own the corresponding mirrors.
+    let mut later = keys
+        .difference(&plan.projects)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut enrolled = BTreeSet::new();
     if let Some(bytes) = raw(&archived)? {
         let core: Core = serde_json::from_str(&bytes).map_err(io::Error::other)?;
         for key in core.sources.keys().chain(core.standalone.keys()) {
             ProjectKey::parse(key).map_err(|e| invalid(e.to_string()))?;
             if !plan.projects.contains(key) {
                 later.insert(key.clone());
+                if core.sources.contains_key(key) {
+                    enrolled.insert(key.clone());
+                }
             }
         }
     }
+    let later_files = |key: &str| -> io::Result<Vec<PathBuf>> {
+        let mut files = vec![record_path(key)];
+        if enrolled.contains(key) {
+            files.extend(mirrors(key)?);
+        }
+        Ok(files)
+    };
     for key in &later {
-        for file in mirrors(key)?.into_iter().chain([record_path(key)]) {
+        for file in later_files(key)? {
             if file.try_exists()? {
                 write(&file.with_extension("pre-rollback.json"), &fs::read(&file)?)?;
             }
@@ -569,7 +598,7 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
     }
     write_plan(&rolling_back(), &plan)?;
     for key in later {
-        for file in mirrors(&key)?.into_iter().chain([record_path(&key)]) {
+        for file in later_files(&key)? {
             clear_marker(&file)?;
         }
         clear_marker(&record_unconfirmed_path(&key))?;

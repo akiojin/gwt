@@ -409,7 +409,10 @@ fn run_daemon_hook_inner<E: CliEnv>(
         let _ = writeln!(env.stderr(), "gwtd hook: unknown hook '{name}'");
         return Ok(2);
     };
-    if matches!(kind, HookKind::Event | HookKind::ProviderEvent) {
+    if matches!(
+        kind,
+        HookKind::Event | HookKind::ProviderEvent | HookKind::BoardReminder
+    ) {
         if let Some(path) = resident_pm_prefs(env.repo_path()) {
             // An unconverted registration cannot be treated as an ordinary Session.
             crate::agent_registry::require_pm_storage_ready(&path).map_err(io_as_api_error)?;
@@ -1233,8 +1236,17 @@ mod tests {
         fs::create_dir_all(store.join("project-state")).unwrap();
         fs::write(store.join("project-state/pm.json"), "{}").unwrap();
         let mut env = TestEnv::new(nested);
-        let err = run_daemon_hook(&mut env, "event", &["SessionStart".to_string()]).unwrap_err();
-        assert!(err.to_string().contains("migration"));
+        for (kind, event) in [
+            ("event", "SessionStart"),
+            ("board-reminder", "SessionStart"),
+            ("board-reminder", "UserPromptSubmit"),
+        ] {
+            let err = run_daemon_hook(&mut env, kind, &[event.to_string()]).unwrap_err();
+            assert!(
+                err.to_string().contains("migration"),
+                "{kind} {event}: {err}"
+            );
+        }
     }
 
     #[test]
