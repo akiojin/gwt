@@ -93,6 +93,25 @@ def journal_line(payload):
     }) + "\n"
 
 
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 5])
+def test_decision_option_count_matches_rust_journal(count):
+    payload = transaction()
+    event = payload["submission"]["events"][0]
+    card = payload["receipt"]["reports"][0]
+    event["kind"] = card["kind"] = "decision"
+    payload["receipt"]["decisions"][0]["reason"] = "immediate"
+    options = ["Wait", "Investigate", "Retry", "Cancel", "Escalate"][:count]
+    event["summary"]["decision"] = {
+        "question": "Ship?", "recommendation": options[0], "reason": "CI is red", "options": options,
+    }
+    envelope = json.loads(journal_line(payload))
+    if count in (1, 5):
+        with pytest.raises(ValueError, match="invalid PM report decision options"):
+            runner._versioned_report_cards(envelope, set())
+    else:
+        assert runner._versioned_report_cards(envelope, set()) == [card]
+
+
 def boundary_transaction(omit_defaults=False):
     """One lawful routine digest at Rust's compact typed submission byte limit."""
     payload = transaction()
