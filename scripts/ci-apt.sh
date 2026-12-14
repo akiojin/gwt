@@ -143,6 +143,7 @@ MIRROR_INDEX=0
 BACKOFF_STEP=0
 CACHE_REPLAY_TRIED=0
 MIRROR_OUTAGE_REASON=""
+NO_SOURCE_INDEX=0
 
 LAST_REASON="unknown"
 LAST_ATTEMPT_BUDGET="${ATTEMPT_TIMEOUT}"
@@ -333,6 +334,17 @@ sanitize_ci_sources() {
 # runner keeps whatever its owner configured.
 SOURCES_RESTORED=0
 
+# Prints the sources apt read, so a failure that leaves apt without a package
+# candidate records the configuration it ran with.
+log_source_state() {
+  local apt_dir="${GWT_APT_ETC_DIR:-/etc/apt}" source
+  ls -la "${apt_dir}" "${apt_dir}/sources.list.d" 2>&1 | sed 's/^/[ci-apt] source-state /'
+  while IFS= read -r source; do
+    log "source-state file=${source} bytes=$(wc -c <"${source}" | tr -d ' ')"
+    grep -av '^[[:space:]]*\(#\|$\)' "${source}" | head -n 20 | sed 's/^/[ci-apt] source-state   /'
+  done < <(source_files)
+}
+
 update_fetched_nothing() {
   ! grep -aqE '^(Hit|Get|Ign|Err):[0-9]+ ' "${ATTEMPT_LOG}"
 }
@@ -344,7 +356,7 @@ restore_ubuntu_sources() {
 
   local apt_dir="${GWT_APT_ETC_DIR:-/etc/apt}"
   local os_release="${apt_dir%/*}/os-release"
-  local id="" codename="" arch source
+  local id="" codename="" arch
   if [[ -r "${os_release}" ]]; then
     id="$(sed -n 's/^ID=//p' "${os_release}" | tr -d '"')"
     codename="$(sed -n 's/^VERSION_CODENAME=//p' "${os_release}" | tr -d '"')"
@@ -352,11 +364,7 @@ restore_ubuntu_sources() {
   arch="$("${DPKG}" --print-architecture 2>/dev/null || true)"
 
   log "source-restore=needed reason=apt-get update fetched no index id=${id:-unknown} codename=${codename:-unknown} arch=${arch:-unknown}"
-  ls -la "${apt_dir}" "${apt_dir}/sources.list.d" 2>&1 | sed 's/^/[ci-apt] source-state /'
-  while IFS= read -r source; do
-    log "source-state file=${source} bytes=$(wc -c <"${source}" | tr -d ' ')"
-    grep -av '^[[:space:]]*\(#\|$\)' "${source}" | head -n 20 | sed 's/^/[ci-apt] source-state   /'
-  done < <(source_files)
+  log_source_state
 
   if [[ "${id}" != ubuntu || -z "${codename}" || "${arch}" != amd64 ]]; then
     log "source-restore=skipped reason=only an amd64 Ubuntu runner with a known release is restored"
@@ -730,9 +738,18 @@ run_once() {
     ((status == 0)) || return "${status}"
     local without_index=0
     index_missing && without_index=1
+    # Issue #8507: on a CI runner whose source could not be restored, an update
+    # that fetched nothing leaves no index either; repeating it at once cannot
+    # help, the cache replay and backoff of an outage can.
+    if update_fetched_nothing && [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+      without_index=1
+      NO_SOURCE_INDEX=1
+    fi
     run_apt_get install -y "${PACKAGES[@]}" || status=$?
-    if ((status != 0 && without_index)) && grep -aq '^E: Unable to locate package ' "${ATTEMPT_LOG}"; then
-      return "${MIRROR_UNREACHABLE}"
+    if ((status != 0)) && grep -aq '^E: Unable to locate package ' "${ATTEMPT_LOG}"; then
+      ((without_index)) && return "${MIRROR_UNREACHABLE}"
+      log "candidate-missing packages=${PACKAGES[*]} reason=apt-get update fetched an index without these packages"
+      log_source_state
     fi
     return "${status}"
   fi
@@ -781,7 +798,11 @@ run_with_retries() {
     fi
     # Issue #7081: an outage does not consume an attempt; the budget bounds it.
     if ((status == MIRROR_UNREACHABLE)); then
-      MIRROR_OUTAGE_REASON="mirror unreachable (external cause / ミラー到達不能（外部要因）): ${MIRRORS[*]} could not be reached within the ${TOTAL_DEADLINE}s budget"
+      if ((NO_SOURCE_INDEX)); then
+        MIRROR_OUTAGE_REASON="no apt source returned an index (runner source state logged above) within the ${TOTAL_DEADLINE}s budget"
+      else
+        MIRROR_OUTAGE_REASON="mirror unreachable (external cause / ミラー到達不能（外部要因）): ${MIRRORS[*]} could not be reached within the ${TOTAL_DEADLINE}s budget"
+      fi
       LAST_REASON="${MIRROR_OUTAGE_REASON}"
       log "phase=${MODE} attempt=${attempt}/${ATTEMPTS} status=mirror-unreachable mirror=${MIRRORS[MIRROR_INDEX]}"
       summarize_attempt
