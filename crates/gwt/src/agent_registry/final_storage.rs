@@ -81,6 +81,29 @@ fn rolling_back() -> PathBuf {
     marker().with_extension("rollback")
 }
 
+pub fn require_storage_ready() -> io::Result<()> {
+    require_ready()
+}
+
+pub fn require_pm_storage_ready(file: &Path) -> io::Result<()> {
+    if !file.ends_with("project-state/agents.json") {
+        return Ok(());
+    }
+    if let Some(home) = file.ancestors().nth(4) {
+        let machine = home.join("machine-state");
+        if machine.join("roster.migration.rollback").try_exists()?
+            || machine.join("roster.migration.pending").try_exists()?
+            || (!machine.join("roster.migration.json").try_exists()?
+                && ((!file.try_exists()? && file.with_file_name("pm.json").try_exists()?)
+                    || (!machine.join("roster.json").try_exists()?
+                        && machine.join("agent-registry.json").try_exists()?)))
+        {
+            return Err(invalid(UPDATE));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn require_ready() -> io::Result<()> {
     if rolling_back().try_exists()?
         || pending().try_exists()?
@@ -106,19 +129,7 @@ pub(crate) fn with_agents_file_lock<T>(
     commit: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
     with_record_lock(file, || {
-        if file.ends_with("project-state/agents.json") {
-            if let Some(home) = file.ancestors().nth(4) {
-                let machine = home.join("machine-state");
-                if machine.join("roster.migration.rollback").try_exists()?
-                    || machine.join("roster.migration.pending").try_exists()?
-                    || (!file.try_exists()?
-                        && !machine.join("roster.migration.json").try_exists()?
-                        && file.with_file_name("pm.json").try_exists()?)
-                {
-                    return Err(invalid(UPDATE));
-                }
-            }
-        }
+        require_pm_storage_ready(file)?;
         commit()
     })
 }
@@ -159,7 +170,8 @@ struct Migration {
     version: u32,
     core: bool,
     projects: BTreeSet<String>,
-    pm: BTreeSet<String>,
+    // Missing keys had no PM file. Rollback removes only the fence there.
+    pm: BTreeMap<String, String>,
     /// A missing backup must never be mistaken for a mirror absent at cutover.
     mirrors: BTreeMap<String, [Option<String>; 2]>,
 }
@@ -208,7 +220,7 @@ fn load_plan(file: &Path) -> io::Result<Migration> {
             .projects
             .iter()
             .any(|key| ProjectKey::parse(key).is_err())
-        || !plan.pm.is_subset(&plan.projects)
+        || !plan.pm.keys().all(|key| plan.projects.contains(key))
         || !plan.projects.iter().eq(plan.mirrors.keys())
     {
         return Err(invalid("Unsupported or invalid Agent migration manifest"));
@@ -221,13 +233,40 @@ fn write_plan(file: &Path, plan: &Migration) -> io::Result<()> {
 }
 
 fn read_registry(file: &Path) -> io::Result<Option<Registry>> {
-    raw(file)?
-        .map(|core| decode_registry(&core, Mirrors::All, &|key| raw(&legacy_record(key))))
-        .transpose()
+    let Some(bytes) = raw(file)? else {
+        return Ok(None);
+    };
+    let schema: StorageSchema = serde_json::from_str(&bytes).map_err(io::Error::other)?;
+    reject_newer_schema(schema.schema_version)?;
+    let source = |key: &str| raw(&legacy_record(key));
+    if schema.schema_version >= SPLIT_SCHEMA_VERSION {
+        let (registry, _) = decode_split(&bytes, Mirrors::All, &source, |key| {
+            legacy_record(key).with_extension("snapshots.json")
+        })?;
+        Ok(Some(registry))
+    } else {
+        decode_registry(&bytes, Mirrors::All, &source).map(Some)
+    }
 }
 
-fn prepare(pm: BTreeSet<String>) -> io::Result<Migration> {
-    let mut projects = pm.clone();
+fn conversion_keys() -> io::Result<BTreeSet<String>> {
+    let mut projects = pm_keys()?;
+    if let Some(registry) = read_registry(&old_core())? {
+        projects.extend(registry.sources.into_keys());
+        projects.extend(registry.pm_projects.into_keys());
+        projects.extend(registry.project_assignments.into_keys());
+        projects.extend(registry.store.histories.into_keys());
+    }
+    Ok(projects)
+}
+
+fn prepare(projects: BTreeSet<String>) -> io::Result<Migration> {
+    if conversion_keys()? != projects {
+        return Err(invalid(
+            "Agent projects changed during migration; retry startup",
+        ));
+    }
+    let mut pm = BTreeMap::new();
     let core = old_core().try_exists()?;
     if core {
         if path().try_exists()? {
@@ -235,11 +274,6 @@ fn prepare(pm: BTreeSet<String>) -> io::Result<Migration> {
                 "Both an unmigrated registry and a roster exist; refusing to overwrite either",
             ));
         }
-        let registry =
-            read_registry(&old_core())?.ok_or_else(|| invalid("Missing Agent registry"))?;
-        projects.extend(registry.sources.keys().cloned());
-        projects.extend(registry.pm_projects.keys().cloned());
-        projects.extend(registry.project_assignments.keys().cloned());
         write(&backup(&old_core()), &fs::read(old_core())?)?;
     }
     let mut saved_mirrors = BTreeMap::new();
@@ -249,8 +283,10 @@ fn prepare(pm: BTreeSet<String>) -> io::Result<Migration> {
                 "Project {key} already has Agent state; refusing to overwrite it"
             )));
         }
-        if pm.contains(key) {
-            write(&backup(&old_pm(key)), &fs::read(old_pm(key))?)?;
+        if old_pm(key).try_exists()? {
+            let bytes = fs::read(old_pm(key))?;
+            pm.insert(key.clone(), hex::encode(Sha256::digest(&bytes)));
+            write(&backup(&old_pm(key)), &bytes)?;
         }
         let mut hashes = [None, None];
         for (index, file) in mirrors(key)?.into_iter().enumerate() {
@@ -278,9 +314,17 @@ fn mirrors(key: &str) -> io::Result<[PathBuf; 2]> {
     Ok([prefs.clone(), prefs.with_extension("committed.json")])
 }
 
+fn pm_backup(key: &str, expected: &str) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(backup(&old_pm(key)))?;
+    if hex::encode(Sha256::digest(&bytes)) != expected {
+        return Err(invalid(format!("Changed PM backup for {key}")));
+    }
+    Ok(bytes)
+}
+
 fn migrate_project(key: &str, plan: &Migration, registry: Option<&Registry>) -> io::Result<()> {
-    let mut doc = if plan.pm.contains(key) {
-        let bytes = fs::read(backup(&old_pm(key)))?;
+    let mut doc = if let Some(expected) = plan.pm.get(key) {
+        let bytes = pm_backup(key, expected)?;
         serde_json::from_slice::<Map<String, Value>>(&bytes).unwrap_or_else(|_| {
             Map::from_iter([(
                 "pm_review".into(),
@@ -314,6 +358,7 @@ fn migrate_project(key: &str, plan: &Migration, registry: Option<&Registry>) -> 
         &view,
         &assignments,
         &sessions.iter().collect::<Vec<_>>(),
+        |id| registry.and_then(|r| resolve(r, key, id).ok()),
     );
     if let Some(reason) = prefs
         .as_ref()
@@ -332,6 +377,17 @@ fn migrate_project(key: &str, plan: &Migration, registry: Option<&Registry>) -> 
                 "reason":reason, "quarantine":"pm.schema5-backup.json"
             }),
         );
+    }
+    if let Some(reason) = doc
+        .get("pm_review")
+        .and_then(|r| r.get("reason"))
+        .and_then(Value::as_str)
+    {
+        let hold = crate::pm_registry::PmStartBlock::new(
+            crate::pm_registry::PmStartBlockKind::RegistrationReview,
+            reason,
+        );
+        doc.insert("start_block".into(), json!(hold));
     }
     if let Some(settings) = doc.get_mut("settings").and_then(Value::as_object_mut) {
         for field in ["auto_start", "loop_interval_secs", "launch_profile"] {
@@ -361,6 +417,8 @@ fn writer_guards(
     // writers still use agent-registry.lock for the whole transaction.
     let mut locks = Vec::new();
     for key in keys {
+        // A PM-only member may have been selected before the first launch.
+        fs::create_dir_all(record_path(key).parent().expect("project state directory"))?;
         locks.push(NamedFileLock::acquire(
             &old_pm(key).with_extension("lock"),
             "migrate PM",
@@ -392,8 +450,8 @@ pub fn migrate_to_final_storage() -> io::Result<bool> {
         .then(|| load_plan(&pending()))
         .transpose()?;
     let keys = match &previous {
-        Some(plan) => plan.pm.clone(),
-        None => pm_keys()?,
+        Some(plan) => plan.projects.clone(),
+        None => conversion_keys()?,
     };
     if !keys.is_empty() {
         crate::pm_registry::migrate_legacy_pm_settings(&gwt_core::paths::gwt_home())?;
@@ -403,16 +461,18 @@ pub fn migrate_to_final_storage() -> io::Result<bool> {
         Some(plan) => plan,
         None => prepare(keys)?,
     };
-    let registry = if plan.core {
+    // Only converted installations fence retired paths. No ordinary writer
+    // creates a fence, even when a project is first opened after cutover.
+    if plan.core || !plan.projects.is_empty() {
         write(&old_core(), FENCE)?;
+    }
+    let registry = if plan.core {
         read_registry(&backup(&old_core()))?
     } else {
         None
     };
-    for key in &plan.pm {
-        write(&old_pm(key), PM_FENCE)?;
-    }
     for key in &plan.projects {
+        write(&old_pm(key), PM_FENCE)?;
         migrate_project(key, &plan, registry.as_ref())?;
     }
     if let Some(mut registry) = registry {
@@ -425,6 +485,9 @@ pub fn migrate_to_final_storage() -> io::Result<bool> {
         {
             write(&path(), &fs::read(backup(&old_core()))?)?;
         } else {
+            // A previous attempt may have published a roster whose standalone
+            // generations have just been rebuilt from the original inputs.
+            clear_marker(&path())?;
             registry.store.split = true;
             registry.store.project_records = true;
             move_history_to_projects(&mut registry);
@@ -455,14 +518,37 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
             "Stop all Agents and verify that no Session is live before restoring schema 5",
         ));
     }
-    let _writers = writer_guards(&plan.pm)?;
+    let _writers = writer_guards(&plan.projects)?;
     if plan.core {
         read_registry(&backup(&old_core()))?.ok_or_else(|| invalid("Missing Agent backup"))?;
-        if !retry {
-            write(
-                &path().with_extension("pre-rollback.json"),
-                &fs::read(path())?,
-            )?;
+    }
+    let archived = path().with_extension("pre-rollback.json");
+    if !retry {
+        if path().try_exists()? {
+            write(&archived, &fs::read(path())?)?;
+        } else if plan.core {
+            return Err(invalid("Missing migrated roster"));
+        } else {
+            clear_marker(&archived)?;
+        }
+    }
+    // On a retry the live roster may already have been removed. Derive the
+    // same set of later enrollments from the saved core on every attempt.
+    let mut later = BTreeSet::new();
+    if let Some(bytes) = raw(&archived)? {
+        let core: Core = serde_json::from_str(&bytes).map_err(io::Error::other)?;
+        for key in core.sources.keys().chain(core.standalone.keys()) {
+            ProjectKey::parse(key).map_err(|e| invalid(e.to_string()))?;
+            if !plan.projects.contains(key) {
+                later.insert(key.clone());
+            }
+        }
+    }
+    for key in &later {
+        for file in mirrors(key)?.into_iter().chain([record_path(key)]) {
+            if file.try_exists()? {
+                write(&file.with_extension("pre-rollback.json"), &fs::read(&file)?)?;
+            }
         }
     }
     for key in &plan.projects {
@@ -473,8 +559,8 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
                 )));
             }
         }
-        if plan.pm.contains(key) {
-            fs::metadata(backup(&old_pm(key)))?;
+        if let Some(expected) = plan.pm.get(key) {
+            pm_backup(key, expected)?;
         }
         let file = record_path(key);
         if !retry && file.try_exists()? {
@@ -482,9 +568,17 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
         }
     }
     write_plan(&rolling_back(), &plan)?;
+    for key in later {
+        for file in mirrors(&key)?.into_iter().chain([record_path(&key)]) {
+            clear_marker(&file)?;
+        }
+        clear_marker(&record_unconfirmed_path(&key))?;
+    }
     for key in &plan.projects {
-        if plan.pm.contains(key) {
-            write(&old_pm(key), &fs::read(backup(&old_pm(key)))?)?;
+        if let Some(expected) = plan.pm.get(key) {
+            write(&old_pm(key), &pm_backup(key, expected)?)?;
+        } else {
+            clear_marker(&old_pm(key))?;
         }
         for file in mirrors(key)? {
             match raw(&backup(&file))? {
@@ -493,11 +587,14 @@ pub fn restore_schema5() -> io::Result<RegistryStatus> {
             }
         }
         clear_marker(&record_path(key))?;
+        clear_marker(&record_unconfirmed_path(key))?;
     }
     if plan.core {
         write(&old_core(), &fs::read(backup(&old_core()))?)?;
-        clear_marker(&path())?;
+    } else {
+        clear_marker(&old_core())?;
     }
+    clear_marker(&path())?;
     clear_marker(&marker())?;
     clear_marker(&pending())?;
     clear_marker(&rolling_back())?;

@@ -733,6 +733,11 @@ The desktop app or a newly started daemon migrates the Agent roster to
 `project-state/agents.json`. If a CLI update reports that migration is required,
 start the new desktop app or daemon first.
 
+The one-time conversion blocks older writers at the old registry path and
+each converted project's `pm.json`, even if those files were absent.
+Rollback removes these placeholders where no file existed. New installations
+and projects added later have no placeholders. Use only updated clients there.
+
 To return to Agent registry schema 5, stop all Agents, the desktop app, and
 daemons. Use the **current** `gwtd` to restore the pre-migration state.
 **Changes made to the new stores after migration will not carry over.**

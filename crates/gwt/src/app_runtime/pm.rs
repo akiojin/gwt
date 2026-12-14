@@ -523,9 +523,26 @@ impl AppRuntime {
                 return Vec::new();
             }
         };
-        if !matches!(pm_registry::pending_pm_review(&prefs_path), Ok(None)) {
-            tracing::warn!(path = %prefs_path.display(), "PM registration needs review in Agents");
-            return Vec::new();
+        match pm_registry::pending_pm_review(&prefs_path) {
+            Ok(None) => {}
+            Ok(Some(review)) => {
+                tracing::warn!(path = %prefs_path.display(), reason = %review.reason, "PM registration needs review in Agents");
+                Self::record_pm_start_block(
+                    &project_root,
+                    pm_registry::PmStartBlockKind::RegistrationReview,
+                    review.reason,
+                );
+                return Vec::new();
+            }
+            Err(error) => {
+                tracing::warn!(path = %prefs_path.display(), %error, "could not read PM registration review");
+                Self::record_pm_start_block(
+                    &project_root,
+                    pm_registry::PmStartBlockKind::PrefsUnreadable,
+                    format!("{} could not be read: {error}", prefs_path.display()),
+                );
+                return Vec::new();
+            }
         }
         let mut lineage = vec!["pm".to_string()];
         lineage.extend(

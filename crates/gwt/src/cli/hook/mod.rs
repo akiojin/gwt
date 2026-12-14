@@ -90,23 +90,21 @@ pub(crate) fn is_resident_pm_worktree(worktree: &std::path::Path) -> bool {
     })
 }
 
+fn resident_pm_prefs(worktree: &std::path::Path) -> Option<std::path::PathBuf> {
+    worktree.ancestors().find_map(|root| {
+        if !crate::pm_registry::is_canonical_pm_worktree(root) {
+            return None;
+        }
+        Some(root.parent()?.parent()?.join("project-state/agents.json"))
+    })
+}
+
 /// PM prompt context belongs to the registered Session, even when another
 /// Session invokes a hook from the canonical PM worktree.
 pub(crate) fn is_resident_pm_session(worktree: &std::path::Path, session_id: Option<&str>) -> bool {
-    let Some(session_id) = session_id else {
-        return false;
-    };
-    worktree.ancestors().any(|root| {
-        crate::pm_registry::is_canonical_pm_worktree(root)
-            && root
-                .parent()
-                .and_then(std::path::Path::parent)
-                .is_some_and(|project| {
-                    crate::pm_registry::session_is_registered_pm(
-                        &project.join("project-state/agents.json"),
-                        session_id,
-                    )
-                })
+    session_id.is_some_and(|id| {
+        resident_pm_prefs(worktree)
+            .is_some_and(|path| crate::pm_registry::session_is_registered_pm(&path, id))
     })
 }
 
@@ -411,6 +409,12 @@ fn run_daemon_hook_inner<E: CliEnv>(
         let _ = writeln!(env.stderr(), "gwtd hook: unknown hook '{name}'");
         return Ok(2);
     };
+    if matches!(kind, HookKind::Event | HookKind::ProviderEvent) {
+        if let Some(path) = resident_pm_prefs(env.repo_path()) {
+            // An unconverted registration cannot be treated as an ordinary Session.
+            crate::agent_registry::require_pm_storage_ready(&path).map_err(io_as_api_error)?;
+        }
+    }
     let stdin = env.read_stdin().map_err(io_as_api_error)?;
 
     fn emit_hook_output<E: CliEnv>(env: &mut E, output: &HookOutput) -> i32 {
@@ -1217,6 +1221,20 @@ mod tests {
 
         assert_eq!(event.tool_name.as_deref(), Some("Bash"));
         assert_eq!(event.command(), Some("ls"));
+    }
+
+    #[test]
+    fn pm_hook_refuses_unmigrated_registration_before_dispatch() {
+        let temp = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let store = gwt_core::paths::gwt_projects_dir().join("123456789abcdef0");
+        let nested = store.join("pm/worktree/nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(store.join("project-state")).unwrap();
+        fs::write(store.join("project-state/pm.json"), "{}").unwrap();
+        let mut env = TestEnv::new(nested);
+        let err = run_daemon_hook(&mut env, "event", &["SessionStart".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("migration"));
     }
 
     #[test]

@@ -99,6 +99,11 @@ fn collect_policy(path: &Path, name: &str) -> io::Result<Machine> {
             continue;
         }
         let project = entry.path().join("project-state").join(name);
+        // A first write in project A must not commit defaults while B's
+        // pre-cutover policy still awaits adoption by the migration.
+        if name == "agents.json" {
+            crate::agent_registry::require_pm_storage_ready(&project)?;
+        }
         if !project.is_file() {
             continue;
         }
@@ -191,6 +196,7 @@ pub(super) fn with_lock<T>(
         return operation();
     };
     with_pm_prefs_lock(&path, || {
+        crate::agent_registry::require_pm_storage_ready(project)?;
         if !path.try_exists()? {
             write(&path, &migrate(&path)?)?;
         }
@@ -222,6 +228,7 @@ pub(super) fn ensure_migrated(project: &Path, initial: Option<&PmSettings>) -> i
     let Some(path) = machine_path(project) else {
         return Ok(());
     };
+    crate::agent_registry::require_pm_storage_ready(project)?;
     if path.try_exists()? {
         return Ok(());
     }
@@ -241,6 +248,7 @@ pub(super) fn notice(project: &Path) -> io::Result<Option<String>> {
     let Some(path) = machine_path(project) else {
         return Ok(None);
     };
+    crate::agent_registry::require_pm_storage_ready(project)?;
     if path.try_exists()? {
         let prior = read(&path)?;
         if prior.notified || prior.alternatives.is_empty() {

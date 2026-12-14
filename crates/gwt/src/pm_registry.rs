@@ -433,13 +433,15 @@ pub struct PmWorktreeFreshness {
 /// The gate has several early returns. Most are transient or intentional — an
 /// `auto_start` opt-out, a pane close still finalizing, the crash-loop backoff
 /// floor — and the explicit Restart path deliberately bypasses them. These
-/// three are different: the condition lives outside the gate, so pressing
+/// permanent blocks are different: the condition lives outside the gate, so pressing
 /// Restart runs the same refusal again and nothing changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PmStartBlockKind {
     /// The tab is not a migration-clear Git project.
     MigrationPending,
+    /// Registration ownership could not be verified at storage cutover.
+    RegistrationReview,
     /// `agents.json` could not be read, so the gate cannot know what to start.
     PrefsUnreadable,
     /// Issue #3607: another project store in this repository already owns the
@@ -465,6 +467,9 @@ impl PmStartBlockKind {
         match self {
             Self::MigrationPending => {
                 "Finish the project migration for this tab, then reopen the project."
+            }
+            Self::RegistrationReview => {
+                "Review the quarantined Project Manager registration in Agents before restarting."
             }
             Self::PrefsUnreadable => {
                 "Repair the project store's agents.json, then reopen the project."
@@ -5361,6 +5366,7 @@ pub fn take_pm_settings_migration_notice(root: &Path) -> io::Result<Option<Strin
 }
 
 fn read_project_prefs(path: &Path) -> io::Result<PmPrefs> {
+    crate::agent_registry::require_pm_storage_ready(path)?;
     if !path.exists() {
         return Ok(PmPrefs::default());
     }
@@ -6259,6 +6265,7 @@ mod tests {
     fn every_start_block_kind_names_its_own_required_operation() {
         let kinds = [
             PmStartBlockKind::MigrationPending,
+            PmStartBlockKind::RegistrationReview,
             PmStartBlockKind::PrefsUnreadable,
             PmStartBlockKind::AnotherStoreOwnsThePm,
         ];
@@ -8906,6 +8913,27 @@ mod tests {
             fs::read_link(&scratch).expect("scratch root link target"),
             original_target
         );
+    }
+
+    #[test]
+    fn pm_pause_before_cutover_cannot_seed_or_shadow_legacy_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        let project = pm_prefs_path_for_repo_path(&repo);
+        let legacy = project.with_file_name("pm.json");
+        let machine = gwt_core::paths::gwt_home().join("machine-state/pm-settings.json");
+        fs::create_dir_all(project.parent().unwrap()).unwrap();
+        fs::write(
+            &legacy,
+            br#"{"settings":{"auto_start":false,"loop_interval_secs":97}}"#,
+        )
+        .unwrap();
+        assert!(set_pm_paused(&repo, true).is_err());
+        assert!(!machine.exists());
+        assert!(set_pm_paused(&temp.path().join("other"), true).is_err());
+        assert!(!machine.exists());
+        assert!(!project.exists());
     }
 
     #[test]

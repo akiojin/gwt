@@ -356,6 +356,28 @@ fn ac1_every_registered_pm_converts_including_legacy_members_and_missing_account
 }
 
 #[test]
+fn reaped_pm_keeps_the_original_conversation_after_selecting_a_successor() {
+    let fixture = build();
+    let registry_path = fixture.home.join("machine-state/agent-registry.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    let successor = member_id(PM_CASES[2].key);
+    for case in &PM_CASES[..2] {
+        let key = case.key;
+        registry["project_assignments"][key] = json!({});
+        registry["pm_projects"][key]["member_id"] = json!(successor);
+        write_json(&registry_path, &registry);
+
+        assert_eq!(
+            migrate(&fixture, key),
+            ProjectMigration::Migrated { quarantined: false }
+        );
+        let project = agents(&fixture, key);
+        assert_eq!(project.pm_member_id.as_ref(), Some(&successor));
+        assert_eq!(project.pm.unwrap().member_id, member_id(key));
+    }
+}
+
+#[test]
 fn ac2_disagreeing_pm_records_register_no_pm_and_are_quarantined_with_a_reason() {
     let fixture = build();
     let key = PM_CASES[1].key;

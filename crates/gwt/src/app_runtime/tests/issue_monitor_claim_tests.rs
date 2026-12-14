@@ -7997,8 +7997,10 @@ fn issue_5289_launch_worker_finishes_while_pm_prefs_lock_is_held() {
     let config = super::pane_control_tests::control_launch_config(&root, 42);
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
     gwt::pm_registry::save_pm_prefs(&prefs_path, &Default::default()).unwrap();
+    // agents.lock also serializes the launch assignment. Hold only the PM
+    // authorization lock, just as with_pm_prefs_lock does for agents.json.
     let lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-        &prefs_path.with_extension("lock"),
+        &prefs_path.with_file_name("pm.lock"),
         "pm_prefs",
     )
     .unwrap();
