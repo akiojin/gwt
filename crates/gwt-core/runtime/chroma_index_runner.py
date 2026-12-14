@@ -6935,7 +6935,7 @@ def _validate_report_summary(summary: Any) -> None:
     decision = summary.get("decision")
     if decision is not None:
         _report_fields(decision, {"question", "recommendation", "reason", "options"})
-        if not isinstance(decision["options"], list) or not 2 <= len(decision["options"]) <= 3:
+        if not isinstance(decision["options"], list) or not 2 <= len(decision["options"]) <= 4:
             raise ValueError("invalid PM report decision options")
         values.extend([decision["question"], decision["recommendation"], decision["reason"], *decision["options"]])
     if any(not isinstance(value, str) or not value.strip() or len(value) > 240
