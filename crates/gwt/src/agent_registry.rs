@@ -236,7 +236,7 @@ struct Core {
     roster: Option<AgentRoster>,
     profiles: BTreeMap<String, AgentProfileCore>,
     sources: BTreeMap<String, CoreSource>,
-    /// PM-only projects have no Issue Monitor mirror. As with an enrolled
+    /// PM-only projects have no Issues mirror. As with an enrolled
     /// source, the roster names the committed generation, never its payload.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     standalone: BTreeMap<String, String>,
