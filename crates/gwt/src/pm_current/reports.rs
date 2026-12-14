@@ -759,7 +759,9 @@ mod tests {
         )
         .unwrap();
         let journal = gwt_core::pm_report::reports_path(&repo);
-        let damaged = "{\"journal_schema\":2,\"payload\":\"{}\",\"payload_sha256\":\"00\"}\n";
+        // An unsupported schema stays unreadable (a digest mismatch alone is
+        // skipped visibly, Issue #8602 ruling 54).
+        let damaged = "{\"journal_schema\":3,\"payload\":\"{}\",\"payload_sha256\":\"00\"}\n";
         let mut bytes = fs::read(&journal).unwrap();
         bytes.extend_from_slice(damaged.as_bytes());
         fs::write(&journal, &bytes).unwrap();
