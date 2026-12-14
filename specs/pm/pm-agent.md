@@ -492,6 +492,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-003**（原典 AS-PM-003）: ユーザー発話のない無人ループ中、PM が自律判断で autonomous_mode ON / auto-merge 付与を行うと、操作は成功し、以後のマージは #3200 強マージゲートを通過した場合のみ発生する。
 - **AC-004**（原典 AS-PM-004）: PM が既に稼働しているとき、追加の PM 起動が要求されると、gwtd は新規起動を拒否し、既存 PM への resume を案内する。
 - **AC-005**（原典 AS-PM-005）: PM プロセスが死亡したとき、次の復旧契機で PM は resume で自動再開し、会話履歴と判断文脈を引き継ぐ。
+- **AS-PM-RESTART-RESTORE-FAILURE**（#8623、FR-026）: 保存 Session が自動復元対象外でも、Agents の明示的な `Restart with New Conversation` で古い登録を解除し、新しい Session の起動を要求できる。保存 Session にネイティブ会話 ID がなければ、通常の Restart は理由を通知して新しい会話を要求する。保存済みの起動失敗を表示するときも、失敗理由と初回観測時刻を保持し、再開できない場合の次の操作として `Restart with New Conversation` を示す。
 - **AC-006**（原典 AS-PM-006）: Monitor がある Issue を NeedsHuman へ escalate したとき、PM がイベントを受信すると、PM は会話でユーザーに状況と選択肢を提示し、回答を反映（再キュー・hold・クローズ提案等）する。
 - **AC-007**（原典 AS-PM-GUI-001）: rail/floating launcher から 1 click で PM を ensure/focus/center でき、PM badge/token と running/stopped/not-started が判別できる。
 - **AC-008**（原典 AS-PM-GUI-002）: close confirmation が「次回 project open まで停止」を示し、profile 変更は pending restart と新規 conversation を示す。
