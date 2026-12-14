@@ -3668,27 +3668,32 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
 
 #[test]
 fn restart_pm_agent_keeps_the_worktree_and_respawns() {
-    check_pm_restart(false, false, None);
+    check_pm_restart(false, false, false, None);
 }
 
 #[test]
 fn restart_pm_agent_defaults_to_resume_and_retries_a_refusal_once() {
-    check_pm_restart(true, false, Some(RestartFailure::Cleaned));
+    check_pm_restart(true, true, false, Some(RestartFailure::Cleaned));
 }
 
 #[test]
 fn restart_pm_agent_does_not_retry_before_cleanup() {
-    check_pm_restart(true, false, Some(RestartFailure::CleanupPending));
+    check_pm_restart(true, true, false, Some(RestartFailure::CleanupPending));
 }
 
 #[test]
 fn restart_pm_agent_announces_registered_resume_after_cleanup() {
-    check_pm_restart(true, false, Some(RestartFailure::Registered));
+    check_pm_restart(true, true, false, Some(RestartFailure::Registered));
 }
 
 #[test]
 fn restart_pm_agent_explicit_new_skips_the_saved_conversation() {
-    check_pm_restart(true, true, None);
+    check_pm_restart(true, true, true, None);
+}
+
+#[test]
+fn restart_pm_agent_without_native_handle_starts_a_new_conversation() {
+    check_pm_restart(true, false, false, None);
 }
 
 enum RestartFailure {
@@ -3697,7 +3702,12 @@ enum RestartFailure {
     Registered,
 }
 
-fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<RestartFailure>) {
+fn check_pm_restart(
+    saved: bool,
+    native_handle: bool,
+    new_conversation: bool,
+    failure_mode: Option<RestartFailure>,
+) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3719,21 +3729,28 @@ fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<Re
         ],
     );
 
-    let tab = sample_project_tab_with_window_at(
-        "tab-1",
-        "agent-1",
-        repo.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
+    let stopped = saved && (new_conversation || !native_handle);
+    let tab = if stopped {
+        sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[])
+    } else {
+        sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            repo.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        )
+    };
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let window_id = "tab-1::agent-1".to_string();
     let mut session = sample_active_agent_session("tab-1", &window_id);
     session.session_id = "pm-session-live".to_string();
-    runtime
-        .active_agent_sessions
-        .insert(window_id.clone(), session);
+    if !stopped {
+        runtime
+            .active_agent_sessions
+            .insert(window_id.clone(), session);
+    }
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     gwt::pm_registry::try_register_pm(
         &prefs_path,
@@ -3747,8 +3764,21 @@ fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<Re
         let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
         previous.id = "pm-session-live".into();
         previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
-        previous.agent_session_id = Some("previous-conversation".into());
+        previous.agent_session_id = native_handle.then(|| "previous-conversation".into());
+        assert!(!previous.restore_window_on_startup);
         previous.save(&runtime.sessions_dir).unwrap();
+    }
+    if stopped {
+        assert!(runtime.live_pm_window_id("pm-session-live").is_none());
+        runtime.record_pm_launch_failure(
+            &runtime.test_context(),
+            &window_id,
+            if native_handle {
+                "The saved Session is no longer marked for restore"
+            } else {
+                "The saved Session has no native conversation handle"
+            },
+        );
     }
     let request = if new_conversation {
         serde_json::json!({"kind":"restart_pm_agent", "new_conversation":true})
@@ -3760,7 +3790,7 @@ fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<Re
         serde_json::from_value(request).unwrap(),
     );
     let check_duplicate = |runtime: &mut AppRuntime| {
-        if saved && !new_conversation {
+        if native_handle && !new_conversation {
             let rejected = runtime.handle_frontend_event(
                 "client-1".into(),
                 FrontendEvent::RestartPmAgent {
@@ -3783,8 +3813,8 @@ fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<Re
             BackendEvent::IssueMonitorToast { message, .. }
                 if message.contains("could not resume") && message.contains("new conversation")
         )),
-        !saved,
-        "only a missing saved PM must explain the fallback"
+        !native_handle && !new_conversation,
+        "Restart must explain why the previous conversation could not be resumed"
     );
     assert!(!events.is_empty(), "restart must produce events");
     assert!(
@@ -3835,7 +3865,19 @@ fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<Re
     );
     let id = crate::runtime_support::combined_window_id("tab-1", &windows[0].id);
     let pending = &runtime.pending_launch_completions[&id];
-    assert_eq!(pending.pm_restart_resume, saved && !new_conversation);
+    assert_eq!(
+        pending.pm_restart_resume,
+        native_handle && !new_conversation
+    );
+    assert!(gwt::pm_registry::load_pm_prefs(&prefs_path)
+        .unwrap()
+        .start_block
+        .is_none());
+    if stopped {
+        assert!(
+            gwt_agent::Session::load(&runtime.sessions_dir.join("pm-session-live.toml")).is_ok()
+        );
+    }
     if let Some(mode) = failure_mode {
         if !matches!(mode, RestartFailure::Cleaned) {
             gwt::pm_registry::try_register_pm(

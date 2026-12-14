@@ -484,10 +484,8 @@ impl PmStartBlockKind {
                  passing the session id listed in `repository_registrations`."
             }
             Self::LaunchFailed => {
-                "Close any Project Manager window that is still open, then press \
-                 Restart Project Manager in Settings. Restarting discards the \
-                 reservation of a Project Manager that is no longer running and \
-                 tries to resume its conversation."
+                "Use Restart Project Manager in Agents to retry. If the saved conversation \
+                 cannot be resumed, choose Restart with New Conversation in Agents."
             }
         }
     }
@@ -5451,6 +5449,14 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
 
 fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
     let mut prefs = read_project_prefs(path)?;
+    // Older launch failures carry instructions pointing to the retired Settings panel.
+    if let Some(block) = prefs
+        .start_block
+        .as_mut()
+        .filter(|block| block.kind == PmStartBlockKind::LaunchFailed)
+    {
+        block.required_operation = block.kind.required_operation().into();
+    }
     machine_settings::overlay(path, &mut prefs.settings)?;
     Ok(prefs)
 }
@@ -6400,9 +6406,31 @@ mod tests {
         assert!(block.restart_clears_it);
         assert!(!block.permanent);
         assert!(block.required_operation.contains("Restart Project Manager"));
+        assert!(block
+            .required_operation
+            .contains("Restart with New Conversation"));
         let wire = serde_json::to_value(&block).expect("serialize");
         assert_eq!(wire["kind"], "launch_failed");
         assert_eq!(wire["restart_clears_it"], true);
+    }
+
+    #[test]
+    fn load_pm_prefs_refreshes_saved_launch_failure_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project/project-state/agents.json");
+        let mut block = PmStartBlock::new(
+            PmStartBlockKind::LaunchFailed,
+            "The saved Session has no native conversation handle",
+        );
+        block.required_operation = "Close any Project Manager window and retry Restart.".into();
+        record_pm_start_block(&path, block.clone()).unwrap();
+
+        let loaded = load_pm_prefs(&path).unwrap().start_block.unwrap();
+        assert_eq!(loaded.reason, block.reason);
+        assert_eq!(loaded.observed_at, block.observed_at);
+        assert!(loaded
+            .required_operation
+            .contains("Restart with New Conversation"));
     }
 
     /// #4486 AC-7: every block must name a distinct, non-empty next action.

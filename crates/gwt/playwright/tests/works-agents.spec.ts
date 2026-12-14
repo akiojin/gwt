@@ -1244,6 +1244,22 @@ test.describe("Works and Agents approved baseline", () => {
     await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
   });
 
+  test("Issue #8623 offers a new PM conversation after a restore failure", async ({ page }, info) => {
+    await page.locator('.project-bar [data-destination="agents"]').click();
+    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    const panel = roster(page).locator('[data-role="pm-project-operations"]');
+    const status = panel.locator('[data-role="pm-running-as"]');
+    await expect(status).toContainText("The saved Session is no longer marked for restore");
+    await expect(status).toContainText("Restart with New Conversation in Agents");
+    const restart = panel.getByRole("button", { name: "Restart with New Conversation" });
+    await expect(restart).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("pm-restore-failure.png") });
+    page.once("dialog", dialog => dialog.accept());
+    await restart.click();
+    await expect.poll(async () => (await sent(page)).filter(message => message.kind === "restart_pm_agent"))
+      .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
+  });
+
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
     await page.locator('.project-bar [data-destination="agents"]').click();
     await page.evaluate(() => (window as any).__worksAgentsFixture.pmRecovery());
@@ -1752,6 +1768,13 @@ async function installWorksAgentsBackend(page: Page) {
         revision++;
         socket.emit(rosterSnapshot());
         socket.emit(pmStatus());
+      },
+      pmRestoreFailure() {
+        socket.emit({ ...pmStatus(), is_running: false, start_block: {
+          kind: "launch_failed", reason: "The saved Session is no longer marked for restore",
+          restart_clears_it: true,
+          required_operation: "Use Restart Project Manager in Agents to retry. If the saved conversation cannot be resumed, choose Restart with New Conversation in Agents.",
+        } });
       },
       pmRecovery() {
         socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {
