@@ -192,7 +192,7 @@ fn inspect(
         &serde_json::to_string(&(
             project,
             current,
-            review,
+            &review,
             agents,
             &reason,
             &candidates,
