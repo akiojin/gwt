@@ -35,6 +35,28 @@ pub(super) fn add_dedicated_pm(
         reasoning_level: Some(TraitReasoningLevel::High),
         ..Default::default()
     };
+    if roster.members.len() == 1 {
+        for kind in [
+            PresetKind::Implementation,
+            PresetKind::BugFix,
+            PresetKind::Design,
+            PresetKind::Verification,
+        ] {
+            roster
+                .add(&history_path(), Some(tool.to_owned()), None)
+                .map_err(invalid)?;
+            roster.members.last_mut().expect("specialist added").traits = AgentTraits {
+                preset_kind: Some(kind),
+                proficiency: Some(Proficiency::Level3),
+                reasoning_level: Some(if kind == PresetKind::Implementation {
+                    TraitReasoningLevel::Standard
+                } else {
+                    TraitReasoningLevel::High
+                }),
+                ..Default::default()
+            };
+        }
+    }
     Ok(())
 }
 
@@ -70,29 +92,6 @@ pub(crate) fn initialize_setup_team(name: &str, tool: &str) -> io::Result<()> {
         revision: 0,
         members: Vec::new(),
     });
-    let fresh = roster.members.is_empty();
     add_dedicated_pm(roster, tool, Some(name))?;
-    if fresh {
-        for kind in [
-            PresetKind::Implementation,
-            PresetKind::BugFix,
-            PresetKind::Design,
-            PresetKind::Verification,
-        ] {
-            roster
-                .add(&history_path(), Some(tool.to_owned()), None)
-                .map_err(invalid)?;
-            roster.members.last_mut().expect("specialist added").traits = AgentTraits {
-                preset_kind: Some(kind),
-                proficiency: Some(Proficiency::Level3),
-                reasoning_level: Some(if kind == PresetKind::Implementation {
-                    TraitReasoningLevel::Standard
-                } else {
-                    TraitReasoningLevel::High
-                }),
-                ..Default::default()
-            };
-        }
-    }
     commit_pm_identity(&mut registry)
 }

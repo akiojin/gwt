@@ -44,7 +44,7 @@ fn ensure_dedicated_pm(launching: bool) -> io::Result<()> {
             .and_then(|r| r.roster.as_ref())
             .is_none_or(|r| r.members.is_empty())
         && designation.is_none()
-        && !path().with_file_name("pm-settings.json").try_exists()?
+        && !crate::pm_registry::has_pm_source()?
     {
         return Ok(());
     }

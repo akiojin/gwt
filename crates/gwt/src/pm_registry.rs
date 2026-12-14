@@ -15,7 +15,9 @@
 
 mod machine_settings;
 
-pub(crate) use machine_settings::{migrate_legacy_pm_settings, with_adopted_pm_settings};
+pub(crate) use machine_settings::{
+    has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
+};
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};

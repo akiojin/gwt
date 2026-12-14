@@ -201,6 +201,16 @@ fn read(path: &Path) -> io::Result<Machine> {
     }
 }
 
+/// Saving only auto-start policy does not designate a PM or a coding tool.
+pub(crate) fn has_pm_source() -> io::Result<bool> {
+    let path = gwt_core::paths::gwt_home().join("machine-state/pm-settings.json");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let machine = read(&path)?;
+    Ok(machine.adopted_from.is_some() || machine.settings.launch_profile.is_some())
+}
+
 fn write(path: &Path, machine: &Machine) -> io::Result<()> {
     durable_atomic_write(
         path,

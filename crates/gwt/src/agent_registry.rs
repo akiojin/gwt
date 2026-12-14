@@ -6368,8 +6368,34 @@ mod tests {
             .clone();
         ensure_pm_for_launch().unwrap();
         let snapshot = SessionMemberSnapshot::load().unwrap();
-        assert_eq!(snapshot.registered_members().len(), 1);
+        assert_eq!(snapshot.registered_members().len(), 5);
         assert_eq!(snapshot.dedicated_pm(), Some(&pm));
+    }
+
+    #[test]
+    fn policy_only_install_preserves_the_first_board_launch_tool() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _) = fresh_pm_project("board");
+        crate::pm_registry::save_pm_prefs(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&root),
+            &crate::pm_registry::PmPrefs {
+                settings: crate::pm_registry::PmSettings {
+                    auto_start: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        prepare_agent_storage().unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let worker = crate::agent_names::reserve_project_member_for_agent(
+            &root, &sessions, "board", None, None, None, None, "claude", None,
+        )
+        .unwrap();
+        assert!(!worker.traits.dedicated_pm);
+        assert_eq!(worker.agent_id.as_deref(), Some("claude"));
     }
 
     #[test]
@@ -6386,7 +6412,7 @@ mod tests {
         prepare_agent_storage().unwrap();
         let snapshot = SessionMemberSnapshot::load().unwrap();
         assert_eq!(snapshot.dedicated_pm().unwrap().name, "Aoi");
-        assert_eq!(snapshot.registered_members().len(), 1);
+        assert_eq!(snapshot.registered_members().len(), 5);
     }
 
     #[test]
