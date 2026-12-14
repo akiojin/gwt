@@ -781,10 +781,19 @@ pub fn claude_owner_identity(credential_home: Option<&str>) -> Option<String> {
 /// Claude conversation. The default home is shared by every sign-in, so it
 /// requires a recorded owner; a managed home is checked when one was recorded.
 pub fn claude_conversation_owner_confirmed(account: &gwt_agent::ExecutionAccount) -> bool {
+    let current = account
+        .owner_identity
+        .as_ref()
+        .and_then(|_| claude_owner_identity(account.credential_home.as_deref()));
+    claude_conversation_owner_matches(account, current.as_deref())
+}
+
+pub(crate) fn claude_conversation_owner_matches(
+    account: &gwt_agent::ExecutionAccount,
+    current: Option<&str>,
+) -> bool {
     match account.owner_identity.as_deref() {
-        Some(owner) => {
-            claude_owner_identity(account.credential_home.as_deref()).as_deref() == Some(owner)
-        }
+        Some(owner) => current == Some(owner),
         None => account.credential_home.is_some(),
     }
 }

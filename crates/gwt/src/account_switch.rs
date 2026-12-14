@@ -12,6 +12,8 @@ use crate::{
     execution_environments::{self, Account, Store},
 };
 
+const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code conversation because the signed-in account could not be confirmed as its owner.";
+
 pub(crate) struct PoolAccountLaunch {
     pub(crate) account: ExecutionAccount,
     pub(crate) copilot: Option<VerifiedCopilot>,
@@ -99,11 +101,7 @@ pub(crate) fn pool_account_for_launch(
             return Err("Cannot resume a Claude Code conversation under another account.".into());
         }
         if !account_homes::claude_conversation_owner_confirmed(account) {
-            return Err(
-                "Cannot resume this Claude Code conversation because the signed-in account \
-                 could not be confirmed as its owner."
-                    .into(),
-            );
+            return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
         }
         Some(account)
     } else {
@@ -183,12 +181,7 @@ pub(crate) fn pool_account_for_launch(
     let owner_identity = (config.agent_id == AgentId::ClaudeCode)
         .then(|| account_homes::claude_owner_identity(account.credential_home.as_deref()))
         .flatten();
-    let account = ExecutionAccount {
-        account_id: account.id.clone(),
-        env_key: env_key.to_owned(),
-        credential_home: account.credential_home.clone(),
-        owner_identity,
-    };
+    let account = execution_account_for_launch(account, env_key, owner_identity, resume_account)?;
     if let Some((key, value)) =
         account_homes::account_launch_env(tool, account.credential_home.as_deref().map(Path::new))
     {
@@ -204,6 +197,25 @@ pub(crate) fn pool_account_for_launch(
         config.env_vars.insert(key.to_owned(), value);
     }
     Ok(Some(PoolAccountLaunch { account, copilot }))
+}
+
+fn execution_account_for_launch(
+    account: &Account,
+    env_key: &str,
+    owner_identity: Option<String>,
+    resume_account: Option<&ExecutionAccount>,
+) -> Result<ExecutionAccount, String> {
+    if resume_account.is_some_and(|saved| {
+        !account_homes::claude_conversation_owner_matches(saved, owner_identity.as_deref())
+    }) {
+        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
+    }
+    Ok(ExecutionAccount {
+        account_id: account.id.clone(),
+        env_key: env_key.to_owned(),
+        credential_home: account.credential_home.clone(),
+        owner_identity,
+    })
 }
 
 fn choose_account<'a, T>(
@@ -493,6 +505,30 @@ mod tests {
             provider_conversation_availability(&previous),
             ProviderConversationAvailability::Foreign
         );
+    }
+
+    #[test]
+    fn claude_resume_rejects_an_owner_change_at_final_capture() {
+        let mut store = Store::default();
+        let mut selected = store.register_account("claude").unwrap().clone();
+        let env_key = "CLAUDE_CONFIG_DIR";
+
+        for home in [None, Some("fixture-managed-home".into())] {
+            selected.credential_home = home;
+            let previous = execution_account_for_launch(
+                &selected,
+                env_key,
+                Some("fixture-owner-a".into()),
+                None,
+            )
+            .unwrap();
+            let capture =
+                |owner| execution_account_for_launch(&selected, env_key, owner, Some(&previous));
+
+            assert_eq!(capture(Some("fixture-owner-a".into())).unwrap(), previous);
+            assert!(capture(Some("fixture-owner-b".into())).is_err());
+            assert!(capture(None).is_err());
+        }
     }
 
     #[test]
