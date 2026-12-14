@@ -1186,8 +1186,7 @@ mod prefs_io_tests {
         // by the census transaction, not skipped past.
         publish_counts(&project, &[]).unwrap();
         std::fs::write(
-            home.path()
-                .join(".gwt/machine-state/agent-registry.unconfirmed"),
+            crate::agent_registry::path().with_extension("unconfirmed"),
             b"",
         )
         .unwrap();

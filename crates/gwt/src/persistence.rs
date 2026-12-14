@@ -169,7 +169,7 @@ pub struct PersistedWindowState {
     /// SPEC-3431 FR-020: wire-only marker for the project's resident PM
     /// window, recomputed per broadcast from the durable PM registration. It
     /// is never deserialized from disk — a stored flag would drift from
-    /// `pm.json` — matching the `agent_color` wire-only convention above.
+    /// `agents.json` — matching the `agent_color` wire-only convention above.
     #[serde(default, skip_deserializing)]
     pub is_pm: bool,
     /// The current PM runtime's operation-derived title activity; never restored.

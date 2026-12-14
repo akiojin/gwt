@@ -728,10 +728,33 @@ as `gwtd daemon start` is rejected; send `daemon.start` as an envelope instead.
 Managed hooks retain the dedicated argv transports `gwtd hook event <Event>`
 and `gwtd hook provider-event <provider> <native-event>`.
 
+The desktop app or a newly started daemon migrates the Agent roster to
+`machine-state/roster.json` and project assignments and PM registration to
+`project-state/agents.json`. If a CLI update reports that migration is required,
+start the new desktop app or daemon first.
+
+The one-time conversion blocks older writers at the old registry path and
+each converted project's `pm.json`, even if those files were absent.
+Rollback removes these placeholders where no file existed. New installations
+and projects added later have no placeholders. Use only updated clients there.
+
+To return to Agent registry schema 5, stop all Agents, the desktop app, and
+daemons. Use the **current** `gwtd` to restore the pre-migration state.
+**Changes made to the new stores after migration will not carry over.**
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema5","params":{}}
+JSON
+```
+
+After success, start the schema 5 binary directly. For a further downgrade,
+use that version of `gwtd` for the schema 4 or 3 instructions below.
+
 To return to a binary that reads Agent registry schema 4 but not schema 5
 (schema 5 keeps each project's Agent assignments, PM selection, and member
 history in that project's record), stop the desktop app and daemons first.
-Using the **new** `gwtd`, run:
+Using the schema 5 version of `gwtd`, run:
 
 ```bash
 gwtd <<'JSON'
@@ -744,7 +767,7 @@ interrupted, run it again to finish. The next start of a newer desktop app
 moves the state back to project records.
 
 To return to a binary that only supports Agent registry schema 3, stop all
-Agents, the desktop app, and daemons first. Using the **new** `gwtd`, run:
+Agents, the desktop app, and daemons first. Using the schema 5 version of `gwtd`, run:
 
 ```bash
 gwtd <<'JSON'
@@ -2623,7 +2646,7 @@ asset refresh removes old implementation skills and their `gwt-*` command aliase
 from the PM runtime; implementation agents keep the full skill set.
 
 To explicitly supply project policy, add `settings.project_policy_files` to
-`~/.gwt/projects/<project-hash>/project-state/pm.json`, preserving its other
+`~/.gwt/projects/<project-hash>/project-state/agents.json`, preserving its other
 fields. For example, `"project_policy_files": ["docs/pm-policy.md"]` selects a
 file relative to the PM project checkout. The default is an empty list.
 Selected text is copied into the existing generated `gwt-pm` skill during

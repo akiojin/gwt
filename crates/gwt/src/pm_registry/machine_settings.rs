@@ -1,8 +1,8 @@
 //! #8552 D-2/D-8. Only policy is shared. A project's registration, pause
 //! and worktree history stay in its own file.
 use super::{
-    durable_atomic_write, load_pm_loop_state, read_project_prefs, with_pm_prefs_lock,
-    PmLaunchProfile, PmSettings,
+    durable_atomic_write, load_pm_loop_state, with_pm_prefs_lock, PmLaunchProfile, PmRegistration,
+    PmSettings,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,13 +44,44 @@ struct Machine {
 
 fn machine_path(project: &Path) -> Option<PathBuf> {
     let projects = project.parent()?.parent()?.parent()?;
-    if !project.ends_with("project-state/pm.json") || !projects.ends_with("projects") {
+    if !project.ends_with("project-state/agents.json") || !projects.ends_with("projects") {
         return None;
     }
     Some(projects.parent()?.join("machine-state/pm-settings.json"))
 }
 
+/// Only the explicit schema transition may adopt the retired project files.
+/// A clean install can still seed settings from its first new project.
+pub(crate) fn migrate_legacy_pm_settings(home: &Path) -> io::Result<()> {
+    let path = home.join("machine-state/pm-settings.json");
+    if path.try_exists()? {
+        return Ok(());
+    }
+    with_pm_prefs_lock(&path, || {
+        if !path.try_exists()? {
+            let machine = collect_policy(&path, "pm.json")?;
+            if machine.adopted_from.is_some() {
+                write(&path, &machine)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 fn migrate(path: &Path) -> io::Result<Machine> {
+    collect_policy(path, "agents.json")
+}
+
+fn collect_policy(path: &Path, name: &str) -> io::Result<Machine> {
+    // An assignment-only agents.json has no PM policy. Reading it as a
+    // default PmPrefs would discard the first PM's explicit settings.
+    #[derive(Deserialize)]
+    struct Candidate {
+        registration: Option<PmRegistration>,
+        title_activity: Option<crate::pm_activity::PmActivityRecord>,
+        settings: Option<PmSettings>,
+    }
+
     let projects = path
         .parent()
         .and_then(Path::parent)
@@ -67,17 +98,30 @@ fn migrate(path: &Path) -> io::Result<Machine> {
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        let project = entry.path().join("project-state/pm.json");
+        let project = entry.path().join("project-state").join(name);
+        // A first write in project A must not commit defaults while B's
+        // pre-cutover policy still awaits adoption by the migration.
+        if name == "agents.json" {
+            crate::agent_registry::require_pm_storage_ready(&project)?;
+        }
         if !project.is_file() {
             continue;
         }
-        let prefs = match read_project_prefs(&project) {
+        let prefs = match fs::read(&project)
+            .and_then(|raw| serde_json::from_slice::<Candidate>(&raw).map_err(io::Error::other))
+        {
             Ok(prefs) => prefs,
             Err(error) => {
                 tracing::warn!(%error, path = %project.display(), "unreadable PM settings left in place");
                 continue;
             }
         };
+        if prefs.settings.is_none()
+            && prefs.registration.is_none()
+            && prefs.title_activity.is_none()
+        {
+            continue;
+        }
         let activity =
             load_pm_loop_state(&project.with_file_name("pm-loop.json")).unwrap_or_default();
         let last_activity_ms = [
@@ -96,7 +140,7 @@ fn migrate(path: &Path) -> io::Result<Machine> {
         candidates.push(Prior {
             project: entry.file_name().to_string_lossy().into_owned(),
             last_activity_ms,
-            policy: Policy::from(&prefs.settings),
+            policy: Policy::from(&prefs.settings.unwrap_or_default()),
         });
     }
     // Deterministic ties when old installations recorded no activity.
@@ -152,6 +196,7 @@ pub(super) fn with_lock<T>(
         return operation();
     };
     with_pm_prefs_lock(&path, || {
+        crate::agent_registry::require_pm_storage_ready(project)?;
         if !path.try_exists()? {
             write(&path, &migrate(&path)?)?;
         }
@@ -183,6 +228,7 @@ pub(super) fn ensure_migrated(project: &Path, initial: Option<&PmSettings>) -> i
     let Some(path) = machine_path(project) else {
         return Ok(());
     };
+    crate::agent_registry::require_pm_storage_ready(project)?;
     if path.try_exists()? {
         return Ok(());
     }
@@ -202,6 +248,7 @@ pub(super) fn notice(project: &Path) -> io::Result<Option<String>> {
     let Some(path) = machine_path(project) else {
         return Ok(None);
     };
+    crate::agent_registry::require_pm_storage_ready(project)?;
     if path.try_exists()? {
         let prior = read(&path)?;
         if prior.notified || prior.alternatives.is_empty() {

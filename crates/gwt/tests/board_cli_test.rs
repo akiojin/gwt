@@ -327,7 +327,7 @@ fn pm_runtime_records_manual_recovery_without_a_producing_binding() {
     pm.project_state_root = Some(root.to_path_buf());
     pm.agent_name = Some("Fixture PM".into());
     pm.save(&home.join(".gwt/sessions")).unwrap();
-    let prefs_path = store.join("project-state/pm.json");
+    let prefs_path = store.join("project-state/agents.json");
     let registration = PmRegistration {
         session_id: pm.id.clone(),
         agent_id: "codex".into(),

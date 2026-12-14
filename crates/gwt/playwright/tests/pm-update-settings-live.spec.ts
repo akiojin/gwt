@@ -80,14 +80,15 @@ test.describe("Issue #4249 PM update settings", () => {
       expect(PROJECT_HASH).toMatch(/^[a-zA-Z0-9_-]+$/);
       const state = join(home, ".gwt/projects", PROJECT_HASH, "project-state");
       expect(await realpath(state)).toBe(state);
-      expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8"))
+      expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8"))
         .settings.auto_start).toBe(false);
       expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8"))
         .enabled).toBe(false);
 
       const storePath = join(state, "pm-authorizations.json");
-      const pmPath = join(state, "pm.json");
-      const previousPm = await readFile(pmPath);
+      const pmPath = join(state, "agents.json");
+      const readAgents = async () => JSON.parse(await readFile(pmPath, "utf8"));
+      const previousRegistration = (await readAgents()).registration;
       const previous = await readFile(storePath).catch(error => {
         if (error.code === "ENOENT") return null;
         throw error;
@@ -115,7 +116,7 @@ test.describe("Issue #4249 PM update settings", () => {
         await openLiveGwtProject(page, REPO_ROOT);
         // Test-only PM registration, never the parent agent's identity.
         await writeFile(pmPath, JSON.stringify({
-          ...JSON.parse(previousPm.toString("utf8")),
+          ...await readAgents(),
           registration: {
             session_id: PM_SESSION_ID, agent_id: "codex", worktree_path: REPO_ROOT,
           },
@@ -147,7 +148,10 @@ test.describe("Issue #4249 PM update settings", () => {
         } finally {
           if (previous) await writeFile(storePath, previous);
           else await rm(storePath, { force: true });
-          await writeFile(pmPath, previousPm);
+          const current = await readAgents();
+          if (current.registration?.session_id === PM_SESSION_ID) {
+            await writeFile(pmPath, JSON.stringify({ ...current, registration: previousRegistration }));
+          }
         }
       }
       expect(errors, "console and page errors while reloading update settings").toEqual([]);

@@ -10950,31 +10950,6 @@ fn main() -> std::io::Result<()> {
     if let Err(error) = gwt::update_settings::migrate() {
         tracing::warn!(%error, "automatic-update preference migration failed; runtime auto-apply remains disabled");
     }
-    // Only the desktop app moves the shared Agent registry to split storage:
-    // a binary older than the split fails closed on it, so `gwtd` never does.
-    match gwt::agent_registry::migrate_to_split_storage() {
-        Ok(true) => tracing::info!(
-            backup = %gwt::agent_registry::schema3_backup_path().display(),
-            "shared Agent registry moved to split storage"
-        ),
-        Ok(false) => {}
-        Err(error) => {
-            tracing::warn!(%error, "shared Agent registry stays in schema 3 storage; migration failed");
-        }
-    }
-    // Issue #8551 AC-1: each project's Agent state moves into its own record,
-    // so a project's reservation stops waiting on the shared core lock.
-    match gwt::agent_registry::migrate_to_project_records() {
-        Ok(true) => tracing::info!(
-            backup = %gwt::agent_registry::schema4_backup_path().display(),
-            "shared Agent registry moved Agent state to project records"
-        ),
-        Ok(false) => {}
-        Err(error) => {
-            tracing::warn!(%error, "shared Agent registry keeps Agent state in the shared core; migration failed");
-        }
-    }
-
     // SPEC #2920: `gwt serve` is removed, so `main()` only ever reaches
     // this point on the GUI route. Phase 3 will rework the kind taxonomy
     // entirely to `(gwt_home, "tray", user_id)`; until then keep the
@@ -11000,6 +10975,14 @@ fn main() -> std::io::Result<()> {
             1,
         ),
     };
+
+    if let Err(error) = gwt::agent_registry::migrate_to_final_storage() {
+        fatal_startup_exit(
+            &mut log_handles,
+            &format!("Agent storage migration failed: {error}"),
+            1,
+        );
+    }
 
     // SPEC #2920 Phase 4 / FR-011: acquire the per-user tray
     // single-instance lock. A second `gwt` launched by the same user

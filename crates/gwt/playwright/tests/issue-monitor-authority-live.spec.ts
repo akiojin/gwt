@@ -41,10 +41,10 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
       expect(fixture.allowed_label).toMatch(/^browser-check-5694-/);
       expect(new URL(BASE).origin).toBe(new URL((await readFile(join(CHECK_HOME, "url.txt"), "utf8")).trim()).origin);
       const preferences = join(CHECK_HOME, ".gwt/projects", fixture.repo_hash, "project-state");
-      const pmPath = join(preferences, "pm.json");
+      const pmPath = join(preferences, "agents.json");
       const monitorPath = join(preferences, "issue-monitor.json");
       const readMonitor = async () => JSON.parse(await readFile(monitorPath, "utf8"));
-      expect(JSON.parse(await readFile(pmPath, "utf8")).settings.auto_start).toBe(false);
+      expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       expect(await readMonitor()).toMatchObject({ enabled: false, autonomous_mode: false,
         allowed_labels: [fixture.allowed_label], update_drain: { version: "999.0.0", automatic: false } });
 
@@ -124,7 +124,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
         await expect(monitoring).toHaveText("Partly running");
         await expect(autonomous).not.toBeChecked();
         await expect(page.locator('.workspace-window[data-preset="codex"], .workspace-window[data-preset="claude"]')).toHaveCount(0);
-        expect(JSON.parse(await readFile(pmPath, "utf8")).settings.auto_start).toBe(false);
+        expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
         await info.attach(`monitor-disabled-${theme}`, { body: await settings.screenshot({ path: join(CHECK_HOME, `monitor-disabled-${theme}.png`) }), contentType: "image/png" });
         expect(errors, "console and page errors during live monitor control").toEqual([]);
         assertOwnedDaemon(cli);

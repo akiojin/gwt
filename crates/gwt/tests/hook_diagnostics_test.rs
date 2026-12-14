@@ -133,7 +133,7 @@ fn pm_prompt_profile_records_receipt_failure_as_error() {
     std::fs::create_dir_all(&worktree).unwrap();
     let store = worktree.parent().unwrap().parent().unwrap();
     gwt::pm_registry::save_pm_prefs(
-        &store.join("project-state/pm.json"),
+        &store.join("project-state/agents.json"),
         &gwt::pm_registry::PmPrefs {
             registration: Some(gwt::pm_registry::PmRegistration {
                 session_id: "pm-profile-session".into(),

@@ -328,7 +328,7 @@ fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<Strin
     let session = session?.trim();
     (!session.is_empty()
         && crate::pm_registry::session_is_registered_pm(
-            &project_store(worktree).join("project-state/pm.json"),
+            &project_store(worktree).join("project-state/agents.json"),
             session,
         ))
     .then(|| session.to_owned())
@@ -684,7 +684,7 @@ mod tests {
                 .unwrap()
                 .parent()
                 .unwrap()
-                .join("project-state/pm.json"),
+                .join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: "pm-session".into(),
@@ -953,7 +953,7 @@ mod tests {
             1
         );
         // Registration replacement cannot erase the previous PM's candidates.
-        let prefs_path = project_store(&worktree).join("project-state/pm.json");
+        let prefs_path = project_store(&worktree).join("project-state/agents.json");
         let mut prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         prefs.registration.as_mut().unwrap().session_id = "next-pm".into();
         crate::pm_registry::save_pm_prefs(&prefs_path, &prefs).unwrap();

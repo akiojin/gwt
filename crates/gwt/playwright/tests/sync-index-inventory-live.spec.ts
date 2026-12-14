@@ -8,6 +8,7 @@
 // This is a measurement driver, not a regression gate. It runs only against an
 // isolated browser-check instance with live or replayed GitHub reads and writes raw
 // samples to GWT_PERF_INVENTORY_OUT. See docs/perf/issue-3820/README.md.
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -48,7 +49,7 @@ test.describe("SPEC #3820 sync / index inventory", () => {
       expect(key).toMatch(/^[a-f0-9]{16}$/);
       const projectState = join(home!, ".gwt", "projects", key, "project-state");
       await mkdir(projectState, { recursive: true });
-      await writeFile(join(projectState, "pm.json"), '{"settings":{"auto_start":false}}');
+      seedFixturePm(projectState);
       // Disabled Monitor: no periodic scan, no claim, no agent launch. P10 enables
       // it without a launch profile so the poll timer scans but cannot launch.
       await writeFile(join(projectState, "issue-monitor.json"), JSON.stringify({ enabled: P10_ONLY,

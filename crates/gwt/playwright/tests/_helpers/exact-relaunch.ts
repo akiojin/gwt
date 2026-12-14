@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./pm-state.cjs";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -528,7 +529,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (typeof hash !== "string" || !/^[a-zA-Z0-9_-]+$/.test(hash)) throw new Error("Missing canonical project_store.hash");
   const preferences = join(state, "projects", hash, "project-state");
   await mkdir(preferences, { recursive: true });
-  await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(preferences);
   await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [], ...setup.monitorPreferences }));
   await writeFile(join(state, "session.json"), JSON.stringify({
     tabs: [{ id: "exact-relaunch", title: "exact-relaunch", project_root: project, kind: "git" }],
@@ -664,7 +665,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       }
     }
     let pm;
-    const path = join(preferences, "pm.json");
+    const path = join(preferences, "agents.json");
     try {
       const prefs = JSON.parse(await readFile(path, "utf8"));
       const registration = prefs.registration;

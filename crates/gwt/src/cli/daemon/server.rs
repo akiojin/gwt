@@ -28161,7 +28161,7 @@ exit 1
         std::fs::write(&prefs_path, &seed).expect("seed prefs");
         std::fs::write(prefs_path.with_extension("committed.json"), &seed).expect("seed floor");
         crate::agent_registry::ensure_active_for_project(&root).expect("enroll");
-        assert!(crate::agent_registry::migrate_to_split_storage().expect("split storage"));
+        assert!(prefs_path.with_file_name("agents.json").is_file());
         let effect = crate::PendingIssueMonitorEffect {
             effect_id: "arm:42:99:abc123:4".to_string(),
             authority_epoch: 4,

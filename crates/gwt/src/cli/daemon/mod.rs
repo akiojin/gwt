@@ -431,17 +431,23 @@ fn start_daemon<E: CliEnv>(
     let action = crate::daemon_publisher::resolve_project_daemon_bootstrap(
         &gwt_home,
         &scope,
-        None,
+        Some(env!("CARGO_PKG_VERSION")),
         &is_process_alive_pid,
     )
     .map_err(config_error)?;
 
     match action {
-        DaemonBootstrapAction::Reuse(endpoint)
-        | DaemonBootstrapAction::RetireStaleVersion { endpoint } => {
-            // `resolve_bootstrap_action` never compares versions, so the
-            // second arm is unreachable here; the GUI supervisor is the
-            // version-aware caller (Issue #4038 AC-6).
+        DaemonBootstrapAction::RetireStaleVersion { endpoint } => Err(config_error(format!(
+            "Project daemon {} (pid {}) cannot serve gwtd {}. Stop it and start the updated daemon before migrating Agent storage.",
+            endpoint.daemon_version, endpoint.pid, env!("CARGO_PKG_VERSION")
+        ))),
+        DaemonBootstrapAction::Reuse(endpoint) => {
+            // Development builds can still share a version across the cutover.
+            // Never migrate underneath a running daemon or promote an old writer.
+            let prefs = gwt_home.join("projects").join(&scope.repo_hash).join("project-state/agents.json");
+            crate::agent_registry::require_storage_ready()
+                .and_then(|()| crate::agent_registry::require_pm_storage_ready(&prefs))
+                .map_err(|err| config_error(format!("Stop the existing project daemon before migration: {err}")))?;
             if startup_intent == gwt_core::daemon::DaemonStartIntent::Standalone
                 && endpoint.startup_intent == gwt_core::daemon::DaemonStartIntent::GuiManaged
             {
@@ -475,6 +481,10 @@ fn start_daemon<E: CliEnv>(
             Ok(0)
         }
         DaemonBootstrapAction::Spawn { endpoint_path } => {
+            // A standalone daemon can be the first writer after an upgrade.
+            // Complete the cutover before publishing its endpoint.
+            crate::agent_registry::migrate_to_final_storage()
+                .map_err(|err| config_error(format!("Agent storage migration failed: {err}")))?;
             // Pass `env.stdout()` directly so `serve_blocking` can
             // flush its readiness lines while the serve loop is still
             // running. Returning the buffer-only `out` here would mean

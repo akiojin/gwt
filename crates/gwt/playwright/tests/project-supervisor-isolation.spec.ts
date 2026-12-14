@@ -3,6 +3,7 @@
  * frames are injected. Only the captured disposable Session runtime sidecar is
  * temporarily changed to reproduce an exact retirement failure (AC-6).
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
@@ -122,7 +123,7 @@ async function prepareProject(page: Page, directory: string, label: string, memb
   expect(key, "canonical project_store.hash").toMatch(/^[a-f0-9]{16}$/);
   const prefs = join(HOME, ".gwt/projects", key, "project-state");
   await mkdir(prefs, { recursive: true });
-  await writeFile(join(prefs, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(prefs);
   await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
     terminal_queue_auto_refill: false, max_active_agents: 1, priority_order: [],
     // Stable fixture members still pass through the real owner's reservation.

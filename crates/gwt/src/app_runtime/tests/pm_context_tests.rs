@@ -1022,7 +1022,7 @@ fn pm_ensure_fresh_spawn_rejects_symlinked_project_state_dir() {
 /// auto-start is opted out. `auto_start` governs the automatic ensure on
 /// project open (FR-002); it is not a lock on the user's own actions, and
 /// treating it as one leaves the launcher and the Restart button silently
-/// dead with no way back short of editing pm.json by hand.
+/// dead with no way back short of editing agents.json by hand.
 #[test]
 fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
@@ -1645,7 +1645,7 @@ fn pm_ensure_resumes_stale_registration_conversation() {
 /// call, immediately after `spawn_restored_agent_session` returned. Once that
 /// resume waits on an off-loop worktree preparation there is no pane to mark at
 /// that moment, so the marking has to travel with the continuation — otherwise
-/// launch completion never rewrites `pm.json` and it keeps naming the dead
+/// launch completion never rewrites `agents.json` and it keeps naming the dead
 /// session.
 #[test]
 fn pm_ensure_resume_inside_the_pm_worktree_still_tracks_its_launch() {
@@ -3227,7 +3227,7 @@ fn set_pm_loop_interval_rejects_below_floor_without_mutation_or_status() {
         assert_eq!(
             fs::read(&prefs_path).expect("read rejected prefs"),
             before,
-            "a rejected backend value must leave pm.json byte-identical"
+            "a rejected backend value must leave agents.json byte-identical"
         );
         assert!(
             events
@@ -3369,7 +3369,11 @@ fn set_pm_loop_interval_accepts_minimum_and_preserves_live_pm() {
     assert!(
         state_files.iter().all(|name| matches!(
             name.as_str(),
-            "pm.json" | "pm.lock" | "project-window-runtime.json" | "project-window-runtime.lock"
+            "agents.json"
+                | "agents.lock"
+                | "pm.lock"
+                | "project-window-runtime.json"
+                | "project-window-runtime.lock"
         )),
         "the shared durable prefs writer must clean up scratch files: {state_files:?}"
     );
@@ -4130,7 +4134,10 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
     assert_ne!(selected.agent_member_id, member.agent_member_id);
     let context = runtime.project_contexts()[0].clone();
     let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    fs::write(&path, b"unreadable PM profile").unwrap();
+    // Leave the shared roster generation readable while the PM profile is invalid.
+    let mut project: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    project["settings"] = serde_json::json!("unreadable PM profile");
+    fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
     for (id, available, action) in [
         (
             "unknown-read",

@@ -610,6 +610,13 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, start_block: { ...block, kind: "migration_pending", permanent: true, restart_clears_it: false } });
   assert.match(line.textContent, /Restarting will not clear this/);
   assert.equal(restart.disabled, true);
+  const fresh = required(document, '[data-role="pm-restart-new"]');
+  assert.equal(fresh.disabled, true);
+  panel.applyStatus({ ...RUNNING_STATUS, is_running: false, start_block: { ...block, kind: "registration_review", permanent: true, restart_clears_it: false } });
+  assert.equal(restart.disabled, true);
+  assert.equal(fresh.disabled, false);
+  fresh.click();
+  assert.deepEqual(sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
 test("Issue #7030: inherited PM model and effort do not create a false Pending chip", () => {

@@ -27,7 +27,7 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       const preferences = join(PROJECT_STATE, "issue-monitor.json");
       const machine = join(CHECK_HOME, ".gwt/machine-state/agent-settings.json");
       const policy = async () => JSON.parse(await readFile(machine, "utf8"));
-      expect(JSON.parse(await readFile(join(PROJECT_STATE, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+      expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
       page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });

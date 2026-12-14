@@ -83,7 +83,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         crate::pm_registry::try_register_pm(
             &prefs,
             crate::pm_registry::PmRegistration {

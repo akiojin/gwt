@@ -1865,7 +1865,7 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) active_work_projection_payload_cache: std::cell::RefCell<HashMap<String, Arc<str>>>,
 
     /// SPEC-3431 FR-001: window ids of in-flight PM launches, mapped to the
-    /// project root whose `pm.json` must record the resulting session. The
+    /// project root whose `agents.json` must record the resulting session. The
     /// entry is consumed by native launch completion to project the owner's
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
@@ -1876,7 +1876,7 @@ pub(crate) struct ProjectRuntimeState {
     /// not reload the predecessor registration and respawn it in this gap.
     pub(crate) pending_pm_closes: HashMap<PathBuf, usize>,
     /// SPEC-3431 FR-020/FR-021: project root -> registered PM session id.
-    /// A read-through cache of `pm.json` so the per-broadcast window view can
+    /// A read-through cache of `agents.json` so the per-broadcast window view can
     /// mark the PM window without touching disk on every render. Refreshed
     /// wherever the registration is read or written.
     pub(crate) pm_sessions: HashMap<PathBuf, String>,

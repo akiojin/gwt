@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -983,7 +984,7 @@ exit 67
       },
       async beforeStart(context) {
         preferences = context.preferences;
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false, paused: true, launch_profile: { agent_id: "codex" } } }));
+        seedFixturePm(preferences, { paused: true, launch_profile: { agent_id: "codex" } });
       },
     });
     ownedGuiPid = fixture.ownedPid!;
@@ -1001,15 +1002,18 @@ exit 67
     await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
     await detail.locator('[data-action="select-pm"]').click();
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.launch_profile.agent_id).toBe("codex");
-    const selectedPmSettings = JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings;
+    const pmSettings = async () => ({
+      ...JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings,
+      paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,
+    });
+    const selectedPmSettings = await pmSettings();
     await surface.locator('[data-tab="past"]').click();
     await page.locator("#op-pm-settings-button").click();
     await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
     await expect(surface.locator('[data-role="pm-project-operations"]')).toBeVisible();
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(detail).toContainText("Saved Project Manager profile");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings).toEqual(selectedPmSettings);
+    expect(await pmSettings()).toEqual(selectedPmSettings);
     expect(selectedPmSettings)
       .toMatchObject({ auto_start: false, paused: true, launch_profile: { agent_id: "codex" } });
     gateRequested = true;
@@ -1128,7 +1132,7 @@ exit 67
       }
     })().catch(error => { monitorError = error; });
     await expect.poll(async () => {
-      const prefs = JSON.parse(await readFile(join(preferences, "pm.json"), "utf8"));
+      const prefs = JSON.parse(await readFile(join(preferences, "agents.json"), "utf8"));
       return prefs.registration?.session_id ?? "";
     }, { timeout: 60_000 }).toBe(session);
     await page.waitForFunction(({ sessionId, id }) => {

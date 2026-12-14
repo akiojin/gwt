@@ -132,7 +132,7 @@ struct RegistryView {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
-struct PmProjectView {
+pub(crate) struct PmProjectView {
     #[serde(default)]
     member_id: Option<String>,
     #[serde(default)]
@@ -287,6 +287,13 @@ pub fn migrate_project(
         &pm_project,
         &assignments,
         &sessions,
+        |id| {
+            inputs.registry.roster["members"]
+                .as_array()?
+                .iter()
+                .any(|entry| entry["agent_member_id"] == id)
+                .then(|| id.to_owned())
+        },
     );
     let mut quarantined = false;
     let (pm, pm_review) = match pm_result {
@@ -402,49 +409,29 @@ pub fn migrate_project(
     Ok(ProjectMigration::Migrated { quarantined })
 }
 
-/// The registered PM, when `pm.json`, the selected member, its PM assignment
-/// and the Session all name the same conversation. `Ok(None)` when no record
-/// claims a PM; `Err(reason)` when they disagree.
-fn resolve_pm(
+/// A crash reap can release the assignment while keeping the registration.
+/// Resume follows the saved Session even if a successor is selected for NEW.
+pub(crate) fn resolve_pm(
     project_dir: &Path,
     key: &str,
     registration: Option<&crate::pm_registry::PmRegistration>,
     pm_project: &PmProjectView,
     assignments: &BTreeMap<String, AgentMemberAssignment>,
     sessions: &[&(gwt_agent::Session, PathBuf)],
+    resolve_member: impl FnOnce(&str) -> Option<String>,
 ) -> Result<Option<PmEntry>, String> {
-    let pm_assignments: Vec<(&String, &AgentMemberAssignment)> = assignments
+    let mut pm_assignments = assignments
         .iter()
-        .filter(|(_, assignment)| assignment.role == AgentAssignmentRole::Pm)
-        .collect();
+        .filter(|(_, assignment)| assignment.role == AgentAssignmentRole::Pm);
+    let assigned = pm_assignments.next();
     let Some(registration) = registration else {
-        if pm_assignments.is_empty() {
+        if assigned.is_none() {
             return Ok(None);
         }
         return Err("registry has a PM assignment but pm.json has no registration".into());
     };
-    let member = pm_project
-        .member_id
-        .as_deref()
-        .ok_or("pm.json has a registration but the registry selects no PM member")?;
-    let [(assigned_member, assignment)] = pm_assignments.as_slice() else {
-        return Err(format!(
-            "registry has {} PM assignments; exactly one is required",
-            pm_assignments.len()
-        ));
-    };
-    if assigned_member.as_str() != member {
-        return Err("PM assignment belongs to another member than the selected PM".into());
-    }
-    if assignment.session_id.as_deref() != Some(registration.session_id.as_str()) {
-        return Err("PM assignment names another Session than pm.json".into());
-    }
-    if assignment
-        .project_key
-        .as_deref()
-        .is_some_and(|project| project != key)
-    {
-        return Err("PM assignment belongs to another project".into());
+    if pm_assignments.next().is_some() {
+        return Err("registry has multiple PM assignments".into());
     }
     let session = sessions
         .iter()
@@ -459,33 +446,48 @@ fn resolve_pm(
     }
     let identity = crate::agent_registry::pm_session_identity_in(project_dir, key, session)
         .map_err(|error| error.to_string())?;
-    match session
+    let observed = match session
         .agent_member_id
         .as_deref()
         .filter(|id| !id.is_empty())
     {
-        Some(id) if id == member => {}
-        Some(_) => return Err("registered PM Session belongs to another member".into()),
+        Some(id) => id,
         None => {
             let proof = pm_project
                 .legacy_sessions
                 .get(&session.id)
                 .ok_or("registered PM Session has no member and no legacy proof")?;
-            if proof.member_id != member
-                || proof.session_identity_sha256 != identity
-                || assignment.reservation_id
-                    != crate::agent_registry::legacy_pm_reservation(
-                        key,
-                        &session.id,
-                        &proof.session_identity_sha256,
-                    )
+            if proof.session_identity_sha256 != identity
+                || assigned.is_some_and(|(_, assignment)| {
+                    assignment.reservation_id
+                        != crate::agent_registry::legacy_pm_reservation(key, &session.id, &identity)
+                })
             {
                 return Err("legacy proof does not match the registered PM Session".into());
             }
+            proof.member_id.as_str()
         }
+    };
+    let member = resolve_member(observed).ok_or("registered PM member is unavailable")?;
+    if let Some((assigned_member, assignment)) = assigned {
+        if assigned_member != &member {
+            return Err("PM assignment disagrees with the registered member".into());
+        }
+        if assignment.session_id.as_deref() != Some(registration.session_id.as_str()) {
+            return Err("PM assignment names another Session than pm.json".into());
+        }
+        if assignment
+            .project_key
+            .as_deref()
+            .is_some_and(|project| project != key)
+        {
+            return Err("PM assignment belongs to another project".into());
+        }
+    } else if assignments.contains_key(&member) {
+        return Err("registered PM member has a conflicting assignment".into());
     }
     Ok(Some(PmEntry {
-        member_id: member.into(),
+        member_id: member,
         session_id: session.id.clone(),
         agent_id: registration.agent_id.clone(),
         agent_session_id: session.agent_session_id.clone(),

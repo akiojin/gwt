@@ -22,7 +22,7 @@ test.describe("External feedback intake (isolated live backend)", () => {
       expect(new URL(BASE).origin).toBe(new URL((await readFile(join(home, "url"), "utf8")).trim()).origin);
       expect(fixture.gwtd).toBe(join(fixture.checkout, "target/debug/gwtd"));
       const preferences = join(home, ".gwt/projects", fixture.repo_hash, "project-state");
-      expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+      expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       const prefs = JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8"));
       expect(prefs).toMatchObject({ enabled: false, autonomous_mode: false, launch_auto: false, terminal_queue_auto_refill: false });
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GWT_")

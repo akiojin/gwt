@@ -683,8 +683,31 @@ PY
 `daemon.start` を envelope で送ります。managed hook は専用 argv transport の
 `gwtd hook event <Event>` / `gwtd hook provider-event <provider> <native-event>` を維持します。
 
+デスクトップアプリまたは新しく起動した daemon が、端末の名簿を
+`machine-state/roster.json` に、各プロジェクトの割当と PM 登録を
+`project-state/agents.json` に移行します。CLI で更新時に移行を求められた場合は、
+先に新版のデスクトップアプリか daemon を起動してください。
+
+既存環境の初回移行時に限り、旧 registry と移行対象の各 `pm.json` に
+旧版の書き込みを拒否するファイルを置きます。移行前に存在しなかった
+ファイルは巻き戻し時に除去します。新規環境と移行後に追加したプロジェクトには
+置かないため、新版のクライアントだけを使用してください。
+
+Agent registry の schema 5 へ戻す場合は、すべての Agent、デスクトップアプリ、
+daemon を終了し、**現行版**の `gwtd` で移行前の状態を復元します。
+**移行後に新しい保存先で行った変更は引き継がれません。**
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema5","params":{}}
+JSON
+```
+
+成功後は schema 5 対応版を直接起動してください。さらに古い版へ戻す場合は、
+以下の schema 4 または 3 の手順を schema 5 対応版の `gwtd` で実行してください。
+
 Agent registry の schema 4 は読めるが schema 5 は読めない旧 binary へ戻す場合は、
-デスクトップ app と daemon を終了してから、**新しい** `gwtd` で次を実行します
+デスクトップ app と daemon を終了してから、schema 5 対応版の `gwtd` で次を実行します
 （schema 5 は、各 project の Agent の割当・PM の選択・メンバーの履歴を、その project の record に持ちます）。
 
 ```bash
@@ -697,7 +720,7 @@ JSON
 新しいデスクトップ app を次に起動すると、状態は再び各 project の record へ移ります。
 
 Agent registry の schema 3 だけを読める旧 binary へ戻す場合は、すべての Agent、
-デスクトップ app、daemon を終了してから、**新しい** `gwtd` で次を実行します。
+デスクトップ app、daemon を終了してから、schema 5 対応版の `gwtd` で次を実行します。
 
 ```bash
 gwtd <<'JSON'
@@ -2397,7 +2420,7 @@ PM には coordination、agent 観測、検索、要望受付、計画の skill 
 `gwt-*` command alias を除去します。実装 agent の skill 一式は従来どおりです。
 
 project 固有の規約を明示的に渡すには、
-`~/.gwt/projects/<project-hash>/project-state/pm.json` の他のフィールドを保持したまま、
+`~/.gwt/projects/<project-hash>/project-state/agents.json` の他のフィールドを保持したまま、
 `settings.project_policy_files` を設定してください。
 例: `"project_policy_files": ["docs/pm-policy.md"]`。パスは PM の project checkout からの
 相対パスで、既定は空リストです。選択した内容は managed asset の再生成時に既存の

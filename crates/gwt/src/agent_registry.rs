@@ -11,6 +11,12 @@ use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod final_storage;
+pub(crate) use final_storage::with_agents_file_lock;
+pub use final_storage::{
+    migrate_to_final_storage, require_pm_storage_ready, require_storage_ready, restore_schema5,
+};
+
 use crate::{
     agent_names::{AgentAssignmentRole, AgentMember, AgentRoster, AgentRosterAction},
     IssueMonitorLaunchProfile, IssueMonitorPrefs,
@@ -134,6 +140,10 @@ struct Store {
     partial: bool,
     /// Enrolled projects whose record this read did not load.
     unloaded: BTreeMap<String, CoreSource>,
+    /// Keep committed references for PM-only projects outside this transaction.
+    unloaded_standalone: BTreeMap<String, String>,
+    /// Preserve imported identities for projects whose Agent state was not loaded.
+    unloaded_pm_imports: BTreeMap<String, BTreeSet<String>>,
     /// Schema 5 (Issue #8551 AC-1): an enrolled project's assignments and PM
     /// selection live in its own record, not in the shared core.
     project_records: bool,
@@ -232,6 +242,13 @@ struct Core {
     roster: Option<AgentRoster>,
     profiles: BTreeMap<String, AgentProfileCore>,
     sources: BTreeMap<String, CoreSource>,
+    /// PM-only projects have no Issues mirror. As with an enrolled
+    /// source, the roster names the committed generation, never its payload.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    standalone: BTreeMap<String, String>,
+    /// Shared name validation needs imported member IDs, not their Session proofs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pm_imports: BTreeMap<String, BTreeSet<String>>,
     /// Schema 4: every project. Schema 5: only projects without a record.
     project_assignments:
         BTreeMap<String, BTreeMap<String, crate::agent_names::AgentMemberAssignment>>,
@@ -348,7 +365,8 @@ impl SourceRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+// PM preferences share this file. Each writer preserves the other owner's
+// fields under the short, project-local agents.lock at the commit point.
 struct RecordFile {
     schema_version: u32,
     source_key: String,
@@ -478,6 +496,21 @@ impl Registry {
     fn enrolled(&self, key: &str) -> bool {
         self.sources.contains_key(key) || self.store.unloaded.contains_key(key)
     }
+
+    fn pm_imports(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut imports = self.store.unloaded_pm_imports.clone();
+        if self.store.project_records {
+            for (key, project) in &self.pm_projects {
+                for proof in project.legacy_sessions.values() {
+                    imports
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(proof.member_id.clone());
+                }
+            }
+        }
+        imports
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -598,6 +631,12 @@ fn member_has_pm_duty(registry: &Registry, id: &str) -> io::Result<bool> {
     }
     // Schema 5: a project this read did not load keeps its duty in its record.
     if registry.store.project_records {
+        for (key, generation) in &registry.store.unloaded_standalone {
+            let agents = final_storage::read_standalone(key, generation)?;
+            if duty(agents.pm_project.as_ref(), Some(&agents.assignments)) {
+                return Ok(true);
+            }
+        }
         for (key, shared) in &registry.store.unloaded {
             let agents = raw(&record_path(key))?
                 .map(|raw| RecordFile::decode_generation(key, raw))
@@ -677,7 +716,15 @@ fn store_project_roster(
             member.last_issue_number = None;
             member.last_spec_number = None;
         }
-        if !member.pm_eligible && member_has_pm_duty(registry, &member.agent_member_id)? {
+        if !member.pm_eligible
+            && registry.roster.as_ref().is_some_and(|previous| {
+                previous
+                    .members
+                    .iter()
+                    .any(|old| old.agent_member_id == member.agent_member_id && old.pm_eligible)
+            })
+            && member_has_pm_duty(registry, &member.agent_member_id)?
+        {
             return Err(invalid("Choose another PM before removing PM eligibility"));
         }
         if let Some(assignment) = member.assignment.take() {
@@ -812,18 +859,20 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 pub fn path() -> PathBuf {
-    gwt_core::paths::gwt_home().join("machine-state/agent-registry.json")
+    gwt_core::paths::gwt_home().join("machine-state/roster.json")
 }
 
 fn records_dir() -> PathBuf {
-    gwt_core::paths::gwt_home().join("machine-state/agent-registry-sources")
+    gwt_core::paths::gwt_home().join("machine-state/roster-history")
 }
 
 pub(crate) fn record_path(key: &str) -> PathBuf {
-    records_dir().join(format!("{key}.json"))
+    gwt_core::paths::gwt_projects_dir()
+        .join(key)
+        .join("project-state/agents.json")
 }
 
-fn snapshots_path(key: &str) -> PathBuf {
+pub(crate) fn snapshots_path(key: &str) -> PathBuf {
     records_dir().join(format!("{key}.snapshots.json"))
 }
 
@@ -951,6 +1000,7 @@ fn load() -> io::Result<Option<Registry>> {
 }
 
 fn load_proving(mirrors: Mirrors<'_>) -> io::Result<Option<Registry>> {
+    final_storage::require_ready()?;
     raw(&path())?
         .map(|core| decode_registry(&core, mirrors, &|key| raw(&record_path(key))))
         .transpose()
@@ -997,7 +1047,7 @@ fn decode_registry_proven(
     let schema: StorageSchema = serde_json::from_str(raw).map_err(io::Error::other)?;
     reject_newer_schema(schema.schema_version)?;
     if schema.schema_version >= SPLIT_SCHEMA_VERSION {
-        return decode_split(raw, mirrors, record);
+        return decode_split(raw, mirrors, record, snapshots_path);
     }
     let mut registry: Registry = serde_json::from_str(raw).map_err(io::Error::other)?;
     let mut proven = validate_decoding(&registry, mirrors)?;
@@ -1016,6 +1066,7 @@ fn decode_split(
     raw: &str,
     mirrors: Mirrors<'_>,
     record: &dyn Fn(&str) -> io::Result<Option<String>>,
+    snapshot_file: fn(&str) -> PathBuf,
 ) -> io::Result<(Registry, Proven)> {
     let core: Core = serde_json::from_str(raw).map_err(io::Error::other)?;
     let project_records = match core.schema_version {
@@ -1047,12 +1098,29 @@ fn decode_split(
             split: true,
             partial: !mirrors.covers_superseded(),
             unloaded: BTreeMap::new(),
+            unloaded_standalone: BTreeMap::new(),
+            unloaded_pm_imports: BTreeMap::new(),
             project_records,
             agent_revisions: BTreeMap::new(),
             histories: BTreeMap::new(),
         },
     };
+    for (key, generation) in core.standalone {
+        ProjectKey::parse(&key).map_err(|error| invalid(error.to_string()))?;
+        if core.sources.contains_key(&key) || !project_records {
+            return Err(invalid("Ambiguous standalone Agent state"));
+        }
+        if mirrors.covers_agents(&key) {
+            let sample = record(&key)?
+                .ok_or_else(|| invalid(format!("Missing PM-only record for {key}")))?;
+            final_storage::decode_standalone(&key, &generation, sample.as_bytes())?
+                .install(&mut registry, &key);
+        } else {
+            registry.store.unloaded_standalone.insert(key, generation);
+        }
+    }
     for (key, shared) in core.sources {
+        ProjectKey::parse(&key).map_err(|error| invalid(error.to_string()))?;
         if !mirrors.covers(&key) {
             if project_records && mirrors.covers_agents(&key) {
                 let agents = record(&key)?
@@ -1091,7 +1159,7 @@ fn decode_split(
                 .install(&mut registry, &key);
         }
         let rosterless_snapshots = if mirrors.covers_superseded() {
-            self::raw(&snapshots_path(&key))?
+            self::raw(&snapshot_file(&key))?
                 .map(|raw| serde_json::from_str(&raw).map_err(io::Error::other))
                 .transpose()?
                 .unwrap_or_default()
@@ -1114,6 +1182,24 @@ fn decode_split(
                 rosterless_snapshots,
             },
         );
+    }
+    for (key, ids) in &core.pm_imports {
+        if !mirrors.covers_agents(key) {
+            if !project_records
+                || !(registry.enrolled(key) || registry.store.unloaded_standalone.contains_key(key))
+            {
+                return Err(invalid("PM imports have no project record"));
+            }
+            registry
+                .store
+                .unloaded_pm_imports
+                .insert(key.clone(), ids.clone());
+        }
+    }
+    // Before the cutover, schema 5 did not have an index. A full migration
+    // validates those records and derives it from their exact Session proofs.
+    if !core.pm_imports.is_empty() && core.pm_imports != registry.pm_imports() {
+        return Err(invalid("PM imports do not match the project records"));
     }
     let proven = validate_decoding(&registry, mirrors)?;
     Ok((registry, proven))
@@ -1180,7 +1266,8 @@ fn write_record(key: &str, content: &[u8]) -> io::Result<()> {
     if let Some(observer) = BEFORE_RECORD_WRITE.with(|slot| slot.borrow_mut().take()) {
         observer();
     }
-    crate::issue_monitor::durable_atomic_write(&record_path(key), content)
+    let path = record_path(key);
+    final_storage::with_record_lock(&path, || final_storage::replace_record(&path, content))
 }
 
 /// Split storage has two commit points and exactly one applies per write.
@@ -1224,10 +1311,27 @@ fn save_split(registry: &Registry) -> io::Result<()> {
             .map(|source| source.record_transaction_id.clone())
     };
     // Schema 5 keeps an enrolled project's Agent state in its record only.
-    let in_core = |key: &String| {
-        !registry.store.project_records
-            || !(registry.sources.contains_key(key) || registry.store.unloaded.contains_key(key))
-    };
+    let mut standalone = registry.store.unloaded_standalone.clone();
+    if registry.store.project_records {
+        for key in registry
+            .pm_projects
+            .keys()
+            .chain(registry.project_assignments.keys())
+            .chain(registry.store.histories.keys())
+        {
+            if !registry.enrolled(key) && !standalone.contains_key(key) {
+                let previous = disk_core.as_ref().and_then(|core| core.standalone.get(key));
+                standalone.insert(
+                    key.clone(),
+                    final_storage::stage_standalone(
+                        key,
+                        ProjectAgents::of(registry, key),
+                        previous,
+                    )?,
+                );
+            }
+        }
+    }
     let mut core = Core {
         schema_version: if registry.store.project_records {
             PROJECT_RECORDS_SCHEMA_VERSION
@@ -1239,18 +1343,18 @@ fn save_split(registry: &Registry) -> io::Result<()> {
         roster: registry.roster.clone(),
         profiles: registry.profiles.clone(),
         sources: registry.store.unloaded.clone(),
-        project_assignments: registry
-            .project_assignments
-            .iter()
-            .filter(|(key, _)| in_core(key))
-            .map(|(key, assignments)| (key.clone(), assignments.clone()))
-            .collect(),
-        pm_projects: registry
-            .pm_projects
-            .iter()
-            .filter(|(key, _)| in_core(key))
-            .map(|(key, project)| (key.clone(), project.clone()))
-            .collect(),
+        standalone,
+        pm_imports: registry.pm_imports(),
+        project_assignments: if registry.store.project_records {
+            BTreeMap::new()
+        } else {
+            registry.project_assignments.clone()
+        },
+        pm_projects: if registry.store.project_records {
+            BTreeMap::new()
+        } else {
+            registry.pm_projects.clone()
+        },
     };
     for (key, source) in &registry.sources {
         core.sources.insert(
@@ -1268,19 +1372,23 @@ fn save_split(registry: &Registry) -> io::Result<()> {
     let core_changed = disk.as_deref().map(str::as_bytes) != Some(encode(&core)?.as_slice());
     fs::create_dir_all(records_dir())?;
     for key in registry.sources.keys() {
-        let previous = raw(&record_path(key))?
-            .and_then(|raw| RecordFile::decode(key, &raw).ok())
-            .and_then(|file| file.committed(committed_transaction(key).as_deref()));
-        let next = SourceRecord::committing(registry, key, previous.as_ref());
+        let file = raw(&record_path(key))?.and_then(|raw| RecordFile::decode(key, &raw).ok());
+        let pending = file.as_ref().is_some_and(|file| file.pending.is_some());
+        let previous = file.and_then(|file| file.committed(committed_transaction(key).as_deref()));
+        let mut next = SourceRecord::committing(registry, key, previous.as_ref());
         if !core_changed {
-            let content = record_content(key, Some(next), None)?;
-            if fs::read(record_path(key)).ok().as_deref() != Some(content.as_slice()) {
-                write_record(key, &content)?;
+            if previous.as_ref() != Some(&next) || pending {
+                write_record(key, &record_content(key, Some(next), None)?)?;
             }
             continue;
         }
         if previous.as_ref() == Some(&next) {
             continue;
+        }
+        // A PM edit can leave the mirror's transaction unchanged. A pending
+        // generation must never match the core still on disk.
+        if committed_transaction(key).as_deref() == Some(next.transaction_id.as_str()) {
+            next.transaction_id = uuid::Uuid::new_v4().to_string();
         }
         core.sources
             .get_mut(key)
@@ -1375,6 +1483,7 @@ pub fn migrate_to_project_records() -> io::Result<bool> {
 /// gwt older than project records (Issue #8551 AC-4). Stop the desktop app
 /// first: its next start moves the state to project records again.
 pub fn restore_schema4() -> io::Result<RegistryStatus> {
+    final_storage::require_legacy_recovery()?;
     let _guard = lock()?;
     let mut registry = load()?.ok_or_else(|| invalid("Agent registry is inactive"))?;
     if !registry.store.project_records {
@@ -1415,6 +1524,7 @@ fn clean_schema4_records(registry: &Registry) -> io::Result<()> {
 /// Stop the desktop app and all Agents first; the next modern app start would
 /// migrate it back to split storage. Records and the migration backup stay intact.
 pub fn restore_schema3() -> io::Result<RegistryStatus> {
+    final_storage::require_legacy_recovery()?;
     let snapshot = load()?.ok_or_else(|| invalid("Agent registry is inactive"))?;
     let keys = snapshot.sources.keys().cloned().collect();
     let _sources = source_locks(&keys)?;
@@ -1509,7 +1619,8 @@ fn clear_marker(path: &Path) -> io::Result<()> {
 /// The same marker for a record its project writes without the core lock,
 /// where the shared marker would be lowered by another project's write.
 fn record_unconfirmed_path(key: &str) -> PathBuf {
-    records_dir().join(format!("{key}.unconfirmed"))
+    // A migrated project without snapshots may have no roster-history directory.
+    record_path(key).with_extension("unconfirmed")
 }
 
 /// Commit one project's record when the shared core is unchanged.
@@ -1526,20 +1637,19 @@ fn save_record(registry: &Registry, key: &str, committed_transaction: &str) -> i
     clear_marker(&marker)
 }
 
-fn confirm_durable() -> io::Result<()> {
+fn confirm_file_and_parent(file: &Path) -> io::Result<()> {
     #[cfg(test)]
     record_io(|io| io.durability_confirmations += 1);
-    let registry_path = path();
     fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&registry_path)?
+        .open(file)?
         .sync_all()?;
     #[cfg(test)]
     if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
-        .is_some_and(|target| Path::new(&target) == registry_path)
+        .is_some_and(|target| Path::new(&target) == file)
     {
-        let marker = registry_path.with_extension("parent-sync-fail-once");
+        let marker = file.with_extension("parent-sync-fail-once");
         if marker.exists() {
             fs::remove_file(marker)?;
             return Err(io::Error::other(
@@ -1548,7 +1658,12 @@ fn confirm_durable() -> io::Result<()> {
         }
     }
     #[cfg(unix)]
-    fs::File::open(registry_path.parent().expect("machine state parent"))?.sync_all()?;
+    fs::File::open(file.parent().expect("Agent state parent"))?.sync_all()?;
+    Ok(())
+}
+
+fn confirm_durable() -> io::Result<()> {
+    confirm_file_and_parent(&path())?;
     match fs::read_dir(records_dir()) {
         Ok(records) => {
             for record in records {
@@ -1651,6 +1766,17 @@ fn validate_decoding(registry: &Registry, mirrors: Mirrors<'_>) -> io::Result<Pr
         return Err(invalid("Unsupported shared Agent registry schema or phase"));
     }
     let mut imported = BTreeSet::new();
+    for id in registry.store.unloaded_pm_imports.values().flatten() {
+        if !imported.insert(id.as_str())
+            || !registry.roster.as_ref().is_some_and(|roster| {
+                roster.members.iter().any(|member| {
+                    member.agent_member_id == *id && member.origin_session_id.is_some()
+                })
+            })
+        {
+            return Err(invalid("PM import has no unique registered origin"));
+        }
+    }
     for (key, project) in &registry.pm_projects {
         ProjectKey::parse(key).map_err(|error| invalid(error.to_string()))?;
         for (session, proof) in &project.legacy_sessions {
@@ -3445,7 +3571,7 @@ pub(crate) fn release_reaped_pm_assignment(
     expected: &crate::agent_names::AgentMemberAssignment,
     captured: &gwt_agent::Session,
 ) -> io::Result<()> {
-    let pm_path = gwt_core::paths::gwt_project_dir(key).join("project-state/pm.json");
+    let pm_path = record_path(key.as_str());
     crate::pm_registry::with_pm_prefs_snapshot(&pm_path, |_| {
         let _guard = lock()?;
         let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
@@ -4572,6 +4698,7 @@ fn read_project_generation(
             .ok();
         }
         let generation = || -> io::Result<Option<(String, Option<String>)>> {
+            final_storage::require_ready()?;
             let Some(core) = raw(&self::path())? else {
                 return Ok(None);
             };
@@ -4735,6 +4862,7 @@ impl RegistryWrite {
         };
         let core = core_lock()?;
         let mut guard = NamedFileLock::acquire_shared(&lock_path()?, "shared Agent registry")?;
+        final_storage::require_ready()?;
         let loaded = raw(&self::path())?
             .map(|core| {
                 decode_registry_proven(&core, Mirrors::Only(&key), &|key| raw(&record_path(key)))
@@ -4752,8 +4880,11 @@ impl RegistryWrite {
             }
             // Every registry write lowers this marker once it is durable.
             let record_marker = record_unconfirmed_path(&key);
-            if unconfirmed_path().try_exists()? || record_marker.try_exists()? {
+            if unconfirmed_path().try_exists()? {
                 confirm_durable()?;
+            }
+            if record_marker.try_exists()? {
+                confirm_file_and_parent(&record_path(&key))?;
                 clear_marker(&record_marker)?;
             }
             if !current.sources.contains_key(&key) {
@@ -5520,7 +5651,11 @@ fn ensure_active(source: Option<&ProjectKey>) -> io::Result<()> {
         sources: BTreeMap::new(),
         pm_projects: BTreeMap::new(),
         project_assignments: BTreeMap::new(),
-        store: Store::default(),
+        store: Store {
+            split: true,
+            project_records: true,
+            ..Store::default()
+        },
     };
     for key in &keys {
         let observed = raw(&prefs_path(key)?)?;
@@ -5992,7 +6127,7 @@ mod tests {
         let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
         let session_path = sessions.join(format!("{}.toml", session.id));
         let session_bytes = fs::read(&session_path).unwrap();
-        let pm_bytes = fs::read(&prefs_path).unwrap();
+        let pm_prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
         let monitor_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         assert!(
@@ -6022,7 +6157,13 @@ mod tests {
             roster
         );
         assert_eq!(fs::read(&session_path).unwrap(), session_bytes);
-        assert_eq!(fs::read(&prefs_path).unwrap(), pm_bytes);
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&prefs_path).unwrap(),
+            pm_prefs
+        );
+        let core: serde_json::Value = serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+        assert!(core["standalone"][key.as_str()].is_string());
+        assert_eq!(core["pm_projects"], serde_json::json!({}));
         // A prepared NEW may not bind after its independently saved PM profile changes.
         let mut registry = load().unwrap().unwrap();
         let member_id = member.agent_member_id.clone();
@@ -6537,7 +6678,7 @@ mod tests {
         })
         .unwrap();
         let old_bytes = fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
-        let profile_bytes = fs::read(&pm_path).unwrap();
+        let profile_before = crate::pm_registry::load_pm_prefs(&pm_path).unwrap();
         let restored =
             reserve_resume_pm_member(&root, &sessions, &source, "restore-pm-attempt", false)
                 .unwrap();
@@ -6613,7 +6754,10 @@ mod tests {
             fs::read(sessions.join(format!("{}.toml", source.id))).unwrap(),
             old_bytes
         );
-        assert_eq!(fs::read(&pm_path).unwrap(), profile_bytes);
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&pm_path).unwrap(),
+            profile_before
+        );
         let before = fs::read(path()).unwrap();
         let runtime = gwt_agent::runtime_state_path(&sessions, &source.id);
         fs::create_dir_all(runtime.parent().unwrap()).unwrap();
@@ -6735,6 +6879,11 @@ mod tests {
         let key = gwt_core::paths::project_scope_hash(&root);
         let before = load().unwrap().unwrap();
         let mut legacy = serde_json::to_value(&before).unwrap();
+        // The old single-file format included superseded mirror bytes.
+        for source in legacy["sources"].as_object_mut().unwrap().values_mut() {
+            source["before_sha256"] = serde_json::json!(raw_hash(None));
+            source["floor_before_sha256"] = serde_json::json!(raw_hash(None));
+        }
         legacy["schema_version"] = serde_json::json!(2);
         legacy
             .as_object_mut()
@@ -7217,7 +7366,10 @@ mod tests {
             !IssueMonitorPrefsStamp::matches_current(before_active.as_ref(), &absent_path),
             "registry activation must stale an absent legacy snapshot"
         );
-        let durable_generation = status(None).unwrap().registry_revision;
+        let b_key = source_key(&b_path).unwrap();
+        let durable_generation = load().unwrap().unwrap().sources[&b_key]
+            .transaction_id
+            .clone();
         crate::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
             prefs.merged_issues.push(77);
             prefs.pending_launch_deliveries.push(serde_json::from_value(serde_json::json!({
@@ -7240,9 +7392,10 @@ mod tests {
             after.agent_roster.as_ref().unwrap().revision,
             before.agent_roster.as_ref().unwrap().revision
         );
-        assert!(
-            status(None).unwrap().registry_revision > durable_generation,
-            "the durable commit generation still advances for exact replay and recovery CAS"
+        assert_ne!(
+            load().unwrap().unwrap().sources[&b_key].transaction_id,
+            durable_generation,
+            "the project commit generation still changes for exact replay and recovery CAS"
         );
         assert!(
             IssueMonitorPrefsStamp::matches_current(stamp.as_ref(), &a_path),
@@ -9646,6 +9799,13 @@ mod tests {
         let a_key = source_key(&a_path).unwrap();
         let b_key = source_key(&b_path).unwrap();
         assert!(load().unwrap().unwrap().sources.contains_key(&b_key));
+        // Tests below exercise upgrades starting at the single-file format.
+        restore_schema3().unwrap();
+        for key in [&a_key, &b_key] {
+            clear_marker(&record_path(key)).unwrap();
+            clear_marker(&snapshots_path(key)).unwrap();
+        }
+        fs::remove_dir(records_dir()).unwrap();
         (a_path, a_key, b_path, b_key)
     }
 
@@ -9797,6 +9957,301 @@ mod tests {
         let sources = two_active_sources();
         assert!(migrate_to_split_storage().unwrap());
         sources
+    }
+
+    #[test]
+    fn project_read_refuses_a_pending_cutover_without_a_roster() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, prefs, _) = source();
+        assert!(read_project(&prefs).unwrap().is_none());
+        fs::create_dir_all(path().parent().unwrap()).unwrap();
+        fs::write(path().with_extension("migration.pending"), b"{}").unwrap();
+        assert!(read_project(&prefs).is_err());
+    }
+
+    #[test]
+    fn scoped_commit_preserves_an_unavailable_standalone_generation() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (prefs, ..) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let other = "1234567890abcdef";
+        let mut registry = load().unwrap().unwrap();
+        registry.pm_projects.entry(other.into()).or_default();
+        save(&registry).unwrap();
+        let record = record_path(other);
+        let before = fs::read(&record).unwrap();
+        fs::remove_file(&record).unwrap();
+        assert!(load().is_err());
+        // A lock-free reader may still hold a complete sample even after the
+        // named generation is no longer available on disk.
+        let core = fs::read_to_string(path()).unwrap();
+        let sampled = decode_registry(&core, Mirrors::Only(other), &|key| {
+            assert_eq!(key, other);
+            Ok(Some(String::from_utf8(before.clone()).unwrap()))
+        })
+        .unwrap();
+        assert!(sampled.pm_projects.contains_key(other));
+        assert!(read_project(&prefs).unwrap().is_some());
+        crate::try_mutate_issue_monitor_prefs(&prefs, |prefs| {
+            prefs.agent_roster.as_mut().unwrap().members[0].name = "Renamed Cedar".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(load().is_err());
+        fs::write(&record, before).unwrap();
+        assert!(load().unwrap().unwrap().pm_projects.contains_key(other));
+    }
+
+    #[test]
+    fn scoped_roster_edit_preserves_imported_pm_names_without_loading_their_records() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (prefs, ..) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let mut registry = load().unwrap().unwrap();
+        let members = &mut registry.roster.as_mut().unwrap().members;
+        let keys = ["1234567890abcdef", "abcdef0123456789"];
+        for key in keys {
+            let mut member = members[0].clone();
+            member.name = "Imported PM".into();
+            member.agent_member_id = uuid::Uuid::new_v4().to_string();
+            member.origin_session_id = Some(key.into());
+            member.pm_eligible = true;
+            let project = registry.pm_projects.entry(key.into()).or_default();
+            project.legacy_sessions.insert(
+                key.into(),
+                PmLegacyMemberProof {
+                    member_id: member.agent_member_id.clone(),
+                    session_identity_sha256: fingerprint(key),
+                    registration_identity_sha256: fingerprint(key),
+                    imported_at: member.created_at.clone(),
+                },
+            );
+            members.push(member);
+        }
+        commit_pm_identity(&mut registry).unwrap();
+        load().unwrap().unwrap();
+        for key in keys {
+            fs::remove_file(record_path(key)).unwrap();
+        }
+        crate::try_mutate_issue_monitor_prefs(&prefs, |prefs| {
+            prefs.agent_roster.as_mut().unwrap().members[0].name = "Renamed Cedar".into();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(first_member_name(&prefs), "Renamed Cedar");
+        assert!(load().is_err());
+    }
+
+    #[test]
+    fn a_pm_record_staged_before_the_roster_rename_is_not_yet_committed() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, key, ..) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let before = fs::read(path()).unwrap();
+        let mut registry = load().unwrap().unwrap();
+        assert!(!registry.pm_projects.contains_key(&key));
+        registry.pm_projects.entry(key.clone()).or_default();
+        commit_pm_identity(&mut registry).unwrap();
+        assert!(load().unwrap().unwrap().pm_projects.contains_key(&key));
+        fs::write(path(), before).unwrap();
+        assert!(!load().unwrap().unwrap().pm_projects.contains_key(&key));
+    }
+
+    #[test]
+    fn final_storage_only_fences_converted_projects_and_restores_absence() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let machine = gwt_core::paths::gwt_home().join("machine-state");
+        let old = machine.join("agent-registry.json");
+        let pm = record_path("0123456789abcdef").with_file_name("pm.json");
+        let later = record_path("abcdef0123456789");
+        fs::create_dir_all(pm.parent().unwrap()).unwrap();
+        fs::write(&pm, b"{}").unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        assert!(old.exists());
+        fs::create_dir_all(later.parent().unwrap()).unwrap();
+        fs::write(&later, b"{}").unwrap();
+        assert!(!migrate_to_final_storage().unwrap());
+        assert!(!later.with_file_name("pm.json").exists());
+        restore_schema5().unwrap();
+        assert!(!old.exists());
+        assert!(!later.exists());
+        assert_eq!(
+            fs::read(later.with_extension("pre-rollback.json")).unwrap(),
+            b"{}"
+        );
+        assert_eq!(fs::read(&pm).unwrap(), b"{}");
+        fs::remove_file(&pm).unwrap();
+        assert!(!migrate_to_final_storage().unwrap());
+        assert!(!old.exists() && !pm.exists());
+    }
+
+    #[test]
+    fn final_storage_moves_committed_generations_once_and_rolls_back() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (a, key, b, other) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let machine = gwt_core::paths::gwt_home().join("machine-state");
+        let old = machine.join("agent-registry.json");
+        let sources = machine.join("agent-registry-sources");
+        let original = fs::read(path()).unwrap();
+        let before = load().unwrap().unwrap();
+        fs::create_dir_all(&sources).unwrap();
+        fs::rename(path(), &old).unwrap();
+        for id in [&key, &other] {
+            fs::rename(record_path(id), sources.join(format!("{id}.json"))).unwrap();
+        }
+        let pm = a.with_file_name("pm.json");
+        let prefs = br#"{"settings":{"paused":true}}"#;
+        let foreign = b.with_file_name("pm.json");
+        fs::write(&foreign, br#"{"registration":{"session_id":"foreign","agent_id":"claude","worktree_path":"elsewhere","consecutive_crashes":0,"next_not_before":null}}"#).unwrap();
+        assert!(load().is_err(), "CLI must not create a second store");
+        assert!(migrate_to_final_storage().unwrap());
+        assert!(
+            pm.exists(),
+            "block old PM writers even without a prior file"
+        );
+        restore_schema5().unwrap();
+        assert!(!pm.exists());
+        fs::write(&pm, prefs).unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        assert!(reject_newer_schema(
+            serde_json::from_slice::<StorageSchema>(&fs::read(&old).unwrap())
+                .unwrap()
+                .schema_version
+        )
+        .is_err());
+        let other_state = record_path(&other);
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&other_state)
+                .unwrap()
+                .start_block
+                .unwrap()
+                .kind,
+            crate::pm_registry::PmStartBlockKind::RegistrationReview
+        );
+        assert!(crate::pm_registry::load_pm_prefs(&other_state)
+            .unwrap()
+            .registration
+            .is_none());
+        assert_eq!(
+            crate::pm_registry::pending_pm_review(&other_state)
+                .unwrap()
+                .unwrap()
+                .session_id
+                .as_deref(),
+            Some("foreign")
+        );
+        let review = crate::pm_registry::pending_pm_review(&other_state)
+            .unwrap()
+            .unwrap();
+        crate::pm_registry::set_aside_pm_review(&other_state, &review).unwrap();
+        assert!(crate::pm_registry::pending_pm_review(&other_state)
+            .unwrap()
+            .is_none());
+        assert!(crate::pm_registry::load_pm_prefs(&other_state)
+            .unwrap()
+            .start_block
+            .is_none());
+        assert!(crate::pm_registry::set_aside_pm_review(&other_state, &review).is_err());
+        assert_eq!(path(), machine.join("roster.json"));
+        assert_eq!(record_path(&key), a.with_file_name("agents.json"));
+        assert_eq!(record_path(&other), b.with_file_name("agents.json"));
+        assert_eq!(load().unwrap().unwrap(), before);
+        // Simulate an interrupted migration just before publishing its marker.
+        fs::rename(
+            machine.join("roster.migration.json"),
+            machine.join("roster.migration.pending"),
+        )
+        .unwrap();
+        fs::write(record_path(&key), b"partial").unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        assert_eq!(load().unwrap().unwrap(), before);
+        assert!(!migrate_to_final_storage().unwrap());
+        let project = record_path(&key);
+        assert!(
+            crate::pm_registry::load_pm_prefs(&project)
+                .unwrap()
+                .settings
+                .paused
+        );
+        crate::try_mutate_issue_monitor_prefs(&a, |prefs| {
+            prefs.merged_issues.push(8576);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            crate::pm_registry::load_pm_prefs(&project)
+                .unwrap()
+                .settings
+                .paused
+        );
+        crate::pm_registry::mutate_pm_prefs(&project, |prefs| prefs.settings.paused = false)
+            .unwrap();
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&a).unwrap().merged_issues,
+            [8576]
+        );
+        let saved = pm.with_extension("schema5-backup.json");
+        fs::write(&saved, b"{}").unwrap();
+        assert!(restore_schema5().is_err());
+        fs::remove_file(&saved).unwrap();
+        assert!(restore_schema5().is_err());
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&a).unwrap().merged_issues,
+            [8576]
+        );
+        fs::write(saved, prefs).unwrap();
+        restore_schema5().unwrap();
+        assert_eq!(fs::read(&old).unwrap(), original);
+        assert_eq!(fs::read(pm).unwrap(), prefs);
+        assert!(!path().exists() && !project.exists());
+        assert!(migrate_to_final_storage().unwrap());
+        assert_eq!(load().unwrap().unwrap(), before);
+    }
+
+    #[test]
+    fn final_storage_retries_standalone_conversion_with_legacy_history() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (_, key, _, other) = two_split_sources();
+        migrate_to_project_records().unwrap();
+        let old = path().with_file_name("agent-registry.json");
+        let sources = old.with_file_name("agent-registry-sources");
+        fs::create_dir_all(&sources).unwrap();
+        let mut core: Core = serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+        let standalone = "1234567890abcdef";
+        core.pm_projects.entry(standalone.into()).or_default();
+        fs::write(&old, serde_json::to_vec(&core).unwrap()).unwrap();
+        fs::remove_file(path()).unwrap();
+        for id in [&key, &other] {
+            fs::rename(record_path(id), sources.join(format!("{id}.json"))).unwrap();
+        }
+        let observation = RawSnapshot {
+            sha256: raw_hash(None),
+            raw: None,
+        };
+        fs::write(
+            sources.join(format!("{key}.snapshots.json")),
+            serde_json::to_vec(&[&observation]).unwrap(),
+        )
+        .unwrap();
+        clear_marker(&snapshots_path(&key)).unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        fs::rename(
+            path().with_extension("migration.json"),
+            path().with_extension("migration.pending"),
+        )
+        .unwrap();
+        assert!(migrate_to_final_storage().unwrap());
+        let current = load().unwrap().unwrap();
+        assert!(current.pm_projects.contains_key(standalone));
+        assert_eq!(current.sources[&key].rosterless_snapshots, [observation]);
     }
 
     fn storage_schema() -> u32 {
@@ -10240,8 +10695,7 @@ mod tests {
             roots.push(other);
         }
         ensure_active_for_project(&root).unwrap();
-        assert!(migrate_to_split_storage().unwrap());
-        assert!(migrate_to_project_records().unwrap());
+        assert_eq!(storage_schema(), 5);
         let core = fs::read(super::path()).unwrap();
         let home_path = home.path().to_path_buf();
 
@@ -10946,7 +11400,18 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let (a_path, ..) = two_split_sources();
         let marker = record_unconfirmed_path(&source_key(&a_path).unwrap());
+        assert_eq!(marker, a_path.with_file_name("agents.unconfirmed"));
         fs::write(&marker, b"").unwrap();
+        let record = record_path(&source_key(&a_path).unwrap());
+        fs::write(record.with_extension("parent-sync-fail-once"), b"").unwrap();
+        {
+            let _fail = ScopedEnvOverride::set(
+                "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
+                &record,
+            );
+            assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).is_err());
+            assert!(marker.exists());
+        }
         take_registry_io_for_test();
         crate::try_mutate_issue_monitor_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(take_registry_io_for_test().durability_confirmations, 1);

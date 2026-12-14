@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on:
@@ -71,7 +71,7 @@ supersedes_issues:
 
 ### T-27 addendum: PM launch editing in Agents (PM Board ruling, 2026-10-31)（原典）
 
-- **FR-T27-PM1**: Reuse the existing PM profile writer and PM settings snapshot rather than adding a shadow store. The current canonical PM setting remains project-state/pm.json, settings.launch_profile. set_pm_launch_profile validates current ProjectContext and supported PM tools, normalizes fields, writes under the existing lock and returns pm_status. A common Agents surface must route mutations to the exact project; its current unqualified PM snapshot is not sufficient for cross-project editing. Global member registration does not turn project PM settings into one global value.
+- **FR-T27-PM1**: Reuse the existing PM profile writer and PM settings snapshot rather than adding a shadow store. The PM profile lives in machine-state/pm-settings.json, settings.launch_profile. Project-local pause and registration live in project-state/agents.json. set_pm_launch_profile validates current ProjectContext and supported PM tools, normalizes fields, writes under the existing lock and returns pm_status. A common Agents surface must route mutations to the exact project; its current unqualified PM snapshot is not sufficient for cross-project editing. The former per-project launch profile in pm.json is retired (#8576).
 - **FR-T27-PM2**: Preserve configured/running and pending-change presentation. Saved values apply to the next NEW PM launch. Existing or restored PM Sessions retain their recorded profile; editing must neither stop/restart a PM nor hot-swap its model/reasoning. Keep conversation/status on the old PM surface and remove duplicate model/reasoning editors once the Agents editor is delivered.
 - **FR-T27-PM3**: Use actual provider catalogs/capabilities and the canonical writer path. The current backend validates the PM tool but does not validate model catalog membership; model is currently free text and reasoning is normalized. Do not claim unsupported-combination rejection is already covered. Resolve the capability contract before implementing refusal tests; do not hard-code a model catalog or silently replace saved values. Read/catalog failures need field diagnostics and retry. A missing catalog entry alone is not an unsupported combination. Preserve legitimate existing custom profiles; investigate and explicitly define the canonical capability-validation boundary before changing writer semantics. This is not authority for a blanket catalog-membership gate.
 - **FR-T27-PM4**: Moving an editor does not itself require a new persisted schema. Preserve existing project PM profiles, unset-profile defaults and unknown historical running values. Any legacy migration or conflict handling needed by the global roster must be idempotent, resumable and project/identity qualified; never merge by name, overwrite a conflicting profile silently, or rebind a live Session.
@@ -113,7 +113,7 @@ supersedes_issues:
 - **FR-022**: Goal: Keep already rendered Works content and the same terminal runtime continuous when the user activates the surface again for the same project, Session/runtime incarnation and layout. Activation alone must not clear visible output or present an apparent absence of running Agents. This is the existing Issue #4777 T4 lifecycle, assigned to Hikaru by PM Board c21a70e7. It is independent from pending VI3 higher-callback evidence and the frozen CI-R1 Rust fixture.（元は ID なし、転記時に付番。原典「T4 Works reactivation continuity — bounded owner addendum (2026-11-01)」の「Goal:」の段落）
 - **FR-023**: PM裁定ebc06ef6が採用した既登録保持の表示不具合。Goal: 登録済み無効/非稼働memberがAgents Teamから消えず、履歴/保存設定/同stableIDを確認できる。Non-goals: 登録削除/復元/自動有効化、cap/admission変更、schema/PMrole/新優先度feature。無効は将来の新規担当を止める状態で、登録解除やPast移動ではない。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）
 - **FR-024**: 根因: agents-surface.js::syncがenabledまたはliveWorkだけに絞り、memberRowが非live休止者をWaitingとして扱う。表示用cacheを増やさずcanonical roster.membersをその順で描画し、enabled/census/capacityは既正本で計測する。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）
-- **FR-025**: 実効値説明は既sourceの経路別契約とする。登録manual NEWはmember UUIDの 最新global coreをproject候補に投影、Auto NEWは既明示tier、一般manual Workは 現在フォーム/当該toolの既previous preference、PM NEWは当該project pm.jsonの configured profileを使う。未指定は各経路の既defaultへ委譲する。全経路共通の 優先順位を新設・断定せず、保存でlive Sessionをhot-swapしない。（元は ID なし、転記時に付番。原典「PM設定の Agents 統合 — Board c8c47598 の明示追補（2026-11-03）」の「実効値説明」の段落）
+- **FR-025**: 実効値説明は既sourceの経路別契約とする。登録manual NEWはmember UUIDの 最新global coreをproject候補に投影、Auto NEWは既明示tier、一般manual Workは 現在フォーム/当該toolの既previous preference、PM NEWは端末の pm-settings.json の configured profileを使う。未指定は各経路の既defaultへ委譲する。全経路共通の 優先順位を新設・断定せず、保存でlive Sessionをhot-swapしない。（元は ID なし、転記時に付番。原典「PM設定の Agents 統合 — Board c8c47598 の明示追補（2026-11-03）」の「実効値説明」の段落）
 - **FR-026**: T-27 の「共通名簿の一人を同時に複数projectへ割り当てない」を撤回する。共有するのは名簿（名前・stable ID・tool/profile・enabled/resting）と表示であり、担当の排他ではない。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
 - **FR-027**: 同じ member が project A と project B で同時に担当を持てる。理由: 排他にすると、成績の良い member が 1 project に占有され、他 project で使えなくなる。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
 - **FR-028**: 各 project 内では従来どおり 1 member 1 担当とし、project をまたいだ同時担当だけを許す。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
@@ -335,3 +335,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-001、AC-087。文面は変えていない。
 - v7 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う AC-053・AC-054 に「置き換え」を明記した。 既存の文面は変えていない。
 - v8 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-037。文面は変えていない。
+- v9 r1（2026-12-14、#8576） FR-T27-PM1・FR-025 の PM 起動プロファイルを端末共通の `machine-state/pm-settings.json` に変更した。プロジェクト別の一時停止と登録は `project-state/agents.json` に保存する。

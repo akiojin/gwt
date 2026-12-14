@@ -25,13 +25,12 @@ async function readCanonicalRoster(page: Page): Promise<any> {
   expect(Array.isArray(reply.roster.members)).toBe(true);
   return reply.roster;
 }
-// Issue #8551: registry schema 5 keeps each project's Agent assignments in
-// that project's record; schema 4 and older keep them in the shared core.
+// The roster transaction commits the matching project generation (#8576).
 async function projectAssignments(home: string, key: string): Promise<Record<string, any>> {
   const machineState = join(home, ".gwt/machine-state");
-  const core = JSON.parse(await readFile(join(machineState, "agent-registry.json"), "utf8"));
-  if (core.schema_version < 5) return core.project_assignments?.[key] ?? {};
-  const file = JSON.parse(await readFile(join(machineState, "agent-registry-sources", `${key}.json`), "utf8"));
+  const core = JSON.parse(await readFile(join(machineState, "roster.json"), "utf8"));
+  const file = JSON.parse(await readFile(join(home, ".gwt/projects", key, "project-state/agents.json"), "utf8"));
+  if (file.source_key !== undefined && file.source_key !== key) throw new Error("Wrong project Agent record");
   const committed = file.pending && file.pending.transaction_id === core.sources?.[key]?.record_transaction_id
     ? file.pending : file.record;
   return committed?.agents?.assignments ?? {};
@@ -3597,7 +3596,7 @@ request.catch(() => {});
       const observedAt = new Date().toISOString();
       const [launches, first, second, policy, registry, capacity, ownerClose] = await Promise.all([
         fixture.launches(), status(), status(fixture.second.project),
-        machine("agent-settings.json"), machine("agent-registry.json"), machine("agent-capacity.json"),
+        machine("agent-settings.json"), machine("roster.json"), machine("agent-capacity.json"),
         closeResult(),
       ].map(promise => promise.catch(failure => String(failure))));
       await info.attach("issue-7451-failure-state", { body: JSON.stringify({

@@ -1011,7 +1011,7 @@ mod tests {
 
     fn register_pm(worktree: &Path, session_id: &str) {
         crate::pm_registry::save_pm_prefs(
-            &crate::board_read_receipts::project_store(worktree).join("project-state/pm.json"),
+            &crate::board_read_receipts::project_store(worktree).join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session_id.into(),
