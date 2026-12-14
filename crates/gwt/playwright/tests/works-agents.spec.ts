@@ -1268,7 +1268,22 @@ test.describe("Works and Agents approved baseline", () => {
     await panel.getByRole("button", { name: "Force stop #4777…" }).click();
     const dialog = page.getByRole("dialog", { name: "Force stop this agent?" });
     await expect(dialog).toContainText("#4777 · agent-one");
+    // Disconnect inside the confirmation, before the delayed overlay appears.
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
     await dialog.getByRole("button", { name: "Force stop", exact: true }).click();
+    await expect(page.getByText("Force stop was not sent.", { exact: false })).toBeVisible();
+    await page.clock.runFor(1100);
+    await page.evaluate(() => {
+      (window as any).__worksAgentsFixture.restoreWorksProof("clear");
+      (window as any).__worksAgentsFixture.pmRecovery();
+    });
+    await page.clock.resume();
+    await panel.getByRole("button", { name: "Force stop #4777…" }).click();
+    expect((await sent(page)).filter(message => message.kind === "set_project_autonomy")).toEqual([]);
+    await dialog.getByRole("button", { name: "Force stop", exact: true }).click();
+    await expect(page.getByText("Force stop was not sent.", { exact: false })).toBeHidden();
     expect((await sent(page)).filter(message => message.kind === "set_project_autonomy")).toEqual([
       { kind: "set_project_autonomy", running: false, force_stop: { deadline_ms: 1, target: { issue_number: 4777, window_id: "agent-one" } } },
     ]);

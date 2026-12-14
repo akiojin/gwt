@@ -101,6 +101,29 @@ test("AC-2: setup cannot reassign the dedicated Project Manager to a team member
   assert.equal(socket.sent.some(message => message.kind === "save_first_run_setup"), false);
 });
 
+test("setup refresh cannot race a PM save or overwrite its confirmed snapshot", () => {
+  const { socket, setup, next, document } = fixture("?view=setup&step=tools");
+  socket.deliver(snapshot({ tools: [] }));
+  const retry = setup().querySelector("[data-setup-retry]");
+  retry.click();
+  retry.click();
+  assert.equal(socket.sent.filter(message => message.refresh).length, 1);
+  socket.deliver(snapshot());
+  next().click();
+  const name = setup().querySelector("[data-setup-pm-name]");
+  name.value = "Aoi";
+  name.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  assert.equal(next().disabled, false);
+  setup().querySelector("form").dispatchEvent(new document.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(socket.sent.at(-1).kind, "save_first_run_setup");
+  socket.deliver(snapshot({ pm: { name: "Aoi" } }));
+  assert.equal(setup().dataset.setupStep, "project");
+  socket.deliver(snapshot());
+  assert.equal(setup().dataset.setupStep, "project");
+  next().click();
+  assert.match(setup().textContent, /Aoi serves as Project Manager/);
+});
+
 test("AC-3: a new machine finishes with a registered tool and a named Project Manager", () => {
   const { socket, setup, next, document } = fixture();
   socket.deliver(snapshot({ needs_setup: true }));

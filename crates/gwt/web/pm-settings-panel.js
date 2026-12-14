@@ -186,7 +186,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     if (!view.drain) {
       view.drain = createProjectAutonomyControl({ document, projectTitle: projectName,
         send: (running, force_stop) => {
-          if (force_stop && !running && canEdit() && view.drain) dispatch({ kind: "set_project_autonomy", running, force_stop });
+          if (!force_stop || running || !canEdit() || !view.drain) return "unavailable";
+          return dispatch({ kind: "set_project_autonomy", running, force_stop });
         } });
       view.drainHost.replaceChildren(view.drain.element);
     }

@@ -2805,7 +2805,13 @@ fn reserve_new_pm_member_inner(
         let revision = crate::pm_registry::pm_profile_revision(prefs);
         let expected_assignment = crate::agent_names::AgentMemberAssignment {
             role: AgentAssignmentRole::Pm,
-            pm_profile_revision: Some(revision.clone()),
+            // Restart uses current settings after deregistration, unlike
+            // Resume. Keep the assignment unbound until its successor is
+            // published. A validated Session ID cannot contain a slash.
+            pm_profile_revision: Some(match predecessor {
+                Some(id) => format!("pm-restart-v1:{id}/{revision}"),
+                None => revision.clone(),
+            }),
             project_key: Some(key.to_string()),
             reservation_id: reservation.into(),
             session_id: None,
@@ -3120,6 +3126,8 @@ pub(crate) fn cancel_unspawned_pm_member(
     if candidate.is_some_and(|candidate| {
         prior.is_some_and(|(source, _)| source.id == candidate.id)
             || candidate.restore_source_session_id.is_some()
+                && candidate.restore_source_session_id.as_deref()
+                    != restart_receipt(&observed).map(|(id, _)| id)
                 && !prior.is_some_and(|(source, _)| {
                     candidate.restore_source_session_id.as_deref() == Some(source.id.as_str())
                 })
@@ -3411,6 +3419,14 @@ pub(crate) fn reserve_resume_pm_member(
     })
 }
 
+fn restart_receipt(assignment: &crate::agent_names::AgentMemberAssignment) -> Option<(&str, &str)> {
+    assignment
+        .pm_profile_revision
+        .as_deref()?
+        .strip_prefix("pm-restart-v1:")?
+        .split_once('/')
+}
+
 fn pm_session_profile_revision(session: &gwt_agent::Session) -> String {
     format!(
         "pm-session-profile-v1:{}",
@@ -3448,9 +3464,13 @@ pub(crate) fn bind_prepared_pm_member_session(
         .ok_or_else(|| invalid("Exact PM reservation changed; refresh Agents before retrying"))?;
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let mut ids = vec![session_id];
-    if let Some(source) = expected
-        .session_id
-        .as_deref()
+    let restart = restart_receipt(&expected);
+    let revision = restart
+        .map(|(_, profile)| profile)
+        .or(expected.pm_profile_revision.as_deref());
+    if let Some(source) = restart
+        .map(|(id, _)| id)
+        .or(expected.session_id.as_deref())
         .filter(|source| *source != session_id)
     {
         ids.push(source);
@@ -3465,9 +3485,7 @@ pub(crate) fn bind_prepared_pm_member_session(
     }
     let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
     crate::pm_registry::with_pm_prefs_snapshot(&pm_path, |prefs| {
-        let launch_profile = candidate
-            .restore_source_session_id
-            .is_none()
+        let launch_profile = (candidate.restore_source_session_id.is_none() || restart.is_some())
             .then(|| prefs.settings.launch_profile_with_agent_defaults(root));
         let _guard = lock()?;
         let mut registry = load()?.ok_or_else(|| invalid("PM registry is unavailable"))?;
@@ -3481,8 +3499,7 @@ pub(crate) fn bind_prepared_pm_member_session(
             .ok_or_else(|| invalid("PM member is unavailable"))?;
         if member.assignment.as_ref() != Some(&expected)
             || !pm_host_matches(&expected)
-            || profile_revision
-                .is_some_and(|revision| expected.pm_profile_revision.as_deref() != Some(revision))
+            || profile_revision.is_some_and(|profile| revision != Some(profile))
         {
             return Err(invalid(
                 "Exact PM reservation, captured profile or reserving host changed",
@@ -3491,7 +3508,11 @@ pub(crate) fn bind_prepared_pm_member_session(
         if expected.session_id.as_deref() == Some(session_id) {
             return Ok(());
         }
-        if let Some(source_id) = candidate.restore_source_session_id.as_deref() {
+        if let Some(source_id) = candidate
+            .restore_source_session_id
+            .as_deref()
+            .filter(|_| restart.is_none())
+        {
             if source_id == session_id || expected.session_id.as_deref() != Some(source_id) {
                 return Err(invalid("PM restore has a different original conversation"));
             }
@@ -3525,6 +3546,29 @@ pub(crate) fn bind_prepared_pm_member_session(
                 ));
             }
         } else {
+            if let Some((id, _)) = restart {
+                if id == session_id || candidate.restore_source_session_id.as_deref() != Some(id) {
+                    return Err(invalid("PM Restart has a different original conversation"));
+                }
+                let source = gwt_agent::Session::load(&sessions.join(format!("{id}.toml")))?;
+                if source.id != id
+                    || source.agent_id != candidate.agent_id
+                    || source.exact_resume_session_id().is_none()
+                    || source.exact_resume_session_id() != candidate.exact_resume_session_id()
+                    || dedicated_pm::conversation_member(&registry, &key, &source)?.agent_member_id
+                        != member_id
+                {
+                    return Err(invalid(
+                        "The original PM conversation changed before Restart",
+                    ));
+                }
+                let observation = crate::session_inventory::observe_session(&source, &sessions);
+                if !observation.sessions.is_empty() || !observation.uncertainties.is_empty() {
+                    return Err(invalid(
+                        "Original PM conversation retains live or unknown runtime evidence",
+                    ));
+                }
+            }
             let profile = match dedicated_member(&registry) {
                 Some(pm) => launch_profile
                     .expect("new PM profile")
@@ -3539,8 +3583,7 @@ pub(crate) fn bind_prepared_pm_member_session(
                     .get(key.as_str())
                     .and_then(|p| p.member_id.as_deref())
                     != Some(member_id)
-                || expected.pm_profile_revision.as_deref()
-                    != Some(crate::pm_registry::pm_profile_revision(prefs).as_str())
+                || revision != Some(crate::pm_registry::pm_profile_revision(prefs).as_str())
                 || candidate.agent_id.command() != profile.agent_id
                 || candidate.model != profile.model
                 || candidate.reasoning_level != profile.reasoning
@@ -6299,9 +6342,35 @@ mod tests {
             reserve_new_pm_member(&root, &sessions, &session.worktree_path, "during-restart")
                 .is_err()
         );
-        assert!(
-            cancel_unspawned_pm_member(&root, &sessions, &owner, "continuing", None, None).unwrap()
-        );
+        let mut candidate = session.clone();
+        candidate.id = uuid::Uuid::new_v4().to_string();
+        candidate.agent_name = Some(continuing.member.name.clone());
+        candidate.model = profile.model.clone();
+        candidate.reasoning_level = profile.reasoning.clone();
+        candidate.restore_source_session_id = Some("different".into());
+        candidate.save(&sessions).unwrap();
+        let bind = |id: &str| {
+            bind_prepared_pm_member_session(
+                &root,
+                &owner,
+                "continuing",
+                id,
+                Some(draft.profile_revision),
+            )
+        };
+        assert!(bind(&candidate.id).is_err());
+        candidate.restore_source_session_id = Some(session.id.clone());
+        candidate.save(&sessions).unwrap();
+        bind(&candidate.id).unwrap();
+        assert!(cancel_unspawned_pm_member(
+            &root,
+            &sessions,
+            &owner,
+            "continuing",
+            Some(&candidate),
+            None
+        )
+        .unwrap());
         let prepared =
             reserve_new_pm_member(&root, &sessions, &session.worktree_path, "dedicated").unwrap();
         assert_eq!(prepared.member.agent_member_id, pm.agent_member_id);
@@ -6327,6 +6396,17 @@ mod tests {
         registry.roster.as_mut().unwrap().members[0]
             .traits
             .reasoning_level = Some(TraitReasoningLevel::Max);
+        let roster = registry.roster.as_mut().unwrap();
+        roster
+            .add(&history_path(), Some("claude".into()), Some("Successor"))
+            .unwrap();
+        let other = roster.members.last_mut().unwrap();
+        other.pm_eligible = true;
+        registry
+            .pm_projects
+            .get_mut(key.as_str())
+            .unwrap()
+            .member_id = Some(other.agent_member_id.clone());
         save(&registry).unwrap();
         let machine = path().with_file_name("pm-settings.json");
         let mut settings: serde_json::Value =
@@ -6356,6 +6436,34 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_pm_preserves_codex_reasoning_and_ignores_bad_designation() {
+        use crate::agent_names::TraitReasoningLevel;
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _ = orphaned_current_pm_fixture();
+        let machine = path().with_file_name("pm-settings.json");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&machine).unwrap()).unwrap();
+        settings["settings"]["launch_profile"] = serde_json::json!({
+            "agent_id":"codex", "model":"gpt-6-astra", "reasoning":"minimal"
+        });
+        fs::write(&machine, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let legacy = crate::first_run_setup::path();
+        fs::write(&legacy, b"{").unwrap();
+        prepare_agent_storage().unwrap();
+        assert_eq!(fs::read(legacy).unwrap(), b"{");
+        assert_eq!(
+            SessionMemberSnapshot::load()
+                .unwrap()
+                .dedicated_pm()
+                .unwrap()
+                .traits
+                .reasoning_level,
+            Some(TraitReasoningLevel::Low)
+        );
+    }
+
+    #[test]
     fn dedicated_pm_is_available_before_launch_when_setup_was_skipped() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
@@ -6366,6 +6474,9 @@ mod tests {
             .dedicated_pm()
             .unwrap()
             .clone();
+        fs::write(unconfirmed_path(), b"").unwrap();
+        prepare_agent_storage().unwrap();
+        assert!(!unconfirmed_path().exists());
         ensure_pm_for_launch().unwrap();
         let snapshot = SessionMemberSnapshot::load().unwrap();
         assert_eq!(snapshot.registered_members().len(), 5);
@@ -6492,6 +6603,23 @@ mod tests {
             .resolve_session(&session)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn pm_repair_unlinks_the_missing_session_before_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (root, mut session, _) = orphaned_current_pm_fixture();
+        ensure_current_pm_identity(&root, &sessions).unwrap();
+        fs::remove_file(sessions.join(format!("{}.toml", session.id))).unwrap();
+        session.id = uuid::Uuid::new_v4().to_string();
+        session.save(&sessions).unwrap();
+        let missing = pm_repair_state(&root, &sessions).unwrap();
+        repair_pm_registration(&root, &sessions, &missing.revision, None).unwrap();
+        let vacant = pm_repair_state(&root, &sessions).unwrap();
+        assert_eq!(vacant.candidates[0].session_id, session.id);
+        repair_pm_registration(&root, &sessions, &vacant.revision, Some(&session.id)).unwrap();
     }
 
     #[test]

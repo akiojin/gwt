@@ -710,6 +710,9 @@ pub enum GateAction {
     Hold(String),
 }
 
+pub(crate) const FAILED_CHECK_STEERING: &str =
+    "CI failed or independent review rejected — PM decision required";
+
 /// Route a strong-gate evaluation to the monitor action (SPEC #3200 T-086).
 ///
 /// - all conditions hold ⇒ [`GateAction::Deliver`];
@@ -749,7 +752,7 @@ pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
     {
         return GateAction::WaitForCi;
     }
-    GateAction::Hold("CI failed or independent review rejected — PM decision required".to_string())
+    GateAction::Hold(FAILED_CHECK_STEERING.to_string())
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ fn candidate_member<'a>(
 struct Repair {
     state: PmRepairState,
     replacement: Option<PmRegistration>,
-    foreign: Option<String>,
+    stale_link: Option<String>,
     registry: Option<Registry>,
 }
 
@@ -110,14 +110,15 @@ fn inspect(
         .map(|id| saved_session(sessions, id))
         .transpose()?
         .flatten();
-    let foreign = saved
-        .as_ref()
-        .filter(|s| pm_session_identity(key, s).is_err())
-        .map(|s| s.id.clone());
+    let stale_link = observed.filter(|_| {
+        saved
+            .as_ref()
+            .is_none_or(|s| pm_session_identity(key, s).is_err())
+    });
     let reason = match (current, saved.as_ref()) {
         (None, _) => review.as_ref().map(|r| r.reason.clone()),
         (Some(_), None) => Some("The registered PM Session is missing.".into()),
-        (Some(_), Some(_)) if foreign.is_some() => {
+        (Some(_), Some(_)) if stale_link.is_some() => {
             Some("The registered PM Session belongs to another project or worktree.".into())
         }
         (Some(reg), Some(s))
@@ -160,7 +161,7 @@ fn inspect(
                             return owner == member;
                         }
                         let bound = a.session_id.as_deref();
-                        !(foreign.is_some() && bound == foreign.as_deref()
+                        !(stale_link.is_some() && bound == stale_link
                             || owner == member && bound == Some(s.id.as_str()))
                     })
                 })
@@ -205,7 +206,7 @@ fn inspect(
             candidates,
             revision,
         },
-        foreign,
+        stale_link: stale_link.map(str::to_owned),
         registry,
         replacement,
     })
@@ -261,7 +262,7 @@ pub fn repair_pm_registration(
                 "PM registration or candidate changed. Refresh Agents and try again.",
             ));
         }
-        if let (Some(mut registry), Some(id)) = (repair.registry, repair.foreign) {
+        if let (Some(mut registry), Some(id)) = (repair.registry, repair.stale_link) {
             // Only release this project's stale link. If a following write
             // fails the registration still needs repair, so retry is safe.
             let before = ProjectAgents::of(&registry, project);

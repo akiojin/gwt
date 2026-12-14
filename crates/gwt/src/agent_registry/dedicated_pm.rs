@@ -4,8 +4,14 @@
 use super::*;
 use crate::agent_names::TraitReasoningLevel;
 
-fn legacy_reasoning(value: &str) -> Option<TraitReasoningLevel> {
-    match value {
+fn legacy_reasoning(profile: &crate::pm_registry::PmLaunchProfile) -> Option<TraitReasoningLevel> {
+    let effort = profile.reasoning.as_deref();
+    let normalized = if profile.agent_id == "codex" {
+        gwt_agent::codex_reasoning_effort(profile.model.as_deref(), effort)
+    } else {
+        effort
+    };
+    match normalized? {
         "low" => Some(TraitReasoningLevel::Low),
         "medium" | "standard" => Some(TraitReasoningLevel::Standard),
         "high" => Some(TraitReasoningLevel::High),
@@ -30,14 +36,15 @@ pub fn ensure_pm_for_launch() -> io::Result<()> {
 
 fn ensure_dedicated_pm(launching: bool) -> io::Result<()> {
     let observed = load_proving(Mirrors::None)?;
-    if observed.as_ref().and_then(dedicated_member).is_some() {
-        if launching {
-            return Ok(());
-        }
-        // A previous run may have published the roster just before exiting.
-        return crate::pm_registry::with_adopted_pm_settings(|_, _| Ok(()));
-    }
-    let designation = crate::first_run_setup::load_designation()?;
+    let observed_has_pm = observed.as_ref().and_then(dedicated_member).is_some();
+    let designation = if observed_has_pm {
+        None
+    } else {
+        crate::first_run_setup::load_designation().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Ignoring unreadable legacy PM designation");
+            None
+        })
+    };
     if !launching
         && observed
             .as_ref()
@@ -53,15 +60,24 @@ fn ensure_dedicated_pm(launching: bool) -> io::Result<()> {
     }
     crate::pm_registry::with_adopted_pm_settings(|source, profile| {
         let _guard = lock()?;
-        let mirrors = source.map(Mirrors::Only).unwrap_or(Mirrors::None);
+        let mirrors = if observed_has_pm {
+            Mirrors::None
+        } else {
+            source.map(Mirrors::Only).unwrap_or(Mirrors::None)
+        };
         let mut registry = load_proving(mirrors)?
             .filter(|r| r.phase == RegistryPhase::Active)
             .ok_or_else(|| invalid("The Agent roster is unavailable."))?;
         if dedicated_member(&registry).is_some() {
+            if unconfirmed_path().try_exists()? {
+                confirm_durable()?;
+            }
             return Ok(());
         }
         let prior = source
-            .and_then(|key| selected_pm_member(&registry, key))
+            .and_then(|key| {
+                adopted_member(&registry, key).or_else(|| selected_pm_member(&registry, key))
+            })
             .or_else(|| {
                 let choice = designation.as_ref()?;
                 registry
@@ -95,11 +111,32 @@ fn ensure_dedicated_pm(launching: bool) -> io::Result<()> {
         inherited.proficiency = inherited.proficiency.or(traits.proficiency);
         inherited.reasoning_level = inherited
             .reasoning_level
-            .or_else(|| profile.reasoning.as_deref().and_then(legacy_reasoning))
+            .or_else(|| legacy_reasoning(&profile))
             .or(traits.reasoning_level);
         *traits = inherited;
         commit_pm_identity_proving(&mut registry, mirrors)
     })
+}
+
+/// Selection may already point at a successor. Only a verified registration
+/// in the adopted project identifies the PM that ran its last conversation.
+fn adopted_member(registry: &Registry, project: &str) -> Option<AgentMember> {
+    let key = ProjectKey::parse(project).ok()?;
+    let registration = crate::pm_registry::load_pm_prefs(&record_path(project))
+        .ok()?
+        .registration?;
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let id = &registration.session_id;
+    gwt_agent::validate_session_id_path_component(id).ok()?;
+    let session = gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()?;
+    if session.id != *id
+        || registration.agent_id != session.agent_id.command()
+        || normalized_pm_path(Path::new(&registration.worktree_path))
+            != normalized_pm_path(&session.worktree_path)
+    {
+        return None;
+    }
+    conversation_member(registry, &key, &session).ok()
 }
 
 /// A native Restart reuses the source conversation, whereas an explicit
@@ -112,18 +149,31 @@ pub(super) fn restart_member(
 ) -> io::Result<AgentMember> {
     gwt_agent::validate_session_id_path_component(id).map_err(invalid)?;
     let session = gwt_agent::Session::load(&sessions.join(format!("{id}.toml")))?;
-    let proof = pm_session_identity(key, &session)?;
+    if session.id != id {
+        return Err(invalid(
+            "The original PM conversation has a different Session ID.",
+        ));
+    }
+    conversation_member(registry, key, &session)
+}
+
+pub(super) fn conversation_member(
+    registry: &Registry,
+    key: &ProjectKey,
+    session: &gwt_agent::Session,
+) -> io::Result<AgentMember> {
+    let proof = pm_session_identity(key, session)?;
     let owner = session.agent_member_id.as_deref().or_else(|| {
         let legacy = registry
             .pm_projects
             .get(key.as_str())?
             .legacy_sessions
-            .get(id)?;
+            .get(&session.id)?;
         (legacy.session_identity_sha256 == proof).then_some(legacy.member_id.as_str())
     });
     owner
         .and_then(|member| project_member(registry, key.as_str(), member))
-        .filter(|member| session.id == id && member.pm_eligible)
+        .filter(|member| member.pm_eligible)
         .ok_or_else(|| invalid("The original PM conversation has no verified member."))
 }
 

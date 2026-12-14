@@ -4281,11 +4281,21 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (error) applyLaunchWizardOpenErrorEvent(error);
       });
 
+      function projectAutonomyControl(options) {
+        return createProjectAutonomyControl({ ...options, document,
+          onForceStopResult: message => {
+            const id = "force-stop-not-sent";
+            if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
+            else alertsToasts.dismiss(id);
+          },
+        });
+      }
+
       // The controller is created before Settings so pm_status may hydrate its
       // shared snapshot before the first Settings window is mounted.
       const { applyStatus: applyPmSettingsReceiveEvent, ...pmSettingsPanel } = createPmSettingsPanel({
         document, send, projectKey: routeProjectKey,
-        createProjectAutonomyControl,
+        createProjectAutonomyControl: projectAutonomyControl,
         projectName: () => {
           const project = (appState?.tabs || []).find(tab => tab.project_key === routeProjectKey);
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
@@ -4747,7 +4757,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Issue #8511: the project execution state lives with the project
         // stop/start control, not on Agents.
         createProjectAutonomyControl: options => {
-          const control = createProjectAutonomyControl({ ...options, document });
+          const control = projectAutonomyControl(options);
           const releaseExecution = mountProjectExecutionStatus(control.element, projectExecutionPolicy.model, { projectTitle: options.projectTitle });
           return { ...control, unmount() { releaseExecution(); control.unmount(); } };
         },

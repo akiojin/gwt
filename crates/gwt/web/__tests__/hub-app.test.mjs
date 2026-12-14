@@ -206,6 +206,34 @@ test("Issue #8079: a project's states are separate items with space between them
   }
 });
 
+test("a disconnected force stop is reported and never replayed on reconnect", async () => {
+  const { app, document, sockets, timers } = fixture();
+  app.showView("projects");
+  const socket = sockets[0];
+  socket.open();
+  const target = { issue_number: 42, window_id: "agent" };
+  socket.deliver(hubState([{ ...projectA, autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 1,
+    drain: { deadline_ms: 1, targets: [target] } } }]));
+  const force = () => document.querySelector('[data-project-autonomy-action="force-stop-42"]').click();
+  force();
+  await Promise.resolve();
+  socket.readyState = 3;
+  document.querySelector("[data-project-stop-confirm]").click();
+  await Promise.resolve();
+  assert.match(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
+  socket.handlers.close();
+  timers.at(-1)();
+  sockets[1].open();
+  const requests = () => sockets[1].sent.filter(message => message.kind === "set_project_autonomy");
+  assert.deepEqual(requests(), []);
+  force();
+  await Promise.resolve();
+  document.querySelector("[data-project-stop-confirm]").click();
+  assert.deepEqual(requests(), [{ kind: "set_project_autonomy", project_key: projectA.project_key,
+    running: false, force_stop: { deadline_ms: 1, target } }]);
+  assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
+});
+
 // Issue #8079 AC-4: the footer's PM is the real name on the Projects view too.
 test("Issue #8079: the Projects view shows the PM by name", () => {
   const { app, document, sockets } = fixture();

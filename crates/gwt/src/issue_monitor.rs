@@ -19800,6 +19800,17 @@ impl IssueMonitorState {
     /// Issue #7697: the gate passed and is about to arm this PR itself, so a
     /// hold that has not been submitted yet must not disarm that arm.
     pub fn release_review_merge_hold(&mut self, issue_number: u64, pr_number: u64) {
+        // A successful rerun on the same SHA can resolve the gate without
+        // any new agent output. Leave unrelated PM requests intact.
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            if record.pr_number == Some(pr_number)
+                && record.steering.as_ref().is_some_and(|request| {
+                    request.reason == crate::issue_monitor_gate::FAILED_CHECK_STEERING
+                })
+            {
+                record.steering = None;
+            }
+        }
         let hold = format!("review-hold:{issue_number}:{pr_number}");
         self.pending_effects.retain(|effect| {
             effect.state != IssueMonitorEffectState::Prepared
@@ -56752,6 +56763,34 @@ mod tests {
                 )
             })
             .count()
+    }
+
+    #[test]
+    fn passing_gate_clears_only_its_own_steering_request() {
+        let mut monitor = autonomous_state();
+        monitor.begin_review(7, 99, "abc123");
+        monitor.record_review_verdict(7, true);
+        let now = "2026-12-14T01:00:00Z";
+        monitor.request_autonomous_steering(
+            7,
+            "CI failed or independent review rejected — PM decision required",
+            now,
+        );
+        monitor.release_review_merge_hold(7, 99);
+        assert!(monitor.autonomous_record(7).unwrap().steering.is_none());
+
+        monitor.request_autonomous_steering(7, "unrelated", now);
+        monitor.release_review_merge_hold(7, 99);
+        assert_eq!(
+            monitor
+                .autonomous_record(7)
+                .unwrap()
+                .steering
+                .as_ref()
+                .unwrap()
+                .reason,
+            "unrelated"
+        );
     }
 
     /// Issue #7697 AC-1/AC-3: an auto-merge requested on a PR whose current

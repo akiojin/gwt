@@ -86,7 +86,7 @@ const COPY = {
 
 const EMPTY_STATE = Object.freeze({
   step: "welcome", loaded: false, connected: false, view: null, error: "",
-  name: "", saving: false,
+  name: "", pending: null,
 });
 
 function installedTools(state) {
@@ -106,8 +106,8 @@ function reachable(state, step) {
 
 // Retain the draft name until a save succeeds.
 function withSnapshot(state, view) {
-  const saved = state.saving && Boolean(view.pm);
-  const next = { ...state, loaded: true, view, error: "", saving: false, name: saved ? "" : state.name };
+  const saved = state.pending === "save" && Boolean(view.pm);
+  const next = { ...state, loaded: true, view, error: "", pending: null, name: saved ? "" : state.name };
   // A saved Project Manager opens the step after it.
   next.step = reachable(next, saved && state.step === "pm" ? "project" : state.step);
   return next;
@@ -151,8 +151,8 @@ function firstRunSetupView(state) {
       nameValue: state.name,
       nameMax: state.view?.name_max_chars || 40,
       note: !pm && !state.view?.members?.length ? COPY.pm.joins : "",
-      canSave: chosen && !state.saving && state.connected,
-      next: state.saving ? COPY.pm.saving : COPY.pm.next,
+      canSave: chosen && !state.pending && state.connected,
+      next: state.pending === "save" ? COPY.pm.saving : COPY.pm.next,
       reason: chosen ? "" : COPY.pm.needName,
     },
     project: COPY.project,
@@ -176,8 +176,12 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
     if (needed !== null) onRequired(needed);
   });
   const set = patch => state.update(current => ({ ...current, ...patch }));
-  // `refresh` has the backend detect the installed tools again.
-  const request = (refresh = false) => send(refresh ? { kind: "get_first_run_setup", refresh: true } : { kind: "get_first_run_setup" });
+  // Reads and saves share one reply type. Keep only one request outstanding
+  // per Hub connection so a late tool refresh can never complete a save.
+  const request = (refresh = false) => {
+    if (state.read().pending) return;
+    if (send({ kind: "get_first_run_setup", ...(refresh && { refresh }) }) !== "unavailable") set({ pending: "read" });
+  };
   const goTo = step => {
     if (SETUP_STEPS.includes(step)) state.update(current => ({ ...current, step: reachable(current, step), error: "" }));
   };
@@ -195,7 +199,7 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
         if (current.view.pm) return goTo("project");
         const message = { kind: "save_first_run_setup", pm_name: current.name.trim() };
         if (send(message) === "unavailable") return;
-        set({ saving: true, error: "" });
+        set({ pending: "save", error: "" });
       },
       openFolder: () => onOpenFolder(),
       clone: () => onClone(),
@@ -210,17 +214,17 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
 
   // A save in flight has no answer coming; the next snapshot tells.
   function connectionLost() {
-    set({ connected: false, saving: false });
+    set({ connected: false, pending: null });
   }
 
   // Returns true when the event belonged to the setup.
   function receive(event) {
     if (event?.kind === "first_run_setup") {
-      state.update(current => withSnapshot(current, event.view || {}));
+      if (state.read().pending) state.update(current => withSnapshot(current, event.view || {}));
       return true;
     }
     if (event?.kind === "first_run_setup_error") {
-      state.update(current => ({ ...current, saving: false, error: event.message || "Setup could not be saved." }));
+      if (state.read().pending) set({ pending: null, error: event.message || "Setup could not be saved." });
       return true;
     }
     return false;

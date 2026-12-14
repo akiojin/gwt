@@ -1424,7 +1424,7 @@ export function createSettingsSurface({
         const dispatch = message => {
           // Project WebSockets own mutation authority. Never replay this
           // window's edit through a different active project's connection.
-          if (!root || activeProjectTab()?.project_root !== root) return;
+          if (!root || activeProjectTab()?.project_root !== root) return "unavailable";
           if (message.kind === "set_issue_monitor_allowed_labels") {
             message.request_id = ++nextLabelsRequest;
             issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root],
@@ -1440,7 +1440,7 @@ export function createSettingsSurface({
               panel.dataset.pendingRequest = String(message.request_id);
             }
           }
-          send(message);
+          return send(message);
         };
         // Issue #7741: the project's available execution environments.
         const environmentsPanel = body.querySelector("[data-settings-environments]");
