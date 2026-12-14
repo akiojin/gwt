@@ -177,7 +177,7 @@ def test_versioned_reports_keep_full_search_text_and_suppressed_receipts_add_no_
 
 
 @pytest.mark.parametrize("corruption", [
-    "journal_version", "hash", "unknown_field", "submission_version", "receipt_version",
+    "journal_version", "unknown_field", "submission_version", "receipt_version",
     "request_mismatch", "no_decisions", "report_reference", "structured_details", "duplicate_request",
     "invalid_enum", "revision", "summary_lines", "event_refs", "event_details_bytes", "submission_bytes",
 ])
@@ -218,8 +218,6 @@ def test_invalid_versioned_report_preserves_verified_store(corpus, corruption):
     envelope = json.loads(line)
     if corruption == "journal_version":
         envelope["journal_schema"] = 3
-    elif corruption == "hash":
-        envelope["payload_sha256"] = "0" * 64
     elif corruption == "unknown_field":
         envelope["future"] = True
     line = json.dumps(envelope) + "\n"
@@ -354,3 +352,71 @@ def test_reports_cli_routes_build_and_search(corpus, monkeypatch):
         assert runner.main() == 0
         assert emitted[-1]["ok"], emitted[-1]
     assert len(emitted[-1]["reportResults"]) == 2
+
+
+def follow_up(request_id, report_id, event_id="event-one", expected=1):
+    """A later transaction on one event, written after `expected` revisions."""
+    payload = transaction(request_id)
+    event = payload["submission"]["events"][0]
+    decision = payload["receipt"]["decisions"][0]
+    event.update({"event_id": event_id, "expected_revision": expected})
+    decision.update({"event_id": event_id, "revision": expected + 1,
+                     "reason": "changed" if expected else "first", "report_id": report_id})
+    payload["receipt"]["reports"][0]["id"] = report_id
+    return payload
+
+
+def edited(line, payload=None):
+    """The same journal line with its payload changed after the digest was written."""
+    envelope = json.loads(line)
+    envelope["payload"] = payload if payload is not None else envelope["payload"].replace(
+        "Complete watcher diagnostics", "Edited after the write")
+    assert hashlib.sha256(envelope["payload"].encode("utf-8")).hexdigest() != envelope["payload_sha256"]
+    return json.dumps(envelope) + "\n"
+
+
+@pytest.mark.parametrize("undecodable", [False, True])
+def test_digest_mismatch_lines_and_their_dependents_are_skipped_visibly(corpus, capsys, undecodable):
+    """Issue #8612 (ruling 54 (a), as in #8602): a line whose payload no longer
+    matches its digest is skipped with its line number, a later line that builds
+    on it is skipped with the line it depends on, and the rest is indexed."""
+    db_root, ledger, _, _, _ = corpus
+    lines = [
+        edited(journal_line(transaction("a")), "{not json" if undecodable else None),
+        journal_line(follow_up("b", "structured-two")),
+        journal_line(follow_up("c", "structured-three", event_id="event-two", expected=0)),
+    ]
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write("".join(lines))
+    original = ledger.read_bytes()
+    expected = [
+        {"line": 2, "reason": "digest_mismatch"},
+        {"line": 3, "reason": "depends_on_unreadable", "depends_on": 2},
+    ]
+    result = index(corpus)
+    assert result["ok"], result
+    assert result["unreadable_lines"] == expected
+    assert result["indexed"] == 3, "the legacy line, the independent line and the Q&A"
+    assert "PM report journal lines were skipped as unreadable: [2, 3]" in capsys.readouterr().err
+    assert {hit["report_id"] for hit in search(corpus)["reportResults"]} == {
+        "digest-one", "structured-three", "qa-one",
+    }
+    assert ledger.read_bytes() == original, "skipped lines keep their bytes"
+    status = runner.action_search_multi_v2(
+        "reports-repo", None, None, "watcher", 10, ["reports"], db_root=db_root,
+    )
+    assert status["scopes"]["reports"]["state"] != "corrupt"
+
+
+def test_a_skipped_line_that_kept_its_revision_does_not_skip_later_lines(corpus):
+    """A suppressed (unchanged) line does not move the event's revision, so a
+    later line on the same event still replays and is indexed."""
+    _, ledger, _, _, _ = corpus
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(journal_line(transaction("a")))
+        handle.write(edited(journal_line(transaction("b", suppressed=True)),
+                            json.dumps(transaction("b", suppressed=True)) + " "))
+        handle.write(journal_line(follow_up("c", "structured-two")))
+    result = index(corpus)
+    assert result["unreadable_lines"] == [{"line": 3, "reason": "digest_mismatch"}]
+    assert result["indexed"] == 4
