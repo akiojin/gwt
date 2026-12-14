@@ -847,7 +847,12 @@ impl AppRuntime {
             FrontendEvent::SetAgentExecutionEnvironments {
                 member_id,
                 environment_ids,
-            } => self.set_agent_execution_environments(&member_id, &environment_ids),
+                downgrade_environment_ids,
+            } => self.set_agent_execution_environments(
+                &member_id,
+                &environment_ids,
+                &downgrade_environment_ids,
+            ),
             _ => return Vec::new(),
         };
         match outcome {
@@ -1091,6 +1096,7 @@ impl AppRuntime {
         &self,
         member_id: &str,
         environment_ids: &[String],
+        downgrade_environment_ids: &[String],
     ) -> Result<(), String> {
         let registry = gwt::agent_registry::SessionMemberSnapshot::load()
             .map_err(|error| error.to_string())?;
@@ -1101,9 +1107,15 @@ impl AppRuntime {
         {
             return Err("This agent is no longer registered. Reload and try again.".into());
         }
-        environments::mutate(|store| Ok(store.set_agent_list(member_id, environment_ids)?))
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        environments::mutate(|store| {
+            Ok(store.set_agent_list_with_downgrades(
+                member_id,
+                environment_ids,
+                downgrade_environment_ids,
+            )?)
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
     }
 
     /// Take the environment off every project's list first, then delete it,

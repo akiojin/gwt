@@ -3746,6 +3746,7 @@ fn check_pm_restart(saved: bool, new_conversation: bool, failure_mode: Option<Re
         let config = AppRuntime::pm_new_launch_config(&repo, &pm_worktree).unwrap();
         let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
         previous.id = "pm-session-live".into();
+        previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
         previous.agent_session_id = Some("previous-conversation".into());
         previous.save(&runtime.sessions_dir).unwrap();
     }
@@ -4577,4 +4578,28 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
         !runtime.project_context_is_current(&context),
         "the prepared roster dispatch guard drops this completion after project retirement"
     );
+}
+
+#[test]
+fn pm_repair_rejects_a_request_for_another_project_before_store_access() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let before = fs::read(&path).ok();
+    for request in [
+        serde_json::json!({"kind":"get_pm_repair","project_key":"another"}),
+        serde_json::json!({"kind":"repair_pm_registration","project_key":"another","revision":"1","session_id":null}),
+    ] {
+        let events = runtime
+            .handle_frontend_event("client-1".into(), serde_json::from_value(request).unwrap());
+        assert!(events.iter().any(|out| {
+            let event = serde_json::to_value(&out.event).unwrap();
+            event["kind"] == "pm_repair" && event["saved"] == false && event["error"].is_string()
+        }));
+    }
+    assert_eq!(before, fs::read(path).ok());
 }

@@ -877,6 +877,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("set_pm_launch_profile", "pm")
             .agent(agent_id)
             .target(model.as_deref().unwrap_or_default()),
+        FrontendEvent::GetPmRepair { .. } => FrontendUserActionLog::new("get_pm_repair", "pm"),
+        FrontendEvent::RepairPmRegistration { .. } => {
+            FrontendUserActionLog::new("repair_pm_registration", "pm")
+        }
         FrontendEvent::RestartPmAgent { .. } => {
             FrontendUserActionLog::new("restart_pm_agent", "pm")
         }

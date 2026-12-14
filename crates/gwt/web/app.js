@@ -996,6 +996,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask"].includes(message.kind) ||
+            message.kind === "repair_pm_registration" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
             (message.kind === "get_hook_doctor" && message.repair === true) || message.kind === "update_user_hooks") {
@@ -2604,7 +2605,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         pmLauncherModel.update(state => ({ ...state, workspace }));
       }
 
-      pmLauncherModel.subscribe(state => state, ({ workspace, paused, pmStatus }) => {
+      pmLauncherModel.subscribe(state => state, ({ workspace, paused, pmStatus, monitor, execution }) => {
         const windows = Array.isArray(workspace?.windows) ? workspace.windows : [];
         const pmWindow = windows.find((windowData) => windowData?.is_pm) || null;
         const previousPmId = pmWindowId;
@@ -2622,7 +2623,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           // FR-021: absent (never started / closed) vs stopped (pane present
           // but not running) vs running. Issue #8511: whether the PM runs comes
           // from pm_status, the same source as the Agents PM state.
-          const pmState = pmStatus ? projectManagerState(pmStatus) : null;
+          const pmState = pmStatus ? projectManagerState(pmStatus, monitor, execution) : null;
+          const footer = document.getElementById("app-foot-pm");
+          if (footer) footer.title = [pmState?.text, pmState?.patrol].filter(Boolean).join(" · ");
           const running = pmState ? pmState.kind === "running"
             : pmWindow && pmWindow.status !== "stopped" && pmWindow.status !== "error";
           const state = running ? "running" : pmWindow ? "stopped" : "absent";
@@ -4282,6 +4285,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // shared snapshot before the first Settings window is mounted.
       const { applyStatus: applyPmSettingsReceiveEvent, ...pmSettingsPanel } = createPmSettingsPanel({
         document, send, projectKey: routeProjectKey,
+        createProjectAutonomyControl,
         projectName: () => {
           const project = (appState?.tabs || []).find(tab => tab.project_key === routeProjectKey);
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
@@ -4293,6 +4297,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         confirm: (message) => window.confirm(message),
       });
       pmSettingsPanel.bindEntryPoints({ document });
+      pmLauncherModel.subscribe(state => state.monitor, status => pmSettingsPanel.applyMonitorStatus(status));
+      const pmRepairModel = createUiStateStore(null);
+      pmRepairModel.subscribe(event => event, event => pmSettingsPanel.applyRepair(event));
 
       // SPEC #3206 v2 — notification center: bell (shared header) + unread
       // badge + history drawer. The drawer mounts on <body>, never inside
@@ -5475,6 +5482,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "pm_launch_profile_result":
             tuningController.applyPmTuningResult(event);
             break;
+          case "pm_repair":
+            pmRepairModel.update(() => event);
+            break;
           case "pm_status":
             tuningController.applyPmTuningStatus(event);
             // SPEC-3431 FR-026: the whole panel state arrives in one snapshot.
@@ -5483,6 +5493,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             projectAutonomyPmModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
             break;
           case "issue_monitor_status":
+            pmLauncherModel.update(state => ({ ...state, monitor: event.status }));
             applyKnowledgeIssueMonitorStatus(event.status || {});
             applyIssueSettingsStatus(event.status || {}, activeProjectTab()?.project_root);
             // Issue #3906 AC-12: the update CTA shows the drain progress.
@@ -6106,10 +6117,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           ? { ...state, agentPriorityPending: null, agentPriorityError: { memberId: state.agentPriorityPending, message } }
           : state);
       }
-      function setAgentEnvironmentPriority(memberId, environmentIds) {
+      function setAgentEnvironmentPriority(memberId, environmentIds, downgradeIds) {
         if (executionEnvironmentsModel.read().agentPriorityPending) return;
         executionEnvironmentsModel.update(state => ({ ...state, agentPriorityPending: memberId, agentPriorityError: null }));
-        if (send({ kind: "set_agent_execution_environments", member_id: memberId, environment_ids: environmentIds }) !== "sent") {
+        if (send({ kind: "set_agent_execution_environments", member_id: memberId, environment_ids: environmentIds, downgrade_environment_ids: downgradeIds }) !== "sent") {
           failAgentEnvironmentPriority("Reconnect before changing the execution environment priority.");
         }
       }
@@ -6140,9 +6151,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         openSurface("works");
         return worksSurface.openWork(live);
       }
+      projectExecutionPolicy.model.subscribe(state => state, state => {
+        const execution = state.disconnected ? { effective_state: "unknown" } : state.snapshot;
+        pmSettingsPanel.applyExecutionStatus(execution);
+        pmLauncherModel.update(previous => ({ ...previous, execution }));
+      });
+
       agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
-        onSelectPm: memberId => requestAgentRoster({ kind: "select_pm", member_id: memberId }),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         onRenameMember: editAgentMemberName,
         onRetryName: retryAgentMemberName,

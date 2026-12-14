@@ -483,7 +483,7 @@ fn start_daemon<E: CliEnv>(
         DaemonBootstrapAction::Spawn { endpoint_path } => {
             // A standalone daemon can be the first writer after an upgrade.
             // Complete the cutover before publishing its endpoint.
-            crate::agent_registry::migrate_to_final_storage()
+            crate::agent_registry::prepare_agent_storage()
                 .map_err(|err| config_error(format!("Agent storage migration failed: {err}")))?;
             // Pass `env.stdout()` directly so `serve_blocking` can
             // flush its readiness lines while the serve loop is still

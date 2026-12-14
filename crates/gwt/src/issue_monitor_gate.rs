@@ -703,15 +703,10 @@ pub enum GateAction {
     /// CI is still running — re-check on the next scan. Consumes NO attempt
     /// (waiting is not a failure).
     WaitForCi,
-    /// Agent-remediable failure (CI failed, review rejected, HEAD advanced so
-    /// the review is stale, or the acceptance criteria changed after launch) —
-    /// run a bounded Deliver-Fix / re-review attempt.
+    /// Refresh a stale review, changed acceptance criteria, or branch base.
     Remediate(String),
-    /// Environment failure neither the agent nor a retry can fix right now
-    /// (branch protection unavailable). Issue #3944 AC-1: not a human decision
-    /// the agent asked for, so it never parks the Issue — the gate holds
-    /// without consuming an attempt, asks the PM to steer, and re-evaluates on
-    /// the next scan.
+    /// Ask the PM to steer an environment hold or failed work product.
+    /// Keep reviewing without launching a new implementation attempt.
     Hold(String),
 }
 
@@ -726,8 +721,8 @@ pub enum GateAction {
 ///   the new SHA, bounded by attempts);
 /// - PR conflicting or behind its base ⇒ [`GateAction::Remediate`] (Issue #4726:
 ///   an armed auto-merge would sit on it forever; a fresh attempt updates it);
-/// - CI still pending ⇒ [`GateAction::WaitForCi`] (no attempt consumed);
-/// - CI failed or review rejected ⇒ [`GateAction::Remediate`] (bounded fix loop).
+/// - review passed and CI still pending ⇒ [`GateAction::WaitForCi`] (no attempt consumed);
+/// - CI failed or review rejected ⇒ [`GateAction::Hold`] (PM decides how to proceed).
 pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
     if evaluate_autonomous_gate(inputs) == GateDecision::Pass {
         return GateAction::Deliver;
@@ -749,10 +744,12 @@ pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
     if let Some(reason) = unmergeable_reason(inputs.mergeability) {
         return GateAction::Remediate(format!("{reason} — update the branch"));
     }
-    if matches!(inputs.ci, CiOutcome::Pending) {
+    if matches!(inputs.ci, CiOutcome::Pending)
+        && inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Pass
+    {
         return GateAction::WaitForCi;
     }
-    GateAction::Remediate("CI failed or independent review rejected — remediate".to_string())
+    GateAction::Hold("CI failed or independent review rejected — PM decision required".to_string())
 }
 
 #[cfg(test)]
@@ -1332,14 +1329,14 @@ mod tests {
         }
 
         #[test]
-        fn route_ci_failure_and_review_rejection_remediate() {
+        fn route_ci_failure_and_review_rejection_hold_for_pm() {
             let ci_failed = AutonomousGateInputs {
                 ci: CiOutcome::Failed,
                 ..all_pass_inputs()
             };
             assert!(matches!(
                 route_autonomous_gate(&ci_failed),
-                GateAction::Remediate(_)
+                GateAction::Hold(_)
             ));
             let review_rejected = AutonomousGateInputs {
                 review: ReviewGateOutcome::Fail("nope".to_string()),
@@ -1347,7 +1344,15 @@ mod tests {
             };
             assert!(matches!(
                 route_autonomous_gate(&review_rejected),
-                GateAction::Remediate(_)
+                GateAction::Hold(_)
+            ));
+            let pending_ci = AutonomousGateInputs {
+                ci: CiOutcome::Pending,
+                ..review_rejected
+            };
+            assert!(matches!(
+                route_autonomous_gate(&pending_ci),
+                GateAction::Hold(_)
             ));
         }
 

@@ -152,10 +152,35 @@ pub enum TraitSpeed {
     Fastest,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresetKind {
+    Implementation,
+    BugFix,
+    Design,
+    Verification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Proficiency {
+    #[serde(rename = "level_1")]
+    Level1,
+    #[serde(rename = "level_2")]
+    Level2,
+    #[serde(rename = "level_3")]
+    Level3,
+}
+
 /// What an agent is, whichever tool it runs on. An unset level or speed
 /// leaves the launched tool's own setting in place.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTraits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_kind: Option<PresetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proficiency: Option<Proficiency>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dedicated_pm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_level: Option<TraitReasoningLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,7 +268,8 @@ pub enum AgentAssignmentRole {
 
 impl AgentMember {
     pub fn implementation_eligible(&self) -> bool {
-        self.pm_project_key.is_none()
+        !self.traits.dedicated_pm
+            && self.pm_project_key.is_none()
             && self
                 .assignment
                 .as_ref()
@@ -1135,16 +1161,30 @@ pub(crate) fn apply_roster_action(
             if target >= roster.members.len() {
                 return Err(std::io::Error::other("This member is already last"));
             }
+            if roster.members[index].traits.dedicated_pm
+                || roster.members[target].traits.dedicated_pm
+            {
+                return Err(io::Error::other(
+                    "The dedicated Project Manager stays first",
+                ));
+            }
             roster.members.swap(index, target);
         }
         AgentRosterAction::SetTraits { member_id, traits } => {
             let traits = traits.normalized().map_err(std::io::Error::other)?;
-            roster
+            let member = roster
                 .members
                 .iter_mut()
                 .find(|member| member.agent_member_id == member_id)
-                .ok_or_else(|| std::io::Error::other("Agent member no longer exists"))?
-                .traits = traits;
+                .ok_or_else(|| std::io::Error::other("Agent member no longer exists"))?;
+            if member.traits.dedicated_pm != traits.dedicated_pm
+                || (traits.dedicated_pm && traits.preset_kind.is_some())
+            {
+                return Err(io::Error::other(
+                    "The dedicated Project Manager role is fixed",
+                ));
+            }
+            member.traits = traits;
         }
         AgentRosterAction::SetAvatar { member_id, avatar } => {
             let avatar = avatar.validated().map_err(std::io::Error::other)?;
@@ -1943,6 +1983,18 @@ fn reserve_project_member_inner(
             intent.reason = None;
         } else {
             prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
+        }
+        if let (Some(number), Some(delivery), Some(tool)) =
+            (issue_number, delivery_id, requested_tool.as_deref())
+        {
+            let switch = crate::execution_environments::load().ok().and_then(|store| {
+                prefs.environment_switch(&store, &result.agent_member_id, tool)
+            });
+            if let Some(pending) = prefs.pending_launch_deliveries.iter_mut().find(|pending| {
+                pending.issue_number == number && pending.delivery_id == delivery
+            }) {
+                pending.environment_switch = switch;
+            }
         }
         Ok(result)
     })

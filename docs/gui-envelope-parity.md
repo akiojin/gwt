@@ -45,6 +45,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetPmLoopInterval` | 対象外 | — | PM の起動後の定期ループ間隔は GUI 設定から編集する。 |
 | `SetPmLaunchProfile` | 対象外 | — | 次回 PM 起動のモデル等を選択中メンバーと設定 revision に紐づけて変更する。 |
 | `RestartPmAgent` | 対象外 | — | 実行中 PM を停止し、設定済みプロファイルの新しい会話で再起動する。 |
+| `GetPmRepair` | 対象外 | — | 接続中のプロジェクトで検証した PM 会話候補を Agents の確認画面に返す。 |
+| `RepairPmRegistration` | 対象外 | — | Agents で明示選択した会話の登録または誤登録の解除を、表示時の世代と照合して実行する。 |
 | `OpenProjectDialog` | GUI 内部 | — | ネイティブのフォルダー選択ダイアログを開く。 |
 | `SelectCloneProjectParent` | GUI 内部 | — | クローン先の親フォルダーをネイティブダイアログで選択する。 |
 | `GithubRepositorySearch` | 読み取り | — | クローンダイアログ用に GitHub のリポジトリ候補を検索する。 |

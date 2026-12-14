@@ -225,6 +225,8 @@ test("the project's PM is the ledger's designation, ahead of the running window"
     { member_id: "o", name: "Other", pm_project_key: "p2" },
   ] };
   assert.deepEqual(projectPm(roster, { agent_name: "Aoi" }), { name: "Hikari", avatar: undefined });
+  const dedicated = { ...roster, members: [...roster.members, { member_id: "d", name: "Dedicated", traits: { dedicated_pm: true } }] };
+  assert.deepEqual(projectPm(dedicated, { agent_name: "Hikari" }), { name: "Dedicated", avatar: undefined });
   const reassigned = { ...roster, members: roster.members.map(member => ({ ...member, pm_project_key: member.member_id === "a" ? "p1" : member.pm_project_key === "p1" ? undefined : member.pm_project_key })) };
   assert.deepEqual(projectPm(reassigned, { agent_name: "Hikari" }), { name: "Aoi", avatar: { kind: "preset", preset: "owl" } });
   // A loaded ledger without a designation falls back to the running PM window.

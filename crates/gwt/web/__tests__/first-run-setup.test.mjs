@@ -2,7 +2,7 @@
 //
 // AC-1: the screen never says it is shown only at first launch, and opening a
 //       step again shows the same screen.
-// AC-2: one row chooses the Project Manager; nothing goes on until one is chosen.
+// AC-2: the dedicated Project Manager is separate from implementation agents.
 // AC-3: the setup ends with a registered tool and a designated Project Manager.
 // AC-4: without a registered tool it does not go on, and says why.
 import { test } from "node:test";
@@ -65,8 +65,8 @@ test("AC-1: the setup opens again on the step a Settings link names and never cl
   assert.equal(setup().querySelector("h1").textContent, "First-run setup");
   assert.match(text(), /Every step stays available from Settings\./);
   assert.doesNotMatch(text(), /only (at|on|during|shown)|first launch/i);
-  // The saved designation is the row's current choice.
-  assert.equal([...setup().querySelectorAll('input[type="radio"]')].find(input => input.checked).value, "m1");
+  assert.equal(setup().querySelectorAll('input[type="radio"]').length, 0);
+  assert.match(setup().querySelector("[data-setup-pm]").textContent, /Aoi/);
 });
 
 test("AC-4: without a registered tool the setup does not go on and says why", () => {
@@ -90,27 +90,15 @@ test("AC-4: without a registered tool the setup does not go on and says why", ()
   assert.equal(setup().querySelector("[data-setup-reason]"), null);
 });
 
-test("AC-2: one row chooses the Project Manager, and nothing goes on until one is chosen", () => {
-  const { socket, setup, next, app } = fixture();
-  socket.deliver(snapshot({ members: [{ member_id: "m1", name: "Aoi" }, { member_id: "m2", name: "Ren" }] }));
-  app.showView("setup");
-  app.setup.showStep("pm");
-  assert.equal(setup().querySelectorAll("[data-setup-pm]").length, 1, "one row designates the PM");
-  assert.deepEqual([...setup().querySelectorAll('input[type="radio"]')].map(input => input.parentElement.textContent),
-    ["Aoi", "Ren", "A new agent"]);
-  assert.doesNotMatch(setup().textContent, /becomes the Project Manager|you create/i, "no fixed sentence names the PM");
-  assert.equal(next().disabled, true);
-  assert.equal(setup().querySelector("[data-setup-reason]").textContent, "Next becomes available once a Project Manager is chosen.");
-  // The step after stays closed until a PM is saved.
-  app.setup.showStep("project");
-  assert.equal(setup().dataset.setupStep, "pm");
-
-  setup().querySelector('input[value="m2"]').click();
+test("AC-2: setup cannot reassign the dedicated Project Manager to a team member", () => {
+  const { socket, setup, next } = fixture("?view=setup&step=pm");
+  socket.deliver(snapshot({ members: [{ member_id: "m1", name: "Aoi" }], pm: { member_id: "m1", name: "Aoi" } }));
+  assert.equal(setup().querySelectorAll("[data-setup-pm]").length, 1);
+  assert.equal(setup().querySelectorAll("input").length, 0);
   assert.equal(next().disabled, false);
   setup().querySelector("form").dispatchEvent(new (setup().ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true }));
-  assert.deepEqual(socket.sent.at(-1), { kind: "save_first_run_setup", pm_member_id: "m2" });
-  socket.deliver(snapshot({ members: [{ member_id: "m1", name: "Aoi" }, { member_id: "m2", name: "Ren" }], pm: { member_id: "m2", name: "Ren" } }));
   assert.equal(setup().dataset.setupStep, "project");
+  assert.equal(socket.sent.some(message => message.kind === "save_first_run_setup"), false);
 });
 
 test("AC-3: a new machine finishes with a registered tool and a named Project Manager", () => {
@@ -120,7 +108,8 @@ test("AC-3: a new machine finishes with a registered tool and a named Project Ma
   assert.equal(setup().querySelector("[data-setup-tool]").textContent, "Claude Code 1Registered");
   next().click();
   // Nobody is in the ledger, so the Project Manager is a new agent.
-  assert.equal([...setup().querySelectorAll('input[type="radio"]')].find(input => input.checked).value, "new");
+  assert.equal(setup().querySelectorAll('input[type="radio"]').length, 0);
+  assert.match(setup().textContent, /implementation, bug fixing, design and verification/);
   assert.equal(next().disabled, true);
   assert.equal(setup().querySelector("[data-setup-reason]").textContent, "Next becomes available once the new agent has a name.");
   const name = setup().querySelector("[data-setup-pm-name]");

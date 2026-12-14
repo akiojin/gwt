@@ -12003,6 +12003,8 @@ impl AppRuntime {
             | FrontendEvent::SaveUiTrace { .. }
             | FrontendEvent::OpenPmAgent { .. }
             | FrontendEvent::RestartPmAgent { .. }
+            | FrontendEvent::GetPmRepair { .. }
+            | FrontendEvent::RepairPmRegistration { .. }
             | FrontendEvent::AgentRoster { .. }
             | FrontendEvent::AgentSchedule { .. }
             | FrontendEvent::AgentSwitch { .. }
@@ -12779,6 +12781,19 @@ impl AppRuntime {
                         fast_mode,
                     },
                 },
+            ),
+            FrontendEvent::GetPmRepair { project_key } => {
+                self.pm_repair_events(context, &client_id, project_key, None)
+            }
+            FrontendEvent::RepairPmRegistration {
+                project_key,
+                revision,
+                session_id,
+            } => self.pm_repair_events(
+                context,
+                &client_id,
+                project_key,
+                Some((revision, session_id)),
             ),
             FrontendEvent::RestartPmAgent { new_conversation } => {
                 self.restart_pm_agent_events(context, &client_id, new_conversation)

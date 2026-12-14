@@ -2538,6 +2538,11 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         events: Vec<OutboundEvent>,
     },
+    PmRepairPrepared {
+        context: app_runtime::ProjectContext,
+        client_id: ClientId,
+        event: BackendEvent,
+    },
     AgentRosterDispatchPrepared {
         context: app_runtime::ProjectContext,
         pm_status_epoch: Option<(app_runtime::ProjectContext, u64)>,
@@ -10976,7 +10981,7 @@ fn main() -> std::io::Result<()> {
         ),
     };
 
-    if let Err(error) = gwt::agent_registry::migrate_to_final_storage() {
+    if let Err(error) = gwt::agent_registry::prepare_agent_storage() {
         fatal_startup_exit(
             &mut log_handles,
             &format!("Agent storage migration failed: {error}"),
@@ -12176,6 +12181,9 @@ fn main() -> std::io::Result<()> {
                         "RuntimeHook Active Work projection profile"
                     );
                 }
+            }
+            Event::UserEvent(UserEvent::PmRepairPrepared { context, client_id, event }) => {
+                clients.dispatch(app.pm_repair_prepared_events(&context, &client_id, event));
             }
             Event::UserEvent(UserEvent::AgentRosterDispatchPrepared { context, pm_status_epoch, events }) => {
                 clients.dispatch(app.agent_roster_dispatch_prepared_events(&context, pm_status_epoch, events));

@@ -177,6 +177,22 @@ impl IssueMonitorPrefs {
         Some(priority.iter().filter_map(|id| allowed_tool(id)).collect())
     }
 
+    pub(crate) fn environment_switch(
+        &self,
+        store: &Store,
+        member_id: &str,
+        selected: &str,
+    ) -> Option<(String, String)> {
+        let order = self
+            .member_environment_order(store, member_id)
+            .or_else(|| self.environment_tools_in(Some(store)))?;
+        let (preferred, alternatives) = order.split_first()?;
+        alternatives
+            .iter()
+            .any(|tool| tool == selected)
+            .then(|| (preferred.clone(), selected.to_string()))
+    }
+
     pub(super) fn member_environment_tool(
         &self,
         store: &Store,
@@ -646,6 +662,12 @@ mod tests {
                 .as_deref(),
             Some("claude")
         );
+        assert_eq!(
+            prefs.environment_switch(&store, "m-claude", "claude"),
+            Some(("codex".into(), "claude".into()))
+        );
+        assert_eq!(prefs.environment_switch(&store, "m-claude", "codex"), None);
+        assert_eq!(prefs.environment_switch(&store, "m-claude", "grok"), None);
         let mut other = prefs.clone();
         other
             .execution_environments

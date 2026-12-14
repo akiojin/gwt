@@ -446,6 +446,26 @@ test("Candidates follow the shared roster and retain dirty or focused controls",
     mountIssues(_windowData, host) { host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>'; },
   });
   surface.renderSettingsWindow(document.querySelector("main"), { id: "settings" });
+  const limit = document.querySelector('[data-settings-panel="system"] [data-action="monitor-limit"]');
+  const auto = document.querySelector('[data-action="monitor-limit-auto"]');
+  assert.ok(limit.disabled && auto.disabled);
+  const status = {agent_roster_capacity:2, max_active_agents:2, max_active_agents_override:8};
+  surface.applyIssueSettingsStatus(status,"/A"); flush();
+  assert.equal(limit.value,"8");
+  limit.value="5";
+  limit.dispatchEvent(new Event("input"));
+  surface.applyIssueSettingsStatus(status,"/A"); flush();
+  assert.equal(limit.value,"5");
+  limit.dispatchEvent(new Event("change"));
+  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:5});
+  assert.equal(limit.value,"8");
+  auto.click();
+  assert.deepEqual(sent.at(-1),{kind:"set_issue_monitor_max_active_agents",max_active_agents:null});
+  assert.equal(auto.disabled,false);
+  surface.applyIssueSettingsStatus({...status,max_active_agents_override:null},"/A"); flush();
+  assert.equal(auto.disabled,true);
+  assert.equal(limit.disabled,false);
+
   surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices });
   const panel = document.querySelector("[data-settings-candidates]");
   assert.equal(panel.querySelector('[data-profile-field="new"]').disabled, true);

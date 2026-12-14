@@ -24,7 +24,7 @@ const members = [
   { member_id: "m2", name: "Two", provider: null, model: null, created_at: null, issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
 ];
 const current = { window_id: "one", session_id: "s1", runtime_incarnation: 4, issue_number: 4777, is_pm: false };
-async function fixture({ onOpenWork = () => {}, onNavigateProject = () => {}, onContinueSavedWork = () => {}, isContinuePending, schedule, switching, executionModel, environmentView, onSetEnvironmentPriority, tuningController, pmSettingsPanel, onReloadProfile = null, storage, unknownRoster = false, onSelectPm } = {}) {
+async function fixture({ onOpenWork = () => {}, onNavigateProject = () => {}, onContinueSavedWork = () => {}, isContinuePending, schedule, switching, executionModel, environmentView, onSetEnvironmentPriority, tuningController, pmSettingsPanel, onReloadProfile = null, storage, unknownRoster = false } = {}) {
   const { document, window } = parseHTML("<main></main>");
   // linkedom does not track focus; keep that browser state local to this fixture.
   let activeElement = null;
@@ -44,7 +44,7 @@ async function fixture({ onOpenWork = () => {}, onNavigateProject = () => {}, on
   const customAgentsModel = createUiStateStore({ catalog: { loaded: true, agents: [{ id: "custom-cli", display_name: "Custom CLI" }] } }, options);
   const opened = [], traitsSaved = [], avatarsSaved = [], moved = [], removed = [], added = [], reassigned = [], refreshed = [], switched = [], saved = [], continued = [];
   if (unknownRoster) rosterModel.update(state => ({ ...state, revision: null, members: [] }));
-  const surface = createAgentsSurface({ document, storage, executionModel, executionEnvironmentsModel, onSetEnvironmentPriority, projectTitle: "Alpha", rosterModel, tuningController, pmSettingsPanel, onReloadProfile, activityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel, scheduleModel, switchModel, onNavigateProject, onSelectPm, onRenameMember: rosterController.editAgentMemberName, onRetryName: rosterController.retryAgentMemberName, isContinuePending, onContinueSavedWork: workId => { continued.push(workId); onContinueSavedWork(workId); }, onSwitch: action => { switched.push(action); switchModel.update(state => ({ ...state, pending: action })); }, onOpenSavedWork: intent => saved.push(intent), onReassign: action => reassigned.push(action), onRefreshSchedule: () => refreshed.push(true), onAddMember: (...args) => { added.push({ name: args[0], extra: args.length - 1 }); rosterModel.update(state => ({ ...state, error: null })); }, onMoveMember: (id, direction) => moved.push([id, direction]), onSetTraits: (id, traits) => traitsSaved.push([id, traits]), onSetAvatar: (id, avatar) => avatarsSaved.push([id, avatar]), onRemoveMember: id => removed.push(id), onOpenWork: assignment => { opened.push(assignment); onOpenWork(assignment); } });
+  const surface = createAgentsSurface({ document, storage, executionModel, executionEnvironmentsModel, onSetEnvironmentPriority, projectTitle: "Alpha", rosterModel, tuningController, pmSettingsPanel, onReloadProfile, activityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel, scheduleModel, switchModel, onNavigateProject, onRenameMember: rosterController.editAgentMemberName, onRetryName: rosterController.retryAgentMemberName, isContinuePending, onContinueSavedWork: workId => { continued.push(workId); onContinueSavedWork(workId); }, onSwitch: action => { switched.push(action); switchModel.update(state => ({ ...state, pending: action })); }, onOpenSavedWork: intent => saved.push(intent), onReassign: action => reassigned.push(action), onRefreshSchedule: () => refreshed.push(true), onAddMember: (...args) => { added.push({ name: args[0], extra: args.length - 1 }); rosterModel.update(state => ({ ...state, error: null })); }, onMoveMember: (id, direction) => moved.push([id, direction]), onSetTraits: (id, traits) => traitsSaved.push([id, traits]), onSetAvatar: (id, avatar) => avatarsSaved.push([id, avatar]), onRemoveMember: id => removed.push(id), onOpenWork: assignment => { opened.push(assignment); onOpenWork(assignment); } });
   for (const node of surface.element.querySelectorAll("select, input")) node.focus = () => { activeElement = node; };
   document.querySelector("main").append(surface.element);
   const flush = () => { for (const fn of [...frames]) { frames.delete(fn); fn(); } };
@@ -57,10 +57,14 @@ test("Agent environment priority removes the last override and shows a deletion 
     environments: [{ id: "codex", name: "Codex pool" }],
     agent_priorities: { m1: { environment_ids: ["codex"], reverted_to_project: false } },
   };
-  const f = await fixture({ environmentView, onSetEnvironmentPriority: (memberId, ids) => writes.push([memberId, ids]) });
+  const f = await fixture({ environmentView, onSetEnvironmentPriority: (...args) => writes.push(args) });
   const panel = f.surface.element.querySelector(".roster-detail [data-member-environments]");
+  const downgrade = panel.querySelector('[aria-label="Allow downgrade for Codex pool"]');
+  assert.equal(downgrade.checked, false);
+  downgrade.checked = true;
+  downgrade.dispatchEvent(new f.window.Event("change"));
   panel.querySelector('[aria-label="Remove Codex pool"]').click();
-  assert.deepEqual(writes, [["m1", []]]);
+  assert.deepEqual(writes, [["m1", ["codex"], ["codex"]], ["m1", [], []]]);
   f.executionEnvironmentsModel.update(() => ({
     view: { environments: [], agent_priorities: { m1: { environment_ids: [], reverted_to_project: true } } },
   }));
@@ -821,18 +825,34 @@ test("configured PM remains a selectable named member with lossless roster revis
   assert.match(f.surface.element.querySelector('.roster-row').textContent, /Project Manager/);
 });
 
-// Issue #7646 AC-5 (items 44 and 100): the user designates any member; no
-// eligibility gates the assignment.
-test("any idle member can be designated as Project Manager from the ledger", async () => {
-  const selected = [];
-  const f = await fixture({ onSelectPm: memberId => selected.push(memberId) });
-  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_eligible: false, pm_project_key: null, assignment: null } : member) })); f.flush();
-  assert.equal(f.surface.selectMember("m2"), true);
-  const button = f.surface.element.querySelector('[data-action="select-pm"]');
-  assert.equal(button.textContent, "Select as Project Manager");
-  assert.equal(button.disabled, false);
-  button.click();
-  assert.deepEqual(selected, ["m2"]);
+test("#8553: the dedicated PM is fixed first and only workers have a preset kind", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
+    ? { ...member, traits: { dedicated_pm: true, proficiency: "level_3" } } : { ...member, pm_project_key: "project", assignment: { role: "pm" } }) }));
+  f.flush();
+  const root = f.surface.element;
+  assert.equal(root.querySelector(".roster-row").dataset.memberId, "m2");
+  assert.equal(root.querySelector(".roster-workers .roster-row").dataset.memberId, "m1");
+  assert.equal(root.querySelector('[data-action="select-pm"]'), null);
+  assert.equal(root.querySelector('.roster-row .roster-order').hidden, true);
+  const field = key => root.querySelector('[data-trait="' + key + '"]');
+  const choose = (key, value) => {
+    [...field(key).options].find(o => o.value === value).selected = true;
+    field(key).dispatchEvent(new f.window.Event("change"));
+  };
+  choose("preset_kind", "bug_fix");
+  assert.equal(field("reasoning_level").value, "high");
+  choose("proficiency", "level_2");
+  root.querySelector('[data-action="save-traits"]').click();
+  assert.deepEqual(f.traitsSaved.at(-1), ["m1", { preset_kind: "bug_fix", proficiency: "level_2", reasoning_level: "high" }]);
+  f.surface.selectMember("m2"); f.flush();
+  assert.ok(field("preset_kind").closest("label").hidden);
+  assert.equal(field("proficiency").value, "level_3");
+  assert.equal(root.querySelector('[data-member-tuning-field="reasoning"]'), null);
+  choose("reasoning_level", "low");
+  root.querySelector('[data-action="save-traits"]').click();
+  assert.deepEqual(f.traitsSaved.at(-1), ["m2", { dedicated_pm: true, proficiency: "level_3", reasoning_level: "low" }]);
+  f.surface.dispose();
 });
 
 test("project app shares one tuning controller and routes role receipts without reconnect replay", () => {
@@ -852,7 +872,7 @@ test("a deconfigured retained PM keeps its assignment and role", async () => {
   const f = await fixture();
   const assignment = { role: 'pm', session_id: 'old-pm' };
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === 'm1' ? { ...member, pm_project_key: null, assignment } : { ...member, pm_project_key: 'project', pm_eligible: true }) })); f.flush();
-  assert.doesNotMatch(f.surface.element.querySelector('[data-action="select-pm"]').textContent, /Configured Project Manager/);
+  assert.equal(f.surface.element.querySelector("[data-pm-badge]").hidden, true);
   assert.deepEqual(f.rosterModel.read().members[0].assignment, assignment);
   assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /retained|Finishing/);
 });
@@ -864,7 +884,7 @@ test("shared PM availability disables Agents edits and Retry until a fresh canon
   const snapshot = { project_key: "project", role: "pm", member_id: "m1", agent_id: "codex", revision: "known", model: "saved" };
   c.applyTuningSnapshot(snapshot);
   const f = await fixture({ tuningController: c });
-  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1" ? { ...member, pm_project_key: "project" } : member) })); f.flush();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1" ? { ...member, pm_project_key: "project", traits: { dedicated_pm: true } } : member) })); f.flush();
   c.editTuning("pm", "m1", { model: "draft" });
   c.applyTuningError({ project_key: "project", role: "pm", member_id: "m1", request_id: sent[0].request_id, message: "Refused" });
   const panel = createPmSettingsPanel({ document: f.document, projectKey: "project" });
@@ -904,7 +924,7 @@ test("ordinary roster rejection receipts show current role/registration diagnost
   f.surface.selectMember("m2");
   begin("select_pm", "delayed-current", { member_id: "m2" });
   f.flush();
-  assert.equal(f.surface.element.querySelector('[data-action="select-pm"]').disabled, true, "PM selection waits for canonical approval");
+  assert.equal(f.surface.element.querySelector('[data-action="select-pm"]'), null);
   begin("read", "parallel-read");
   f.rosterController.applyAgentRosterSnapshot(rosterSnapshot(6), "parallel-read");
   f.flush();
@@ -1014,13 +1034,13 @@ test("Agents shows no project execution line and puts the PM operations above re
 test("Agents tells 0 from not measured, names the member count, and states the PM's launch reasoning", async () => {
   const f = await fixture();
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
-    ? { ...member, issue_count: 0, pm_project_key: "project", traits: { reasoning_level: "high" } } : member) })); f.flush();
+    ? { ...member, issue_count: 0, pm_project_key: "project", traits: { dedicated_pm: true, reasoning_level: "high" } } : member) })); f.flush();
   const statValues = () => [...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent);
   f.surface.selectMember("m1"); f.flush();
   assert.equal(statValues()[0], "0", "a measured zero reads 0");
   const note = () => f.surface.element.querySelector(".roster-detail [data-effective-reasoning]");
   assert.equal(note().hidden, false);
-  assert.match(note().textContent, /Reasoning at launch: High, from Traits\. It overrides the profile's Reasoning\./);
+  assert.match(note().textContent, /Reasoning at launch: High, from Traits\./);
   f.surface.selectMember("m2"); f.flush();
   assert.deepEqual(statValues(), ["Not measured", "Not measured", "Not measured", "Not measured"]);
   assert.ok(!note() || note().hidden, "an implementation member has no PM launch reasoning");
@@ -1037,7 +1057,7 @@ test("Agents tells 0 from not measured, names the member count, and states the P
 test("Agents explains every disabled control and blocks deleting the PM before the dialog", async () => {
   const f = await fixture();
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
-    ? { ...member, pm_project_key: "project" } : member) })); f.flush();
+    ? { ...member, pm_project_key: "project", traits: { dedicated_pm: true } } : member) })); f.flush();
   const reason = button => button.getAttribute("aria-description") || "";
   const register = f.surface.element.querySelector('.roster-capacity [data-action="add"]');
   assert.equal(register.disabled, true);
@@ -1048,7 +1068,7 @@ test("Agents explains every disabled control and blocks deleting the PM before t
   assert.equal(down.disabled, true); assert.match(reason(down), /already last/i);
   const remove = row("m1").querySelector('[data-action="remove"]');
   assert.equal(remove.disabled, true, "the Project Manager cannot be deleted from the row");
-  assert.match(reason(remove), /is the Project Manager.*Select another Project Manager first/);
+  assert.match(reason(remove), /is the Project Manager.*cannot be removed/);
   assert.equal(row("m2").querySelector('[data-action="remove"]').disabled, false);
   assert.equal(reason(row("m2").querySelector('[data-action="remove"]')), "", "an enabled control carries no disabled reason");
   f.surface.selectMember("m1"); f.flush();
@@ -1059,7 +1079,7 @@ test("Agents explains every disabled control and blocks deleting the PM before t
   assert.equal(save.disabled, true); assert.match(reason(save), /No changes to save/);
   f.surface.selectMember("m2"); f.flush();
   const selectPm = detail.querySelector('[data-action="select-pm"]');
-  assert.equal(selectPm.hidden, false);
+  assert.equal(selectPm, null);
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
     ? { ...member, avatar: { kind: "upload", image: "data:image/png;base64,iVBORw0KGgo=" } } : member) })); f.flush();
   const removeImage = detail.querySelector('[data-action="remove-avatar-image"]');
@@ -1102,28 +1122,24 @@ test("ledger deletion confirms in a shared dialog and follows the current Projec
   const remove = id => f.surface.element.querySelector(`.roster-row[data-member-id="${id}"] [data-action="remove"]`);
   assert.equal(dialog().classList.contains("modal-backdrop"), true);
   assert.equal(dialog().classList.contains("open"), false);
-  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_eligible: true, pm_project_key: "project" } : member) })); f.flush();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_eligible: true, pm_project_key: "project", traits: { dedicated_pm: true } } : member) })); f.flush();
   remove("m2").click();
   const shell = dialog().querySelector(".modal-shell");
-  assert.equal(dialog().classList.contains("open"), true);
-  assert.equal(shell.getAttribute("role"), "dialog"); assert.equal(shell.getAttribute("aria-modal"), "true");
-  assert.equal(f.document.getElementById(shell.getAttribute("aria-labelledby")).textContent, "Two cannot be deleted");
-  assert.match(shell.querySelector(".modal-body").textContent, /Two is the Project Manager.*Select another Project Manager/);
-  assert.equal(shell.querySelector('[data-role="roster-delete-confirm"]'), null, "the current Project Manager offers no delete");
-  shell.querySelector('[data-role="roster-delete-cancel"]').click();
-  assert.equal(dialog().classList.contains("open"), false);
+  assert.equal(dialog().classList.contains("open"), false, "the fixed PM cannot be removed");
   // Reassigning the Project Manager lifts the guard without a reload.
-  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_project_key: null } : member) })); f.flush();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_project_key: null, traits: {} } : member) })); f.flush();
   remove("m2").click();
+  assert.equal(shell.getAttribute("role"), "dialog"); assert.equal(shell.getAttribute("aria-modal"), "true");
   assert.equal(f.document.getElementById(shell.getAttribute("aria-labelledby")).textContent, "Delete Two?");
   assert.match(shell.querySelector(".modal-body").textContent, /every project/);
   // The guard is read again at confirmation, not at the time the dialog opened.
-  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_project_key: "project" } : member) }));
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_project_key: "project", traits: { dedicated_pm: true } } : member) }));
   shell.querySelector('[data-role="roster-delete-confirm"]').click();
   assert.deepEqual(f.removed, []);
   assert.equal(f.document.getElementById(shell.getAttribute("aria-labelledby")).textContent, "Two cannot be deleted");
+  assert.match(shell.querySelector(".modal-body").textContent, /Two is the Project Manager.*cannot be removed/);
   shell.querySelector('[data-role="roster-delete-cancel"]').click();
-  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_project_key: null } : member) })); f.flush();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2" ? { ...member, pm_project_key: null, traits: {} } : member) })); f.flush();
   remove("m2").click(); shell.querySelector('[data-role="roster-delete-confirm"]').click();
   assert.deepEqual(f.removed, ["m2"]);
   assert.equal(dialog().classList.contains("open"), false);
@@ -1200,7 +1216,7 @@ test("the ledger shows and saves each member's traits and keeps the draft until 
   assert.equal(field("personality").getAttribute("maxlength"), "4000");
   assert.equal(value("reasoning_level"), ""); assert.equal(value("personality"), "");
   assert.equal(save().disabled, true, "nothing to save until a trait changes");
-  assert.match(traits().textContent, /never changes what is saved here/);
+  assert.match(traits().textContent, /saved for every tool/);
   assert.equal(root.querySelector('.roster-row[data-member-id="m1"] .roster-row-traits').hidden, true);
 
   choose("reasoning_level", "max");

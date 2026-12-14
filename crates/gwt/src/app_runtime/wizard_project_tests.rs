@@ -110,6 +110,7 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
                 reasoning_level: Some(gwt::agent_names::TraitReasoningLevel::High),
                 speed: Some(gwt::agent_names::TraitSpeed::Fast),
                 personality: Some("Implementation first.".into()),
+                ..Default::default()
             };
             Ok(())
         },

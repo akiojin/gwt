@@ -4261,9 +4261,9 @@ fn advance_one_autonomous_issue(
                 CI_WAIT_HOLDS.insert(ci_wait_hold_key(repo_path, pr), Instant::now(), ());
             }
             // Issue #5876 T-4a: a transient required CI failure gets one
-            // persisted failed-jobs retry before it can create a fix generation.
+            // persisted failed-jobs retry before handing the failure to the PM.
             // Review/acceptance/head/mergeability failures retain their routing.
-            if matches!(routed, crate::issue_monitor_gate::GateAction::Remediate(_))
+            if matches!(routed, crate::issue_monitor_gate::GateAction::Hold(_))
                 && matches!(inputs.ci, crate::issue_monitor_gate::CiOutcome::Failed)
                 && inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Pass
                 && inputs.acceptance_unchanged
@@ -4387,9 +4387,8 @@ fn advance_one_autonomous_issue(
                 crate::issue_monitor_gate::GateAction::Remediate(reason) => {
                     monitor.remediate_autonomous_gate(issue_number, reason, &body, now);
                 }
-                // Issue #3944 AC-1: an environment hold is not a human
-                // decision — keep the PR in flight, ask the PM to steer,
-                // and re-evaluate on the next scan.
+                // Issues #3944 and #8526: keep the PR in flight and ask the
+                // PM to steer. A failed check cannot relaunch implementation.
                 crate::issue_monitor_gate::GateAction::Hold(reason) => {
                     monitor.request_autonomous_steering(issue_number, reason, now);
                 }
@@ -11420,13 +11419,13 @@ exit 0
         ));
         assert!(
             monitor.pending_effects().is_empty(),
-            "a failed retry returns to normal remediation"
+            "a failed retry leaves the gate held for the PM"
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn ci_rerun_reviewing_route_waits_for_retry_then_resumes_remediation() {
+    fn ci_rerun_reviewing_route_waits_for_retry_then_requests_pm() {
         use std::os::unix::fs::PermissionsExt;
 
         let _env_lock = crate::env_test_lock()
@@ -11574,13 +11573,15 @@ esac
 
         workflow(2, "completed");
         scan(&mut monitor);
-        let remediating = monitor.autonomous_record(42).expect("remediation record");
-        assert_eq!(remediating.phase, crate::AutonomousPhase::Idle);
-        assert_eq!(remediating.attempts, 1);
-        assert!(remediating.retry_not_before.is_some());
+        let held = monitor.autonomous_record(42).expect("PM decision record");
+        assert_eq!(held.phase, crate::AutonomousPhase::Reviewing);
+        assert_eq!(held.attempts, 0);
+        assert!(held.retry_not_before.is_none());
         assert_eq!(
-            remediating.last_failure_message.as_deref(),
-            Some("CI failed or independent review rejected — remediate")
+            held.steering
+                .as_ref()
+                .map(|request| request.reason.as_str()),
+            Some("CI failed or independent review rejected — PM decision required")
         );
         assert!(monitor.pending_effects().is_empty());
     }

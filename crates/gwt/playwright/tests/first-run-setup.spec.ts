@@ -3,7 +3,7 @@
  *
  * AC-1: the screen never says it is shown only at first launch, and a
  *       Settings link opens the same screen on the step it names.
- * AC-2: one row chooses the Project Manager; nothing goes on until one is chosen.
+ * AC-2: the Project Manager is dedicated to that role.
  * AC-3: the first launch ends with a registered tool and a designated PM.
  * AC-4: without a registered tool the setup does not go on and says why.
  */
@@ -118,7 +118,8 @@ test.describe("First-run setup", () => {
 
     // The ledger is empty, so the Project Manager is a new agent and needs a name.
     const next = setup.getByRole("button", { name: "Next — Project" });
-    await expect(setup.getByRole("radio", { name: "A new agent" })).toBeChecked();
+    await expect(setup.getByRole("radio")).toHaveCount(0);
+    await expect(setup).toContainText("implementation, bug fixing, design and verification");
     await expect(next).toBeDisabled();
     await expect(setup.locator("[data-setup-reason]")).toHaveText("Next becomes available once the new agent has a name.");
     await setup.getByRole("textbox", { name: "Name of the new agent" }).fill("Aoi");
@@ -161,33 +162,24 @@ test.describe("First-run setup", () => {
     expect(errors).toEqual([]);
   });
 
-  test("AC-1, AC-2: a Settings link reopens the Project Manager step, where one row chooses the PM", async ({ page }, testInfo) => {
+  test("AC-1, AC-2: a Settings link reopens the Project Manager step, showing the dedicated PM", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     const members = [{ member_id: "m1", name: "Aoi" }, { member_id: "m2", name: "Ren" }];
-    await openHub(page, themeOf(testInfo.project.name), { tools: [claude], members }, "?view=setup&step=pm");
+    await openHub(page, themeOf(testInfo.project.name), { tools: [claude], members, pm: members[1] }, "?view=setup&step=pm");
     const setup = page.locator("[data-setup]");
-    await expect(setup.getByRole("heading", { level: 2, name: "Choose the Project Manager" })).toBeVisible();
+    await expect(setup.getByRole("heading", { level: 2, name: "Project Manager" })).toBeVisible();
     // AC-1: reopened on a machine that is already set up, and it says so.
     await expect(setup).toContainText("Every step stays available from Settings.");
     await expect(setup).not.toContainText(/first launch|only (at|on|during|shown)/i);
 
-    // AC-2: one row, every candidate in it, and no sentence that names the PM for you.
-    await expect(setup.locator("[data-setup-pm]")).toHaveCount(1);
-    const choices = setup.getByRole("radiogroup", { name: "Project Manager" }).getByRole("radio");
-    await expect(choices).toHaveCount(3);
-    for (const choice of await choices.all()) await expect(choice).not.toBeChecked();
-    const next = setup.getByRole("button", { name: "Next — Project" });
-    await expect(next).toBeDisabled();
-    await expect(setup.locator("[data-setup-reason]")).toHaveText("Next becomes available once a Project Manager is chosen.");
-
-    await setup.getByRole("radio", { name: "Ren" }).check();
-    await next.click();
+    await expect(setup.locator("[data-setup-pm]")).toContainText("Ren");
+    await expect(setup.getByRole("radio")).toHaveCount(0);
+    await expect(setup.getByRole("textbox")).toHaveCount(0);
+    await setup.getByRole("button", { name: "Next — Project" }).click();
     await expect(setup.getByRole("heading", { level: 2, name: "Open a project" })).toBeVisible();
-    expect(await page.evaluate(() => (window as any).__setupSent)).toEqual([{ kind: "save_first_run_setup", pm_member_id: "m2" }]);
-
-    // Going back shows the saved choice in the same row.
+    expect(await page.evaluate(() => (window as any).__setupSent)).toEqual([]);
     await setup.getByRole("button", { name: "Back" }).click();
-    await expect(setup.getByRole("radio", { name: "Ren" })).toBeChecked();
+    await expect(setup.locator("[data-setup-pm]")).toContainText("Ren");
     expect(errors).toEqual([]);
   });
 
