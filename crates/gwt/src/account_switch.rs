@@ -98,6 +98,13 @@ pub(crate) fn pool_account_for_launch(
         {
             return Err("Cannot resume a Claude Code conversation under another account.".into());
         }
+        if !account_homes::claude_conversation_owner_confirmed(account) {
+            return Err(
+                "Cannot resume this Claude Code conversation because the signed-in account \
+                 could not be confirmed as its owner."
+                    .into(),
+            );
+        }
         Some(account)
     } else {
         None
@@ -173,10 +180,14 @@ pub(crate) fn pool_account_for_launch(
         account_homes::prepare_claude_history(Path::new(home))
             .map_err(|error| format!("Could not isolate Claude Code history: {error}"))?;
     }
+    let owner_identity = (config.agent_id == AgentId::ClaudeCode)
+        .then(|| account_homes::claude_owner_identity(account.credential_home.as_deref()))
+        .flatten();
     let account = ExecutionAccount {
         account_id: account.id.clone(),
         env_key: env_key.to_owned(),
         credential_home: account.credential_home.clone(),
+        owner_identity,
     };
     if let Some((key, value)) =
         account_homes::account_launch_env(tool, account.credential_home.as_deref().map(Path::new))
@@ -358,6 +369,7 @@ mod tests {
             account_id: account.id.clone(),
             env_key: "CLAUDE_CONFIG_DIR".into(),
             credential_home: account.credential_home.clone(),
+            owner_identity: None,
         });
         let resume = |session: &Session, target: Option<&str>| {
             let mut config = crate::session_launch::launch_config_from_persisted_session(session);
@@ -383,6 +395,100 @@ mod tests {
         assert!(resume(&previous, None).is_err());
         previous.execution_account = None;
         assert!(resume(&previous, None).is_err());
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
+    }
+
+    #[test]
+    fn claude_resume_requires_the_conversation_owner_in_the_default_home() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let default = home.path().join(".claude");
+        let projects = default.join("projects/repo");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(
+            projects.join("conversation.jsonl"),
+            serde_json::json!({"cwd": home.path()}).to_string(),
+        )
+        .unwrap();
+        let sign_in = |account: &str, token: &str| {
+            std::fs::write(
+                home.path().join(".claude.json"),
+                serde_json::json!({"oauthAccount": {
+                    "accountUuid": account,
+                    "organizationUuid": "fixture-org",
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                default.join(".credentials.json"),
+                serde_json::json!({"claudeAiOauth": {"accessToken": token}}).to_string(),
+            )
+            .unwrap();
+        };
+        sign_in("fixture-account-a", "fixture-token-a1");
+
+        // A conversation started by account A records A as its owner.
+        let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let launch = pool_account_for_launch(&mut config, None, home.path(), |_| {})
+            .unwrap()
+            .unwrap();
+        let mut previous = Session::new(home.path(), "develop", AgentId::ClaudeCode);
+        previous.agent_session_id = Some("conversation".into());
+        record_launch_account(&mut previous, None, Some(launch.account), None);
+        let owner = previous
+            .execution_account
+            .as_ref()
+            .and_then(|account| account.owner_identity.clone())
+            .expect("the conversation owner is recorded");
+        let stored = serde_json::to_string(&previous).unwrap();
+        for secret in ["fixture-account-a", "fixture-org", "fixture-token-a1"] {
+            assert!(!stored.contains(secret), "{secret} must not be stored");
+        }
+
+        let resume = |session: &Session| {
+            let mut config = crate::session_launch::launch_config_from_persisted_session(session);
+            pool_account_for_launch(&mut config, Some(session), home.path(), |_| {})
+                .map(|launch| launch.map(|launch| launch.account))
+        };
+        use crate::project_runtime::continuation::{
+            provider_conversation_availability, ProviderConversationAvailability,
+        };
+
+        // AC-2: a token refresh for the same account keeps the conversation.
+        sign_in("fixture-account-a", "fixture-token-a2");
+        let resumed = resume(&previous).unwrap().unwrap();
+        assert_eq!(resumed.owner_identity.as_deref(), Some(owner.as_str()));
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Present
+        );
+
+        // AC-1: account B signing in to the same home must not resume A's work.
+        sign_in("fixture-account-b", "fixture-token-b1");
+        let error = resume(&previous).unwrap_err();
+        for secret in ["fixture-account", "fixture-token", owner.as_str()] {
+            assert!(!error.contains(secret), "{secret} must not be shown");
+        }
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
+
+        // AC-3: a conversation without a confirmed owner is never resumed.
+        sign_in("fixture-account-a", "fixture-token-a3");
+        previous.execution_account.as_mut().unwrap().owner_identity = None;
+        assert!(resume(&previous).is_err());
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
+        previous.execution_account.as_mut().unwrap().owner_identity = Some(owner);
+        std::fs::remove_file(home.path().join(".claude.json")).unwrap();
+        assert!(resume(&previous).is_err());
         assert_eq!(
             provider_conversation_availability(&previous),
             ProviderConversationAvailability::Foreign

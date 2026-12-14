@@ -244,20 +244,27 @@ pub fn resolve_claude_config_dir_creds(config_dir: &Path) -> Option<ClaudeCreds>
 fn resolve_claude_creds_in(home: &Path, config_dir: Option<&Path>) -> Option<ClaudeCreds> {
     let mut creds = creds_from_keychain(&claude_keychain_service(config_dir))
         .or_else(|| creds_from_file(home))?;
+    if let Some(identity) = read_profile_account_identity(home) {
+        creds.account_id = Some(identity);
+    }
+    Some(creds)
+}
+
+/// The opaque fingerprint of the account signed in to `home`, read only from
+/// Claude's profile metadata. Tokens are never read, so a token refresh keeps
+/// the value while a sign-in as another account changes it. `None` means the
+/// identity cannot be confirmed.
+pub fn read_profile_account_identity(home: &Path) -> Option<String> {
     // Claude stores account metadata separately from refreshed OAuth tokens.
     let profile = if home.file_name().is_some_and(|name| name == ".claude") {
         home.with_extension("json")
     } else {
         home.join(".claude.json")
     };
-    if let Some(identity) = fs::read_to_string(profile)
+    fs::read_to_string(profile)
         .ok()
         .and_then(|body| serde_json::from_str::<Value>(&body).ok())
         .and_then(|profile| stable_account_identity(&profile))
-    {
-        creds.account_id = Some(identity);
-    }
-    Some(creds)
 }
 
 /// Resolve only local credentials/metadata, exposing an opaque fingerprint.

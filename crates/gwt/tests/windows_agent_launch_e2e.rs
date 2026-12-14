@@ -387,10 +387,17 @@ fn prepare_public_ws_agent_route(
             r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
         )
         .unwrap();
+        // The resumed conversation must belong to the signed-in owner (#8574).
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"fixture-account"}}"#,
+        )
+        .unwrap();
         source.execution_account = Some(gwt_agent::ExecutionAccount {
             account_id: "claude".into(),
             env_key: "CLAUDE_CONFIG_DIR".into(),
             credential_home: None,
+            owner_identity: gwt_core::usage::claude::read_profile_account_identity(&claude),
         });
     }
     source.agent_session_id = Some(format!("source-{provider_session_id}"));

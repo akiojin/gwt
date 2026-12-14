@@ -765,6 +765,30 @@ pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
     (projects.is_dir() && !is_link(&projects)).then(|| home.to_owned())
 }
 
+/// The opaque fingerprint of the Claude account signed in to the given
+/// credential home (`None` is the default `~/.claude`). It is derived from
+/// profile metadata only, so a token refresh keeps it. `None` when the owner
+/// cannot be confirmed.
+pub fn claude_owner_identity(credential_home: Option<&str>) -> Option<String> {
+    let home = match credential_home {
+        Some(path) => PathBuf::from(path),
+        None => user_home().ok()?.join(".claude"),
+    };
+    gwt_core::usage::claude::read_profile_account_identity(&home)
+}
+
+/// Whether the account signed in now is the one that started the recorded
+/// Claude conversation. The default home is shared by every sign-in, so it
+/// requires a recorded owner; a managed home is checked when one was recorded.
+pub fn claude_conversation_owner_confirmed(account: &gwt_agent::ExecutionAccount) -> bool {
+    match account.owner_identity.as_deref() {
+        Some(owner) => {
+            claude_owner_identity(account.credential_home.as_deref()).as_deref() == Some(owner)
+        }
+        None => account.credential_home.is_some(),
+    }
+}
+
 /// Called after validating the selected account's managed home. Previously
 /// enrolled accounts may still have the original shared history link.
 pub(crate) fn prepare_claude_history(home: &Path) -> io::Result<()> {
