@@ -2011,6 +2011,8 @@ for (const age of [300000, 60000, 0]) fs.appendFileSync(rollout, JSON.stringify(
         await mkdir(join(home, ".claude"), { recursive: true });
         await writeFile(join(home, ".claude", ".credentials.json"),
           JSON.stringify({ claudeAiOauth: { accessToken: "fixture" } }));
+        await writeFile(join(home, ".claude.json"),
+          JSON.stringify({ oauthAccount: { accountUuid: "fixture-works-pm" } }));
         // Seed five completed minutes of transcript coverage for every participant.
         provider = provider.replace("// Like the real provider,", `
 for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollout, JSON.stringify({
