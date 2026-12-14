@@ -449,15 +449,40 @@ fn sync_decisions(repo: &Path) {
             "PM report decisions could not be bridged into the decision queue"
         );
     }
-    stamps.truncate(1);
     let mut bridged = bridged
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // A failed bridge or an unreadable stamp is retried by the next call.
-    if stamped && result.is_ok() && stamp(&queue, &mut stamps).is_ok() {
-        bridged.insert(repo.to_owned(), stamps);
-    } else {
-        bridged.remove(repo);
+    match &result {
+        Ok(()) => {
+            stamps.truncate(1);
+            if stamped && stamp(&queue, &mut stamps).is_ok() {
+                bridged.insert(repo.to_owned(), stamps);
+            } else {
+                bridged.remove(repo);
+            }
+        }
+        // Issue #8602: a journal whose content cannot be read fails the same
+        // way until the journal or the queue changes, so the failure is warned
+        // once per input instead of on every poll. The bridge failed before
+        // writing the queue, so both stamps describe that input.
+        Err(error) if stamped && unreadable_content(error) => {
+            bridged.insert(repo.to_owned(), stamps);
+        }
+        // Any other failure (I/O, locking) and an unreadable stamp are retried
+        // by the next call.
+        Err(_) => {
+            bridged.remove(repo);
+        }
+    }
+}
+
+/// Damaged or unsupported journal content, as opposed to a failure that may
+/// pass on retry.
+fn unreadable_content(error: &gwt_core::GwtError) -> bool {
+    match error {
+        gwt_core::GwtError::Config(_) => true,
+        gwt_core::GwtError::Io(error) => error.kind() == io::ErrorKind::InvalidData,
+        _ => false,
     }
 }
 
@@ -715,6 +740,56 @@ mod tests {
         );
         assert_eq!(load_decisions(&repo).unwrap(), deferred);
         assert_eq!(decision_bridges(), bridges + 2);
+    }
+
+    /// Issue #8602 AC-3: a journal the bridge cannot read fails the same way
+    /// until it changes, so the failure is reported once per input instead of
+    /// on every five-second poll. A changed journal is tried again.
+    #[test]
+    fn an_unreadable_journal_is_not_bridged_again_until_it_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        gwt_core::pm_report::post_report(
+            &repo,
+            gwt_core::pm_report::PmReportKind::Decision,
+            "choice",
+            None,
+        )
+        .unwrap();
+        let journal = gwt_core::pm_report::reports_path(&repo);
+        // An unsupported schema stays unreadable (a digest mismatch alone is
+        // skipped visibly, Issue #8602 ruling 54).
+        let damaged = "{\"journal_schema\":3,\"payload\":\"{}\",\"payload_sha256\":\"00\"}\n";
+        let mut bytes = fs::read(&journal).unwrap();
+        bytes.extend_from_slice(damaged.as_bytes());
+        fs::write(&journal, &bytes).unwrap();
+        assert!(gwt_core::decision_queue::sync_pm_report_decisions(&repo).is_err());
+
+        let bridges = decision_bridges();
+        load_decisions(&repo);
+        assert_eq!(
+            decision_bridges(),
+            bridges + 1,
+            "the first poll tries the journal"
+        );
+        load_decisions(&repo);
+        load_decisions(&repo);
+        assert_eq!(
+            decision_bridges(),
+            bridges + 1,
+            "an unchanged unreadable journal is not decoded again"
+        );
+
+        bytes.extend_from_slice(damaged.as_bytes());
+        fs::write(&journal, &bytes).unwrap();
+        load_decisions(&repo);
+        assert_eq!(
+            decision_bridges(),
+            bridges + 2,
+            "a changed journal is tried again"
+        );
     }
 
     #[test]

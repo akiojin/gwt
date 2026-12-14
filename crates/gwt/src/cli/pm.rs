@@ -773,7 +773,7 @@ pub(super) fn run<E: CliEnv>(
                     )))
                 })?;
             out.push_str(
-                &serde_json::json!({"schema_version": 2, "ok": true, "reports": reports, "receipts":journal.receipts, "events":journal.events()})
+                &serde_json::json!({"schema_version": 2, "ok": true, "reports": reports, "receipts":journal.receipts, "events":journal.events(), "unreadable_lines":journal.unreadable})
                     .to_string(),
             );
             out.push('\n');
