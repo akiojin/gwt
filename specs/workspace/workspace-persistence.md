@@ -2,7 +2,7 @@
 id: workspace-persistence
 title: ワークスペース永続化 — スキーマ・復元・マイグレーション・pause ルール
 area: workspace
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -15,11 +15,17 @@ supersedes_issues:
 
 # ワークスペース永続化 — スキーマ・復元・マイグレーション・pause ルール
 
-> 転記注記：出典は Issue #2020 の本文に格納された SPEC 本体（`artifact:spec`）。原典の成功基準 SC-001〜SC-005 は AC-001〜AC-005 へ、NFR-001〜NFR-003 は NF-001〜NF-003 へ対応づけた。FR-001〜FR-008 は原典 ID を保持する。原典の tasks 節は転記対象外。コメント側に残る PoC 期の旧版仕様（2026-04-15、`~/.gwt/poc/terminal/workspace.json` 単一ファイルに `PersistedAppState` として保存する形）は、本文版で project-scoped 分割（セッション状態は #2013、workspace 本体は本仕様）に置き換え済みであり、旧版のセッション／タブ部分は project-tab-management（#2013）が引き継ぐ。本ファイルは本文版を現行形として転記し、旧版は変更履歴に記録する。
+> 転記注記：出典は Issue #2020 の本文に格納された SPEC 本体（`artifact:spec`）。原典の成功基準 SC-001〜SC-005 は AC-001〜AC-005 へ、NFR-001〜NFR-003 は NF-001〜NF-003 へ対応づけた。FR-001〜FR-008 は原典 ID を保持する。原典の tasks 節は転記対象外。コメント側に残る PoC 期の旧版仕様（2026-04-15、`~/.gwt/poc/terminal/workspace.json` 単一ファイルに `PersistedAppState` として保存する形）は、本文版で project-scoped 分割（セッション状態は #2013、workspace 本体は本仕様）に置き換え済みであり、旧版のセッション／タブ部分は project-tab-management（#2013）が引き継ぐ。v1 で本文版を転記し、v2 でキャンバス配置に関する部分を廃止した。
 
 ## 目的と対象範囲
 
-gwt の GUI canvas workspace では、canvas viewport・ウィンドウ配置・z-order・各ウィンドウの永続化可能 state を保存し、再起動後に復元する必要がある。本仕様は **project-scoped な workspace state** だけを責務とする。アプリ全体の tab/recent/active 状態は #2013 が管理し、`~/.gwt/session.json` に保存する。各タブに対応する workspace 本体は `~/.gwt/projects/<repo-hash>/workspace.json` に分離して保存する。横断 SPEC として全ウィンドウ SPEC に影響する。親 SPEC は #1784。
+プロジェクトごとに永続化対象のウィンドウの状態を保存し、再起動後にプロセスの起動と分けて復元する。本仕様は **project-scoped な workspace state** だけを責務とする。アプリ全体の tab/recent/active 状態は #2013 が管理し、`~/.gwt/session.json` に保存する。各タブに対応する workspace 本体は `~/.gwt/projects/<repo-hash>/workspace.json` に分離して保存する。横断 SPEC として全ウィンドウ SPEC に影響する。親 SPEC は #1784。
+
+### 新 GUI での適用範囲（B-13、#8615）
+
+新 GUI は自由配置キャンバスを固定レイアウトに置き換えた（[新 GUI 対応表の workspace-persistence 行](../../docs/design/issue-7007/spec-coverage.md#L162)・[自由配置の置き換え先](../../docs/design/issue-7007/spec-coverage.md#L480)）。以下では旧 ID と条文を残し、「廃止済み」は明記した部分だけに適用する。旧配置を含むデータの読み込み互換は維持し、要件や仕様の廃止を理由に既存データを削除しない。
+
+前回開いていたプロジェクトの起動時ロードとプロセス起動の分離は [project-per-browser-tab](../core/project-per-browser-tab.md) の FR-033・AC-031 でも求められる。後継の受け入れ基準と再起動をまたぐ復元試験がそろうまで、廃止部分以外の要件は本仕様で現行として維持する。
 
 ## 対象外
 
@@ -36,13 +42,13 @@ gwt の GUI canvas workspace では、canvas viewport・ウィンドウ配置・
 
 ### US-1: プロジェクトごとの workspace を自動保存できる (P0)
 
-1. ある project tab 上でウィンドウ位置・サイズ・z-order を変更すると、対応する `~/.gwt/projects/<repo-hash>/workspace.json` に保存される。
-2. canvas viewport の offset / zoom を変更すると、同じ project-scoped `workspace.json` に保存される。
+1. ある project tab 上でウィンドウ位置・サイズ・z-order を変更すると、対応する `~/.gwt/projects/<repo-hash>/workspace.json` に保存される。（**廃止済み**：位置・サイズ・z-order の保存。新 GUI の固定レイアウトへの移行による。出典は上記「新 GUI での適用範囲」参照）
+2. canvas viewport の offset / zoom を変更すると、同じ project-scoped `workspace.json` に保存される。（**廃止済み**：viewport の保存。新 GUI の固定レイアウトへの移行による。出典は上記「新 GUI での適用範囲」参照）
 3. 別の project tab の workspace を保存しても、他プロジェクトの `workspace.json` を上書きしない。
 
 ### US-2: 再起動後に workspace を安全に復元できる (P0)
 
-1. `workspace.json` に viewport とウィンドウ群が保存されている状態で gwt を再起動すると、同じ viewport とウィンドウ配置が復元される。
+1. `workspace.json` に viewport とウィンドウ群が保存されている状態で gwt を再起動すると、同じ viewport とウィンドウ配置が復元される。（**廃止済み**：viewport とウィンドウ配置の復元。新 GUI の固定レイアウトへの移行による。出典は上記「新 GUI での適用範囲」参照）
 2. `workspace.json` に Shell / Agent window が含まれている場合、restore 用ロードではそれらの window status は `Exited` に正規化され、自動再起動しない。
 3. 対応する `workspace.json` が存在しない場合、空の workspace state にフォールバックする。
 
@@ -65,8 +71,8 @@ gwt の GUI canvas workspace では、canvas viewport・ウィンドウ配置・
 
 ## 機能要件
 
-- **FR-001**: `PersistedWorkspaceState` は `viewport`, `windows`, `next_z_index` を保持する。
-- **FR-002**: `PersistedWindowState` は `id`, `title`, `preset`, `geometry`, `z_index`, `status`, `minimized`, `maximized`, `pre_maximize_geometry`, `persist` を保持する。
+- **FR-001**: `PersistedWorkspaceState` は `viewport`, `windows`, `next_z_index` を保持する。（**廃止済み**：配置用の `viewport`・`next_z_index` の保持のみ。`windows` の状態保持は現行。新 GUI の固定レイアウトへの移行による。出典は上記「新 GUI での適用範囲」参照）
+- **FR-002**: `PersistedWindowState` は `id`, `title`, `preset`, `geometry`, `z_index`, `status`, `minimized`, `maximized`, `pre_maximize_geometry`, `persist` を保持する。（**廃止済み**：配置用の `geometry`・`z_index`・`minimized`・`maximized`・`pre_maximize_geometry` の保持のみ。他のフィールドは現行。新 GUI の固定レイアウトへの移行による。出典は上記「新 GUI での適用範囲」参照）
 - **FR-003**: `workspace_state_path(project_root: &Path)` は `~/.gwt/projects/<repo-hash>/workspace.json` を返す。
 - **FR-004**: `load_workspace_state(path)` はファイル未存在時に `empty_workspace_state()` を返す。
 - **FR-005**: `load_restored_workspace_state(project_root)` は project-scoped `workspace.json` を読み込み、process window を `Exited` に正規化して返す。
@@ -81,11 +87,12 @@ gwt の GUI canvas workspace では、canvas viewport・ウィンドウ配置・
 - **AC-003**: 旧 payload でも新フィールドが default 埋めされて読み込める（原典 SC-003）。
 - **AC-004**: 非 Git path でも project-scoped 保存先が安定して決まる（原典 SC-004）。
 - **AC-005**: `persistence::tests` の互換・restore・path テストが通過する（原典 SC-005）。
+- **AC-006**: 異なる状態を保存した 2 プロジェクトを開いたまま gwt を終了し、再起動すると、各プロジェクトの状態が混在せずに復元される。復元ロード直後の Shell・Agent は `Exited` で、ロード自体はプロセスを起動しない。（検証方法：再起動前の保存内容と再起動後の各プロジェクトの状態を照合し、#1921 の再開判定とは分けて起動の有無を確認する）
 
 ## 非機能要件
 
 - **NF-001**: 保存単位は project-scoped であり、複数プロジェクトの workspace が単一ファイルに混在しない（原典 NFR-001）。
-- **NF-002**: restore は layout/state の復元と process 再起動を分離し、起動時に追加プロセスを増やさない（原典 NFR-002）。
+- **NF-002**: restore は layout/state の復元と process 再起動を分離し、起動時に追加プロセスを増やさない（原典 NFR-002）。（**廃止済み**：layout の復元のみ。状態復元とプロセス起動の分離は現行。新 GUI の固定レイアウトへの移行による。出典は上記「新 GUI での適用範囲」参照）
 - **NF-003**: schema 追加時も既存 `workspace.json` を読み込める後方互換を維持する（原典 NFR-003）。
 
 ## 依存仕様
@@ -95,7 +102,7 @@ gwt の GUI canvas workspace では、canvas viewport・ウィンドウ配置・
 
 ## 設計
 
-原典の実装詳細（永続化モデルと保存境界）：
+原典の永続化モデル（旧データの読み込み用に廃止済みの配置フィールドも示す。現行の保持要件は FR-001・FR-002 に従う）：
 
 ```text
 PersistedWorkspaceState
@@ -115,8 +122,10 @@ PersistedWorkspaceState
 ```
 
 - `~/.gwt/session.json` は #2013 が owner であり、tab/recent/active だけを持つ。
-- `~/.gwt/projects/<repo-hash>/workspace.json` は本仕様が owner であり、workspace layout/state だけを持つ。
+- `~/.gwt/projects/<repo-hash>/workspace.json` は本仕様が owner であり、プロジェクト別の workspace 状態を持つ。
 
 ## 変更履歴
+
+- v2 r1（2026-12-14、B-13、#8615）：US-1・US-2、FR-001・FR-002、NF-002 のキャンバス配置部分を廃止。プロジェクト別の永続化と旧データの互換性を維持し、再起動時の復元を AC-006 に明記した。
 
 - v1（2026-12-04、#8148）：Issue #2020 から転記。本文版（project-scoped 分割後の現行形）を正とし、PoC 期の旧版仕様（2026-04-15 コメント、単一ファイル `PersistedAppState` 形式）は本文版に置き換え済みとして記録する。2026-05-10 の completion reconciliation で project-scoped path・missing-file default・schema 互換・legacy PoC migration split・上書き guard・legacy Memo drop・restore pause・process 自動起動境界が検証済み（persistence::tests 18/18、restored_process_window 2/2）。
