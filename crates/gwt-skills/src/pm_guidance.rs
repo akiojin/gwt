@@ -1093,7 +1093,7 @@ You own the backlog for its whole life, not just at creation.
   any item carries an explicit `AC-N:`, the un-prefixed lines in that
   block are dropped from the criteria. A `gwt-spec` Issue
   keeps the block in its `spec` section, which is read wherever it is
-  stored (body or comment). A `needs_human` reason names the missing
+  stored (body or comment). A `not_ready` exclusion reason names the missing
   element — fix it with `issue.edit` / `issue.spec.edit`, then run
   `issue.monitor.requeue`; a body edit alone never re-evaluates the row.
 - `issue.spec.edit` replaces a whole section, so read the section first

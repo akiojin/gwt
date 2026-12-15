@@ -118,7 +118,7 @@ Registration records verifiable criteria. The local launch queue controls unatte
   - File-store specs carry no checkboxes. The
     readiness format above applies to the implementation Issues that are
     created from a merged spec file, not to the spec file itself.
-  - When readiness fails, the `needs_human` reason names the missing
+  - When readiness fails, the `not_ready` exclusion reason names the missing
     element (no recognized heading, or a heading with no checklist items).
     Fix it with `issue.edit` / `issue.spec.edit`, then run
     `issue.monitor.requeue`.

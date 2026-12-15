@@ -1882,6 +1882,23 @@ impl IssueMonitorPrefs {
         true
     }
 
+    /// A crashed legacy reviewer may have left an Attempting arm. During
+    /// handover it must not generate a disarm of a CI-owned reservation.
+    /// Preserve explicit OFF cancellation and other independent disarms.
+    fn recover_fenced_authority(&mut self) -> Option<u64> {
+        if self.enabled && self.autonomous_mode {
+            self.pending_effects.retain(|effect| match &effect.payload {
+                IssueMonitorEffectPayload::ArmAutoMerge { .. } => false,
+                IssueMonitorEffectPayload::DisarmAutoMerge {
+                    compensates_effect_id,
+                    ..
+                } => !compensates_effect_id.starts_with("arm:"),
+                _ => true,
+            });
+        }
+        self.advance_effect_authority_epoch()
+    }
+
     pub fn advance_effect_authority_epoch(&mut self) -> Option<u64> {
         let cancelled = self
             .pending_effects
@@ -8505,7 +8522,7 @@ pub(crate) fn establish_issue_monitor_authority_fence_with_lease(
             }
             IssueMonitorAuthorityFenceState::LegacyShutdownRevoke
             | IssueMonitorAuthorityFenceState::Active(_) => {
-                prefs.advance_effect_authority_epoch().ok_or_else(|| {
+                prefs.recover_fenced_authority().ok_or_else(|| {
                     io::Error::other("Issues authority epoch exhausted during fence replay")
                 })?;
                 // One save carries both the revocation and the handover.
@@ -8558,7 +8575,7 @@ pub fn try_acquire_issue_monitor_local_fallback_lease(
                 if existing.version == ISSUE_MONITOR_AUTHORITY_FENCE_VERSION =>
             {
                 let mut prefs = load_issue_monitor_prefs_for_registry(prefs_path, registry)?;
-                prefs.advance_effect_authority_epoch().ok_or_else(|| {
+                prefs.recover_fenced_authority().ok_or_else(|| {
                     io::Error::other("Issues authority epoch exhausted during local fence recovery")
                 })?;
                 save_issue_monitor_prefs_unlocked(prefs_path, &prefs, registry, true)?;
@@ -21573,13 +21590,6 @@ impl IssueMonitorState {
             .collect()
     }
 
-    /// Avoid publishing a neutral review over another host's queued work.
-    pub(crate) fn has_queued_review_target(&self, number: u64) -> bool {
-        self.terminal_queues
-            .values()
-            .any(|queue| queue.entries.iter().any(|entry| entry.number == number))
-    }
-
     fn terminal_queue_contains(&self, number: u64) -> bool {
         !self.label_excluded_issues.contains(&number)
             && self
@@ -23380,32 +23390,29 @@ impl IssueMonitorState {
         self.event_history = history.into_iter().skip(drop_count).collect();
     }
 
-    /// SPEC #3200 kill switch (codex #3217/#3219 review): with autonomous mode
-    /// OFF, every record still in `Delivering` has an armed GitHub auto-merge
-    /// that must be ACTIVELY cancelled (`gh pr merge --disable-auto`), not just
-    /// abandoned locally. Returns the `(issue_number, pr_number)` pairs to
-    /// disarm WITHOUT mutating any record: a record leaves `Delivering` only
-    /// after the disarm actually SUCCEEDS
-    /// ([`record_kill_switch_disarm_result`](Self::record_kill_switch_disarm_result)),
-    /// so a transient `gh` failure keeps it targeted and the next scan retries.
-    /// A failed disarm must never strand a live armed auto-merge behind a
-    /// NeedsHuman screen. No-op while the mode is ON.
+    /// Repository CI can arm a PR as soon as it opens. OFF must therefore
+    /// interrupt review as well as delivery. Keep retrying until confirmed.
     pub fn kill_switch_disarm_targets(&self) -> Vec<(u64, u64)> {
         if self.config.enabled && self.autonomous_mode {
             return Vec::new();
         }
         self.autonomous_records
             .values()
-            .filter(|record| record.phase == AutonomousPhase::Delivering)
+            .filter(|record| {
+                matches!(
+                    record.phase,
+                    AutonomousPhase::Reviewing | AutonomousPhase::Delivering
+                )
+            })
             .filter_map(|record| record.pr_number.map(|pr| (record.issue_number, pr)))
             .collect()
     }
 
     /// Record the outcome of a kill-switch auto-merge disarm attempt.
     ///
-    /// - **Success**: the delivery is halted for good — escalate to `NeedsHuman`
+    /// - **Success**: the review or delivery is halted for good — escalate to `NeedsHuman`
     ///   (visible, never silently resumed) and emit a warn notice.
-    /// - **Failure**: emit an error notice but LEAVE the record in `Delivering`
+    /// - **Failure**: emit an error notice but keep the current phase
     ///   so [`kill_switch_disarm_targets`](Self::kill_switch_disarm_targets)
     ///   returns it again and the next scan retries the disarm (codex #3219: a
     ///   failed disarm must stay retryable while the remote auto-merge is live).
@@ -53116,7 +53123,6 @@ mod tests {
             .terminal_queues
             .insert("another-host".into(), remote);
         monitor.terminal_queue_remove(&[42], "2026-12-15T01:00:02Z");
-        assert!(monitor.has_queued_review_target(42));
         assert!(!monitor.is_autonomous_two_stage_candidate(&labelled));
     }
 
@@ -56003,6 +56009,20 @@ mod tests {
             monitor.take_autonomous_notices().is_empty(),
             "default-OFF merge emits no autonomous notice"
         );
+    }
+
+    #[test]
+    fn issue_8630_off_interrupts_review_even_before_delivery() {
+        let mut monitor = autonomous_state();
+        monitor.set_enabled(true);
+        monitor.begin_review(7, 99, "abc123");
+        assert!(monitor.kill_switch_disarm_targets().is_empty());
+        monitor.set_autonomous_mode(false);
+        assert_eq!(monitor.kill_switch_disarm_targets(), vec![(7, 99)]);
+        monitor.record_kill_switch_disarm_result(7, 99, false);
+        assert_eq!(monitor.kill_switch_disarm_targets(), vec![(7, 99)]);
+        monitor.record_kill_switch_disarm_result(7, 99, true);
+        assert!(monitor.kill_switch_disarm_targets().is_empty());
     }
 
     #[test]

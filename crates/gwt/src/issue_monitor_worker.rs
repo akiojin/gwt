@@ -10556,7 +10556,7 @@ exit 1
         };
         // 50: implementing, PR not bound. 51: under review. 52: passed.
         // 53: failed. 54: passed an older head. 60: reviewed elsewhere.
-        // 61: outside the review.
+        // 61–62: no local record.
         monitor.record_claimed(issue(50, &["auto-merge"]), "claim-50");
         monitor.set_autonomous_phase(50, AutonomousPhase::Implementing);
         monitor.begin_review(51, 510, "sha51");
@@ -10566,7 +10566,6 @@ exit 1
         monitor.record_review_verdict(53, false);
         monitor.begin_review(54, 540, "old54");
         monitor.record_review_verdict(54, true);
-        let issues = [issue(60, &["Auto-Merge"]), issue(61, &["bug"])];
         let head = |number: u64, head_ref: &str, head_sha: &str| gwt_git::pr_status::OpenPrHead {
             number,
             head_ref: head_ref.to_string(),
@@ -10584,7 +10583,7 @@ exit 1
             head(700, "dependabot/cargo/serde", "sha70"),
         ];
 
-        let desired: Vec<_> = desired_review_checks(&monitor, &issues, &heads)
+        let desired: Vec<_> = desired_review_checks(&monitor, &heads)
             .into_iter()
             .map(|check| (check.pr_number, check.head_sha, check.state))
             .collect();
@@ -10598,9 +10597,7 @@ exit 1
                 expect(520, "sha52", ReviewCheckState::Passed),
                 expect(530, "sha53", ReviewCheckState::Failed),
                 expect(540, "new54", ReviewCheckState::Pending),
-                // A legacy label alone cannot reserve a review check.
-                expect(600, "sha60", ReviewCheckState::NotApplicable),
-                expect(610, "sha61", ReviewCheckState::NotApplicable),
+                // No local record for 60–62: never overwrite another host's check.
                 expect(700, "sha70", ReviewCheckState::NotApplicable),
             ]
         );

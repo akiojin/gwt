@@ -10351,7 +10351,6 @@ fn scan_issue_monitor_with_runtime_reconciliation(
         timing.next("review-check");
         crate::issue_monitor_review_check::publish_review_checks(
             &monitor,
-            &loaded.issues,
             &format!("{owner}/{repo}"),
             &scope.project_root,
             open_pr_inventory
@@ -25550,7 +25549,7 @@ exit 1
     }
 
     #[test]
-    fn startup_marker_revokes_attempting_grant_and_persists_compensation() {
+    fn issue_8630_startup_retires_attempting_arm_before_compensation() {
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         let arm = crate::PendingIssueMonitorEffect {
@@ -25578,8 +25577,7 @@ exit 1
         super::persist_issue_monitor_shutdown_revoke_marker(&prefs_path)
             .expect("persist shutdown marker");
 
-        // Issue #4199: revocation and compensation must commit before their
-        // contents are asserted; a retained fence after timeout proves neither.
+        // Check the durable journal after the startup fence is replaced.
         let loaded = {
             let _budget = super::ScopedIssueMonitorPrefsTimeout::set(HANG_GUARD);
             super::load_issue_monitor_state_for_daemon(
@@ -25592,19 +25590,10 @@ exit 1
         assert!(loaded.authority_lease.is_some());
         let replayed = crate::load_issue_monitor_prefs(&prefs_path).expect("reload replayed prefs");
         assert_eq!(replayed.effect_authority_epoch, 8);
-        assert!(replayed.pending_effects.iter().any(|effect| matches!(
-            &effect.payload,
-            crate::IssueMonitorEffectPayload::DisarmAutoMerge {
-                compensates_effect_id,
-                ..
-            } if compensates_effect_id == "arm:42:99:abc:7"
-        )));
-        assert!(replayed.pending_effects.iter().all(|effect| {
-            !matches!(
-                effect.payload,
-                crate::IssueMonitorEffectPayload::ArmAutoMerge { .. }
-            ) || effect.authority_epoch < replayed.effect_authority_epoch
-        }));
+        assert!(
+            replayed.pending_effects.is_empty(),
+            "no arm or compensating disarm"
+        );
         assert!(matches!(
             crate::load_issue_monitor_authority_fence(&prefs_path)
                 .expect("load replacement authority fence"),
