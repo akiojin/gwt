@@ -17193,6 +17193,7 @@ impl AppRuntime {
                 _ => None,
             });
         let mut pm_restart_retry = None;
+        let mut pm_unresumable_restart = None;
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -17209,6 +17210,14 @@ impl AppRuntime {
                     state.pending_pm_launches.remove(&window_id);
                 }
                 pm_restart_retry = Some(Self::user_facing_launch_error_detail(detail));
+            } else if let Some(session_id) = self.release_unresumable_pm_registration(
+                &context,
+                &window_id,
+                detail,
+                restore_refusal.as_ref(),
+                restore_feedback.as_ref(),
+            ) {
+                pm_unresumable_restart = Some(session_id);
             } else {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
@@ -17646,6 +17655,11 @@ impl AppRuntime {
             wizard_events.extend(self.ensure_pm_agent_for_tab(
                 &context.tab_id,
                 pm::PmEnsureTrigger::RestartFallback(reason),
+            ));
+        } else if let Some(session_id) = pm_unresumable_restart {
+            wizard_events.extend(self.ensure_pm_agent_for_tab(
+                &context.tab_id,
+                pm::PmEnsureTrigger::Restart(Some(session_id)),
             ));
         } else if pm_launch_failed {
             wizard_events.extend(self.pm_status_broadcast_events(&context));

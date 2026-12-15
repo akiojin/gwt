@@ -718,6 +718,53 @@ impl AppRuntime {
         true
     }
 
+    /// Issue #8623: the automatic resume of the registered PM failed for a
+    /// reason a retry cannot change — the saved Session lost its restore mark,
+    /// has no conversation handle, or names no usable conversation account.
+    /// Keeping the registration only makes every later automatic start resume
+    /// it and fail the same way, so release it and let the caller take the
+    /// Restart path: that resumes the saved conversation when the agent still
+    /// can, and starts a new one when it cannot.
+    ///
+    /// Returns the released session id. Transient and retryable failures, and
+    /// anything that is not the current registration, are left alone.
+    pub(super) fn release_unresumable_pm_registration(
+        &mut self,
+        context: &super::ProjectContext,
+        window_id: &str,
+        detail: &str,
+        refusal: Option<&super::RemoteRestoreRefusal>,
+        feedback: Option<&super::RestoreLaunchFeedback>,
+    ) -> Option<String> {
+        let feedback = feedback
+            .filter(|feedback| feedback.origin == super::startup::RestoreOrigin::Automatic)?;
+        if pm_launch_refusal_is_transient(detail)
+            || refusal.is_some_and(|refusal| refusal.retryable)
+        {
+            return None;
+        }
+        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+        match pm_registry::deregister_pm(&prefs_path, &feedback.source_session_id) {
+            Ok((_, true)) => {}
+            Ok((_, false)) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "failed to release an unresumable PM registration");
+                return None;
+            }
+        }
+        self.sync_pm_session_cache(&context.project_root, None);
+        if let Some(state) = self.project_state_mut(context) {
+            state.pending_pm_launches.remove(window_id);
+        }
+        tracing::warn!(
+            project_root = %context.project_root.display(),
+            session_id = %feedback.source_session_id,
+            error = %Self::user_facing_launch_error_detail(detail),
+            "the registered Project Manager could not be resumed; restarting it"
+        );
+        Some(feedback.source_session_id.clone())
+    }
+
     pub(super) fn report_pm_launch_failure(
         &mut self,
         context: &super::ProjectContext,

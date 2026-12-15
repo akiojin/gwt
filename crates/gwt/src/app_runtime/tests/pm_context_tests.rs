@@ -3696,6 +3696,161 @@ fn restart_pm_agent_without_native_handle_starts_a_new_conversation() {
     check_pm_restart(true, false, false, None);
 }
 
+/// Issue #8623: the owner refused to resume the registered PM for a reason a
+/// retry cannot change (here: the saved Session lost its restore mark). The
+/// registration must not stay behind to be refused again on every automatic
+/// start; the PM takes the same path as Restart instead.
+#[test]
+fn unresumable_registered_pm_is_restarted_instead_of_retried() {
+    check_refused_automatic_pm_resume(false);
+}
+
+/// A refusal the owner marks retryable keeps the registration: the next
+/// automatic start retries the same conversation.
+#[test]
+fn retryable_registered_pm_resume_refusal_keeps_the_registration() {
+    check_refused_automatic_pm_resume(true);
+}
+
+fn check_refused_automatic_pm_resume(retryable: bool) {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let pm_worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(pm_worktree.parent().expect("parent")).expect("pm dir");
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            pm_worktree.to_str().expect("pm worktree path"),
+        ],
+    );
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = "tab-1::agent-1".to_string();
+    let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    gwt::pm_registry::try_register_pm(
+        &prefs_path,
+        pm_registration_fixture("pm-session-live", &pm_worktree),
+        |_| false,
+    )
+    .expect("seed registration");
+    let config = AppRuntime::pm_new_launch_config(&repo, &pm_worktree).unwrap();
+    let mut previous = gwt_agent::Session::new(&pm_worktree, "", config.agent_id);
+    previous.id = "pm-session-live".into();
+    previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
+    previous.agent_session_id = Some("previous-conversation".into());
+    assert!(!previous.restore_window_on_startup);
+    previous.save(&runtime.sessions_dir).unwrap();
+
+    // The automatic resume of the registered PM is in flight on this window.
+    let context = runtime.test_context();
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .pending_pm_launches
+        .insert(window_id.clone(), repo.clone());
+    let generation = 7;
+    runtime
+        .window_lifecycle_generations
+        .lock()
+        .unwrap()
+        .insert(window_id.clone(), generation);
+    let client_cell: super::super::RemoteLaunchClientCell = Arc::new(Mutex::new(None));
+    let cancel_ack = Arc::new(tokio::sync::Mutex::new(
+        super::super::RemoteLaunchCancellation::acknowledged_for_test(),
+    ));
+    runtime.pending_launch_completions.insert(
+        window_id.clone(),
+        super::super::launch::PendingLaunchCompletion {
+            generation,
+            context: Some(context.clone()),
+            current: Arc::new(AtomicBool::new(true)),
+            launch_in_flight: true,
+            operation_id: "op-resume".into(),
+            owner_pane_id: "owner-resume".into(),
+            client_cell: client_cell.clone(),
+            cancel_ack: cancel_ack.clone(),
+            pm_restart_resume: false,
+            manual_request: None,
+            manual_wizard: None,
+        },
+    );
+    let message = "The saved Session is no longer marked for restore".to_string();
+    let events =
+        runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+            context,
+            window_id,
+            generation,
+            owner_pane_id: "owner-resume".into(),
+            operation_id: "op-resume".into(),
+            client_cell,
+            cancel_ack,
+            restore_refusal: Some(super::super::RemoteRestoreRefusal {
+                message: message.clone(),
+                code: "window_closed".into(),
+                remove_placeholder: false,
+                source_session_id: "pm-session-live".into(),
+                retryable,
+                canonical_rows: None,
+            }),
+            restore_feedback: Some(super::super::RestoreLaunchFeedback {
+                source: None,
+                source_session_id: "pm-session-live".into(),
+                origin: super::super::startup::RestoreOrigin::Automatic,
+                placeholder_existed: true,
+                placeholders: Vec::new(),
+            }),
+            result: Err(message),
+        });
+
+    let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+    if retryable {
+        assert_eq!(
+            prefs
+                .registration
+                .map(|registration| registration.session_id),
+            Some("pm-session-live".to_string()),
+            "a retryable refusal keeps the registered conversation"
+        );
+        return;
+    }
+    assert!(
+        prefs.registration.is_none(),
+        "a refusal that cannot change must release the registration instead of keeping it for the next refusal"
+    );
+    assert!(
+        prefs.start_block.is_none(),
+        "the PM is starting again, so no start block may remain"
+    );
+    assert!(!events.is_empty(), "the restart must produce events");
+    drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    let pending: Vec<_> = runtime
+        .pending_launch_completions
+        .values()
+        .map(|pending| pending.pm_restart_resume)
+        .collect();
+    assert_eq!(
+        pending,
+        vec![true],
+        "the PM resumes its saved conversation through the Restart path, which falls back to a new conversation if that fails too"
+    );
+}
+
 enum RestartFailure {
     Cleaned,
     CleanupPending,
