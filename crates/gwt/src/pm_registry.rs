@@ -219,6 +219,9 @@ pub fn pm_restart_handle(
     if &source.agent_id != agent_id {
         return Err("The configured agent has changed.".into());
     }
+    if *agent_id == gwt_agent::AgentId::ClaudeCode {
+        crate::account_switch::claude_conversation_resumable(&source)?;
+    }
     source
         .exact_resume_session_id()
         .map(str::to_owned)
@@ -6193,6 +6196,48 @@ pub fn clear_pm_start_block(prefs_path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #8623: a saved Claude Code conversation resumes only under the
+    /// account it was started with. A PM Session that never recorded that
+    /// account cannot be resumed, so Restart must not offer its handle — the
+    /// owner would refuse the launch and leave the PM down.
+    #[test]
+    fn claude_restart_handle_needs_the_conversation_account() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let worktree = temp.path().join("pm");
+        fs::create_dir_all(&worktree).expect("worktree");
+        let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+        session.id = "pm-old".into();
+        session.agent_session_id = Some("conversation".into());
+        session.save(temp.path()).expect("save session");
+
+        let error = pm_restart_handle(
+            &gwt_agent::AgentId::ClaudeCode,
+            &worktree,
+            temp.path(),
+            "pm-old",
+        )
+        .expect_err("no recorded account");
+        assert!(error.contains("original conversation account"), "{error}");
+
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude-1".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: Some(temp.path().join("claude-1").display().to_string()),
+            owner_identity: None,
+        });
+        session.save(temp.path()).expect("save session");
+        assert_eq!(
+            pm_restart_handle(
+                &gwt_agent::AgentId::ClaudeCode,
+                &worktree,
+                temp.path(),
+                "pm-old",
+            )
+            .as_deref(),
+            Ok("conversation")
+        );
+    }
 
     /// Issue #7664 AC-3: a remote that never answers must not keep the PM
     /// refresh (and `pm-refresh.lock`) waiting; the fetch fails within its

@@ -3702,17 +3702,25 @@ fn restart_pm_agent_without_native_handle_starts_a_new_conversation() {
 /// start; the PM takes the same path as Restart instead.
 #[test]
 fn unresumable_registered_pm_is_restarted_instead_of_retried() {
-    check_refused_automatic_pm_resume(false);
+    check_refused_automatic_pm_resume(false, true);
+}
+
+/// Issue #8623 (6th): the saved conversation never recorded its Claude
+/// account, so it cannot resume under any account. The restart goes straight
+/// to a new conversation instead of a resume the launch would refuse.
+#[test]
+fn registered_pm_without_a_conversation_account_restarts_in_a_new_conversation() {
+    check_refused_automatic_pm_resume(false, false);
 }
 
 /// A refusal the owner marks retryable keeps the registration: the next
 /// automatic start retries the same conversation.
 #[test]
 fn retryable_registered_pm_resume_refusal_keeps_the_registration() {
-    check_refused_automatic_pm_resume(true);
+    check_refused_automatic_pm_resume(true, true);
 }
 
-fn check_refused_automatic_pm_resume(retryable: bool) {
+fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3754,6 +3762,7 @@ fn check_refused_automatic_pm_resume(retryable: bool) {
     previous.id = "pm-session-live".into();
     previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
     previous.agent_session_id = Some("previous-conversation".into());
+    previous.execution_account = recorded_account.then(|| resumable_claude_account(temp.path()));
     assert!(!previous.restore_window_on_startup);
     previous.save(&runtime.sessions_dir).unwrap();
 
@@ -3838,7 +3847,7 @@ fn check_refused_automatic_pm_resume(retryable: bool) {
         "the PM is starting again, so no start block may remain"
     );
     assert!(!events.is_empty(), "the restart must produce events");
-    drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
     let pending: Vec<_> = runtime
         .pending_launch_completions
         .values()
@@ -3846,9 +3855,27 @@ fn check_refused_automatic_pm_resume(retryable: bool) {
         .collect();
     assert_eq!(
         pending,
-        vec![true],
-        "the PM resumes its saved conversation through the Restart path, which falls back to a new conversation if that fails too"
+        vec![recorded_account],
+        "a resumable conversation resumes through the Restart path; one without its account starts a new conversation"
     );
+    assert_eq!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::IssueMonitorToast { message, .. }
+                if message.contains("original conversation account") && message.contains("new conversation")
+        )),
+        !recorded_account,
+        "starting a new conversation must say why the saved one was not resumed"
+    );
+}
+
+/// The account a resumable Claude Code conversation records (Issue #8623).
+fn resumable_claude_account(home: &Path) -> gwt_agent::ExecutionAccount {
+    gwt_agent::ExecutionAccount {
+        account_id: "claude-1".into(),
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: Some(home.join("claude-1").display().to_string()),
+        owner_identity: None,
+    }
 }
 
 enum RestartFailure {
@@ -3920,6 +3947,7 @@ fn check_pm_restart(
         previous.id = "pm-session-live".into();
         previous.agent_member_id = config.env_vars.get("GWT_PM_EXPECTED_MEMBER_ID").cloned();
         previous.agent_session_id = native_handle.then(|| "previous-conversation".into());
+        previous.execution_account = Some(resumable_claude_account(temp.path()));
         assert!(!previous.restore_window_on_startup);
         previous.save(&runtime.sessions_dir).unwrap();
     }
