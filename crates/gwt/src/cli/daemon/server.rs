@@ -20463,7 +20463,9 @@ exit 0
             .expect("a degraded scan still reports why");
         assert!(last_error.contains("open-pr-readback"), "{last_error}");
         assert!(
-            last_error.contains("1 implementing candidate"),
+            // The inventory covers both the existing Implementing issue (#43)
+            // and the queued Idle candidate (#44) before launch.
+            last_error.contains("2 implementing candidates"),
             "{last_error}"
         );
         assert!(
