@@ -13705,6 +13705,15 @@ if [ "$GWT_FAKE_GH_MODE" = "claim_probe_rate_limited" ]; then
       ;;
   esac
 fi
+# Issue #8630: queue membership now runs the admission checks for these fixtures.
+case "$GWT_FAKE_GH_MODE" in
+  open_pr_inventory | open_pr_readback_hang | terminal_hold_merged | terminal_hold_closed | terminal_hold_other_unknown | partial_hold_timeline)
+    case "$*" in
+      *"/branches/"*"/protection"*)
+        printf '%s\n' '{"required_status_checks":{"contexts":["build"]},"restrictions":null,"allow_force_pushes":{"enabled":false}}'
+        exit 0 ;;
+    esac ;;
+esac
 if [ "$GWT_FAKE_GH_MODE" = "open_pr_inventory" ]; then
   # Issue #3963: every gh call is journaled so a test can prove the open-PR
   # readback is ONE inventory call per scan, not one call per candidate branch.
@@ -13768,7 +13777,7 @@ case "$GWT_FAKE_GH_MODE" in
         printf '%s\n' '{"data":{"repository":{"i43":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next-page"}}},"i44":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
         exit 0 ;;
     esac
-    printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
+    printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"## Acceptance Criteria\n- [ ] AC-1: ready","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
     exit 0
     ;;
 esac
@@ -13781,7 +13790,7 @@ if [ "$GWT_FAKE_GH_MODE" = "open_pr_readback_hang" ]; then
       exit 0
       ;;
   esac
-  printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
+  printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"## Acceptance Criteria\n- [ ] AC-1: ready","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "issue_list_fail" ]; then
@@ -20503,7 +20512,7 @@ exit 0
             serde_json::json!({
                 "number": number,
                 "title": title,
-                "body": "Issue body",
+                "body": "## Acceptance Criteria\n- [ ] AC-1: ready",
                 "labels": [{"name": "bug"}],
                 "state": "OPEN",
                 "url": format!("https://example.test/issues/{number}"),
@@ -23530,14 +23539,14 @@ exit 0
                 autonomous_mode: true,
                 effect_authority_epoch: 7,
                 pending_effects: vec![crate::PendingIssueMonitorEffect {
-                    effect_id: "arm:42:99:abc:7".to_string(),
+                    effect_id: "disarm:arm:42:99:abc:7:7".to_string(),
                     authority_epoch: 7,
                     attempt: 1,
                     state: crate::IssueMonitorEffectState::Attempting,
-                    payload: crate::IssueMonitorEffectPayload::ArmAutoMerge {
+                    payload: crate::IssueMonitorEffectPayload::DisarmAutoMerge {
                         issue_number: 42,
                         pr_number: 99,
-                        reviewed_sha: "abc".to_string(),
+                        compensates_effect_id: "arm:42:99:abc:7".into(),
                     },
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -23618,12 +23627,11 @@ exit 0
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serializes process-wide fake-gh environment
-    async fn worker_off_during_blocked_arm_serializes_compensating_disarm() {
+    async fn worker_off_during_legacy_arm_replay_serializes_compensating_disarm() {
         let _prefs_budget = pin_prefs_hang_guard();
-        // SPEC #3200 Phase 7 Scenarios 30-31: OFF commits while an already
-        // started arm command is blocked. The old command may still succeed,
-        // but its exact result cannot enter delivery; one durable disarm must
-        // run afterward on the same single-flight effect lane.
+        // A previous daemon may have submitted this Attempting request.
+        // Pause recovery at the executor boundary. OFF must compensate the
+        // old submission once without ever replaying the arm operation.
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -23651,10 +23659,6 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ "$4" = "--auto" ]; then
   printf '%s\n' 'arm' >> "$GWT_FAKE_EFFECT_CALLS"
-  : > "$GWT_FAKE_ARM_STARTED"
-  while [ ! -f "$GWT_FAKE_ARM_RELEASE" ]; do
-    sleep 0.02
-  done
   : > "$GWT_FAKE_ARM_DONE"
   exit 0
 fi
@@ -23676,8 +23680,11 @@ exit 1
         let effect_calls = temp.path().join("effect-calls");
         let _path = prepend_fake_gh_to_path(&fake_gh);
         let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
-        let _arm_started = ScopedEnvOverride::set("GWT_FAKE_ARM_STARTED", &arm_started);
-        let _arm_release = ScopedEnvOverride::set("GWT_FAKE_ARM_RELEASE", &arm_release);
+        let _arm_started =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &arm_started);
+        let _arm_release =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &arm_release);
+        fs::write(&arm_done, b"already armed").expect("simulate the old daemon submission");
         let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
         let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
         let _effect_calls = ScopedEnvOverride::set("GWT_FAKE_EFFECT_CALLS", &effect_calls);
@@ -23814,7 +23821,7 @@ exit 1
         }
         let settled = crate::load_issue_monitor_prefs(&prefs_path).expect("reload settled prefs");
         let calls = fs::read_to_string(&effect_calls).expect("read effect calls");
-        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["arm", "disarm"]);
+        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["disarm"]);
         assert!(!settled.autonomous_mode);
         assert_eq!(settled.effect_authority_epoch, 8);
         assert_eq!(
@@ -30955,10 +30962,6 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  : > "$GWT_FAKE_EFFECT_STARTED"
-  while [ ! -f "$GWT_FAKE_EFFECT_RELEASE" ]; do
-    sleep 0.02
-  done
   if [ -f "$GWT_FAKE_ARM_DONE" ] && [ ! -f "$GWT_FAKE_DISARM_DONE" ]; then
     printf '%s\n' '{"state":"OPEN","headRefOid":"abc","autoMergeRequest":{"enabledAt":"2026-07-27T00:00:00Z"},"mergeCommit":null}'
   else
@@ -30986,8 +30989,10 @@ exit 1
         let disarm_done = temp.path().join("disarm-done");
         let _path = prepend_fake_gh_to_path(&fake_gh);
         let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
-        let _started = ScopedEnvOverride::set("GWT_FAKE_EFFECT_STARTED", &effect_started);
-        let _release = ScopedEnvOverride::set("GWT_FAKE_EFFECT_RELEASE", &effect_release);
+        let _started =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+        let _release =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
         let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
         let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
 
