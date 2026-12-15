@@ -13,6 +13,36 @@ use crate::{
 };
 
 const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code conversation because the signed-in account could not be confirmed as its owner.";
+const CLAUDE_RESUME_ACCOUNT_MISSING: &str =
+    "Cannot resume Claude Code without the original conversation account.";
+
+/// The account a saved Claude Code conversation was started with. A Claude
+/// conversation resumes only under that account, so a Session that never
+/// recorded it (Sessions saved before accounts were recorded) cannot resume.
+pub(crate) fn claude_conversation_account<'a>(
+    session: &'a Session,
+    env_key: &str,
+) -> Result<&'a ExecutionAccount, &'static str> {
+    session
+        .execution_account
+        .as_ref()
+        .filter(|account| account.env_key == env_key && !account.account_id.trim().is_empty())
+        .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)
+}
+
+/// Issue #8623: whether a saved Claude Code conversation can resume at all —
+/// its account was recorded and is still confirmed as the owner. Restart asks
+/// this before choosing Resume, so a conversation the launch would refuse
+/// starts as a new conversation instead of failing.
+pub(crate) fn claude_conversation_resumable(session: &Session) -> Result<(), &'static str> {
+    let env_key = account_homes::home_env_key(AgentId::ClaudeCode.command())
+        .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)?;
+    let account = claude_conversation_account(session, env_key)?;
+    if !account_homes::claude_conversation_owner_confirmed(account) {
+        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED);
+    }
+    Ok(())
+}
 
 pub(crate) struct PoolAccountLaunch {
     pub(crate) account: ExecutionAccount,
@@ -85,13 +115,12 @@ pub(crate) fn pool_account_for_launch(
         && config.session_mode == gwt_agent::SessionMode::Resume
         && config.resume_session_id.is_some()
     {
-        let account = previous
-            .filter(|account| account.env_key == env_key && !account.account_id.trim().is_empty())
-            .filter(|_| {
-                predecessor.and_then(Session::exact_resume_session_id)
-                    == config.resume_session_id.as_deref()
+        let account = predecessor
+            .filter(|session| {
+                session.exact_resume_session_id() == config.resume_session_id.as_deref()
             })
-            .ok_or("Cannot resume Claude Code without the original conversation account.")?;
+            .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)
+            .and_then(|session| claude_conversation_account(session, env_key))?;
         if config
             .execution_account_id
             .as_ref()
