@@ -1380,33 +1380,13 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(sections.nth(1)).not.toHaveAttribute("open", "");
     await band.locator('[data-action="move-to-top"]').click();
 
-    // Issue #7729 AC-1 / AC-2: priority, the autonomous target and the
-    // sessions of the Issue are operated from its detail.
+    // Issue #8630: local queue priority and sessions remain, with no label toggle.
     const operations = pane.locator(".issue-detail-operations");
     await expect(operations).toHaveAttribute("aria-label", "Issue #3095 operations");
     const priority = operations.locator('[data-operation="priority"]');
     await expect(priority).toContainText(/Position \d+ of \d+ in the launch queue/);
     await expect(priority.locator("[data-action]")).toHaveText(["Move to top", "↑ Move up", "↓ Move down"]);
-    const autonomous = operations.locator('[data-operation="autonomous"]');
-    await expect(autonomous).toContainText("Autonomous target");
-    await expect(autonomous).toContainText("Not included · Label: auto-merge");
-    await autonomous.getByRole("button", { name: "Include Issue #3095 in autonomous runs" }).click();
-    await expect(autonomous.locator('[data-action="set-autonomous-target"]')).toBeDisabled();
-    const includeRequest = await page.evaluate(() =>
-      window.__knowledgeLoadMessages.find((message) => message.kind === "set_issue_autonomous_target"));
-    expect(includeRequest).toMatchObject({ issue_number: 3095, enabled: true });
-    await page.evaluate((request) => {
-      window.__issueBridgeFixtureSocket.emit({
-        kind: "knowledge_bridge_phase_updated", id: request.id, request_id: request.request_id, issue_number: 3095,
-        result: { kind: "ok", fresh_entry: {
-          number: 3095, title: "Autonomous Issue", state: "open", labels: ["auto-merge"],
-          autonomous_target: true, autonomous_target_label: "auto-merge",
-          is_spec: false, monitor_state: "queued", queue_position: 1, related_work_refs: [],
-        } },
-      });
-    }, includeRequest);
-    await expect(autonomous).toContainText("Included · Label: auto-merge");
-    await expect(autonomous.getByRole("button", { name: "Exclude Issue #3095 from autonomous runs" })).toBeEnabled();
+    await expect(operations.locator('[data-operation="autonomous"]')).toHaveCount(0);
     const sessionsRow = operations.locator('[data-operation="sessions"]');
     await expect(sessionsRow).toContainText("No current session · No past sessions");
     const operationBox = await priority.boundingBox();
@@ -3023,8 +3003,6 @@ async function installIssueBridgeBackend(
           phase: null,
           has_unknown_phase: false,
           is_spec: false,
-          autonomous_target: false,
-          autonomous_target_label: "auto-merge",
           monitor_state: "queued",
           queue_position: 2,
           exclusion_reason: null,

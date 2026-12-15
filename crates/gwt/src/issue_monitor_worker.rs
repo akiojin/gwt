@@ -3736,8 +3736,7 @@ fn autonomous_eligibility_candidates<'a>(
 ///   bind it (`begin_review`) and emit a `review_dispatch` so the GUI spawns the
 ///   independent review agent.
 /// - **Reviewing** → once the verdict has arrived, assemble the strong-gate
-///   inputs and route: `Deliver` arms the auto-merge (after minting an audit
-///   token); `Remediate` re-queues (bounded); `Escalate` → NeedsHuman; `WaitForCi`
+///   inputs and route: `Deliver` starts the merge watch, `WaitForCi`
 ///   waits.
 /// - **Delivering** → watch for the merge; on merge verify `merged_sha ==
 ///   reviewed_sha` (TOCTOU layer-4) before completing, else escalate. An
@@ -3811,9 +3810,6 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
         &mut degradations,
         previously_read,
     );
-    if let Some(inventory) = &open_prs {
-        hold_unreviewed_auto_merges(monitor, inventory);
-    }
     let open_prs = open_prs.map(|inventory| inventory.numbers_by_branch);
     for issue_number in in_flight {
         // The branch this candidate's readbacks are about, named up front so a
@@ -3861,38 +3857,6 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
         }
     }
     Ok(degradations)
-}
-
-/// Issue #7697: disarm every auto-merge the inventory shows on a PR whose
-/// head the monitor has not passed. The PR is the one bound to the review, or
-/// the open PR of the launch branch while the review is still to be dispatched.
-fn hold_unreviewed_auto_merges(
-    monitor: &mut IssueMonitorState,
-    inventory: &gwt_git::pr_status::OpenPrInventory,
-) {
-    for issue_number in monitor.autonomous_in_flight_issues() {
-        let Some(record) = monitor.autonomous_record(issue_number) else {
-            continue;
-        };
-        let pr = match record.phase {
-            crate::AutonomousPhase::Reviewing => record.pr_number,
-            _ => monitor
-                .inbox_item(issue_number)
-                .and_then(|item| item.launch_plan.as_ref())
-                .and_then(|plan| inventory.numbers_by_branch.get(&plan.branch_name))
-                .copied(),
-        };
-        let Some(pr) = pr.filter(|pr| inventory.auto_merge_requested.contains(pr)) else {
-            continue;
-        };
-        if monitor.hold_auto_merge_until_review_pass(issue_number, pr) {
-            tracing::warn!(
-                issue = issue_number,
-                pr,
-                "Issues: auto-merge was requested before the independent review passed; disarming"
-            );
-        }
-    }
 }
 
 /// The launch branch a candidate's readbacks address, falling back to the issue
@@ -4048,7 +4012,7 @@ fn advance_one_autonomous_issue(
     repo_path: &Path,
     base_branch: &str,
     open_prs: Option<&std::collections::HashMap<String, u64>>,
-    daemon_secret: &[u8],
+    _daemon_secret: &[u8],
     issue_number: u64,
     now: &str,
 ) -> Result<(), IssueMonitorScanFailure> {
@@ -4344,44 +4308,8 @@ fn advance_one_autonomous_issue(
             }
             match routed {
                 crate::issue_monitor_gate::GateAction::Deliver => {
-                    // Audit: a daemon-signed authorization record bound to the
-                    // reviewed SHA (control-plane proof the gate authorized it).
-                    let token = crate::issue_monitor_authz::sign_merge_authorization(
-                        daemon_secret,
-                        issue_number,
-                        &inputs.reviewed_sha,
-                        base_branch,
-                    );
-                    tracing::info!(
-                        issue = issue_number,
-                        pr,
-                        reviewed_sha = %inputs.reviewed_sha,
-                        token = %token,
-                        "autonomous gate PASS — preparing auto-merge authority"
-                    );
-                    // The scan is a side-effect-free proposal builder. It
-                    // must never submit `gh pr merge --auto` from a cloned
-                    // monitor because the daemon may reject this result as
-                    // stale after a concurrent OFF/control transition. The
-                    // driver persists Prepared, fences Attempting in a
-                    // second transaction, then the serialized executor owns
-                    // the remote mutation and result reconciliation.
-                    monitor.release_review_merge_hold(issue_number, pr);
-                    let epoch = monitor.effect_authority_epoch();
-                    monitor.prepare_effect(crate::PendingIssueMonitorEffect {
-                        effect_id: format!(
-                            "arm:{issue_number}:{pr}:{}:{epoch}",
-                            inputs.reviewed_sha
-                        ),
-                        authority_epoch: epoch,
-                        attempt: 0,
-                        state: crate::IssueMonitorEffectState::Prepared,
-                        payload: crate::IssueMonitorEffectPayload::ArmAutoMerge {
-                            issue_number,
-                            pr_number: pr,
-                            reviewed_sha: inputs.reviewed_sha,
-                        },
-                    });
+                    monitor.clear_failed_check_steering(issue_number, pr);
+                    monitor.begin_delivering(issue_number);
                 }
                 crate::issue_monitor_gate::GateAction::WaitForCi => {}
                 crate::issue_monitor_gate::GateAction::Remediate(reason) => {
@@ -10599,9 +10527,6 @@ exit 1
         assert_eq!(running.active_count(), 1);
     }
 
-    /// Issue #7697 AC-1: a scan disarms an auto-merge that something else
-    /// requested on a PR whose review has not passed — before the review is
-    /// dispatched and while it runs — and leaves a passed or unarmed PR alone.
     /// Issue #8041 AC-3: the check each open PR shows follows this Monitor's
     /// own review of it, and a PR it does not review is never passed for it.
     #[test]
@@ -10673,71 +10598,12 @@ exit 1
                 expect(520, "sha52", ReviewCheckState::Passed),
                 expect(530, "sha53", ReviewCheckState::Failed),
                 expect(540, "new54", ReviewCheckState::Pending),
-                // 600 (another host's review) and 620 (unreadable Issue) get
-                // no check from this host.
+                // A legacy label alone cannot reserve a review check.
+                expect(600, "sha60", ReviewCheckState::NotApplicable),
                 expect(610, "sha61", ReviewCheckState::NotApplicable),
                 expect(700, "sha70", ReviewCheckState::NotApplicable),
             ]
         );
-    }
-
-    #[test]
-    fn issue_7697_scan_holds_auto_merge_requested_before_a_pass_verdict() {
-        use crate::{
-            AutonomousPhase, IssueMonitorConfig, IssueMonitorEffectPayload, IssueMonitorIssue,
-            IssueMonitorIssueState, IssueMonitorPrefs,
-        };
-        let mut monitor = test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            IssueMonitorPrefs {
-                autonomous_mode: true,
-                ..IssueMonitorPrefs::default()
-            },
-        );
-        let issue = IssueMonitorIssue {
-            author_login: None,
-            number: 50,
-            title: "t".to_string(),
-            labels: vec!["auto-merge".to_string()],
-            state: IssueMonitorIssueState::Open,
-            body: None,
-            url: None,
-            readiness: IssueMonitorReadiness::NotApplicable,
-            updated_at: None,
-        };
-        let branch = crate::issue_monitor::issue_monitor_launch_plan(&issue).branch_name;
-        monitor.record_claimed(issue, "claim-50");
-        // 50: PR open, review not dispatched. 51: dispatched, no verdict.
-        // 52: passed. 53: no verdict, but nothing requested auto-merge.
-        monitor.set_autonomous_phase(50, AutonomousPhase::Implementing);
-        monitor.begin_review(51, 510, "sha51");
-        monitor.begin_review(52, 520, "sha52");
-        monitor.record_review_verdict(52, true);
-        monitor.begin_review(53, 530, "sha53");
-        let inventory = gwt_git::pr_status::OpenPrInventory {
-            numbers_by_branch: [(branch, 500)].into_iter().collect(),
-            auto_merge_requested: [500, 510, 520].into_iter().collect(),
-            heads: Vec::new(),
-        };
-
-        hold_unreviewed_auto_merges(&mut monitor, &inventory);
-
-        let mut disarmed = Vec::new();
-        for effect in monitor.pending_effects() {
-            match &effect.payload {
-                IssueMonitorEffectPayload::DisarmAutoMerge {
-                    issue_number,
-                    pr_number,
-                    ..
-                } => disarmed.push((*issue_number, *pr_number)),
-                IssueMonitorEffectPayload::ArmAutoMerge { .. } => {
-                    panic!("no PR is armed before its review passes")
-                }
-                _ => {}
-            }
-        }
-        disarmed.sort_unstable();
-        assert_eq!(disarmed, [(50, 500), (51, 510)]);
     }
 
     #[test]
@@ -11697,21 +11563,14 @@ esac
             .expect("reviewing scan");
         };
 
-        // A PR into develop: develop's required checks passed, so it arms.
+        // Issue #8630: a successful review starts observation only.
         pr_base("develop");
         let mut monitor = reviewed.clone();
         scan(&mut monitor);
-        assert!(
-            monitor.pending_effects().iter().any(|effect| matches!(
-                &effect.payload,
-                crate::IssueMonitorEffectPayload::ArmAutoMerge {
-                    issue_number: 42,
-                    pr_number: 7,
-                    reviewed_sha,
-                } if reviewed_sha == "abc123"
-            )),
-            "a reviewed, green PR into develop is armed: {:?}",
-            monitor.pending_effects()
+        assert!(monitor.pending_effects().is_empty());
+        assert_eq!(
+            monitor.autonomous_record(42).unwrap().phase,
+            crate::AutonomousPhase::Delivering
         );
         assert_eq!(
             monitor

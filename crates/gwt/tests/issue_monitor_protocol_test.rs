@@ -539,8 +539,6 @@ fn knowledge_list_item_monitor_projection_is_backward_compatible() {
         phase: None,
         has_unknown_phase: false,
         is_spec: false,
-        autonomous_target: false,
-        autonomous_target_label: String::new(),
         parent_spec: None,
         monitor_state: Some(MonitorInboxState::SourceExcluded),
         queue_position: Some(3),

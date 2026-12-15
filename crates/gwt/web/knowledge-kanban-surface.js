@@ -466,9 +466,6 @@ function issueRowSecondaryItems({ entry, work, attention, primary, localLive = n
   if (entry?.is_spec || issueEntryHasLabel(entry, "gwt-spec")) {
     items.push({ kind: "chip", key: "spec", label: "Spec" });
   }
-  if (issueEntryHasLabel(entry, "auto-merge")) {
-    items.push({ kind: "chip", key: "auto-merge", label: "Auto-merge" });
-  }
   return items.slice(0, ISSUE_ROW_SECONDARY_LIMIT);
 }
 
@@ -4414,9 +4411,7 @@ export function createKnowledgeKanbanSurface({
 
       // Issue #7729 (SPEC #7007 N-2): the operations an Issue takes from its
       // detail, in one place whatever its state. Priority is the launch queue
-      // order (item 137), the autonomous target is the per-Issue opt-in the
-      // Monitor reads, and the terminal has two ways in: the current session
-      // and the past ones (items 137 and 193).
+      // order. Session controls open current and past sessions.
       function issueOperationRow(key, title, status) {
         const row = createNode("div", "issue-detail-operation");
         row.dataset.operation = key;
@@ -4429,22 +4424,8 @@ export function createKnowledgeKanbanSurface({
         return { row, actions };
       }
 
-      function sendIssueAutonomousTarget(windowId, state, issueNumber, enabled) {
-        const requestId = nextKnowledgeLoadRequestId++;
-        state.pendingAutonomousTargets ||= new Set();
-        state.pendingAutonomousTargets.add(issueNumber);
-        send({
-          kind: "set_issue_autonomous_target",
-          id: windowId,
-          request_id: requestId,
-          issue_number: issueNumber,
-          enabled,
-        });
-        renderKnowledgeBridge(windowId);
-      }
-
       function renderIssueDetailOperations(context, detail) {
-        const { windowId, state, entry, queue } = context;
+        const { entry, queue } = context;
         const number = entry.number;
         const section = createNode("section", "knowledge-section issue-detail-operations");
         section.setAttribute("aria-label", `Issue #${number} operations`);
@@ -4459,35 +4440,6 @@ export function createKnowledgeKanbanSurface({
           }
         }
         section.appendChild(priority.row);
-
-        // The Monitor decides what counts as a target and names the label that
-        // carries it; this screen states the role and adds the label as a note.
-        const reported = typeof entry.autonomous_target === "boolean";
-        const included = entry.autonomous_target === true;
-        const modeOff = issueMonitorModel.read().status.autonomous_mode === false;
-        const autonomous = issueOperationRow("autonomous", "Autonomous target", [
-          !reported ? "Not reported yet" : included ? "Included" : "Not included",
-          entry.autonomous_target_label ? `Label: ${entry.autonomous_target_label}` : "",
-          modeOff ? "Autonomous mode is off for this project" : "",
-        ].filter(Boolean).join(" · "));
-        const toggle = createNode("button", "wizard-button is-compact", included ? "Exclude" : "Include");
-        toggle.type = "button";
-        toggle.dataset.action = "set-autonomous-target";
-        toggle.setAttribute("aria-label", included
-          ? `Exclude Issue #${number} from autonomous runs`
-          : `Include Issue #${number} in autonomous runs`);
-        toggle.disabled = !reported || state.pendingAutonomousTargets?.has(number) === true;
-        explainIssueControl(toggle, !reported
-          ? "Reload the Issue list to read whether this Issue is an autonomous target."
-          : included
-            ? "Stop starting and finishing this Issue without a person. It stays in the queue for a manual launch."
-            : "Let this Issue start and finish without a person when autonomous mode is on.",
-        `autonomous-target-${number}`);
-        toggle.addEventListener("click", () => {
-          if (!toggle.disabled) sendIssueAutonomousTarget(windowId, state, number, !included);
-        });
-        autonomous.actions.appendChild(toggle);
-        section.appendChild(autonomous.row);
 
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
@@ -4576,8 +4528,6 @@ export function createKnowledgeKanbanSurface({
           state.detail, state.detailLoading, state.selectedNumber, state.previewHidden,
           state.issueDetailView, agentPreview, state.error, entry, work, attention,
           relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
-          state.pendingAutonomousTargets?.has(Number(number)) === true,
-          issueMonitorModel.read().status.autonomous_mode,
           agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
           queue.findIndex(item => item.number === entry?.number), queue.length,
           [faces.inlineWindow, faces.surfaceWindow].map(target => target ? [
@@ -6024,7 +5974,6 @@ export function createKnowledgeKanbanSurface({
             if (state.pendingPhaseUpdates) {
               state.pendingPhaseUpdates.delete(event.issue_number);
             }
-            state.pendingAutonomousTargets?.delete(event.issue_number);
             if (event.result?.kind === "ok") {
               const fresh = event.result.fresh_entry;
               if (fresh) {

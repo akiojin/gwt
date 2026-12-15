@@ -295,6 +295,7 @@ fn unverified_branch_protection_blocks_eligibility() {
 fn gate_not_ready_until_verdict_returns() {
     let mut monitor = autonomous_monitor();
     let issue = auto_issue(42);
+    monitor.terminal_queue_push(&[42], "operator", "2026-06-29T00:00:00Z");
     let decision =
         monitor.prepare_autonomous_candidate(&issue, &verified(), "2026-06-29T00:00:00Z");
     assert_eq!(decision, EligibilityDecision::Eligible);
@@ -340,7 +341,7 @@ fn fr_family_decision_boundaries_are_observable() {
     // FR-001/FR-003 (two-stage opt-in): the eligibility DECISION is a returned
     // value, and a non-candidate leaves no autonomous state behind.
     let mut plain = auto_issue(43);
-    plain.labels.clear(); // no auto-merge label ⇒ human gate
+    plain.labels.clear(); // Outside the queue, regardless of the labels.
     let ineligible =
         monitor.prepare_autonomous_candidate(&plain, &verified(), "2026-07-02T00:00:00Z");
     assert!(matches!(ineligible, EligibilityDecision::HumanGate(_)));

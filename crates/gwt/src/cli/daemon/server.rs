@@ -8741,6 +8741,7 @@ fn fence_next_issue_monitor_effect_with_permit(
 #[derive(Debug)]
 enum IssueMonitorEffectOutcome {
     VolatileDenied,
+    RetiredReviewMutation,
     Claim(
         gwt_github::client::OwnerMutationResult<gwt_github::issue_auto_claim::ClaimAcquireOutcome>,
     ),
@@ -9279,40 +9280,17 @@ fn execute_issue_monitor_effect(
                 Err(error) => Err(OwnerMutationError::PreSubmit(ApiError::Network(error))),
             })
         }
-        crate::IssueMonitorEffectPayload::ArmAutoMerge {
-            pr_number,
-            reviewed_sha,
+        // Issue #8630: drain legacy intents without touching GitHub, even after restart.
+        crate::IssueMonitorEffectPayload::ArmAutoMerge { .. } => {
+            IssueMonitorEffectOutcome::RetiredReviewMutation
+        }
+        crate::IssueMonitorEffectPayload::DisarmAutoMerge {
+            compensates_effect_id,
             ..
-        } => {
-            let Some(remote) = gwt_git::pr_status::fetch_pr_auto_merge_remote_state(
-                &scope.project_root,
-                *pr_number,
-            ) else {
-                return IssueMonitorEffectOutcome::AutoMerge(
-                    gwt_git::pr_status::AutoMergeMutationOutcome::RemoteOutcomeUnknown(
-                        "auto-merge readback unavailable".to_string(),
-                    ),
-                );
-            };
-            if authority_current && allow_submit {
-                IssueMonitorEffectOutcome::AutoMerge(gwt_git::pr_status::arm_pr_auto_merge(
-                    &scope.project_root,
-                    *pr_number,
-                    reviewed_sha,
-                    &remote,
-                ))
-            } else {
-                let outcome = match remote {
-                    gwt_git::pr_status::PrAutoMergeRemoteState::Open {
-                        auto_merge_requested: true,
-                        ..
-                    } => gwt_git::pr_status::AutoMergeMutationOutcome::AlreadyTargetState,
-                    _ => gwt_git::pr_status::AutoMergeMutationOutcome::PreSubmit(
-                        "auto-merge submission is not currently permitted".to_string(),
-                    ),
-                };
-                IssueMonitorEffectOutcome::AutoMerge(outcome)
-            }
+        } if compensates_effect_id.starts_with("review-hold:")
+            || compensates_effect_id.starts_with("review-fail:") =>
+        {
+            IssueMonitorEffectOutcome::RetiredReviewMutation
         }
         crate::IssueMonitorEffectPayload::SettleMergedIssue { .. } => {
             if !authority_current {
@@ -9605,6 +9583,10 @@ fn try_commit_issue_monitor_effect_result(
                 }
             }
             match (&completed.effect.payload, completed.outcome) {
+                (_, IssueMonitorEffectOutcome::RetiredReviewMutation) => {
+                    let _ = candidate.complete_pending_effect(&key);
+                    settled = true;
+                }
                 (
                     crate::IssueMonitorEffectPayload::RerunFailedCi { issue_number, .. },
                     IssueMonitorEffectOutcome::CiRerun(outcome),
@@ -29486,7 +29468,7 @@ exit 1
 
     #[test]
     #[allow(clippy::await_holding_lock)]
-    fn replayed_arm_with_advanced_head_compensates_before_settling() {
+    fn replayed_review_arm_is_retired_without_changing_github() {
         let _prefs_budget = pin_prefs_hang_guard();
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -29589,9 +29571,7 @@ exit 1
             super::execute_issue_monitor_effect(&scope, &arm, true, true, "2026-07-27T00:00:00Z");
         assert!(matches!(
             arm_outcome,
-            super::IssueMonitorEffectOutcome::AutoMerge(
-                gwt_git::pr_status::AutoMergeMutationOutcome::HeadChanged { .. }
-            )
+            super::IssueMonitorEffectOutcome::RetiredReviewMutation
         ));
         assert!(!arm_marker.exists(), "replay must not resend arm");
         assert!(commit_effect_result_for_test(
@@ -29604,44 +29584,8 @@ exit 1
             },
         ));
 
-        let disarm = super::fence_next_issue_monitor_effect(&prefs_path, &mut monitor)
-            .expect("HEAD change prepares durable disarm");
-        assert!(matches!(
-            &disarm.payload,
-            crate::IssueMonitorEffectPayload::DisarmAutoMerge {
-                compensates_effect_id,
-                ..
-            } if compensates_effect_id == &arm.effect_id
-        ));
-        let disarm_outcome = super::execute_issue_monitor_effect(
-            &scope,
-            &disarm,
-            true,
-            true,
-            "2026-07-27T00:00:01Z",
-        );
-        assert!(
-            disarm_marker.exists(),
-            "compensation must disable auto-merge"
-        );
-        assert!(commit_effect_result_for_test(
-            &prefs_path,
-            &mut monitor,
-            super::CompletedIssueMonitorEffect {
-                effect: disarm,
-                outcome: disarm_outcome,
-                completed_at: "2026-07-27T00:00:01Z".to_string(),
-            },
-        ));
-
         assert!(monitor.pending_effects().is_empty());
-        // Issue #3944 AC-3 / #4726: the moved HEAD requeued the Issue for a
-        // re-review. The compensating disarm succeeding while the mode is ON
-        // must not then park it as if the kill switch had fired.
-        assert_eq!(
-            monitor.autonomous_record(42).map(|record| record.phase),
-            Some(crate::AutonomousPhase::Idle)
-        );
+        assert!(!disarm_marker.exists());
     }
 
     #[test]

@@ -33,39 +33,6 @@ fn guard_pm_owner_check(
     evidence.validate().map_err(SpecOpsError::Validation)
 }
 
-/// Issue #3873: refuse to write an autonomous-candidate body Issues
-/// cannot read.
-///
-/// An Issue carrying the `auto-merge` label opts into autonomous execution, and
-/// the Monitor only admits it when `classify_acceptance_criteria` finds a
-/// machine-checkable block. Without this guard the write succeeds and the Issue
-/// silently lands in `needs_human` on the next scan. The guard shares the
-/// Monitor's classifier, and existing-Issue callers also share its
-/// `acceptance_source_text` composition of body and comment-resident spec.
-/// Prospective create/spec-section content is validated directly; an Issue
-/// without the label keeps today's behaviour.
-pub(crate) fn guard_autonomous_acceptance_block(
-    labels: &[String],
-    body: &str,
-) -> Result<(), SpecOpsError> {
-    let opted_in = labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case(crate::issue_monitor::AUTO_MERGE_LABEL));
-    if !opted_in {
-        return Ok(());
-    }
-    let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(body);
-    let Some(missing) = criteria.rejection_reason() else {
-        return Ok(());
-    };
-    // Issue #3930 AC-2: the refusal names the element that is actually missing.
-    Err(SpecOpsError::Validation(format!(
-        "the `{}` label opts this Issue into autonomous execution, but {missing}; fix the \
-         body or drop the label",
-        crate::issue_monitor::AUTO_MERGE_LABEL
-    )))
-}
-
 pub(super) fn parse(args: &[String]) -> Result<IssueCommand, CliParseError> {
     let mut it = args.iter().peekable();
     match it.next().map(String::as_str) {
@@ -173,7 +140,6 @@ pub(super) fn run_with_data<E: CliEnv>(
             owner_check,
         } => {
             guard_pm_owner_check(env.repo_path(), owner_check.as_ref())?;
-            guard_autonomous_acceptance_block(&labels, &body)?;
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
@@ -7049,7 +7015,7 @@ fn run_issue_label<E: CliEnv>(
     labels: Vec<String>,
     confirm_queue: bool,
     confirm_design_gate: bool,
-    confirm_auto_merge: bool,
+    _confirm_auto_merge: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let issue = IssueNumber(number);
@@ -7093,14 +7059,6 @@ fn run_issue_label<E: CliEnv>(
         {
             Some("confirm_design_gate")
         }
-        IssueLabelAction::Add
-            if effective
-                .iter()
-                .any(|label| label.eq_ignore_ascii_case("auto-merge"))
-                && !confirm_auto_merge =>
-        {
-            Some("confirm_auto_merge")
-        }
         _ => None,
     };
     if let Some(required_confirmation) = dangerous_confirmation {
@@ -7113,24 +7071,6 @@ fn run_issue_label<E: CliEnv>(
             serde_json::json!({ "required_confirmation": required_confirmation }),
         ));
     }
-    if matches!(action, IssueLabelAction::Add)
-        && effective
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("auto-merge"))
-    {
-        let mut post_labels = current.labels.clone();
-        post_labels.extend(effective.iter().cloned());
-        let source = if post_labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-        {
-            crate::issue_monitor_worker::acceptance_source_text(&current.body, &entry.spec_body)
-        } else {
-            current.body.clone()
-        };
-        guard_autonomous_acceptance_block(&post_labels, &source)?;
-    }
-
     let grants_urgent = matches!(action, IssueLabelAction::Add)
         && effective
             .iter()
@@ -7222,18 +7162,13 @@ fn run_issue_edit<E: CliEnv>(
         let removed_hold = contains(&current.labels, "hold") && !contains(requested, "hold");
         let removed_spec =
             contains(&current.labels, "gwt-spec") && !contains(requested, "gwt-spec");
-        let added_auto_merge =
-            !contains(&current.labels, "auto-merge") && contains(requested, "auto-merge");
-        if removed_hold || removed_spec || added_auto_merge {
+        if removed_hold || removed_spec {
             let mut confirmations = Vec::new();
             if removed_hold {
                 confirmations.push("confirm_queue");
             }
             if removed_spec {
                 confirmations.push("confirm_design_gate");
-            }
-            if added_auto_merge {
-                confirmations.push("confirm_auto_merge");
             }
             return Ok(write_issue_edit_refusal(
                 out,
@@ -7260,43 +7195,6 @@ fn run_issue_edit<E: CliEnv>(
                 "issue #{number} carries the gwt-spec label and its body is section-managed;                  use issue.spec.edit per section instead of issue.edit (title and labels                  remain editable here)"
             ),
         ));
-    }
-
-    // Issue #3873 guard, applied to the post-edit state: replacing the body
-    // or the labels must not leave an `auto-merge` Issue without the
-    // machine-checkable acceptance block that `issue.create` requires.
-    if body.is_some() || labels.is_some() {
-        let effective_labels = labels.as_deref().unwrap_or(&current.labels);
-        let effective_body = body.as_deref().unwrap_or(&current.body);
-        let source = if effective_labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-        {
-            if body.is_some() {
-                // Body repairs must use the proposed index, never old comment references.
-                let comments = current
-                    .comments
-                    .iter()
-                    .map(|comment| Comment {
-                        id: comment.id.0,
-                        body: comment.body.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                SpecBody::parse(effective_body, &comments)
-                    .map(|spec| {
-                        crate::issue_monitor_worker::acceptance_source_text(effective_body, &spec)
-                    })
-                    .unwrap_or_else(|_| effective_body.to_string())
-            } else {
-                crate::issue_monitor_worker::acceptance_source_text(
-                    effective_body,
-                    &entry.spec_body,
-                )
-            }
-        } else {
-            effective_body.to_string()
-        };
-        guard_autonomous_acceptance_block(effective_labels, &source)?;
     }
 
     let body = body
@@ -7333,9 +7231,7 @@ fn run_issue_edit<E: CliEnv>(
 
 /// SPEC #4249 FR-001: the shared body of `issue.close` and `issue.reopen`.
 ///
-/// The Issue body is never touched, so neither the section-managed refusal that
-/// guards `issue.edit` on `gwt-spec` Issues nor the `auto-merge` acceptance
-/// block guard applies — both exist to protect a body rewrite.
+/// State changes leave the managed sections intact.
 ///
 /// An Issue already in the target state is reported with `changed: false`.
 /// Replays reconcile Monitor/queue-label cleanup without resubmitting the
@@ -10307,61 +10203,13 @@ mod tests {
         assert_eq!(fetched(&env, 7).body, "Original body");
     }
 
-    /// Issue #3865 x #3873: `issue.edit` cannot bypass the autonomous
-    /// acceptance-block guard — neither by replacing the body of an
-    /// `auto-merge` Issue with one the Monitor cannot read, nor by adding the
-    /// label to an Issue whose body has no block. A compliant body still goes
-    /// through.
     #[test]
-    fn issue_edit_keeps_the_autonomous_acceptance_block_guard() {
+    fn issue_8630_legacy_label_does_not_block_body_edits() {
         let (_tmp, mut env) = seeded_edit_env(&["auto-merge"]);
         let mut out = String::new();
-
-        let stripped = run(
-            &mut env,
-            edit_body(7, "## 成功基準\n- [ ] AC-1: wrong heading\n"),
-            &mut out,
-        )
-        .expect_err("auto-merge body without a readable AC block must be refused");
-        let message = stripped.to_string();
-        assert!(
-            message.contains("受け入れ基準") && message.contains("AC-"),
-            "{message}"
-        );
-
-        let (_tmp2, mut plain) = seeded_edit_env(&["bug"]);
-        let labelled = run(
-            &mut plain,
-            IssueCommand::Label {
-                number: 7,
-                action: IssueLabelAction::Add,
-                labels: vec!["auto-merge".to_string()],
-                confirm_queue: false,
-                confirm_design_gate: false,
-                confirm_auto_merge: true,
-            },
-            &mut out,
-        )
-        .expect_err("adding auto-merge to a body without an AC block must be refused");
-        assert!(labelled.to_string().contains("受け入れ基準"), "{labelled}");
-        for env in [&env, &plain] {
-            assert!(
-                !env.client
-                    .call_log()
-                    .iter()
-                    .any(|call| call.starts_with("patch_") || call.starts_with("set_labels")),
-                "refused edits must not reach the API"
-            );
-        }
-
-        let code = run(
-            &mut env,
-            edit_body(7, "## 受け入れ基準\n- [ ] AC-1: cargo test is GREEN\n"),
-            &mut out,
-        )
-        .expect("compliant body is accepted");
+        let code = run(&mut env, edit_body(7, "Ordinary issue"), &mut out).unwrap();
         assert_eq!(code, 0, "{out}");
-        assert!(fetched(&env, 7).body.contains("AC-1"));
+        assert!(fetched(&env, 7).body.contains("Ordinary issue"));
     }
 
     fn seeded_comment_spec_env(spec: &str) -> (TempDir, crate::cli::TestEnv) {
@@ -10428,64 +10276,6 @@ mod tests {
         assert_eq!(fetched(&env, 7).labels, ["gwt-spec", "auto-merge", "bug"]);
     }
 
-    /// Issue #4974 AC-3: composing the spec does not relax missing-criteria
-    /// rejection, and rejected label additions never reach the remote API.
-    #[test]
-    fn issue_label_refuses_comment_resident_spec_without_acceptance_criteria() {
-        let (_tmp, mut env) = seeded_comment_spec_env("# Spec\nNo acceptance criteria");
-        let mut out = String::new();
-        let error = run(
-            &mut env,
-            IssueCommand::Label {
-                number: 7,
-                action: IssueLabelAction::Add,
-                labels: vec!["auto-merge".to_string()],
-                confirm_queue: false,
-                confirm_design_gate: false,
-                confirm_auto_merge: true,
-            },
-            &mut out,
-        )
-        .expect_err("body and spec without criteria remain refused");
-        assert!(error.to_string().contains("no acceptance criteria heading"));
-        assert!(lifecycle_mutation_calls(&env).is_empty());
-        assert_eq!(fetched(&env, 7).labels, ["gwt-spec"]);
-    }
-
-    /// Issue #4974 AC-1/3: a supported body repair reads its proposed spec
-    /// index; replacing that index must never reuse the previous comment AC.
-    #[test]
-    fn issue_edit_acceptance_input_tracks_proposed_body() {
-        let (_tmp, mut env) =
-            seeded_comment_spec_env("## Acceptance Criteria\n- [ ] AC-1: tests pass");
-        let mut snapshot = fetched(&env, 7);
-        let repaired_body = snapshot.body.clone();
-        snapshot.labels.push("auto-merge".into());
-        snapshot.body = "<!-- gwt-spec id=7 version=1 -->\n<!-- sections: {} -->".into();
-        env.client.seed(snapshot);
-        let mut out = String::new();
-        let code = run(&mut env, edit_body(7, &repaired_body), &mut out)
-            .expect("repaired index exposes comment-resident criteria");
-        assert_eq!(code, 0, "{out}");
-
-        let mut snapshot = fetched(&env, 7);
-        snapshot.labels = vec!["auto-merge".into()];
-        env.client.seed(snapshot);
-        let error = run(
-            &mut env,
-            IssueCommand::Edit {
-                number: 7,
-                title: None,
-                body: Some("Replacement without spec references or criteria".into()),
-                labels: Some(vec!["gwt-spec".into(), "auto-merge".into()]),
-            },
-            &mut out,
-        )
-        .expect_err("old comment AC cannot authorize a replacement body");
-        assert!(error.to_string().contains("no acceptance criteria heading"));
-        assert_eq!(fetched(&env, 7).body, repaired_body);
-    }
-
     fn lifecycle_mutation_calls(env: &crate::cli::TestEnv) -> Vec<String> {
         env.client
             .call_log()
@@ -10499,7 +10289,6 @@ mod tests {
         for (action, label, confirmation) in [
             (IssueLabelAction::Remove, "HOLD", "confirm_queue"),
             (IssueLabelAction::Remove, "GWT-SPEC", "confirm_design_gate"),
-            (IssueLabelAction::Add, "AUTO-MERGE", "confirm_auto_merge"),
         ] {
             let (_tmp, mut env) = seeded_edit_env(&["hold", "gwt-spec", "bug"]);
             let mut snapshot = fetched(&env, 7);
@@ -10654,7 +10443,6 @@ mod tests {
         for (current, requested, confirmation) in [
             (vec!["HoLd", "bug"], vec!["bug"], "confirm_queue"),
             (vec!["gwt-spec", "bug"], vec!["bug"], "confirm_design_gate"),
-            (vec!["bug"], vec!["bug", "AUTO-MERGE"], "confirm_auto_merge"),
         ] {
             let (_tmp, mut env) = seeded_edit_env(&current);
             let mut out = String::new();
@@ -22238,15 +22026,12 @@ command = "my-agent-cli"
         assert!(!published.contains("warning:"), "out = {published}");
     }
 
-    // Issue #3873 AC-1: `issue.create` with the auto-merge label refuses a
-    // body the Monitor's classifier cannot read, instead of creating an Issue
-    // that silently lands in needs_human.
     #[test]
-    fn issue_create_with_auto_merge_refuses_body_without_acceptance_block() {
+    fn issue_8630_registration_ignores_the_retired_label() {
         let tmp = TempDir::new().expect("tempdir");
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         let mut out = String::new();
-        let err = run(
+        let result = run(
             &mut env,
             IssueCommand::CreateBody {
                 owner_check: None,
@@ -22256,20 +22041,8 @@ command = "my-agent-cli"
             },
             &mut out,
         )
-        .expect_err("auto-merge without a machine-checkable AC block must be refused");
-        let message = err.to_string();
-        assert!(
-            message.contains("受け入れ基準") && message.contains("AC-"),
-            "error must tell the author the required block shape, got: {message}"
-        );
-        assert!(
-            !env.client
-                .call_log()
-                .iter()
-                .any(|c| c.contains("create_issue")),
-            "no Issue may be created when validation fails: {:?}",
-            env.client.call_log()
-        );
+        .expect("registration is separate from unattended admission");
+        assert_eq!(result, 0);
     }
 
     #[test]

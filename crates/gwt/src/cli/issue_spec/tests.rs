@@ -688,14 +688,12 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         .contains("structured JSON edit only supports section 'spec'"));
 }
 
-// Issue #3873 AC-2: the SPEC write paths apply the same acceptance-block
-// guard as `issue.create` whenever the Issue carries the auto-merge label.
 #[test]
-fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
+fn issue_8630_spec_creation_ignores_legacy_label() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     let mut out = String::new();
-    let err = run(
+    let code = run(
         &mut env,
         IssueCommand::SpecCreateBody {
             title: "SPEC: Demo".to_string(),
@@ -704,17 +702,8 @@ fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
         },
         &mut out,
     )
-    .expect_err("auto-merge SPEC without a readable AC block must be refused");
-    assert!(err.to_string().contains("受け入れ基準"), "err = {err}");
-    assert!(
-        !env.client
-            .call_log()
-            .iter()
-            .any(|c| c.contains("create_issue")),
-        "no Issue may be created: {:?}",
-        env.client.call_log()
-    );
-
+    .unwrap();
+    assert_eq!(code, 0);
     out.clear();
     let code = run(
         &mut env,
@@ -730,7 +719,7 @@ fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
 }
 
 #[test]
-fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
+fn issue_8630_spec_edit_is_independent_of_launch_admission() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     seed_issue(
@@ -743,7 +732,7 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
     );
 
     let mut out = String::new();
-    let err = run(
+    let code = run(
         &mut env,
         IssueCommand::SpecEditSectionBody {
             number: 9,
@@ -752,19 +741,8 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
         },
         &mut out,
     )
-    .expect_err("dropping the AC block from an auto-merge SPEC must be refused");
-    assert!(err.to_string().contains("受け入れ基準"), "err = {err}");
-    let body = Cache::new(env.cache_root())
-        .load_entry(IssueNumber(9))
-        .unwrap()
-        .snapshot
-        .body;
-    assert!(
-        body.contains("- [ ] AC-1: present"),
-        "body must be untouched: {body}"
-    );
-
-    // Non-spec sections and non-auto-merge issues are untouched by the guard.
+    .unwrap();
+    assert_eq!(code, 0);
     out.clear();
     assert_eq!(
         run(

@@ -1060,15 +1060,6 @@ pub enum FrontendEvent {
         issue_number: u64,
         target_phase: Option<String>,
     },
-    /// Issue #7729 AC-1: include an Issue in, or exclude it from, autonomous
-    /// runs from the Issue detail. Answered by
-    /// [`BackendEvent::KnowledgeBridgePhaseUpdated`] with the fresh entry.
-    SetIssueAutonomousTarget {
-        id: String,
-        request_id: u64,
-        issue_number: u64,
-        enabled: bool,
-    },
     RunBranchCleanup {
         id: String,
         branches: Vec<String>,

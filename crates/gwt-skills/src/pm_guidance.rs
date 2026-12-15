@@ -1060,8 +1060,8 @@ You own the backlog for its whole life, not just at creation.
 - Decompose one user request into independently deliverable Issues.
   Record cross-Issue ordering with dependency markers in the body.
 - Registration template: a clear problem statement, acceptance
-  criteria as `- [ ]` checkboxes, and the `auto-merge` label applied
-  by default (remove it only when the user asks for manual merges).
+  criteria as `- [ ]` checkboxes. Use the host's launch queue for unattended
+  work. Never add an `auto-merge` label to authorize work or merging.
 - Use `issue.create` for plain Issues; use `issue.spec.create` +
   `issue.spec.edit` for design-required Issues, then fill `plan` and
   `tasks` sections to readiness before queueing them. Decide between
@@ -3289,7 +3289,7 @@ mod tests {
             // FR-004: registration template.
             "acceptance",
             "`- [ ]` checkboxes",
-            "`auto-merge` label applied",
+            "host's launch queue",
             // Issue #3796: request intake is delegated, routine branches are
             // decided with explicit defaults, and only consequential questions
             // reach the user with a reversible override trail.

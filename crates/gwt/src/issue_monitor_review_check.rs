@@ -135,9 +135,7 @@ fn work_issue_number(head_ref: &str) -> Option<u64> {
 /// - `own` is the in-flight review of the PR's Issue on this host. Only a
 ///   verdict bound to this PR and this head counts; everything else is
 ///   pending.
-/// - Without one, a `work/issue-N` PR whose Issue carries `auto-merge` is
-///   under review by another host (or not picked up yet): nothing is
-///   published, so the required check stays unreported.
+/// - Without one, another host's queued Issue may still receive its own review.
 /// - `issue_reviewed` is `None` when the Issue could not be read. That is
 ///   indistinguishable from a review target, so nothing is published.
 pub(crate) fn desired_review_check(
@@ -194,7 +192,7 @@ pub(crate) fn desired_review_checks(
                 issues
                     .iter()
                     .find(|issue| issue.number == number)
-                    .map(crate::issue_monitor::issue_has_auto_merge_label)
+                    .map(|_| monitor.has_queued_review_target(number))
             });
             Some(DesiredReviewCheck {
                 pr_number: head.number,

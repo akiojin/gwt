@@ -100,9 +100,8 @@ FR-002, …) — gaps cause a Format validation issue.>
   un-prefixed lines in that block are dropped from the criteria. The
   classifier reads
   this section wherever the storage layer put it (body or comment), so a
-  comment-resident `spec` section is fine. An `auto-merge` Issue
-  without this block is refused at `issue.create` / `issue.spec.create` /
-  `issue.spec.edit` time and, if it slips through, lands in `needs_human`.
+  comment-resident `spec` section is fine. A queued Issue without this
+  block needs human attention at admission.
   Keep 成功基準 (how to verify) and 受け入れ基準 (what must be true, one
   checkbox each) separate; do not put `AC-N` lines under 成功基準.
 - **Out of Scope (v1)** — required even if empty (write `- なし` if there

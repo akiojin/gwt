@@ -370,8 +370,9 @@ function renderIssuesSettingsPanel(panel, options) {
   target.appendChild(help);
   target.appendChild(labels);
   const labelKey = name => name.replace(/[A-Z]/g, character => character.toLowerCase());
-  const selected = new Set(status?.allowed_labels || []);
-  const available = new Map((catalog.labels || []).map(label => [labelKey(label.name), label]));
+  const activeLabel = name => labelKey(name.trim()) !== "auto-merge";
+  const selected = new Set((status?.allowed_labels || []).filter(activeLabel));
+  const available = new Map((catalog.labels || []).filter(label => activeLabel(label.name)).map(label => [labelKey(label.name), label]));
   const names = [...available.values()].map(label => label.name)
     .concat([...selected].filter(name => !available.has(labelKey(name))));
   for (const name of names) {
