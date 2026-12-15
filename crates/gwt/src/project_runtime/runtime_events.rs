@@ -971,6 +971,7 @@ mod tests {
             account_id: "claude-2".into(),
             env_key: "CLAUDE_CONFIG_DIR".into(),
             credential_home: Some("/home/.gwt/accounts/claude/claude-2".into()),
+            owner_identity: None,
         });
         let pooled = super::account_limit_for(&session, &limit, detected_at).unwrap();
         assert_eq!(pooled.account_id, "claude-2");

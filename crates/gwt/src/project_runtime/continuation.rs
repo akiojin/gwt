@@ -4424,7 +4424,11 @@ pub fn provider_conversation_availability_with_grok_home(
     }
     let path = match session.agent_id {
         gwt_agent::AgentId::ClaudeCode => {
-            if session.execution_account.is_none() {
+            if !session
+                .execution_account
+                .as_ref()
+                .is_some_and(crate::account_homes::claude_conversation_owner_confirmed)
+            {
                 return ProviderConversationAvailability::Foreign;
             }
             let Some(home) = crate::account_homes::claude_session_home(session) else {

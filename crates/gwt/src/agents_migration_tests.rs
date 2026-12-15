@@ -117,6 +117,7 @@ fn account(id: &str) -> gwt_agent::ExecutionAccount {
         account_id: id.into(),
         env_key: "CLAUDE_CONFIG_DIR".into(),
         credential_home: None,
+        owner_identity: None,
     }
 }
 

@@ -156,10 +156,16 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
         .args
         .iter()
         .any(|arg| arg == "--resume" || arg == "conversation-present"));
+    fs::write(
+        temp.path().join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"fixture-account"}}"#,
+    )
+    .expect("write Claude profile");
     session.execution_account = Some(gwt_agent::ExecutionAccount {
         account_id: "claude".into(),
         env_key: "CLAUDE_CONFIG_DIR".into(),
         credential_home: None,
+        owner_identity: gwt_core::usage::claude::read_profile_account_identity(&claude_home),
     });
     assert_eq!(
         super::super::continuation::provider_conversation_availability(&session),
