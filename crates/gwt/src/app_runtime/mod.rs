@@ -11959,7 +11959,6 @@ impl AppRuntime {
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
             | FrontendEvent::UpdateKnowledgeBridgePhase { id, .. }
-            | FrontendEvent::SetIssueAutonomousTarget { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -12428,7 +12427,6 @@ impl AppRuntime {
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
             | FrontendEvent::UpdateKnowledgeBridgePhase { id, .. }
-            | FrontendEvent::SetIssueAutonomousTarget { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -13150,18 +13148,6 @@ impl AppRuntime {
                 number,
                 change,
             } => self.issue_subtask_events(&client_id, &id, request_id, number, change),
-            FrontendEvent::SetIssueAutonomousTarget {
-                id,
-                request_id,
-                issue_number,
-                enabled,
-            } => self.set_issue_autonomous_target_events(
-                &client_id,
-                &id,
-                request_id,
-                issue_number,
-                enabled,
-            ),
             FrontendEvent::RunBranchCleanup {
                 id,
                 branches,

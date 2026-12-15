@@ -148,11 +148,12 @@ test("Issues Settings keeps labels and values together and sends existing projec
   };
   change("Auto-refill", true);
   change("Refill limit", "5");
+  assert.ok(!panel.querySelector('[aria-label="auto-merge"]'));
   change("bug", true);
   assert.deepEqual(sent, [
     { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 3 },
     { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 5 },
-    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["auto-merge", "bug"] },
+    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["bug"] },
   ]);
   change("Autonomous", true);
   assert.equal(panel.querySelector('[aria-label="Autonomous"]').checked, false, "wait for the confirmed server status");

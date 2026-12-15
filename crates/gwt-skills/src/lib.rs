@@ -761,13 +761,9 @@ mod tests {
         }
     }
 
-    // SPEC #3245 FR-006 / AC-3: the registration template produces
-    // autonomous-eligible Issues by default — a mandatory `- [ ] AC-N:`
-    // checkbox structure plus the `auto-merge` label applied by default with
-    // an explicit opt-out. The `issue.create` operation itself stays neutral
-    // (labels optional, no unconditional default).
+    // Issue #8630: acceptance criteria remain mandatory, queue admission is separate.
     #[test]
-    fn registration_template_defaults_to_autonomous_eligible_issues() {
+    fn registration_template_separates_readiness_from_queue_admission() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
 
         for relative in [
@@ -800,12 +796,12 @@ mod tests {
                 );
             }
             assert!(
-                issue_skill.contains("\"labels\":[\"auto-merge\"]"),
-                "expected the auto-merge label applied by default at issue.create: {relative}"
+                !issue_skill.contains("\"labels\":[\"auto-merge\"]"),
+                "registration must not authorize unattended work: {relative}"
             );
             assert!(
-                issue_skill.contains("opt-out") || issue_skill.contains("opt out"),
-                "expected an explicit auto-merge opt-out path: {relative}"
+                issue_skill.contains("local launch queue"),
+                "missing queue admission guidance: {relative}"
             );
             assert!(
                 issue_skill.contains("Issues"),

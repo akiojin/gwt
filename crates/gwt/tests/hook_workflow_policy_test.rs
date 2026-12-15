@@ -113,7 +113,7 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
         (
             "issue.label",
             json!({"action":"add","labels":["auto-merge"]}),
-            GovernanceEffect::Protected,
+            GovernanceEffect::Reversible,
         ),
         ("issue.label", json!({}), GovernanceEffect::Protected),
         ("execution.continue", json!({}), GovernanceEffect::Protected),

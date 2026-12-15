@@ -521,11 +521,10 @@ function selectDetail(state, number, extra = {}) {
   state.detail = { number, title: `Issue ${number}`, state: "open", labels: [], sections: [], related_works: [], ...extra };
 }
 
-test("Issue #7729 AC-1: the detail changes the priority and the autonomous target", async (t) => {
+test("Issue #8630: queue operations replace the autonomous label toggle", async (t) => {
   const { body, sent, surface, state } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  // The backend reports the Monitor's decision and the label that carries it.
-  const target = { autonomous_target: false, autonomous_target_label: "auto-merge" };
+  const target = { labels: ["auto-merge"] };
   state.entries = [entry(10, "queued", { queue_position: 1 }), entry(11, "queued", { queue_position: 2, ...target }), entry(12, null)];
   state.baseEntries = state.entries.slice();
   selectDetail(state, 11);
@@ -542,51 +541,18 @@ test("Issue #7729 AC-1: the detail changes the priority and the autonomous targe
   priority.querySelector('[data-action="move-up"]').click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_move", issue_number: 11, position: 0 });
 
-  const autonomous = () => operations().querySelector('[data-operation="autonomous"]');
-  assert.match(autonomous().textContent, /Autonomous target/);
-  assert.match(autonomous().textContent, /Not included · Label: auto-merge/);
-  const include = autonomous().querySelector('[data-action="set-autonomous-target"]');
-  assert.equal(include.textContent, "Include");
-  assert.equal(include.getAttribute("aria-label"), "Include Issue #11 in autonomous runs");
-  include.click();
-  const request = sent.at(-1);
-  assert.deepEqual({ ...request, request_id: 0 }, {
-    kind: "set_issue_autonomous_target", id: "win-1", request_id: 0, issue_number: 11, enabled: true,
-  });
-  assert.equal(autonomous().querySelector("[data-action]").disabled, true, "one write at a time");
-
-  surface.applyKnowledgeReceiveEvent({
-    kind: "knowledge_bridge_phase_updated", id: "win-1", request_id: request.request_id, issue_number: 11,
-    result: { kind: "ok", fresh_entry: entry(11, "queued", { queue_position: 2, ...target, autonomous_target: true }) },
-  });
-  assert.match(autonomous().textContent, /Included · Label: auto-merge/);
-  assert.doesNotMatch(autonomous().textContent, /Not included/);
-  const exclude = autonomous().querySelector('[data-action="set-autonomous-target"]');
-  assert.equal(exclude.textContent, "Exclude");
-  assert.equal(exclude.disabled, false);
-  exclude.click();
-  assert.equal(sent.at(-1).enabled, false);
+  assert.ok(!operations().querySelector('[data-operation="autonomous"]'));
 
   // An Issue outside the queue is offered the way in, in the same place.
   selectDetail(state, 12);
   surface.renderKnowledgeBridge("win-1");
-  // A label alone is never read here: with no decision reported, nothing is offered.
-  assert.match(autonomous().textContent, /Not reported yet/);
-  assert.equal(autonomous().querySelector("[data-action]").disabled, true);
+  assert.ok(!operations().querySelector('[data-action="set-autonomous-target"]'));
   const backlog = operations().querySelector('[data-operation="priority"]');
   assert.match(backlog.textContent, /Not in the launch queue/);
   backlog.querySelector('[data-action="queue-push"]').click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [12] });
 });
 
-test("Issue #7729 AC-1: the screen names no label of its own for the autonomous target", () => {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8");
-  const operations = source.slice(source.indexOf("function renderIssueDetailOperations("),
-    source.indexOf("function syncIssuePreviewVisibility("));
-  assert.match(operations, /entry\.autonomous_target === true/);
-  assert.doesNotMatch(operations, /auto-merge/);
-  assert.doesNotMatch(operations, /issueEntryHasLabel/);
-});
 
 test("Issue #7729 AC-2: the detail opens the current terminal and reaches past sessions", async (t) => {
   const agent = { id: "agent-11", status: "running", linked_issue_number: 11, preset: "agent", session_id: "s-live" };

@@ -35,7 +35,7 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 2. Normalize the request into summary, background, expected outcome, and constraints.
 3. Run duplicate search before creating anything. Search both open Issues and existing SPEC owners, using the `gwt-search` skill (a skill, not a PATH command) when possible.
 4. Decide the registration outcome with the `Spec Status` contract below before creating any new owner.
-5. When the request is a narrow bug, docs, chore, or investigation item and the `Spec Status` allows a plain Issue, create it with JSON operation `issue.create`, applying the autonomous-eligibility defaults below (`"labels":["auto-merge"]` unless the registration opts out).
+5. When the request is a narrow bug, docs, chore, or investigation item and the `Spec Status` allows a plain Issue, create it with JSON operation `issue.create`.
 6. When the request needs design first, stop plain-Issue creation and hand off to `gwt-discussion` until the design is complete.
 7. When `gwt-discussion` returns a Register Spec action bundle with a title and body file, pick the project's `SPEC store` (below) first. For the file store, follow [spec file registration](spec-file.md) and skip the rest of this step. For the Issue store, create the design-required Work Item from this skill:
    - check the supplied body against the canonical sections in the
@@ -92,9 +92,7 @@ If duplicate search finds an existing owner SPEC, treat that SPEC as the decisio
 
 ## Autonomous Eligibility Defaults
 
-The registration template produces Issues that qualify for autonomous
-resolution by Issues by default (acceptance-criteria checkboxes
-plus the `auto-merge` label):
+Registration records verifiable criteria. The local launch queue controls unattended admission.
 
 - The plain Issue body MUST contain an `## Acceptance Criteria` section with
   `- [ ] AC-N:` checkbox lines. Every criterion is one verifiable statement.
@@ -117,27 +115,19 @@ plus the `auto-merge` label):
     block in the `tasks` section: it is not read as criteria, and readiness
     rejects `AC-N:` items found only there with a reason naming the
     misplacement.
-  - File-store specs carry no checkboxes and no `auto-merge` label. The
+  - File-store specs carry no checkboxes. The
     readiness format above applies to the implementation Issues that are
     created from a merged spec file, not to the spec file itself.
-  - When readiness fails, the `needs_human` reason names the missing
+  - When readiness fails, the `not_ready` exclusion reason names the missing
     element (no recognized heading, or a heading with no checklist items).
-    Fix it with `issue.edit` / `issue.spec.edit`, then run
-    `issue.monitor.requeue`.
-- Pass `"labels":["auto-merge"]` to JSON operation `issue.create` by default:
-
-  ```json
-  {"schema_version":1,"operation":"issue.create","params":{"title":"fix: ...","body":"...","labels":["auto-merge"]}}
-  ```
-
-- **Explicit opt-out**: omit the `auto-merge` label only when the user asks
-  for human review, or the change touches surfaces where auto-merge is
-  forbidden (hooks/gates, launch authority, release machinery, security
-  boundaries). State the opt-out reason in the Issue body `## Notes`.
-- Alignment: Issues treats `auto-merge` + AC checkboxes as the
-  autonomous-eligibility signal; an opted-out Issue stays on the human gate.
-- The `issue.create` operation itself stays neutral: `labels` is optional and
-  no label is applied unconditionally. The default lives in this template.
+    Fix it with `issue.edit` / `issue.spec.edit`. Check `issue.monitor.status`
+    after the next enabled scan. Use `issue.monitor.requeue` only for an
+    actual hold. A new Issue without a hold returns `not_held`.
+- Leave the Issue unqueued on registration. With autonomous mode ON,
+  only the owner can manually add it to the host's launch queue in the GUI.
+  Registered PMs can push when the mode is OFF. Project settings govern
+  automatic refill.
+- Do not add an `auto-merge` label. The repository's CI controls PR merging.
 
 ## Suggested Plain Issue Body Structure
 

@@ -1060,8 +1060,9 @@ You own the backlog for its whole life, not just at creation.
 - Decompose one user request into independently deliverable Issues.
   Record cross-Issue ordering with dependency markers in the body.
 - Registration template: a clear problem statement, acceptance
-  criteria as `- [ ]` checkboxes, and the `auto-merge` label applied
-  by default (remove it only when the user asks for manual merges).
+  criteria as `- [ ]` checkboxes. Use the host's launch queue for unattended
+  work. With autonomous mode ON, manual insertion is an owner GUI action.
+  Never add an `auto-merge` label to authorize work or merging.
 - Use `issue.create` for plain Issues; use `issue.spec.create` +
   `issue.spec.edit` for design-required Issues, then fill `plan` and
   `tasks` sections to readiness before queueing them. Decide between
@@ -1093,9 +1094,10 @@ You own the backlog for its whole life, not just at creation.
   any item carries an explicit `AC-N:`, the un-prefixed lines in that
   block are dropped from the criteria. A `gwt-spec` Issue
   keeps the block in its `spec` section, which is read wherever it is
-  stored (body or comment). A `needs_human` reason names the missing
-  element — fix it with `issue.edit` / `issue.spec.edit`, then run
-  `issue.monitor.requeue`; a body edit alone never re-evaluates the row.
+  stored (body or comment). A `not_ready` exclusion reason names the missing
+  element. Fix it with `issue.edit` / `issue.spec.edit` and check
+  `issue.monitor.status` after the next enabled scan. Only use
+  `issue.monitor.requeue` for a hold. An unheld Issue returns `not_held`.
 - `issue.spec.edit` replaces a whole section, so read the section first
   and write it back in full — appending blindly loses content.
 - Keep the backlog honest. Fold duplicates into the surviving Issue and
@@ -3289,7 +3291,7 @@ mod tests {
             // FR-004: registration template.
             "acceptance",
             "`- [ ]` checkboxes",
-            "`auto-merge` label applied",
+            "host's launch queue",
             // Issue #3796: request intake is delegated, routine branches are
             // decided with explicit defaults, and only consequential questions
             // reach the user with a reversible override trail.

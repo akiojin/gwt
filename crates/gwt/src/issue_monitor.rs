@@ -1882,6 +1882,23 @@ impl IssueMonitorPrefs {
         true
     }
 
+    /// A crashed legacy reviewer may have left an Attempting arm. During
+    /// handover it must not generate a disarm of a CI-owned reservation.
+    /// Preserve explicit OFF cancellation and other independent disarms.
+    fn recover_fenced_authority(&mut self) -> Option<u64> {
+        if self.enabled && self.autonomous_mode {
+            // A previously persisted disarm can be an OFF compensation even
+            // after re-enabling. Its source ID cannot distinguish that case.
+            self.pending_effects.retain(|effect| {
+                !matches!(
+                    effect.payload,
+                    IssueMonitorEffectPayload::ArmAutoMerge { .. }
+                )
+            });
+        }
+        self.advance_effect_authority_epoch()
+    }
+
     pub fn advance_effect_authority_epoch(&mut self) -> Option<u64> {
         let cancelled = self
             .pending_effects
@@ -5820,8 +5837,7 @@ pub struct AutonomousIssueSummary {
     /// yet, when the dispatch was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_dispatch_hold: Option<AutonomousReviewDispatchHold>,
-    /// Issue #7697 AC-4: why this Issue's PR is not being merged yet, while
-    /// its current head has no PASS verdict from the independent review.
+    /// Review progress for older status clients. It does not control merging.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_hold: Option<String>,
     /// Independent review evidence for the currently reviewed SHA.
@@ -6289,6 +6305,7 @@ pub(crate) fn normalize_issue_monitor_allowed_labels(labels: Vec<String>) -> Vec
     for label in labels {
         let label = label.trim();
         if !label.is_empty()
+            && !label.eq_ignore_ascii_case("auto-merge")
             && !normalized
                 .iter()
                 .any(|saved| saved.eq_ignore_ascii_case(label))
@@ -6403,7 +6420,7 @@ pub enum EligibilityDecision {
     /// Issue may be resolved autonomously.
     Eligible,
     /// The two-stage opt-in is NOT satisfied (autonomous_mode off OR no
-    /// `auto-merge` label) — fall back to the existing SPEC #3165 human-gated
+    /// local queue entry) — fall back to the existing SPEC #3165 human-gated
     /// flow unchanged.
     HumanGate(String),
     /// Issue #3944 AC-4: two-stage opt-in IS satisfied but a readiness
@@ -6420,7 +6437,7 @@ pub enum EligibilityDecision {
 /// Pure autonomous-eligibility predicate (SPEC #3200 FR-003).
 ///
 /// Routing (the negatives matter as much as the positive):
-/// - missing (i) `autonomous_mode` or (ii) the `auto-merge` label ⇒ `HumanGate`
+/// - missing (i) `autonomous_mode` or (ii) local queue membership ⇒ `HumanGate`
 ///   — these two-stage-opt-in negatives use the existing #3165 gate, NOT
 ///   `NeedsHuman`.
 /// - already needs-human ⇒ `NeedsHuman(reason)` (stays parked).
@@ -6430,7 +6447,7 @@ pub enum EligibilityDecision {
 ///   counter no longer gates here — the capped retry backoff is the throttle.
 pub fn autonomous_eligibility(
     autonomous_mode: bool,
-    has_auto_merge_label: bool,
+    in_local_queue: bool,
     criteria: &crate::issue_monitor_gate::AcceptanceCriteria,
     protection: &gwt_git::branch_protection::BranchProtectionStatus,
     is_needs_human: bool,
@@ -6440,8 +6457,10 @@ pub fn autonomous_eligibility(
     if !autonomous_mode {
         return EligibilityDecision::HumanGate("autonomous_mode is off".to_string());
     }
-    if !has_auto_merge_label {
-        return EligibilityDecision::HumanGate("issue lacks the auto-merge label".to_string());
+    if !in_local_queue {
+        return EligibilityDecision::HumanGate(
+            "issue is outside the local launch queue".to_string(),
+        );
     }
     if is_needs_human {
         return EligibilityDecision::NeedsHuman("already escalated to needs-human".to_string());
@@ -7365,10 +7384,7 @@ impl AutonomousIssueRecord {
         .flatten()
     }
 
-    /// Issue #7697: whether the monitor has not authorized a merge of this
-    /// record's PR. Only a PASS for the head under review authorizes one, so
-    /// an implementation that is still producing or correcting the head and a
-    /// review without a PASS both keep the PR unmerged.
+    /// Review progress is independent of the repository merge policy.
     fn awaits_review_pass(&self) -> bool {
         match self.phase {
             AutonomousPhase::Implementing => true,
@@ -7377,8 +7393,6 @@ impl AutonomousIssueRecord {
         }
     }
 
-    /// Issue #7697 AC-4: the reason shown while `awaits_review_pass`
-    /// holds a known PR. `None` when no PR or review is known for the record.
     pub fn merge_hold_reason(&self) -> Option<String> {
         if !self.awaits_review_pass() {
             return None;
@@ -7386,9 +7400,7 @@ impl AutonomousIssueRecord {
         let pr = self
             .pr_number
             .map_or_else(|| "the PR".to_string(), |pr| format!("PR #{pr}"));
-        let hold = format!(
-            "{pr} is not merged until its head has a PASS verdict from the independent review"
-        );
+        let hold = format!("{pr} independent review");
         match (self.review_passed, self.reviewed_sha.as_deref()) {
             (Some(false), Some(sha)) => Some(format!("{hold}: the review of {sha} returned FAIL")),
             (Some(true), Some(sha)) => Some(format!(
@@ -7439,24 +7451,6 @@ impl AutonomousIssueRecord {
             cancelled_claim_phase: None,
         }
     }
-}
-
-/// SPEC #3200 FR-004: the GitHub label that, together with project-level
-/// `autonomous_mode`, opts an issue into unattended autonomous resolution.
-pub const AUTO_MERGE_LABEL: &str = "auto-merge";
-
-/// Whether `issue` carries the [`AUTO_MERGE_LABEL`] (case-insensitive).
-pub fn issue_has_auto_merge_label(issue: &IssueMonitorIssue) -> bool {
-    labels_opt_into_autonomy(&issue.labels)
-}
-
-/// The per-Issue half of the two-stage autonomy opt-in, read from a label
-/// list. The Monitor's gate and the Issue detail (Issue #7729 AC-1) both ask
-/// this one function, so the screen can never name a different mark.
-pub fn labels_opt_into_autonomy(labels: &[String]) -> bool {
-    labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case(AUTO_MERGE_LABEL))
 }
 
 pub fn issue_monitor_linked_issue_kind(issue: &IssueMonitorIssue) -> LinkedIssueKind {
@@ -8528,7 +8522,7 @@ pub(crate) fn establish_issue_monitor_authority_fence_with_lease(
             }
             IssueMonitorAuthorityFenceState::LegacyShutdownRevoke
             | IssueMonitorAuthorityFenceState::Active(_) => {
-                prefs.advance_effect_authority_epoch().ok_or_else(|| {
+                prefs.recover_fenced_authority().ok_or_else(|| {
                     io::Error::other("Issues authority epoch exhausted during fence replay")
                 })?;
                 // One save carries both the revocation and the handover.
@@ -8581,7 +8575,7 @@ pub fn try_acquire_issue_monitor_local_fallback_lease(
                 if existing.version == ISSUE_MONITOR_AUTHORITY_FENCE_VERSION =>
             {
                 let mut prefs = load_issue_monitor_prefs_for_registry(prefs_path, registry)?;
-                prefs.advance_effect_authority_epoch().ok_or_else(|| {
+                prefs.recover_fenced_authority().ok_or_else(|| {
                     io::Error::other("Issues authority epoch exhausted during local fence recovery")
                 })?;
                 save_issue_monitor_prefs_unlocked(prefs_path, &prefs, registry, true)?;
@@ -19285,12 +19279,9 @@ impl IssueMonitorState {
         Some(epoch)
     }
 
-    /// SPEC #3200 T-032/FR-003/004: the pure two-stage opt-in pre-gate — an issue
-    /// is an autonomous candidate ONLY when autonomous mode is on AND the issue
-    /// carries the `auto-merge` label. Branch-protection / acceptance-criteria /
-    /// attempt safety preconditions are applied later by [`autonomous_eligibility`].
+    /// FR-003: only this host’s launch queue can authorize an unattended start.
     pub fn is_autonomous_two_stage_candidate(&self, issue: &IssueMonitorIssue) -> bool {
-        self.autonomous_mode && issue_has_auto_merge_label(issue)
+        self.autonomous_mode && self.terminal_queue_contains(issue.number)
     }
 
     /// #3165/#3200 error-window lifecycle: decide whether a just-failed agent
@@ -19380,7 +19371,7 @@ impl IssueMonitorState {
             .unwrap_or(false);
         let decision = autonomous_eligibility(
             self.autonomous_mode,
-            issue_has_auto_merge_label(issue),
+            self.terminal_queue_contains(issue.number),
             &criteria,
             branch_protection,
             is_needs_human,
@@ -19709,18 +19700,8 @@ impl IssueMonitorState {
         self.close_review_window(issue_number, IssueMonitorIdleKind::ReviewVerdictPublished);
         // A close worker may already be doing remote readback. Preserve the
         // veto now instead of waiting for its settlement to mark work done.
-        if !passed {
-            // Issue #7303 / #6052: CI can already be green, and the
-            // implementation agent can already have requested auto-merge,
-            // before this FAIL is accepted. Drop a prepared arm of this PR
-            // and queue a disarm so that SHA cannot land after rejection.
-            if let Some(pr_number) = self
-                .autonomous_record(issue_number)
-                .and_then(|record| record.pr_number)
-            {
-                self.disarm_auto_merge_after_rejected_review(issue_number, pr_number);
-            }
-            if self.pending_effects.iter().any(|effect| {
+        if !passed
+            && self.pending_effects.iter().any(|effect| {
                 matches!(
                     &effect.payload,
                     IssueMonitorEffectPayload::SettleMergedIssue {
@@ -19729,77 +19710,13 @@ impl IssueMonitorState {
                         ..
                     } if *owner == issue_number
                 )
-            }) {
-                self.hold_failed_merged_review(issue_number);
-            }
-        }
-    }
-
-    /// Queue one disarm for a SHA whose independent review was accepted as FAIL.
-    /// An in-flight arm stays in the journal; the disarm is the safety effect
-    /// that must run against it. A prepared arm is not in flight and is dropped
-    /// so it cannot re-enable auto-merge after the disarm.
-    fn disarm_auto_merge_after_rejected_review(&mut self, issue_number: u64, pr_number: u64) {
-        self.pending_effects.retain(|effect| {
-            effect.state != IssueMonitorEffectState::Prepared
-                || !matches!(
-                    effect.payload,
-                    IssueMonitorEffectPayload::ArmAutoMerge {
-                        issue_number: pending_issue,
-                        pr_number: pending_pr,
-                        ..
-                    } if pending_issue == issue_number && pending_pr == pr_number
-                )
-        });
-        ensure_auto_merge_disarm_effect(
-            &mut self.pending_effects,
-            self.effect_authority_epoch,
-            &format!("review-fail:{issue_number}:{pr_number}"),
-            issue_number,
-            pr_number,
-        );
-    }
-
-    /// Issue #7697: keep a PR unmerged while its head has no PASS verdict.
-    ///
-    /// The monitor arms auto-merge itself, and only after the gate passes.
-    /// Anything else that requests auto-merge earlier (a repository workflow,
-    /// a person) would let required CI land the head before the review is
-    /// back, so the caller names a PR it observed with auto-merge requested
-    /// and this queues one disarm for it. Returns whether the hold applies.
-    ///
-    /// A pending arm of the same PR is left to settle first: it is bound to
-    /// the reviewed SHA and compensates itself when the head has moved.
-    pub fn hold_auto_merge_until_review_pass(&mut self, issue_number: u64, pr_number: u64) -> bool {
-        if !self
-            .autonomous_record(issue_number)
-            .is_some_and(AutonomousIssueRecord::awaits_review_pass)
-            || self.pending_effects.iter().any(|effect| {
-                matches!(
-                    effect.payload,
-                    IssueMonitorEffectPayload::ArmAutoMerge {
-                        issue_number: pending_issue,
-                        pr_number: pending_pr,
-                        ..
-                    } if pending_issue == issue_number && pending_pr == pr_number
-                )
             })
         {
-            return false;
+            self.hold_failed_merged_review(issue_number);
         }
-        ensure_auto_merge_disarm_effect(
-            &mut self.pending_effects,
-            self.effect_authority_epoch,
-            &format!("review-hold:{issue_number}:{pr_number}"),
-            issue_number,
-            pr_number,
-        );
-        true
     }
 
-    /// Issue #7697: the gate passed and is about to arm this PR itself, so a
-    /// hold that has not been submitted yet must not disarm that arm.
-    pub fn release_review_merge_hold(&mut self, issue_number: u64, pr_number: u64) {
+    pub fn clear_failed_check_steering(&mut self, issue_number: u64, pr_number: u64) {
         // A successful rerun on the same SHA can resolve the gate without
         // any new agent output. Leave unrelated PM requests intact.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
@@ -19811,17 +19728,6 @@ impl IssueMonitorState {
                 record.steering = None;
             }
         }
-        let hold = format!("review-hold:{issue_number}:{pr_number}");
-        self.pending_effects.retain(|effect| {
-            effect.state != IssueMonitorEffectState::Prepared
-                || !matches!(
-                    &effect.payload,
-                    IssueMonitorEffectPayload::DisarmAutoMerge {
-                        compensates_effect_id,
-                        ..
-                    } if *compensates_effect_id == hold
-                )
-        });
     }
 
     /// Issue #4117: live independent review windows, ordered by Issue.
@@ -20908,7 +20814,7 @@ impl IssueMonitorState {
     }
 
     /// SPEC #3200: transition Reviewing→Delivering once the strong gate passes
-    /// (the auto-merge is being armed).
+    /// The repository controls merging. This starts observation only.
     pub fn begin_delivering(&mut self, issue_number: u64) {
         // Every delivery starts a fresh merge-watch, whatever path last wrote
         // the phase (Issue #4726).
@@ -23484,32 +23390,29 @@ impl IssueMonitorState {
         self.event_history = history.into_iter().skip(drop_count).collect();
     }
 
-    /// SPEC #3200 kill switch (codex #3217/#3219 review): with autonomous mode
-    /// OFF, every record still in `Delivering` has an armed GitHub auto-merge
-    /// that must be ACTIVELY cancelled (`gh pr merge --disable-auto`), not just
-    /// abandoned locally. Returns the `(issue_number, pr_number)` pairs to
-    /// disarm WITHOUT mutating any record: a record leaves `Delivering` only
-    /// after the disarm actually SUCCEEDS
-    /// ([`record_kill_switch_disarm_result`](Self::record_kill_switch_disarm_result)),
-    /// so a transient `gh` failure keeps it targeted and the next scan retries.
-    /// A failed disarm must never strand a live armed auto-merge behind a
-    /// NeedsHuman screen. No-op while the mode is ON.
+    /// Repository CI can arm a PR as soon as it opens. OFF must therefore
+    /// interrupt review as well as delivery. Keep retrying until confirmed.
     pub fn kill_switch_disarm_targets(&self) -> Vec<(u64, u64)> {
         if self.config.enabled && self.autonomous_mode {
             return Vec::new();
         }
         self.autonomous_records
             .values()
-            .filter(|record| record.phase == AutonomousPhase::Delivering)
+            .filter(|record| {
+                matches!(
+                    record.phase,
+                    AutonomousPhase::Reviewing | AutonomousPhase::Delivering
+                )
+            })
             .filter_map(|record| record.pr_number.map(|pr| (record.issue_number, pr)))
             .collect()
     }
 
     /// Record the outcome of a kill-switch auto-merge disarm attempt.
     ///
-    /// - **Success**: the delivery is halted for good — escalate to `NeedsHuman`
+    /// - **Success**: the review or delivery is halted for good — escalate to `NeedsHuman`
     ///   (visible, never silently resumed) and emit a warn notice.
-    /// - **Failure**: emit an error notice but LEAVE the record in `Delivering`
+    /// - **Failure**: emit an error notice but keep the current phase
     ///   so [`kill_switch_disarm_targets`](Self::kill_switch_disarm_targets)
     ///   returns it again and the next scan retries the disarm (codex #3219: a
     ///   failed disarm must stay retryable while the remote auto-merge is live).
@@ -36937,6 +36840,7 @@ mod tests {
         let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
         monitor.set_gui_connected(true);
         let candidate = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: x\n");
+        monitor.terminal_queue_push(&[42], "owner", "2026-08-22T02:00:00Z");
         monitor.record_candidate(candidate.clone());
         let record = monitor.autonomous_record_mut(42);
         record.retry_not_before = Some("2026-08-22T04:00:00Z".to_string());
@@ -37275,6 +37179,7 @@ mod tests {
         );
         monitor.set_gui_connected(true);
         let candidate = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: x\n");
+        monitor.terminal_queue_push(&[42], "owner", "2026-08-22T02:00:00Z");
         monitor.record_candidate(candidate.clone());
         let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
             required_checks: vec!["ci".to_string()],
@@ -37314,6 +37219,7 @@ mod tests {
         );
         monitor.set_gui_connected(true);
         let candidate = auto_issue(42, "## Acceptance Criteria\n- [ ] AC-1: x\n");
+        monitor.terminal_queue_push(&[42], "owner", "2026-08-22T02:00:00Z");
         monitor.record_candidate(candidate.clone());
         let record = monitor.autonomous_record_mut(42);
         record.retry_not_before = Some(deadline.to_string());
@@ -45479,6 +45385,44 @@ mod tests {
     }
 
     #[test]
+    fn issue_8630_recovery_preserves_off_disarm_after_mode_is_reenabled() {
+        let mut prefs = IssueMonitorPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            effect_authority_epoch: 7,
+            pending_effects: vec![pending_arm_effect(
+                "arm:7:99:abc123:7",
+                7,
+                1,
+                IssueMonitorEffectState::Attempting,
+            )],
+            ..IssueMonitorPrefs::default()
+        };
+        let mut cold = prefs.clone();
+        cold.recover_fenced_authority().unwrap();
+        assert!(cold.pending_effects.is_empty());
+
+        prefs
+            .set_autonomous_mode_with_effect_revocation(false)
+            .unwrap();
+        prefs
+            .set_autonomous_mode_with_effect_revocation(true)
+            .unwrap();
+        prefs.recover_fenced_authority().unwrap();
+        assert!(matches!(
+            prefs.pending_effects.as_slice(),
+            [PendingIssueMonitorEffect {
+                payload: IssueMonitorEffectPayload::DisarmAutoMerge {
+                    issue_number: 7,
+                    pr_number: 99,
+                    ..
+                },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
     fn autonomous_control_rejects_authority_epoch_wrap_atomically() {
         // Authority must never wrap to zero: an ancient effect could otherwise
         // regain the same epoch. The mode change and journal rewrite are one
@@ -49163,6 +49107,7 @@ mod tests {
         );
 
         monitor.set_autonomous_mode(true);
+        monitor.terminal_queue_push(&[42, 43], "owner", "2026-08-22T02:00:00Z");
         for number in [42, 43] {
             let candidate = auto_issue(number, "## Acceptance Criteria\n- [ ] AC-1: x\n");
             assert_eq!(
@@ -49288,12 +49233,8 @@ mod tests {
         );
     }
 
-    // SPEC #3245 FR-006 / AC-3: an Issue produced by the gwt-register-issue
-    // template (mandatory `- [ ] AC-N:` checkbox block + the `auto-merge`
-    // label applied by default) passes the autonomous-eligibility predicate,
-    // and the explicit opt-out (no auto-merge label) stays on the human gate.
     #[test]
-    fn registration_template_issue_passes_autonomous_eligibility_by_default() {
+    fn registration_template_requires_queue_admission() {
         use gwt_git::branch_protection::BranchProtectionStatus;
         let template_body = "## Summary\n\nfix the thing\n\n## Background\n\ncontext\n\n\
 ## Spec Status\n\nALIGNED — narrow bug\n\n## Related SPECs\n\n- None\n\n\
@@ -49310,12 +49251,12 @@ mod tests {
         assert_eq!(
             autonomous_eligibility(true, true, &criteria, &verified, false),
             EligibilityDecision::Eligible,
-            "template defaults (AC block + auto-merge label) must be eligible"
+            "queued Issue with an AC block must be eligible"
         );
         assert_eq!(
             autonomous_eligibility(true, false, &criteria, &verified, false),
-            EligibilityDecision::HumanGate("issue lacks the auto-merge label".to_string()),
-            "the explicit opt-out (label removed) must stay on the human gate"
+            EligibilityDecision::HumanGate("issue is outside the local launch queue".to_string()),
+            "an unqueued Issue must stay on the human gate"
         );
     }
 
@@ -53199,31 +53140,28 @@ mod tests {
     }
 
     #[test]
-    fn two_stage_candidate_requires_mode_and_label() {
-        // SPEC #3200 T-032/FR-003/004: the pure pre-gate filter requires BOTH
-        // autonomous_mode ON and the auto-merge label. Either missing ⇒ not a
-        // candidate (falls back to the human-gated path).
+    fn issue_8630_requires_mode_and_local_queue_regardless_of_label() {
         let labelled = IssueMonitorIssue {
-            labels: vec!["auto-merge".to_string()],
+            labels: vec!["auto-merge".into()],
             ..issue(42)
         };
-        let unlabelled = issue(43);
-
-        let mut off = test_monitor(IssueMonitorConfig::default());
-        assert!(
-            !off.is_autonomous_two_stage_candidate(&labelled),
-            "mode off"
-        );
-
-        off.set_autonomous_mode(true);
-        assert!(
-            off.is_autonomous_two_stage_candidate(&labelled),
-            "mode on + label ⇒ candidate"
-        );
-        assert!(
-            !off.is_autonomous_two_stage_candidate(&unlabelled),
-            "mode on but no label ⇒ not a candidate"
-        );
+        let plain = issue(43);
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        monitor.set_allowed_labels(vec!["Auto-Merge".into()]);
+        assert!(monitor.allowed_labels.is_empty());
+        monitor.terminal_queue_push(&[plain.number], "owner", "2026-12-15T01:00:00Z");
+        assert!(!monitor.is_autonomous_two_stage_candidate(&plain));
+        monitor.set_autonomous_mode(true);
+        assert!(!monitor.is_autonomous_two_stage_candidate(&labelled));
+        assert!(monitor.is_autonomous_two_stage_candidate(&plain));
+        monitor.terminal_queue_push(&[42], "owner", "2026-12-15T01:00:01Z");
+        assert!(monitor.is_autonomous_two_stage_candidate(&labelled));
+        let remote = monitor.terminal_queues[&crate::process::current_hostname()].clone();
+        monitor
+            .terminal_queues
+            .insert("another-host".into(), remote);
+        monitor.terminal_queue_remove(&[42], "2026-12-15T01:00:02Z");
+        assert!(!monitor.is_autonomous_two_stage_candidate(&labelled));
     }
 
     // Issue #3927 (SPEC #3340 T-630, PM ruling 1f7fdc9e): a successful exact
@@ -53831,7 +53769,7 @@ mod tests {
     #[test]
     fn autoclose_failed_window_only_for_autonomous_candidates() {
         // #3165/#3200 error-window lifecycle: a failed autonomous issue
-        // (autonomous_mode ON + auto-merge label) auto-closes its stale window so
+        // (autonomous_mode ON + local queue membership) auto-closes its stale window so
         // the retry relaunches clean; default issues keep theirs for inspection.
         let now = "2026-06-30T00:00:00Z";
 
@@ -53862,7 +53800,7 @@ mod tests {
             "autonomous_mode off ⇒ keep the failed window"
         );
 
-        // autonomous_mode ON but no auto-merge label ⇒ keep the window.
+        // Queued Issues need no label.
         let mut nolabel = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             IssueMonitorPrefs {
@@ -53873,8 +53811,8 @@ mod tests {
         scan_queued_candidates(&mut nolabel, &[issue(43)], now);
         nolabel.record_agent_issue_failed(43, "boom");
         assert!(
-            !nolabel.should_autoclose_failed_window(43),
-            "no auto-merge label ⇒ keep the failed window"
+            nolabel.should_autoclose_failed_window(43),
+            "queued even without a label ⇒ auto-close"
         );
     }
 
@@ -55269,6 +55207,7 @@ mod tests {
         let bp = gwt_git::branch_protection::BranchProtectionStatus::Verified {
             required_checks: vec!["ci".to_string()],
         };
+        monitor.terminal_queue_push(&[50], "owner", "2026-06-29T00:00:00Z");
         let decision = monitor.prepare_autonomous_candidate(
             &auto_issue(50, "## Acceptance Criteria\n- [ ] AC-1: x\n"),
             &bp,
@@ -55284,6 +55223,7 @@ mod tests {
         let bp = gwt_git::branch_protection::BranchProtectionStatus::Verified {
             required_checks: vec!["ci".to_string()],
         };
+        monitor.terminal_queue_push(&[50], "owner", "2026-06-29T00:00:00Z");
         let decision = monitor.prepare_autonomous_candidate(
             &auto_issue(50, "## Acceptance Criteria\n- [ ] AC-1: x\n"),
             &bp,
@@ -55299,6 +55239,7 @@ mod tests {
 
         let mut runtime = runtime_only_wait_monitor();
         runtime.set_autonomous_mode(true);
+        runtime.terminal_queue_push(&[42], "owner", "2026-06-29T00:00:00Z");
         let subject = wait_subject("runtime-only-candidate");
         runtime.apply_autonomous_wait_subject(42, &subject);
         runtime.declare_autonomous_wait(42, "CI", "CI passes", "2026-06-29T00:10:00Z");
@@ -55435,6 +55376,7 @@ mod tests {
         let bp = gwt_git::branch_protection::BranchProtectionStatus::Verified {
             required_checks: vec!["ci".to_string()],
         };
+        monitor.terminal_queue_push(&[50], "owner", "2026-06-29T00:00:00Z");
         // Schedule a backoff: a transient failure sets retry_not_before.
         monitor.record_attempt(50); // ensure a record exists
         monitor.record_autonomous_failure(50, "blip", "2026-06-29T00:00:00Z");
@@ -56108,6 +56050,20 @@ mod tests {
     }
 
     #[test]
+    fn issue_8630_off_interrupts_review_even_before_delivery() {
+        let mut monitor = autonomous_state();
+        monitor.set_enabled(true);
+        monitor.begin_review(7, 99, "abc123");
+        assert!(monitor.kill_switch_disarm_targets().is_empty());
+        monitor.set_autonomous_mode(false);
+        assert_eq!(monitor.kill_switch_disarm_targets(), vec![(7, 99)]);
+        monitor.record_kill_switch_disarm_result(7, 99, false);
+        assert_eq!(monitor.kill_switch_disarm_targets(), vec![(7, 99)]);
+        monitor.record_kill_switch_disarm_result(7, 99, true);
+        assert!(monitor.kill_switch_disarm_targets().is_empty());
+    }
+
+    #[test]
     fn kill_switch_retries_failed_disarms_until_success() {
         // codex #3217/#3219 review: turning autonomous mode OFF must actively
         // disarm GitHub auto-merges armed by the monitor — and a FAILED disarm
@@ -56658,12 +56614,8 @@ mod tests {
         );
     }
 
-    /// Issue #7303 / #6052: CI is already green and auto-merge is already
-    /// requested when the daemon accepts an overall FAIL for that SHA.
-    /// Acceptance must queue a disarm and must not leave a prepared arm that
-    /// can still land the rejected head.
     #[test]
-    fn issue_7303_accepted_review_fail_disarms_the_same_sha() {
+    fn issue_8630_failed_review_records_evidence_without_mutating_auto_merge() {
         use crate::issue_monitor_review::REVIEW_VERDICT_SCHEMA;
 
         let fail_raw = format!(
@@ -56671,17 +56623,6 @@ mod tests {
         );
         let mut monitor = autonomous_state();
         monitor.begin_review(7, 99, "abc123");
-        let epoch = monitor.effect_authority_epoch();
-        assert!(monitor.prepare_effect(PendingIssueMonitorEffect::prepared(
-            format!("arm:7:99:abc123:{epoch}"),
-            epoch,
-            IssueMonitorEffectPayload::ArmAutoMerge {
-                issue_number: 7,
-                pr_number: 99,
-                reviewed_sha: "abc123".to_string(),
-            },
-        )));
-
         assert_eq!(
             monitor.apply_review_verdict(7, "abc123", &fail_raw),
             Some(false),
@@ -56691,56 +56632,8 @@ mod tests {
             monitor.autonomous_record(7).unwrap().review_passed,
             Some(false)
         );
-        assert_eq!(
-            review_fail_disarms(&monitor),
-            1,
-            "accepted FAIL disarms auto-merge for that PR"
-        );
-        assert!(
-            monitor.pending_effects().iter().all(|effect| !matches!(
-                effect.payload,
-                IssueMonitorEffectPayload::ArmAutoMerge {
-                    issue_number: 7,
-                    pr_number: 99,
-                    ..
-                }
-            )),
-            "accepted FAIL drops a prepared arm of the same SHA"
-        );
-
         monitor.record_review_verdict(7, false);
-        assert_eq!(
-            review_fail_disarms(&monitor),
-            1,
-            "a repeated FAIL does not stack another disarm"
-        );
-
-        let mut passed = autonomous_state();
-        passed.begin_review(7, 99, "abc123");
-        passed.record_review_verdict(7, true);
-        assert_eq!(review_fail_disarms(&passed), 0);
-
-        let mut stale = autonomous_state();
-        stale.begin_review(7, 99, "abc123");
-        assert_eq!(stale.apply_review_verdict(7, "other", &fail_raw), None);
-        assert_eq!(review_fail_disarms(&stale), 0);
-    }
-
-    fn review_fail_disarms(monitor: &IssueMonitorState) -> usize {
-        monitor
-            .pending_effects()
-            .iter()
-            .filter(|effect| {
-                matches!(
-                    effect.payload,
-                    IssueMonitorEffectPayload::DisarmAutoMerge {
-                        issue_number: 7,
-                        pr_number: 99,
-                        ..
-                    }
-                )
-            })
-            .count()
+        assert!(monitor.pending_effects().is_empty());
     }
 
     fn issue_7697_merge_hold(monitor: &IssueMonitorState) -> Option<String> {
@@ -56750,19 +56643,6 @@ mod tests {
             .into_iter()
             .find(|row| row.issue_number == 7)
             .and_then(|row| row.merge_hold)
-    }
-
-    fn issue_7697_arms(monitor: &IssueMonitorState) -> usize {
-        monitor
-            .pending_effects()
-            .iter()
-            .filter(|effect| {
-                matches!(
-                    effect.payload,
-                    IssueMonitorEffectPayload::ArmAutoMerge { .. }
-                )
-            })
-            .count()
     }
 
     #[test]
@@ -56776,11 +56656,11 @@ mod tests {
             "CI failed or independent review rejected — PM decision required",
             now,
         );
-        monitor.release_review_merge_hold(7, 99);
+        monitor.clear_failed_check_steering(7, 99);
         assert!(monitor.autonomous_record(7).unwrap().steering.is_none());
 
         monitor.request_autonomous_steering(7, "unrelated", now);
-        monitor.release_review_merge_hold(7, 99);
+        monitor.clear_failed_check_steering(7, 99);
         assert_eq!(
             monitor
                 .autonomous_record(7)
@@ -56793,106 +56673,7 @@ mod tests {
         );
     }
 
-    /// Issue #7697 AC-1/AC-3: an auto-merge requested on a PR whose current
-    /// head has no PASS verdict is disarmed, before and after the review is
-    /// dispatched and again after the head moves. Only a PASS for the head
-    /// under review lifts the hold.
-    #[test]
-    fn issue_7697_auto_merge_is_held_until_the_head_has_a_pass_verdict() {
-        use crate::issue_monitor_review::REVIEW_VERDICT_SCHEMA;
-        let pass_raw =
-            format!(r#"{{"schema":"{REVIEW_VERDICT_SCHEMA}","overall":"pass","criteria":[]}}"#);
-
-        // The implementation opened the PR; its review is not dispatched yet.
-        let mut pending = autonomous_state();
-        pending.set_autonomous_phase(7, AutonomousPhase::Implementing);
-        assert!(pending.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&pending), 1);
-        assert!(pending.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&pending), 1, "one disarm per PR");
-
-        // Dispatched, no verdict yet.
-        let mut reviewing = autonomous_state();
-        reviewing.begin_review(7, 99, "abc123");
-        assert!(reviewing.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&reviewing), 1);
-        assert_eq!(issue_7697_arms(&reviewing), 0);
-        // Once the gate passes, a hold that was never submitted is withdrawn
-        // so it cannot undo the gate's own arm.
-        reviewing.record_review_verdict(7, true);
-        reviewing.release_review_merge_hold(7, 99);
-        assert_eq!(review_fail_disarms(&reviewing), 0);
-
-        // A PASS for the head under review ends the hold.
-        let mut passed = autonomous_state();
-        passed.begin_review(7, 99, "abc123");
-        assert_eq!(
-            passed.apply_review_verdict(7, "abc123", &pass_raw),
-            Some(true)
-        );
-        assert!(!passed.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&passed), 0);
-
-        // AC-3: the head moved. The old head's verdict is not accepted for
-        // the new one, and the hold is back until the new head passes.
-        passed.begin_review(7, 99, "def456");
-        assert_eq!(passed.apply_review_verdict(7, "abc123", &pass_raw), None);
-        assert!(passed.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&passed), 1);
-        assert_eq!(issue_7697_arms(&passed), 0);
-
-        // The monitor's own delivery and unknown Issues are left alone.
-        let mut delivering = autonomous_state();
-        delivering.begin_review(7, 99, "abc123");
-        delivering.record_review_verdict(7, true);
-        delivering.begin_delivering(7);
-        assert!(!delivering.hold_auto_merge_until_review_pass(7, 99));
-        assert!(!autonomous_state().hold_auto_merge_until_review_pass(7, 99));
-    }
-
-    /// Issue #7697 AC-2: a FAIL verdict, and a review that never produced a
-    /// verdict up to the attempt cap, both keep the PR unmerged with a reason.
-    #[test]
-    fn issue_7697_failed_or_missing_review_keeps_the_merge_held_with_a_reason() {
-        let mut failed = autonomous_state();
-        failed.begin_review(7, 99, "abc123");
-        failed.record_review_verdict(7, false);
-        assert!(failed.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&failed), 1);
-        assert_eq!(issue_7697_arms(&failed), 0);
-        let reason = issue_7697_merge_hold(&failed).expect("a FAIL holds the merge");
-        assert!(
-            reason.contains("PR #99") && reason.contains("FAIL"),
-            "{reason}"
-        );
-
-        let mut silent = autonomous_state();
-        let max = silent.autonomous_tuning.max_attempts;
-        for _ in 0..max {
-            silent.begin_review(7, 99, "abc123");
-            silent.record_review_failure(
-                7,
-                "review window closed without a verdict",
-                "2026-11-19T00:00:00Z",
-            );
-        }
-        let record = silent.autonomous_record(7).expect("record");
-        assert!(
-            record
-                .steering
-                .as_ref()
-                .is_some_and(|steering| steering.reason.contains("dispatch stops")),
-            "the exhausted review asks the PM to steer"
-        );
-        assert!(silent.hold_auto_merge_until_review_pass(7, 99));
-        assert_eq!(review_fail_disarms(&silent), 1);
-        assert_eq!(issue_7697_arms(&silent), 0);
-        let reason = issue_7697_merge_hold(&silent).expect("no verdict holds the merge");
-        assert!(reason.contains("not dispatched"), "{reason}");
-    }
-
-    /// Issue #7697 AC-4: `issue.monitor.status` says that the merge is waiting
-    /// for the review, and stops saying so once the head has passed.
+    /// A pending review is visible independently of auto-merge.
     #[test]
     fn issue_7697_status_names_the_merge_hold_while_the_review_is_pending() {
         let mut monitor = autonomous_state();

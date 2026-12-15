@@ -8741,6 +8741,7 @@ fn fence_next_issue_monitor_effect_with_permit(
 #[derive(Debug)]
 enum IssueMonitorEffectOutcome {
     VolatileDenied,
+    RetiredReviewMutation,
     Claim(
         gwt_github::client::OwnerMutationResult<gwt_github::issue_auto_claim::ClaimAcquireOutcome>,
     ),
@@ -9279,40 +9280,17 @@ fn execute_issue_monitor_effect(
                 Err(error) => Err(OwnerMutationError::PreSubmit(ApiError::Network(error))),
             })
         }
-        crate::IssueMonitorEffectPayload::ArmAutoMerge {
-            pr_number,
-            reviewed_sha,
+        // Issue #8630: drain legacy intents without touching GitHub, even after restart.
+        crate::IssueMonitorEffectPayload::ArmAutoMerge { .. } => {
+            IssueMonitorEffectOutcome::RetiredReviewMutation
+        }
+        crate::IssueMonitorEffectPayload::DisarmAutoMerge {
+            compensates_effect_id,
             ..
-        } => {
-            let Some(remote) = gwt_git::pr_status::fetch_pr_auto_merge_remote_state(
-                &scope.project_root,
-                *pr_number,
-            ) else {
-                return IssueMonitorEffectOutcome::AutoMerge(
-                    gwt_git::pr_status::AutoMergeMutationOutcome::RemoteOutcomeUnknown(
-                        "auto-merge readback unavailable".to_string(),
-                    ),
-                );
-            };
-            if authority_current && allow_submit {
-                IssueMonitorEffectOutcome::AutoMerge(gwt_git::pr_status::arm_pr_auto_merge(
-                    &scope.project_root,
-                    *pr_number,
-                    reviewed_sha,
-                    &remote,
-                ))
-            } else {
-                let outcome = match remote {
-                    gwt_git::pr_status::PrAutoMergeRemoteState::Open {
-                        auto_merge_requested: true,
-                        ..
-                    } => gwt_git::pr_status::AutoMergeMutationOutcome::AlreadyTargetState,
-                    _ => gwt_git::pr_status::AutoMergeMutationOutcome::PreSubmit(
-                        "auto-merge submission is not currently permitted".to_string(),
-                    ),
-                };
-                IssueMonitorEffectOutcome::AutoMerge(outcome)
-            }
+        } if compensates_effect_id.starts_with("review-hold:")
+            || compensates_effect_id.starts_with("review-fail:") =>
+        {
+            IssueMonitorEffectOutcome::RetiredReviewMutation
         }
         crate::IssueMonitorEffectPayload::SettleMergedIssue { .. } => {
             if !authority_current {
@@ -9605,6 +9583,10 @@ fn try_commit_issue_monitor_effect_result(
                 }
             }
             match (&completed.effect.payload, completed.outcome) {
+                (_, IssueMonitorEffectOutcome::RetiredReviewMutation) => {
+                    let _ = candidate.complete_pending_effect(&key);
+                    settled = true;
+                }
                 (
                     crate::IssueMonitorEffectPayload::RerunFailedCi { issue_number, .. },
                     IssueMonitorEffectOutcome::CiRerun(outcome),
@@ -10369,7 +10351,6 @@ fn scan_issue_monitor_with_runtime_reconciliation(
         timing.next("review-check");
         crate::issue_monitor_review_check::publish_review_checks(
             &monitor,
-            &loaded.issues,
             &format!("{owner}/{repo}"),
             &scope.project_root,
             open_pr_inventory
@@ -13723,6 +13704,15 @@ if [ "$GWT_FAKE_GH_MODE" = "claim_probe_rate_limited" ]; then
       ;;
   esac
 fi
+# Issue #8630: queue membership now runs the admission checks for these fixtures.
+case "$GWT_FAKE_GH_MODE" in
+  open_pr_inventory | open_pr_readback_hang | terminal_hold_merged | terminal_hold_closed | terminal_hold_other_unknown | partial_hold_timeline)
+    case "$*" in
+      *"/branches/"*"/protection"*)
+        printf '%s\n' '{"required_status_checks":{"contexts":["build"]},"restrictions":null,"allow_force_pushes":{"enabled":false}}'
+        exit 0 ;;
+    esac ;;
+esac
 if [ "$GWT_FAKE_GH_MODE" = "open_pr_inventory" ]; then
   # Issue #3963: every gh call is journaled so a test can prove the open-PR
   # readback is ONE inventory call per scan, not one call per candidate branch.
@@ -13786,7 +13776,7 @@ case "$GWT_FAKE_GH_MODE" in
         printf '%s\n' '{"data":{"repository":{"i43":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next-page"}}},"i44":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
         exit 0 ;;
     esac
-    printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
+    printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"## Acceptance Criteria\n- [ ] AC-1: ready","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
     exit 0
     ;;
 esac
@@ -13799,7 +13789,7 @@ if [ "$GWT_FAKE_GH_MODE" = "open_pr_readback_hang" ]; then
       exit 0
       ;;
   esac
-  printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
+  printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"## Acceptance Criteria\n- [ ] AC-1: ready","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "issue_list_fail" ]; then
@@ -20472,7 +20462,9 @@ exit 0
             .expect("a degraded scan still reports why");
         assert!(last_error.contains("open-pr-readback"), "{last_error}");
         assert!(
-            last_error.contains("1 implementing candidate"),
+            // The inventory covers both the existing Implementing issue (#43)
+            // and the queued Idle candidate (#44) before launch.
+            last_error.contains("2 implementing candidates"),
             "{last_error}"
         );
         assert!(
@@ -20521,7 +20513,7 @@ exit 0
             serde_json::json!({
                 "number": number,
                 "title": title,
-                "body": "Issue body",
+                "body": "## Acceptance Criteria\n- [ ] AC-1: ready",
                 "labels": [{"name": "bug"}],
                 "state": "OPEN",
                 "url": format!("https://example.test/issues/{number}"),
@@ -23548,14 +23540,14 @@ exit 0
                 autonomous_mode: true,
                 effect_authority_epoch: 7,
                 pending_effects: vec![crate::PendingIssueMonitorEffect {
-                    effect_id: "arm:42:99:abc:7".to_string(),
+                    effect_id: "disarm:arm:42:99:abc:7:7".to_string(),
                     authority_epoch: 7,
                     attempt: 1,
                     state: crate::IssueMonitorEffectState::Attempting,
-                    payload: crate::IssueMonitorEffectPayload::ArmAutoMerge {
+                    payload: crate::IssueMonitorEffectPayload::DisarmAutoMerge {
                         issue_number: 42,
                         pr_number: 99,
-                        reviewed_sha: "abc".to_string(),
+                        compensates_effect_id: "arm:42:99:abc:7".into(),
                     },
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -23636,12 +23628,11 @@ exit 0
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serializes process-wide fake-gh environment
-    async fn worker_off_during_blocked_arm_serializes_compensating_disarm() {
+    async fn worker_off_during_legacy_arm_replay_serializes_compensating_disarm() {
         let _prefs_budget = pin_prefs_hang_guard();
-        // SPEC #3200 Phase 7 Scenarios 30-31: OFF commits while an already
-        // started arm command is blocked. The old command may still succeed,
-        // but its exact result cannot enter delivery; one durable disarm must
-        // run afterward on the same single-flight effect lane.
+        // A previous daemon may have submitted this Attempting request.
+        // Pause recovery at the executor boundary. OFF must compensate the
+        // old submission once without ever replaying the arm operation.
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -23669,10 +23660,6 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ "$4" = "--auto" ]; then
   printf '%s\n' 'arm' >> "$GWT_FAKE_EFFECT_CALLS"
-  : > "$GWT_FAKE_ARM_STARTED"
-  while [ ! -f "$GWT_FAKE_ARM_RELEASE" ]; do
-    sleep 0.02
-  done
   : > "$GWT_FAKE_ARM_DONE"
   exit 0
 fi
@@ -23694,8 +23681,11 @@ exit 1
         let effect_calls = temp.path().join("effect-calls");
         let _path = prepend_fake_gh_to_path(&fake_gh);
         let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
-        let _arm_started = ScopedEnvOverride::set("GWT_FAKE_ARM_STARTED", &arm_started);
-        let _arm_release = ScopedEnvOverride::set("GWT_FAKE_ARM_RELEASE", &arm_release);
+        let _arm_started =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &arm_started);
+        let _arm_release =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &arm_release);
+        fs::write(&arm_done, b"already armed").expect("simulate the old daemon submission");
         let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
         let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
         let _effect_calls = ScopedEnvOverride::set("GWT_FAKE_EFFECT_CALLS", &effect_calls);
@@ -23832,7 +23822,7 @@ exit 1
         }
         let settled = crate::load_issue_monitor_prefs(&prefs_path).expect("reload settled prefs");
         let calls = fs::read_to_string(&effect_calls).expect("read effect calls");
-        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["arm", "disarm"]);
+        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["disarm"]);
         assert!(!settled.autonomous_mode);
         assert_eq!(settled.effect_authority_epoch, 8);
         assert_eq!(
@@ -25559,7 +25549,7 @@ exit 1
     }
 
     #[test]
-    fn startup_marker_revokes_attempting_grant_and_persists_compensation() {
+    fn issue_8630_startup_retires_attempting_arm_before_compensation() {
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         let arm = crate::PendingIssueMonitorEffect {
@@ -25587,8 +25577,7 @@ exit 1
         super::persist_issue_monitor_shutdown_revoke_marker(&prefs_path)
             .expect("persist shutdown marker");
 
-        // Issue #4199: revocation and compensation must commit before their
-        // contents are asserted; a retained fence after timeout proves neither.
+        // Check the durable journal after the startup fence is replaced.
         let loaded = {
             let _budget = super::ScopedIssueMonitorPrefsTimeout::set(HANG_GUARD);
             super::load_issue_monitor_state_for_daemon(
@@ -25601,19 +25590,10 @@ exit 1
         assert!(loaded.authority_lease.is_some());
         let replayed = crate::load_issue_monitor_prefs(&prefs_path).expect("reload replayed prefs");
         assert_eq!(replayed.effect_authority_epoch, 8);
-        assert!(replayed.pending_effects.iter().any(|effect| matches!(
-            &effect.payload,
-            crate::IssueMonitorEffectPayload::DisarmAutoMerge {
-                compensates_effect_id,
-                ..
-            } if compensates_effect_id == "arm:42:99:abc:7"
-        )));
-        assert!(replayed.pending_effects.iter().all(|effect| {
-            !matches!(
-                effect.payload,
-                crate::IssueMonitorEffectPayload::ArmAutoMerge { .. }
-            ) || effect.authority_epoch < replayed.effect_authority_epoch
-        }));
+        assert!(
+            replayed.pending_effects.is_empty(),
+            "no arm or compensating disarm"
+        );
         assert!(matches!(
             crate::load_issue_monitor_authority_fence(&prefs_path)
                 .expect("load replacement authority fence"),
@@ -29486,7 +29466,7 @@ exit 1
 
     #[test]
     #[allow(clippy::await_holding_lock)]
-    fn replayed_arm_with_advanced_head_compensates_before_settling() {
+    fn replayed_review_arm_is_retired_without_changing_github() {
         let _prefs_budget = pin_prefs_hang_guard();
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -29589,9 +29569,7 @@ exit 1
             super::execute_issue_monitor_effect(&scope, &arm, true, true, "2026-07-27T00:00:00Z");
         assert!(matches!(
             arm_outcome,
-            super::IssueMonitorEffectOutcome::AutoMerge(
-                gwt_git::pr_status::AutoMergeMutationOutcome::HeadChanged { .. }
-            )
+            super::IssueMonitorEffectOutcome::RetiredReviewMutation
         ));
         assert!(!arm_marker.exists(), "replay must not resend arm");
         assert!(commit_effect_result_for_test(
@@ -29604,44 +29582,8 @@ exit 1
             },
         ));
 
-        let disarm = super::fence_next_issue_monitor_effect(&prefs_path, &mut monitor)
-            .expect("HEAD change prepares durable disarm");
-        assert!(matches!(
-            &disarm.payload,
-            crate::IssueMonitorEffectPayload::DisarmAutoMerge {
-                compensates_effect_id,
-                ..
-            } if compensates_effect_id == &arm.effect_id
-        ));
-        let disarm_outcome = super::execute_issue_monitor_effect(
-            &scope,
-            &disarm,
-            true,
-            true,
-            "2026-07-27T00:00:01Z",
-        );
-        assert!(
-            disarm_marker.exists(),
-            "compensation must disable auto-merge"
-        );
-        assert!(commit_effect_result_for_test(
-            &prefs_path,
-            &mut monitor,
-            super::CompletedIssueMonitorEffect {
-                effect: disarm,
-                outcome: disarm_outcome,
-                completed_at: "2026-07-27T00:00:01Z".to_string(),
-            },
-        ));
-
         assert!(monitor.pending_effects().is_empty());
-        // Issue #3944 AC-3 / #4726: the moved HEAD requeued the Issue for a
-        // re-review. The compensating disarm succeeding while the mode is ON
-        // must not then park it as if the kill switch had fired.
-        assert_eq!(
-            monitor.autonomous_record(42).map(|record| record.phase),
-            Some(crate::AutonomousPhase::Idle)
-        );
+        assert!(!disarm_marker.exists());
     }
 
     #[test]
@@ -31011,10 +30953,6 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  : > "$GWT_FAKE_EFFECT_STARTED"
-  while [ ! -f "$GWT_FAKE_EFFECT_RELEASE" ]; do
-    sleep 0.02
-  done
   if [ -f "$GWT_FAKE_ARM_DONE" ] && [ ! -f "$GWT_FAKE_DISARM_DONE" ]; then
     printf '%s\n' '{"state":"OPEN","headRefOid":"abc","autoMergeRequest":{"enabledAt":"2026-07-27T00:00:00Z"},"mergeCommit":null}'
   else
@@ -31042,8 +30980,10 @@ exit 1
         let disarm_done = temp.path().join("disarm-done");
         let _path = prepend_fake_gh_to_path(&fake_gh);
         let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
-        let _started = ScopedEnvOverride::set("GWT_FAKE_EFFECT_STARTED", &effect_started);
-        let _release = ScopedEnvOverride::set("GWT_FAKE_EFFECT_RELEASE", &effect_release);
+        let _started =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+        let _release =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
         let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
         let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
 
