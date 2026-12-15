@@ -334,7 +334,7 @@ mod tests {
         // Initialize both ICE clocks before choosing the next deadline.
         host.handle_input(Input::Timeout(now))?;
         browser.handle_input(Input::Timeout(now)).unwrap();
-        for _ in 0..256 {
+        for _ in 0..4096 {
             let output = host.poll_output()?;
             if let Some(result) = observe(host, browser, &output) {
                 return Ok(Some(result));
@@ -847,6 +847,267 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(restored_output, output_bytes);
+    }
+
+    #[test]
+    fn pumps_queued_terminal_events_in_order_and_resumes_after_backpressure() {
+        use std::{
+            cell::Cell,
+            sync::{Arc, RwLock},
+        };
+
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+        use serde_json::Value;
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{MobileReadPump, MobileReadPumpStatus, MobileReadSendError},
+            pane_runtime::OUTPUT_BATCH_MAX_BYTES,
+            project_transport::{ClientHub, ClientScope, OutboundEvent},
+            protocol::BackendEvent,
+        };
+
+        const NOW: u64 = 1_000_000;
+        const PANE: &str = "claude-1";
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let queue = hub.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = hub.capture_project_binding("phone").unwrap();
+        let pane_allowed = Cell::new(true);
+        let allows_pane = |id: &str| pane_allowed.get() && id == PANE;
+
+        let bytes = |seed: usize, len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|index| (index ^ seed ^ (index >> 7)) as u8)
+                .collect()
+        };
+        let output = |data: &[u8]| {
+            OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalOutput {
+                    id: PANE.into(),
+                    data_base64: STANDARD.encode(data),
+                },
+            )
+        };
+        let preview = |id: &str, text: &str| BackendEvent::TerminalPreview {
+            id: id.into(),
+            text: text.into(),
+        };
+        let first_output = bytes(1, OUTPUT_BATCH_MAX_BYTES);
+        let second_output = bytes(2, OUTPUT_BATCH_MAX_BYTES);
+        let terminal_snapshot = BackendEvent::TerminalSnapshot {
+            id: PANE.into(),
+            data_base64: STANDARD.encode(bytes(3, 10_000)),
+        };
+        // Together these exceed the 128 KiB SCTP send buffer.
+        hub.dispatch(vec![
+            output(&first_output),
+            OutboundEvent::reply(
+                "phone",
+                BackendEvent::TerminalOutput {
+                    id: PANE.into(),
+                    data_base64: STANDARD.encode(b"direct reply"),
+                },
+            ),
+            OutboundEvent::project(project.clone(), terminal_snapshot.clone()),
+            OutboundEvent::project(project.clone(), preview("other-pane", "hidden")),
+            output(&second_output),
+            OutboundEvent::project(project.clone(), preview(PANE, "phase-a")),
+        ]);
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut connection = None;
+        let mut pump = MobileReadPump::new(project.clone());
+        let mut statuses = Vec::new();
+        let mut phase = 0;
+        let mut received = Vec::new();
+        let mut cut_output = Vec::new();
+        drive_with_browser_events::<()>(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, host_output| {
+                if connection.is_none() {
+                    if !matches!(host_output, Output::Event(Event::ChannelOpen(_, _))) {
+                        return None;
+                    }
+                    let peer = host.peer_binding().unwrap();
+                    let session = {
+                        let mut auth = authorization.write().unwrap();
+                        auth.claim_reconnect(device.id(), host.connection_id, NOW)
+                            .unwrap();
+                        let challenge = auth
+                            .challenge_peer_bound(device.id(), &project, &peer, NOW)
+                            .unwrap();
+                        let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                        auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), NOW)
+                            .unwrap()
+                    };
+                    connection = Some(MobileConnection::new(authorization.clone(), session));
+                }
+                let connection = connection.as_ref().unwrap();
+                let mut pump_once = |pump: &mut MobileReadPump| {
+                    pump.pump(&queue, host, connection, &client, || NOW, allows_pane)
+                };
+                match phase {
+                    // Phase A: every admitted event arrives in queue order.
+                    0 => {
+                        let status = pump_once(&mut pump).unwrap();
+                        statuses.push(status);
+                        if status == MobileReadPumpStatus::Idle {
+                            assert!(statuses.contains(&MobileReadPumpStatus::Backpressure));
+                            phase = 1;
+                        }
+                    }
+                    // Start phase B with an empty send buffer so the first
+                    // frames fit before backpressure.
+                    1 => {
+                        let channel = host.channel_id.unwrap();
+                        if host.rtc.channel(channel).unwrap().buffered_amount() == 0 {
+                            let (cut_first, cut_second) = (
+                                bytes(4, OUTPUT_BATCH_MAX_BYTES),
+                                bytes(5, OUTPUT_BATCH_MAX_BYTES),
+                            );
+                            hub.dispatch(vec![output(&cut_first), output(&cut_second)]);
+                            cut_output = [cut_first, cut_second].concat();
+                            hub.dispatch(vec![OutboundEvent::project(
+                                project.clone(),
+                                preview(PANE, "withdrawn"),
+                            )]);
+                            phase = 2;
+                        }
+                    }
+                    // Phase B: withdrawing the pane discards the rest.
+                    2 => {
+                        if pump_once(&mut pump).unwrap() == MobileReadPumpStatus::Backpressure {
+                            pane_allowed.set(false);
+                            assert_eq!(pump_once(&mut pump), Ok(MobileReadPumpStatus::Idle));
+                            pane_allowed.set(true);
+                            hub.dispatch(vec![OutboundEvent::project(
+                                project.clone(),
+                                preview(PANE, "phase-b"),
+                            )]);
+                            phase = 3;
+                        }
+                    }
+                    3 => {
+                        if pump_once(&mut pump).unwrap() == MobileReadPumpStatus::Idle {
+                            // Phase C: dropped output marks only admitted panes.
+                            let flood = (0..300)
+                                .map(|index| {
+                                    let id = if index % 2 == 0 { PANE } else { "other-pane" };
+                                    OutboundEvent::project(
+                                        project.clone(),
+                                        BackendEvent::TerminalOutput {
+                                            id: id.into(),
+                                            data_base64: STANDARD.encode(b"x"),
+                                        },
+                                    )
+                                })
+                                .collect();
+                            hub.dispatch(flood);
+                            phase = 4;
+                        }
+                    }
+                    4 => {
+                        let drained = pump_once(&mut pump).unwrap();
+                        if drained == MobileReadPumpStatus::Idle {
+                            assert_eq!(pump.take_repair_panes(), vec![PANE.to_string()]);
+                            assert!(pump.take_repair_panes().is_empty());
+                            // Phase D: a revoked device receives nothing.
+                            authorization.write().unwrap().revoke(device.id()).unwrap();
+                            hub.dispatch(vec![OutboundEvent::project(
+                                project.clone(),
+                                preview(PANE, "revoked"),
+                            )]);
+                            assert_eq!(
+                                pump_once(&mut pump),
+                                Err(MobileReadSendError::Authorization(
+                                    AuthorizationError::Revoked
+                                ))
+                            );
+                            hub.unregister("phone");
+                            assert_eq!(pump_once(&mut pump), Ok(MobileReadPumpStatus::Closed));
+                            phase = 5;
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            },
+            |event| {
+                if let Event::ChannelData(data) = event {
+                    assert!(!data.binary);
+                    assert!(data.data.len() <= MAX_FRAME_BYTES);
+                    received.push(serde_json::from_slice::<Value>(&data.data).unwrap());
+                }
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(phase, 5, "the pump did not reach the final phase");
+
+        let mut frames = received.into_iter().peekable();
+        let take_output = |frames: &mut std::iter::Peekable<std::vec::IntoIter<Value>>| {
+            let mut restored = Vec::new();
+            while let Some(frame) =
+                frames.next_if(|frame: &Value| frame["kind"] == "terminal_output")
+            {
+                assert_eq!(frame["id"], PANE);
+                STANDARD
+                    .decode_vec(frame["data_base64"].as_str().unwrap(), &mut restored)
+                    .unwrap();
+            }
+            restored
+        };
+        assert_eq!(take_output(&mut frames), first_output);
+        let mut snapshot_bytes = Vec::new();
+        let mut snapshot_id = None;
+        while let Some(frame) = frames.next_if(|frame| frame["type"] == "snapshot_chunk") {
+            let id = frame["snapshot_id"].as_str().unwrap().to_owned();
+            assert_eq!(*snapshot_id.get_or_insert_with(|| id.clone()), id);
+            STANDARD
+                .decode_vec(frame["data_base64"].as_str().unwrap(), &mut snapshot_bytes)
+                .unwrap();
+        }
+        assert_eq!(
+            snapshot_bytes,
+            serde_json::to_vec(&terminal_snapshot).unwrap()
+        );
+        assert_eq!(take_output(&mut frames), second_output);
+        let preview_value = |text| serde_json::to_value(preview(PANE, text)).unwrap();
+        assert_eq!(frames.next(), Some(preview_value("phase-a")));
+        let cut = take_output(&mut frames);
+        assert!(!cut.is_empty() && cut.len() < cut_output.len());
+        assert!(cut_output.starts_with(&cut));
+        assert_eq!(frames.next(), Some(preview_value("phase-b")));
+        let flood: Vec<_> = frames.collect();
+        assert!(!flood.is_empty());
+        assert!(flood.iter().all(|frame| frame["kind"] == "terminal_output"
+            && frame["id"] == PANE
+            && frame["data_base64"] == "eA=="));
     }
 
     // A browser that heeds the Host answer cannot send an oversized frame, so
