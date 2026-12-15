@@ -12,7 +12,7 @@ use crate::{
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
-    project_transport::ClientProjectBinding,
+    project_transport::{ClientProjectBinding, ClientQueue, DrainStep},
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
 
@@ -452,6 +452,113 @@ impl MobileReadDelivery {
                 }))
             })?
             .ok_or(MobileReadSendError::Scope)?
+    }
+}
+
+/// Outcome of one `MobileReadPump::pump` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileReadPumpStatus {
+    /// Nothing is pending and the queue is currently empty.
+    Idle,
+    /// The channel refused a frame. The next call retries the same frame.
+    Backpressure,
+    /// The Host closed the client queue.
+    Closed,
+}
+
+/// Writes one mobile client's queued terminal events to its DataChannel.
+/// Events outside the authorized Project and panes are discarded unsent.
+/// Its terminal snapshots use `queue-` IDs; other snapshots on the same
+/// connection must use a different prefix.
+pub struct MobileReadPump {
+    project: ProjectKey,
+    pending: Option<(MobileReadDelivery, usize)>,
+    next_snapshot: u64,
+    repair_panes: Vec<String>,
+}
+
+impl MobileReadPump {
+    /// Create the pump of one connection authorized for `project`.
+    pub fn new(project: ProjectKey) -> Self {
+        Self {
+            project,
+            pending: None,
+            next_snapshot: 0,
+            repair_panes: Vec::new(),
+        }
+    }
+
+    /// Send until backpressure, an empty queue, or close. A delivery whose
+    /// pane scope ends mid-way is discarded. An authorization or transport
+    /// error discards the pending delivery and is returned to the caller,
+    /// which must stop using this connection.
+    pub fn pump(
+        &mut self,
+        queue: &ClientQueue,
+        peer: &mut HostWebRtcPeer,
+        connection: &MobileConnection,
+        client: &ClientProjectBinding,
+        mut now: impl FnMut() -> u64,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<MobileReadPumpStatus, MobileReadSendError> {
+        loop {
+            if let Some((delivery, index)) = &mut self.pending {
+                match delivery.try_send_frame(
+                    *index,
+                    peer,
+                    connection,
+                    client,
+                    &mut now,
+                    &allows_pane,
+                ) {
+                    Ok(true) => {
+                        *index += 1;
+                        if *index == delivery.frame_count() {
+                            self.pending = None;
+                        }
+                    }
+                    Ok(false) => return Ok(MobileReadPumpStatus::Backpressure),
+                    Err(MobileReadSendError::Scope) => self.pending = None,
+                    Err(error) => {
+                        self.pending = None;
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
+            let (payload, source_project, repair_panes) = match queue.try_next() {
+                None => return Ok(MobileReadPumpStatus::Idle),
+                Some(DrainStep::Closed(_)) => return Ok(MobileReadPumpStatus::Closed),
+                Some(DrainStep::Message {
+                    payload,
+                    source_project,
+                    repair_panes,
+                    ..
+                }) => (payload, source_project, repair_panes),
+            };
+            for pane in repair_panes {
+                if allows_pane(&pane) && !self.repair_panes.contains(&pane) {
+                    self.repair_panes.push(pane);
+                }
+            }
+            let snapshot_id = format!("queue-{}", self.next_snapshot);
+            self.next_snapshot += 1;
+            if let Ok(delivery) = MobileReadDelivery::from_queued_terminal(
+                &payload,
+                source_project.as_deref(),
+                &snapshot_id,
+                &self.project,
+                &allows_pane,
+            ) {
+                self.pending = Some((delivery, 0));
+            }
+        }
+    }
+
+    /// Admitted panes whose queued output was dropped. The caller requests a
+    /// terminal snapshot for each to repair the mobile screen.
+    pub fn take_repair_panes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.repair_panes)
     }
 }
 
