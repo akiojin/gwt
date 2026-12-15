@@ -1887,13 +1887,13 @@ impl IssueMonitorPrefs {
     /// Preserve explicit OFF cancellation and other independent disarms.
     fn recover_fenced_authority(&mut self) -> Option<u64> {
         if self.enabled && self.autonomous_mode {
-            self.pending_effects.retain(|effect| match &effect.payload {
-                IssueMonitorEffectPayload::ArmAutoMerge { .. } => false,
-                IssueMonitorEffectPayload::DisarmAutoMerge {
-                    compensates_effect_id,
-                    ..
-                } => !compensates_effect_id.starts_with("arm:"),
-                _ => true,
+            // A previously persisted disarm can be an OFF compensation even
+            // after re-enabling. Its source ID cannot distinguish that case.
+            self.pending_effects.retain(|effect| {
+                !matches!(
+                    effect.payload,
+                    IssueMonitorEffectPayload::ArmAutoMerge { .. }
+                )
             });
         }
         self.advance_effect_authority_epoch()
@@ -45382,6 +45382,44 @@ mod tests {
             .expect("the exact Attempting result is accepted");
         assert_eq!(completed.effect_id, "arm-7");
         assert!(attempting.pending_effects.is_empty());
+    }
+
+    #[test]
+    fn issue_8630_recovery_preserves_off_disarm_after_mode_is_reenabled() {
+        let mut prefs = IssueMonitorPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            effect_authority_epoch: 7,
+            pending_effects: vec![pending_arm_effect(
+                "arm:7:99:abc123:7",
+                7,
+                1,
+                IssueMonitorEffectState::Attempting,
+            )],
+            ..IssueMonitorPrefs::default()
+        };
+        let mut cold = prefs.clone();
+        cold.recover_fenced_authority().unwrap();
+        assert!(cold.pending_effects.is_empty());
+
+        prefs
+            .set_autonomous_mode_with_effect_revocation(false)
+            .unwrap();
+        prefs
+            .set_autonomous_mode_with_effect_revocation(true)
+            .unwrap();
+        prefs.recover_fenced_authority().unwrap();
+        assert!(matches!(
+            prefs.pending_effects.as_slice(),
+            [PendingIssueMonitorEffect {
+                payload: IssueMonitorEffectPayload::DisarmAutoMerge {
+                    issue_number: 7,
+                    pr_number: 99,
+                    ..
+                },
+                ..
+            }]
+        ));
     }
 
     #[test]

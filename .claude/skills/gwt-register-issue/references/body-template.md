@@ -120,6 +120,6 @@ FR-002, …) — gaps cause a Format validation issue.>
   Japanese headings.
 - Placing `- [ ] AC-N:` lines under `## 成功基準` instead of `## 受け入れ基準`.
   The Monitor never scans 成功基準, so the SPEC is not autonomy-eligible
-  (Issue #3873). If it already happened, fix the body and run
-  `issue.monitor.requeue`; a body edit alone is not re-evaluated.
+  (Issue #3873). Fix the body, then check `issue.monitor.status` after
+  the next enabled scan. Only requeue an Issue that has a hold.
 - Forgetting to keep H1 in sync with the GitHub Issue title argument.
