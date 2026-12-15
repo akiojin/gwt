@@ -122,6 +122,8 @@ pub enum MobileReadError {
     TooLarge,
     #[error("invalid mobile terminal output encoding")]
     InvalidTerminalOutput,
+    #[error("queued mobile read payload is not a terminal event")]
+    UnsupportedEvent,
     #[error("cannot serialize mobile read event: {0}")]
     Serialize(#[from] serde_json::Error),
 }
@@ -373,6 +375,51 @@ impl MobileReadDelivery {
         })
     }
 
+    /// Prepare one terminal event materialized by `ClientQueue`. Only a
+    /// Host-supplied `source_project` admits the payload; without it the payload
+    /// is not parsed. `snapshot_id` is used only for a terminal snapshot.
+    pub fn from_queued_terminal(
+        payload: &str,
+        source_project: Option<&ProjectKey>,
+        snapshot_id: &str,
+        authorized_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileReadError> {
+        let Some(source_project) = source_project.filter(|source| *source == authorized_project)
+        else {
+            return Err(MobileReadError::NotAllowed);
+        };
+        if payload.len() > MAX_SNAPSHOT_BYTES {
+            return Err(MobileReadError::TooLarge);
+        }
+        // Serde's internally tagged enums also accept positional arrays.
+        if !payload.trim_start().starts_with('{') {
+            return Err(MobileReadError::UnsupportedEvent);
+        }
+        let (authorized, source) = (authorized_project, source_project);
+        match serde_json::from_str(payload).map_err(|_| MobileReadError::UnsupportedEvent)? {
+            QueuedTerminalEvent::Output { id, data_base64 } => Self::from_terminal_output(
+                &BackendEvent::TerminalOutput { id, data_base64 },
+                authorized,
+                source,
+                allows_pane,
+            ),
+            QueuedTerminalEvent::Snapshot { id, data_base64 } => Self::from_terminal_snapshot(
+                &BackendEvent::TerminalSnapshot { id, data_base64 },
+                snapshot_id,
+                authorized,
+                source,
+                allows_pane,
+            ),
+            QueuedTerminalEvent::Preview { id, text } => Self::from_terminal_preview(
+                &BackendEvent::TerminalPreview { id, text },
+                authorized,
+                source,
+                allows_pane,
+            ),
+        }
+    }
+
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -406,6 +453,18 @@ impl MobileReadDelivery {
             })?
             .ok_or(MobileReadSendError::Scope)?
     }
+}
+
+/// The terminal events of the `BackendEvent` wire admitted from a queue payload.
+#[derive(Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum QueuedTerminalEvent {
+    #[serde(rename = "terminal_output")]
+    Output { id: String, data_base64: String },
+    #[serde(rename = "terminal_snapshot")]
+    Snapshot { id: String, data_base64: String },
+    #[serde(rename = "terminal_preview")]
+    Preview { id: String, text: String },
 }
 
 /// Decoded payload. The caller supplies the authenticated session and Project
@@ -476,12 +535,14 @@ mod tests {
 
     use super::{
         allows_backend_event, build_mobile_snapshot, decode_command, encode_mobile_snapshot,
-        MobileCommand, MobileSnapshotError,
+        MobileCommand, MobileReadDelivery, MobileReadError, MobileSnapshotError, FRAME_CHUNK_BYTES,
+        MAX_SNAPSHOT_BYTES,
     };
     use crate::{
         mobile_host::transport::MAX_FRAME_BYTES,
         persistence::{default_workspace_state, ProjectKind, WindowPlacement},
         project_runtime::agent_dispatch::collect_running_agents,
+        project_transport::{ClientHub, ClientScope, DrainStep, OutboundEvent},
         protocol::{
             AppStateView, BackendEvent, HubStateView, ProjectExecutionStatusView, ProjectTabView,
             RecentProjectView, RunningAgentSummary, WorkspaceHistoryView, WorkspaceView,
@@ -808,6 +869,151 @@ mod tests {
         ] {
             assert!(decode_command(frame.as_bytes(), false).is_err(), "{frame}");
         }
+    }
+
+    #[test]
+    fn queued_terminal_events_become_the_typed_delivery_frames() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let queue = hub.register_scoped("client".into(), ClientScope::Project(project.clone()));
+        let allows = |id: &str| id == "pane-1";
+        let output = BackendEvent::TerminalOutput {
+            id: "pane-1".into(),
+            data_base64: STANDARD.encode(vec![b'a'; FRAME_CHUNK_BYTES + 1]),
+        };
+        let snapshot = BackendEvent::TerminalSnapshot {
+            id: "pane-1".into(),
+            data_base64: "QUJD".into(),
+        };
+        let preview = BackendEvent::TerminalPreview {
+            id: "pane-1".into(),
+            text: "日本\"\n".into(),
+        };
+        hub.dispatch(vec![
+            OutboundEvent::project(project.clone(), output.clone()),
+            OutboundEvent::project(project.clone(), snapshot.clone()),
+            OutboundEvent::project(project.clone(), preview.clone()),
+            OutboundEvent::reply(
+                "client",
+                BackendEvent::TerminalPreview {
+                    id: "pane-3".into(),
+                    text: "direct".into(),
+                },
+            ),
+        ]);
+        let next = || {
+            let Some(DrainStep::Message {
+                payload,
+                source_project,
+                ..
+            }) = queue.try_next()
+            else {
+                panic!("expected a queued terminal event");
+            };
+            (payload, source_project)
+        };
+
+        let typed = [
+            MobileReadDelivery::from_terminal_output(&output, &project, &project, allows).unwrap(),
+            MobileReadDelivery::from_terminal_snapshot(
+                &snapshot,
+                "snapshot-1",
+                &project,
+                &project,
+                allows,
+            )
+            .unwrap(),
+            MobileReadDelivery::from_terminal_preview(&preview, &project, &project, allows)
+                .unwrap(),
+        ];
+        assert_eq!(typed[0].frame_count(), 2);
+        for expected in typed {
+            let (payload, source) = next();
+            let queued = MobileReadDelivery::from_queued_terminal(
+                &payload,
+                source.as_deref(),
+                "snapshot-1",
+                &project,
+                allows,
+            )
+            .unwrap();
+            assert_eq!(queued.project, expected.project);
+            assert_eq!(queued.pane_ids, expected.pane_ids);
+            assert_eq!(queued.frames, expected.frames);
+        }
+
+        let (payload, source) = next();
+        assert!(source.is_none());
+        assert!(matches!(
+            MobileReadDelivery::from_queued_terminal(&payload, None, "s", &project, |_| true),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(queue.try_next().is_none());
+    }
+
+    #[test]
+    fn rejects_queued_events_outside_the_terminal_scope() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let queued = |payload: &str, source: Option<&ProjectKey>| {
+            MobileReadDelivery::from_queued_terminal(payload, source, "s", &project, |id| {
+                id == "pane-1"
+            })
+        };
+        let preview = r#"{"kind":"terminal_preview","id":"pane-1","text":"a"}"#;
+        assert!(queued(preview, Some(&project)).is_ok());
+
+        // Without Host provenance the payload is never interpreted.
+        assert!(matches!(
+            queued("not json", None),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            queued(preview, Some(&foreign)),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            queued(
+                r#"{"kind":"terminal_preview","id":"pane-2","text":"a"}"#,
+                Some(&project)
+            ),
+            Err(MobileReadError::NotAllowed)
+        ));
+        for payload in [
+            r#"{"kind":"workspace_state","workspace":{}}"#,
+            r#"{"kind":"project_view_challenge","project_key":"0123456789abcdef","generation":1,"nonce":"n"}"#,
+            r#"{"kind":"terminal_preview","id":"pane-1","text":"a","project":"fedcba9876543210"}"#,
+            r#"{"kind":"terminal_output","id":"pane-1","data_base64":"YQ==","seq":1}"#,
+            r#"{"kind":"terminal_preview","id":"pane-1","text":"a","text":"b"}"#,
+            r#"{"kind":"terminal_preview","id":"pane-1"}"#,
+            r#"["terminal_preview","pane-1","a"]"#,
+            "not json",
+        ] {
+            assert!(
+                matches!(
+                    queued(payload, Some(&project)),
+                    Err(MobileReadError::UnsupportedEvent)
+                ),
+                "{payload}"
+            );
+        }
+
+        let oversized = format!(
+            r#"{{"kind":"terminal_snapshot","id":"pane-1","data_base64":"{}"}}"#,
+            "A".repeat(MAX_SNAPSHOT_BYTES)
+        );
+        assert!(matches!(
+            queued(&oversized, Some(&project)),
+            Err(MobileReadError::TooLarge)
+        ));
+        let preview = format!(
+            r#"{{"kind":"terminal_preview","id":"pane-1","text":"{}"}}"#,
+            "a".repeat(MAX_FRAME_BYTES)
+        );
+        assert!(matches!(
+            queued(&preview, Some(&project)),
+            Err(MobileReadError::TooLarge)
+        ));
     }
 
     #[test]
