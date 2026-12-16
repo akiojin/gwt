@@ -513,8 +513,6 @@ fn knowledge_list_item_monitor_projection_is_backward_compatible() {
         "related_work_count": 0,
         "related_session_count": 0,
         "match_score": null,
-        "phase": null,
-        "has_unknown_phase": false,
         "is_spec": false
     });
     let legacy_item: KnowledgeListItem =
@@ -536,8 +534,6 @@ fn knowledge_list_item_monitor_projection_is_backward_compatible() {
         related_work_count: 0,
         related_session_count: 0,
         match_score: None,
-        phase: None,
-        has_unknown_phase: false,
         is_spec: false,
         parent_spec: None,
         monitor_state: Some(MonitorInboxState::SourceExcluded),

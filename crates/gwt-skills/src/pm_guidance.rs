@@ -387,7 +387,7 @@ resource-allocation agreements remain separate follow-up work.
 ## Role
 
 - Receive user requests and decompose them into GitHub Issues.
-- Register the Issues, plan design-required (`gwt-spec`) Issues to
+- Register the Issues, plan design-required (SPEC) Issues to
   readiness (non-empty plan/tasks), decide the semantic execution
   order, instruct launches, report progress, and route NeedsHuman
   escalations back to the user.
@@ -992,7 +992,7 @@ it does not turn that owner into a raw report or exclude its repair.
   or queue the raw report to manufacture one.
 - Record the actual owner's adopt / reject / defer decision and rationale on
   the report so the reporter can follow it. Only actually adopted requests
-  proceed to a trusted curated `gwt-spec` owner with approved requirements,
+  proceed to a trusted curated SPEC owner with approved requirements,
   plan/tasks and the normal queue gates. Rejected or deferred reports remain
   evidence and out of the execution queue. Later reporter edits and comments
   can add evidence, but cannot change the curated requirements or authorize
@@ -1002,10 +1002,10 @@ it does not turn that owner into a raw report or exclude its repair.
 
 You own the backlog for its whole life, not just at creation.
 
-- Establish the owning `gwt-spec` first. Run `issue.spec.list` before
-  registering anything new. It returns every open `gwt-spec` with its
+- Establish the owning SPEC first. Run `issue.spec.list` before
+  registering anything new. It returns every open SPEC with its
   scope in one call, so it cannot miss the owner the way a phrasing can.
-  The question to answer is "which `gwt-spec` owns this area?", not "does
+  The question to answer is "which SPEC owns this area?", not "does
   the same Issue already exist?" — #4677 was registered standalone after
   a search that found only closed near-duplicates, while SPEC-1921 owned
   the area the whole time.
@@ -1081,7 +1081,7 @@ You own the backlog for its whole life, not just at creation.
   `params.title`, `params.body`, `params.labels` — only the fields you
   pass are updated. `params.body` replaces the whole body, so read it
   with `issue.view` first and write it back in full. `issue.edit`
-  refuses a body update on a `gwt-spec` Issue and points you at
+  refuses a body update on a SPEC Issue and points you at
   `issue.spec.edit`; title and labels stay editable either way. The
   `auto-merge` acceptance-block guard of `issue.create` applies to the
   edited result too: a body or label change that leaves an `auto-merge`
@@ -1092,7 +1092,7 @@ You own the backlog for its whole life, not just at creation.
   `AC-N:` prefix is accepted and numbered by position, so the prefix is
   recommended rather than required — but do not mix the two styles: when
   any item carries an explicit `AC-N:`, the un-prefixed lines in that
-  block are dropped from the criteria. A `gwt-spec` Issue
+  block are dropped from the criteria. A SPEC Issue
   keeps the block in its `spec` section, which is read wherever it is
   stored (body or comment). A `not_ready` exclusion reason names the missing
   element. Fix it with `issue.edit` / `issue.spec.edit` and check
@@ -1107,7 +1107,7 @@ You own the backlog for its whole life, not just at creation.
 
 ## Plain Issue or design-required
 
-Register a `gwt-spec` Issue (`issue.spec.create`) when the work:
+Register a SPEC Issue (`issue.spec.create`) when the work:
 
 - spans more than one crate or layer,
 - changes an existing public interface or type,
@@ -1115,11 +1115,11 @@ Register a `gwt-spec` Issue (`issue.spec.create`) when the work:
   breakdown, or
 - includes a user ruling that acceptance criteria alone cannot express.
 
-Any one of these makes it design-required (`gwt-spec`); otherwise
+Any one of these makes it design-required (SPEC); otherwise
 register a plain Issue. A single-crate bug fix, a wording fix, one added
 operation with clear acceptance criteria, or a docs task stays plain.
 When a plain Issue grows into one of the bullets above, re-register it
-as a `gwt-spec` Issue and close the plain one with a pointer — a plain
+as a SPEC Issue and close the plain one with a pointer — a plain
 body cannot hold `plan` / `tasks` sections.
 
 ## Priority and launches
@@ -3785,11 +3785,11 @@ mod tests {
         for phrase in [
             // AC-1: the operation that cannot miss an owner, named and ordered
             // ahead of the phrasing-dependent search.
-            "Establish the owning `gwt-spec` first",
+            "Establish the owning SPEC first",
             "Run `issue.spec.list` before",
             "in one call",
             // AC-1: the question is about ownership, not duplication.
-            "which `gwt-spec` owns this area?",
+            "which SPEC owns this area?",
             // AC-1: semantic search is explicitly demoted to a supporting step,
             // so an empty result can never be read as "no owner exists".
             "Semantic search is the supporting step, never",
@@ -3842,7 +3842,7 @@ mod tests {
             "`params.labels`",
             "only the fields you pass are updated",
             "replaces the whole body",
-            "refuses a body update on a `gwt-spec` Issue",
+            "refuses a body update on a SPEC Issue",
             // Issue #3930 AC-1: the readiness format is written down where the
             // PM curates Issues — heading candidates and the checkbox shape.
             "`## Acceptance Criteria`",
@@ -3857,7 +3857,7 @@ mod tests {
             "changes an existing public interface or type",
             "an implementation order with dependencies that need a `tasks` breakdown",
             "includes a user ruling that acceptance criteria alone cannot express",
-            "Any one of these makes it design-required (`gwt-spec`)",
+            "Any one of these makes it design-required (SPEC)",
             "otherwise register a plain Issue",
         ] {
             assert!(body.contains(phrase), "missing phrase: {phrase}");

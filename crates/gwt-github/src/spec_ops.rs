@@ -386,7 +386,7 @@ impl<C: IssueClient> SpecOps<C> {
     /// Create a brand-new SPEC.
     ///
     /// The caller provides the section map (keyed by section name) and any
-    /// additional labels. The `gwt-spec` label is always included. The call
+    /// additional labels. No label is implied. The call
     /// sequence is `create_issue` → `create_comment` × N (for sections routed
     /// to comments) → final `patch_body` to write the completed index map.
     pub fn create_spec(
@@ -409,7 +409,7 @@ impl<C: IssueClient> SpecOps<C> {
             &BTreeMap::new(),
         );
 
-        let mut labels: Vec<String> = vec!["gwt-spec".to_string()];
+        let mut labels: Vec<String> = Vec::new();
         for l in extra_labels {
             if !labels.iter().any(|existing| existing == l) {
                 labels.push(l.clone());
@@ -535,7 +535,7 @@ impl<C: IssueClient> SpecOps<C> {
         Ok(())
     }
 
-    /// Wrap a hand-written gwt-spec body (no header, no sections index) as
+    /// Wrap a hand-written SPEC body (no header, no sections index) as
     /// the `spec` section without changing its content (Issue #7825).
     ///
     /// The header and index are added in one guarded body PATCH; content

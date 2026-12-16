@@ -34,7 +34,7 @@ function knowledgeEntry(number, monitorState, queuePosition = null, options = {}
     title: `Issue ${number}`,
     state: options.state || "open",
     meta: "",
-    labels: options.isSpec ? ["gwt-spec"] : ["bug"],
+    labels: options.isSpec ? ["design"] : ["bug"],
     linked_branch_count: 0,
     related_work_count: 0,
     related_session_count: 0,

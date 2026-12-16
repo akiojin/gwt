@@ -255,13 +255,13 @@ pub use issue_monitor::{
 };
 pub use knowledge_bridge::{
     load_knowledge_bridge, load_knowledge_bridge_detail, refresh_knowledge_bridge_cache,
-    search_knowledge_bridge, search_knowledge_bridge_outcome, update_knowledge_phase,
-    KnowledgeBridgeView, KnowledgeDetailSection, KnowledgeDetailView, KnowledgeKind,
-    KnowledgeListItem, KnowledgeRelatedAgentView, KnowledgeRelatedSessionView,
-    KnowledgeRelatedWorkView, KnowledgeSearchOutcome, KnowledgeSemanticRetry, KnowledgeWorkRefView,
+    search_knowledge_bridge, search_knowledge_bridge_outcome, KnowledgeBridgeView,
+    KnowledgeDetailSection, KnowledgeDetailView, KnowledgeKind, KnowledgeListItem,
+    KnowledgeRelatedAgentView, KnowledgeRelatedSessionView, KnowledgeRelatedWorkView,
+    KnowledgeSearchOutcome, KnowledgeSemanticRetry, KnowledgeWorkRefView,
 };
 pub use launch_wizard::{
-    agent_setup_affordance, build_agent_options, build_builtin_agent_options, has_gwt_spec_label,
+    agent_setup_affordance, build_agent_options, build_builtin_agent_options,
     knowledge_launch_target_branch_name, load_agent_options, AgentOption, AgentSetupAffordance,
     AgentSetupKind, DockerWizardContext, LaunchTargetKind, LaunchWizardAction,
     LaunchWizardAgentSetupView, LaunchWizardAssigneeCandidate, LaunchWizardAssigneeView,

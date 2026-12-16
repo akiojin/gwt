@@ -200,7 +200,6 @@ pub(super) fn run_with_data<E: CliEnv>(
             action,
             labels,
             confirm_queue,
-            confirm_design_gate,
             confirm_auto_merge,
         } => run_issue_label(
             env,
@@ -208,7 +207,6 @@ pub(super) fn run_with_data<E: CliEnv>(
             action,
             labels,
             confirm_queue,
-            confirm_design_gate,
             confirm_auto_merge,
             out,
         )?,
@@ -4419,12 +4417,7 @@ fn run_monitor_verification_declare<E: CliEnv>(
             "verification declarations require an open owner".into(),
         ));
     }
-    let source = if entry
-        .snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    {
+    let source = if gwt_github::body::is_spec_body(&entry.snapshot.body) {
         if let Some(error) = entry.spec_parse_error {
             return Err(SpecOpsError::Validation(format!(
                 "cannot read SPEC acceptance: {error}"
@@ -6643,11 +6636,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
             .unwrap_or_default(),
         diff,
         merged_evidence: None,
-        linked_issue_kind: if issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-        {
+        linked_issue_kind: if gwt_github::body::is_spec_body(&issue.body) {
             crate::LinkedIssueKind::Spec
         } else {
             crate::LinkedIssueKind::Issue
@@ -7014,7 +7003,6 @@ fn run_issue_label<E: CliEnv>(
     action: IssueLabelAction,
     labels: Vec<String>,
     confirm_queue: bool,
-    confirm_design_gate: bool,
     _confirm_auto_merge: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
@@ -7053,11 +7041,6 @@ fn run_issue_label<E: CliEnv>(
     let dangerous_confirmation = match action {
         IssueLabelAction::Remove if effective[0].eq_ignore_ascii_case("hold") && !confirm_queue => {
             Some("confirm_queue")
-        }
-        IssueLabelAction::Remove
-            if effective[0].eq_ignore_ascii_case("gwt-spec") && !confirm_design_gate =>
-        {
-            Some("confirm_design_gate")
         }
         _ => None,
     };
@@ -7129,7 +7112,7 @@ fn run_issue_label<E: CliEnv>(
 
 /// Issue #3865: update a plain Issue's title / body / labels in place.
 ///
-/// Only the supplied fields are sent. A body update on a `gwt-spec` Issue is
+/// Only the supplied fields are sent. A body update on a SPEC Issue is
 /// refused before any write because that body is section-managed by
 /// `issue.spec.edit`; title and labels are not section-managed and stay
 /// editable. API failures pass through untouched so the caller can tell a
@@ -7160,39 +7143,18 @@ fn run_issue_edit<E: CliEnv>(
         let contains =
             |set: &[String], name: &str| set.iter().any(|label| label.eq_ignore_ascii_case(name));
         let removed_hold = contains(&current.labels, "hold") && !contains(requested, "hold");
-        let removed_spec =
-            contains(&current.labels, "gwt-spec") && !contains(requested, "gwt-spec");
-        if removed_hold || removed_spec {
-            let mut confirmations = Vec::new();
-            if removed_hold {
-                confirmations.push("confirm_queue");
-            }
-            if removed_spec {
-                confirmations.push("confirm_design_gate");
-            }
-            return Ok(write_issue_edit_refusal(
-                out,
-                number,
-                &format!(
-                    "protected lifecycle labels must be changed with issue.label and explicit {}",
-                    confirmations.join(" / ")
-                ),
-            ));
+        if removed_hold {
+            return Ok(write_issue_edit_refusal(out,number,
+                "protected lifecycle labels must be changed with issue.label and explicit confirm_queue"));
         }
     }
 
-    if body.is_some()
-        && section_managed
-        && current
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    {
+    if body.is_some() && section_managed && gwt_github::body::is_spec_body(&current.body) {
         return Ok(write_issue_edit_refusal(
             out,
             number,
             &format!(
-                "issue #{number} carries the gwt-spec label and its body is section-managed;                  use issue.spec.edit per section instead of issue.edit (title and labels                  remain editable here)"
+                "issue #{number} has a section-managed body; use issue.spec.edit per section instead of issue.edit"
             ),
         ));
     }
@@ -9658,16 +9620,9 @@ mod tests {
 
     #[test]
     fn issue_spec_submodule_parse_directly_handles_list() {
-        let args = [s("list"), s("--phase"), s("phase/implementation")];
+        let args = [s("list"), s("--phase"), s("draft")];
         let refs = args.iter().collect::<Vec<_>>();
-        let cmd = crate::cli::issue_spec::parse(&refs).expect("parse spec family command");
-        assert_eq!(
-            cmd,
-            IssueCommand::SpecList {
-                phase: Some("phase/implementation".to_string()),
-                state: None,
-            }
-        );
+        assert!(crate::cli::issue_spec::parse(&refs).is_err());
     }
 
     #[test]
@@ -9925,7 +9880,6 @@ mod tests {
                 action: IssueLabelAction::Add,
                 labels: vec!["gwt-queued".to_string()],
                 confirm_queue: true,
-                confirm_design_gate: false,
                 confirm_auto_merge: false,
             },
             &mut out,
@@ -10023,20 +9977,24 @@ mod tests {
         assert_eq!(cached.snapshot.title, "Renamed title");
     }
 
-    /// Issue #3865 AC-3: a `gwt-spec` body is section-managed, so the plain
+    /// Issue #3865 AC-3: a SPEC body is section-managed, so the plain
     /// editor refuses it, writes nothing, and points at `issue.spec.edit`.
     #[test]
     fn issue_edit_refuses_body_updates_on_gwt_spec_issues() {
-        let (_tmp, mut env) = seeded_edit_env(&["GWT-Spec", "phase/draft"]);
+        let (_tmp, mut env) = seeded_edit_env(&[]);
+        let body="<!-- gwt-spec id=7 version=1 -->\n<!-- sections: spec=body -->\n<!-- artifact:spec BEGIN -->\nOriginal body\n<!-- artifact:spec END -->";
+        let mut original = fetched(&env, 7);
+        original.body = body.into();
+        env.client.seed(original);
         let mut out = String::new();
         let code = run(&mut env, edit_body(7, "rewritten"), &mut out).expect("refusal is a result");
         assert_eq!(code, 1, "{out}");
         let refusal: serde_json::Value = serde_json::from_str(out.trim()).expect("refusal JSON");
         assert_eq!(refusal["status"], "refused");
         let reason = refusal["reason"].as_str().expect("reason");
-        assert!(reason.contains("gwt-spec"), "{reason}");
+        assert!(reason.contains("section-managed"), "{reason}");
         assert!(reason.contains("issue.spec.edit"), "{reason}");
-        assert_eq!(fetched(&env, 7).body, "Original body");
+        assert_eq!(fetched(&env, 7).body, body);
         assert!(
             !env.client
                 .call_log()
@@ -10062,11 +10020,11 @@ mod tests {
         assert_eq!(fetched(&env, 7).title, "Renamed spec");
     }
 
-    /// Issue #4392: a gwt-spec body whose sections index cannot be parsed is
+    /// Issue #4392: a SPEC body whose sections index cannot be parsed is
     /// refused by issue.spec.edit, so issue.edit must accept the body repair.
     #[test]
     fn issue_edit_repairs_gwt_spec_body_with_unparseable_index() {
-        let (_tmp, mut env) = seeded_edit_env(&["gwt-spec"]);
+        let (_tmp, mut env) = seeded_edit_env(&["design"]);
         env.client
             .patch_body(
                 IssueNumber(7),
@@ -10213,7 +10171,7 @@ mod tests {
     }
 
     fn seeded_comment_spec_env(spec: &str) -> (TempDir, crate::cli::TestEnv) {
-        let (tmp, env) = seeded_edit_env(&["gwt-spec"]);
+        let (tmp, env) = seeded_edit_env(&["design"]);
         let mut snapshot = fetched(&env, 7);
         snapshot.body = "<!-- gwt-spec id=7 version=1 -->\n\
                          <!-- sections:\nspec=comment:9001\ntasks=body\n-->\n\
@@ -10242,14 +10200,13 @@ mod tests {
                 action: IssueLabelAction::Add,
                 labels: vec!["auto-merge".to_string()],
                 confirm_queue: false,
-                confirm_design_gate: false,
                 confirm_auto_merge: true,
             },
             &mut out,
         )
         .expect("comment-resident spec permits auto-merge");
         assert_eq!(code, 0, "{out}");
-        assert_eq!(fetched(&env, 7).labels, ["gwt-spec", "auto-merge"]);
+        assert_eq!(fetched(&env, 7).labels, ["design", "auto-merge"]);
     }
 
     /// Issue #4974 AC-1: label-field edits use the same acceptance input.
@@ -10267,13 +10224,13 @@ mod tests {
                 number: 7,
                 title: None,
                 body: None,
-                labels: Some(vec!["gwt-spec".into(), "auto-merge".into(), "bug".into()]),
+                labels: Some(vec!["design".into(), "auto-merge".into(), "bug".into()]),
             },
             &mut out,
         )
         .expect("label edit preserves comment-resident acceptance input");
         assert_eq!(code, 0, "{out}");
-        assert_eq!(fetched(&env, 7).labels, ["gwt-spec", "auto-merge", "bug"]);
+        assert_eq!(fetched(&env, 7).labels, ["design", "auto-merge", "bug"]);
     }
 
     fn lifecycle_mutation_calls(env: &crate::cli::TestEnv) -> Vec<String> {
@@ -10286,44 +10243,31 @@ mod tests {
 
     #[test]
     fn issue_label_dangerous_directions_are_confirmed_and_deltas_preserve_others() {
-        for (action, label, confirmation) in [
-            (IssueLabelAction::Remove, "HOLD", "confirm_queue"),
-            (IssueLabelAction::Remove, "GWT-SPEC", "confirm_design_gate"),
-        ] {
-            let (_tmp, mut env) = seeded_edit_env(&["hold", "gwt-spec", "bug"]);
-            let mut snapshot = fetched(&env, 7);
-            snapshot.body = "## 受け入れ基準\n- [ ] AC-1: cargo test is GREEN\n".into();
-            env.client.seed(snapshot);
-            for confirmed in [false, true] {
-                let mut out = String::new();
-                let code = run(
-                    &mut env,
-                    IssueCommand::Label {
-                        number: 7,
-                        action,
-                        labels: vec![label.into()],
-                        confirm_queue: confirmed && confirmation == "confirm_queue",
-                        confirm_design_gate: confirmed && confirmation == "confirm_design_gate",
-                        confirm_auto_merge: confirmed && confirmation == "confirm_auto_merge",
-                    },
-                    &mut out,
-                )
-                .expect("label policy produces a structured result");
-                assert_eq!(code, if confirmed { 0 } else { 1 }, "{out}");
-                assert_eq!(lifecycle_mutation_calls(&env).len(), usize::from(confirmed));
-                if !confirmed {
-                    assert!(out.contains(confirmation), "{out}");
-                }
+        let (_tmp, mut env) = seeded_edit_env(&["hold", "design", "bug"]);
+        let mut snapshot = fetched(&env, 7);
+        snapshot.body = "## 受け入れ基準\n- [ ] AC-1: cargo test is GREEN\n".into();
+        env.client.seed(snapshot);
+        for confirmed in [false, true] {
+            let mut out = String::new();
+            let code = run(
+                &mut env,
+                IssueCommand::Label {
+                    number: 7,
+                    action: IssueLabelAction::Remove,
+                    labels: vec!["HOLD".into()],
+                    confirm_queue: confirmed,
+                    confirm_auto_merge: false,
+                },
+                &mut out,
+            )
+            .expect("label policy produces a structured result");
+            assert_eq!(code, if confirmed { 0 } else { 1 }, "{out}");
+            assert_eq!(lifecycle_mutation_calls(&env).len(), usize::from(confirmed));
+            if !confirmed {
+                assert!(out.contains("confirm_queue"), "{out}");
             }
-            let mut expected = vec!["hold", "gwt-spec", "bug"];
-            match action {
-                IssueLabelAction::Remove => {
-                    expected.retain(|value| !value.eq_ignore_ascii_case(label));
-                }
-                IssueLabelAction::Add => expected.push(label),
-            }
-            assert_eq!(fetched(&env, 7).labels, expected);
         }
+        assert_eq!(fetched(&env, 7).labels, ["design", "bug"]);
     }
 
     #[test]
@@ -10337,7 +10281,6 @@ mod tests {
                 action: IssueLabelAction::Add,
                 labels: vec!["AUTO-MERGE".to_string()],
                 confirm_queue: false,
-                confirm_design_gate: false,
                 confirm_auto_merge: false,
             },
             &mut out,
@@ -10440,31 +10383,26 @@ mod tests {
 
     #[test]
     fn issue_edit_cannot_bypass_label_safety_confirmations() {
-        for (current, requested, confirmation) in [
-            (vec!["HoLd", "bug"], vec!["bug"], "confirm_queue"),
-            (vec!["gwt-spec", "bug"], vec!["bug"], "confirm_design_gate"),
-        ] {
-            let (_tmp, mut env) = seeded_edit_env(&current);
-            let mut out = String::new();
-            let code = run(
-                &mut env,
-                IssueCommand::Edit {
-                    number: 7,
-                    title: None,
-                    body: None,
-                    labels: Some(requested.iter().map(|label| label.to_string()).collect()),
-                },
-                &mut out,
-            )
-            .unwrap();
-            assert_eq!(code, 1, "{out}");
-            assert!(out.contains(confirmation), "{out}");
-            assert!(!env
-                .client
-                .call_log()
-                .iter()
-                .any(|call| call.starts_with("patch_") || call.starts_with("set_labels")));
-        }
+        let (_tmp, mut env) = seeded_edit_env(&["HoLd", "bug"]);
+        let mut out = String::new();
+        let code = run(
+            &mut env,
+            IssueCommand::Edit {
+                number: 7,
+                title: None,
+                body: None,
+                labels: Some(vec!["bug".into()]),
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("confirm_queue"), "{out}");
+        assert!(!env
+            .client
+            .call_log()
+            .iter()
+            .any(|call| call.starts_with("patch_") || call.starts_with("set_labels")));
     }
 
     #[test]
@@ -10498,12 +10436,12 @@ mod tests {
         serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("state result JSON: {e}: {out}"))
     }
 
-    /// SPEC #4249 AC-1: both a plain Issue and a `gwt-spec` Issue move between
+    /// SPEC #4249 AC-1: both a plain Issue and a SPEC Issue move between
     /// open and closed, and the local cache — the one-way flow the UI and the
     /// Monitor read — carries the new state afterwards.
     #[test]
     fn issue_close_and_reopen_move_the_state_and_the_cache() {
-        for labels in [&["bug"][..], &["gwt-spec", "phase/draft"][..]] {
+        for labels in [&["bug"][..], &[][..]] {
             let (_tmp, mut env) = seeded_edit_env(labels);
 
             let mut out = String::new();
@@ -12916,7 +12854,6 @@ mod tests {
                     action: IssueLabelAction::Add,
                     labels: vec!["urgent".to_string()],
                     confirm_queue: false,
-                    confirm_design_gate: false,
                     confirm_auto_merge: false,
                 },
                 &mut out
@@ -13303,7 +13240,6 @@ mod tests {
                 action: IssueLabelAction::Add,
                 labels: vec!["urgent".to_string()],
                 confirm_queue: false,
-                confirm_design_gate: false,
                 confirm_auto_merge: false,
             },
             &mut out,

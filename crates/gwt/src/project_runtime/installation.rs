@@ -3300,7 +3300,9 @@ pub(crate) fn prepare_owner_agent_admission(
             .as_ref()
             .and_then(|prepared| {
                 prepared.monitor.inbox_item(number).and_then(|item| {
-                    if item.issue.labels.iter().any(|label| label == "gwt-spec") {
+                    if gwt_github::body::is_spec_body(
+                        item.issue.body.as_deref().unwrap_or_default(),
+                    ) {
                         Some(number)
                     } else {
                         item.issue

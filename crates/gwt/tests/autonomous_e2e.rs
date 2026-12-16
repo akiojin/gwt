@@ -37,7 +37,11 @@ fn auto_issue(number: u64) -> IssueMonitorIssue {
 
 fn completed_auto_spec(number: u64) -> IssueMonitorIssue {
     let mut issue = auto_issue(number);
-    issue.labels.push("gwt-spec".to_string());
+    issue.body = Some(format!(
+        "<!-- gwt-spec id={} version=1 -->\n{}",
+        issue.number,
+        issue.body.as_deref().unwrap_or_default()
+    ));
     issue.readiness = gwt::IssueMonitorReadiness::ReadyWithCompletedTasks;
     issue
 }

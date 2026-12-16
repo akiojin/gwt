@@ -1286,7 +1286,6 @@ def action_index_specs(project_root: str, db_path: str) -> dict:
         spec_id = meta.get("id", "")
         title = meta.get("title", "")
         status = meta.get("status", "")
-        phase = meta.get("phase", "")
         dir_name = spec_path.name
 
         spec_content = ""
@@ -1303,7 +1302,6 @@ def action_index_specs(project_root: str, db_path: str) -> dict:
             "spec_id": str(spec_id),
             "title": title,
             "status": status,
-            "phase": phase,
             "dir_name": dir_name,
         })
 
@@ -1361,7 +1359,6 @@ def action_search_specs(db_path: str, query: str, n_results: int = 10) -> dict:
                 "spec_id": meta.get("spec_id", spec_id),
                 "title": meta.get("title", ""),
                 "status": meta.get("status", ""),
-                "phase": meta.get("phase", ""),
                 "dir_name": meta.get("dir_name", ""),
                 "distance": round(distance, 4) if distance is not None else None,
             })
@@ -6406,23 +6403,11 @@ def _issue_cache_is_populated(repo_hash: str) -> bool:
     return False
 
 
-def _normalize_labels(labels: Any) -> List[str]:
-    if isinstance(labels, str):
-        return [labels]
-    if isinstance(labels, list):
-        return [label for label in labels if isinstance(label, str)]
-    return []
-
-
-def _is_spec_issue(labels: Any) -> bool:
-    return any(label.casefold() == "gwt-spec" for label in _normalize_labels(labels))
-
-
-def _phase_label(labels: Sequence[str]) -> str:
-    for label in labels:
-        if label.startswith("phase/"):
-            return label
-    return ""
+def _is_spec_issue(body: str) -> bool:
+    return bool(re.match(
+        r"\s*<!--(?:\s*gwt-spec\s+id=\S+\s+version=\d+\s*| GWT_SPEC_ID:(?:#|SPEC-)\d+ )-->",
+        body,
+    ))
 
 
 def _build_cache_manifest_entry(name: str, paths: Sequence[Path]) -> Optional[Dict[str, Any]]:
@@ -6613,7 +6598,7 @@ def _load_issue_records(repo_hash: str) -> List[Dict[str, Any]]:
     def load() -> List[Dict[str, Any]]:
         records = []
         for issue in _load_cached_issue_documents(repo_hash):
-            if _is_spec_issue(issue["labels"]):
+            if _is_spec_issue(issue["body"]):
                 continue
             records.append({
                 "id": str(issue["number"]),
@@ -6643,26 +6628,25 @@ def _read_cached_spec_documents(
     specs: List[Dict[str, Any]] = []
     manifest_entries: List[Dict[str, Any]] = []
     for entry, number, meta in _load_cached_issue_metadata(repo_hash):
-        labels = _normalize_labels(meta.get("labels", []))
-        if not _is_spec_issue(labels):
-            continue
-
         meta_path = entry / "meta.json"
         spec_path = entry / "sections" / "spec.md"
         body_path = entry / "body.md"
-        source_path = spec_path if spec_path.is_file() else body_path
         try:
-            content = (
-                source_path.read_text(encoding="utf-8")
-                if source_path.is_file()
-                else ""
-            )
+            body = body_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
-            content = ""
+            continue
+        if not _is_spec_issue(body):
+            continue
+        content = body
+        if spec_path.is_file():
+            try:
+                content = spec_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                content = ""
 
         manifest_entry = _build_cache_manifest_entry(
             str(number),
-            [meta_path, source_path],
+            [meta_path, body_path, spec_path],
         )
         if manifest_entry is not None:
             manifest_entries.append(manifest_entry)
@@ -6672,7 +6656,6 @@ def _read_cached_spec_documents(
                 "spec_id": str(meta.get("number", number)),
                 "title": meta.get("title", ""),
                 "status": meta.get("state", ""),
-                "phase": _phase_label(labels),
                 "dir_name": f"#{number}",
                 "content": content,
             }
@@ -8394,7 +8377,6 @@ def _build_spec_records(specs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
                         "spec_id": spec.get("spec_id", ""),
                         "title": spec.get("title", ""),
                         "status": spec.get("status", ""),
-                        "phase": spec.get("phase", ""),
                         "dir_name": spec.get("dir_name", ""),
                         "chunk_idx": idx,
                         "total_chunks": total_chunks,
@@ -9510,7 +9492,6 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "spec_id": spec_id,
                     "title": meta.get("title", ""),
                     "status": meta.get("status", ""),
-                    "phase": meta.get("phase", ""),
                     "dir_name": meta.get("dir_name", ""),
                     "distance": _wire_distance(it.get("distance")),
                     "matched_section": meta.get("chunk_heading", ""),

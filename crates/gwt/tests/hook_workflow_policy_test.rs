@@ -107,11 +107,6 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
         ),
         (
             "issue.label",
-            json!({"action":"remove","labels":["gwt-spec"]}),
-            GovernanceEffect::Protected,
-        ),
-        (
-            "issue.label",
             json!({"action":"add","labels":["auto-merge"]}),
             GovernanceEffect::Reversible,
         ),
@@ -1273,7 +1268,7 @@ fn spec_owner_without_plan_or_tasks_implementation_edit_stays_silent() {
 }
 
 /// Issue #4680 (AC-3): the PM registers a new Issue only after it has
-/// established which `gwt-spec` owns the area. #4677 was registered standalone
+/// established which SPEC owns the area. #4677 was registered standalone
 /// while SPEC-1921 owned it, because the contract asked for a keyword search
 /// and a keyword search answers a different question.
 #[test]

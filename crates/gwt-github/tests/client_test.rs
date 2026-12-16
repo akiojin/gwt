@@ -12,7 +12,7 @@ fn seed_simple(client: &FakeIssueClient, number: u64, title: &str, body: &str) -
         number: IssueNumber(number),
         title: title.to_string(),
         body: body.to_string(),
-        labels: vec!["gwt-spec".to_string(), "phase/review".to_string()],
+        labels: vec!["design".to_string(), "category-review".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seeded"),
         comments: Vec::new(),
@@ -87,7 +87,7 @@ fn red_34_patch_body_too_large() {
 #[test]
 fn red_35_create_issue_assigns_number() {
     let c = FakeIssueClient::new();
-    let labels = vec!["gwt-spec".to_string(), "phase/draft".to_string()];
+    let labels = vec!["design".to_string(), "category-draft".to_string()];
     let a = c.create_issue("A", "body a", &labels).unwrap();
     let b = c.create_issue("B", "body b", &labels).unwrap();
     assert_eq!(a.number, IssueNumber(1));
@@ -143,8 +143,8 @@ fn red_38_patch_unknown_comment() {
 fn red_39_set_labels_replaces() {
     let c = FakeIssueClient::new();
     let seeded = seed_simple(&c, 5, "x", "b");
-    assert_eq!(seeded.labels, vec!["gwt-spec", "phase/review"]);
-    let new_labels = vec!["gwt-spec".to_string(), "phase/done".to_string()];
+    assert_eq!(seeded.labels, vec!["design", "category-review"]);
+    let new_labels = vec!["design".to_string(), "category-done".to_string()];
     let updated = c.set_labels(IssueNumber(5), &new_labels).unwrap();
     assert_eq!(updated.labels, new_labels);
 }
@@ -162,33 +162,15 @@ fn red_40_set_state_transitions() {
     assert_eq!(reopened.state, IssueState::Open);
 }
 
-// RED-41: list_spec_issues filters by phase
-#[test]
-fn red_41_list_spec_issues_phase_filter() {
-    let c = FakeIssueClient::new();
-    seed_spec(&c, 1, "a", "phase/draft");
-    seed_spec(&c, 2, "b", "phase/implementation");
-    seed_spec(&c, 3, "c", "phase/implementation");
-    seed_spec(&c, 4, "d", "phase/done");
-    let filter = SpecListFilter {
-        phase: Some("implementation".to_string()),
-        state: None,
-    };
-    let list = c.list_spec_issues(&filter).unwrap();
-    let numbers: Vec<u64> = list.iter().map(|s| s.number.0).collect();
-    assert_eq!(numbers, vec![3, 2]); // desc order by number
-}
-
 // RED-42: list_spec_issues filters by state
 #[test]
 fn red_42_list_spec_issues_state_filter() {
     let c = FakeIssueClient::new();
-    seed_spec(&c, 1, "a", "phase/done");
-    seed_spec(&c, 2, "b", "phase/implementation");
+    seed_spec(&c, 1, "a", "category-done");
+    seed_spec(&c, 2, "b", "category-implementation");
     c.set_state(IssueNumber(1), IssueState::Closed, None)
         .unwrap();
     let filter = SpecListFilter {
-        phase: None,
         state: Some(IssueState::Closed),
     };
     let list = c.list_spec_issues(&filter).unwrap();
@@ -196,11 +178,19 @@ fn red_42_list_spec_issues_state_filter() {
     assert_eq!(list[0].number, IssueNumber(1));
 }
 
-// RED-43: list_spec_issues excludes Issues without `gwt-spec` label
 #[test]
-fn red_43_list_requires_gwt_spec_label() {
+fn issue_8632_list_finds_unlabelled_section_owner() {
     let c = FakeIssueClient::new();
-    seed_spec(&c, 1, "a", "phase/draft");
+    c.seed(IssueSnapshot {
+        author_login: None,
+        number: IssueNumber(1),
+        title: "Design".into(),
+        body: "<!-- gwt-spec id=1 version=1 -->\n<!-- sections:\nspec=body\n-->".into(),
+        labels: vec![],
+        state: IssueState::Open,
+        updated_at: UpdatedAt::new("t0"),
+        comments: Vec::new(),
+    });
     // Seed a non-spec Issue.
     c.seed(IssueSnapshot {
         author_login: None,
@@ -236,18 +226,18 @@ fn red_44_call_log_records_operations() {
 #[test]
 fn red_45_create_issue_has_no_comments() {
     let c = FakeIssueClient::new();
-    let issue = c.create_issue("T", "B", &["gwt-spec".to_string()]).unwrap();
+    let issue = c.create_issue("T", "B", &["design".to_string()]).unwrap();
     assert!(issue.comments.is_empty());
 }
 
 // Helper: seed a SPEC-labeled issue with an extra phase label.
-fn seed_spec(client: &FakeIssueClient, number: u64, title: &str, phase_label: &str) {
+fn seed_spec(client: &FakeIssueClient, number: u64, title: &str, label: &str) {
     client.seed(IssueSnapshot {
         author_login: None,
         number: IssueNumber(number),
         title: title.to_string(),
-        body: String::new(),
-        labels: vec!["gwt-spec".to_string(), phase_label.to_string()],
+        body: format!("<!-- gwt-spec id={number} version=1 -->"),
+        labels: vec![label.to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new(format!("seed-{number}")),
         comments: Vec::new(),
@@ -298,15 +288,15 @@ fn directional_labels_preserve_unrelated_labels_and_issue_state() {
     let client = FakeIssueClient::new();
     let seeded = seed_simple(&client, 42, "title", "body");
     client
-        .add_labels_mutation(IssueNumber(42), &["new".into(), "gwt-spec".into()])
+        .add_labels_mutation(IssueNumber(42), &["new".into(), "design".into()])
         .unwrap();
     client
-        .remove_label_mutation(IssueNumber(42), "phase/review")
+        .remove_label_mutation(IssueNumber(42), "category-review")
         .unwrap();
     let FetchResult::Updated(issue) = client.fetch(IssueNumber(42), None).unwrap() else {
         panic!("expected updated")
     };
-    assert_eq!(issue.labels, ["gwt-spec", "new"]);
+    assert_eq!(issue.labels, ["design", "new"]);
     assert_eq!(issue.state, seeded.state);
     assert_eq!(issue.title, seeded.title);
     assert_eq!(issue.body, seeded.body);

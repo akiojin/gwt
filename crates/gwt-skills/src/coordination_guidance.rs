@@ -453,7 +453,7 @@ lines. Merge existing relationships instead of discarding unrelated markers;
 when an agreed classification changes, remove its obsolete marker membership.
 
 Persist plain Issue bodies through `issue.edit`, then read `issue.view` back.
-For a `gwt-spec` owner, use `issue.spec.edit` on its `spec` section and read
+For a SPEC owner, use `issue.spec.edit` on its `spec` section and read
 `issue.spec.section` back, including when that section is stored in comments.
 Preserve the remaining sections and acceptance criteria. Confirm the saved
 marker destination and membership for every changed owner before handoff;
@@ -670,7 +670,7 @@ write `~/.gwt/projects/<repo-hash>/work-notes/{memory.md,discussions.md}`,
 shared by every worktree of the repository. Do not commit them — a
 legacy repo-local `.gwt/work/{memory.md,discussions.md}` is only a read
 fallback that is imported into the home file once. Durable team-shared
-learnings and decisions belong to GitHub (Issue / `gwt-spec` Issue),
+learnings and decisions belong to GitHub (Issue / SPEC Issue),
 not to the local notes.
 
 ## Language
@@ -1087,7 +1087,7 @@ base branch に届けます:
 書き込み、同一 repository の全 worktree で共有されます。これらを commit
 しないでください — legacy な repo-local `.gwt/work/{memory.md,discussions.md}`
 は読み取り fallback のみで、初回書き込み時に home 側へ import されます。
-チーム共有すべき durable な学び・決定は GitHub（Issue / `gwt-spec` Issue）
+チーム共有すべき durable な学び・決定は GitHub（Issue / SPEC Issue）
 に反映します。
 
 ## Language

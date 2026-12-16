@@ -844,7 +844,7 @@ class IssueTtlTests(unittest.TestCase):
             repo = "abc1234567890def"
             cache = root / ".gwt/cache/issues" / repo
             self._write_cached_issue(cache, 1, "Shared alpha", "alpha issue", ["bug"])
-            self._write_cached_issue(cache, 2, "Shared alpha", "body wrapper", ["GWT-SPEC"])
+            self._write_cached_issue(cache, 2, "Shared alpha", "<!-- gwt-spec id=test version=1 -->\nbody wrapper", [])
             sections = cache / "2/sections"
             sections.mkdir()
             spec = sections / "spec.md"
@@ -930,7 +930,7 @@ class IssueTtlTests(unittest.TestCase):
             cache = root / ".gwt/cache/issues" / repo
             for number in (1, 2, 3):
                 self._write_cached_issue(cache, number, f"Alpha {number}", "alpha issue", [])
-            self._write_cached_issue(cache, 4, "Alpha spec", "body wrapper", ["gwt-spec"])
+            self._write_cached_issue(cache, 4, "Alpha spec", "<!-- gwt-spec id=test version=1 -->\nbody wrapper", [])
             sections = cache / "4/sections"
             sections.mkdir()
             (sections / "spec.md").write_text(

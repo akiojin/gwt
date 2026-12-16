@@ -107,7 +107,7 @@ fn search_specs_e2e_with_real_e5_auto_builds() {
     fs::create_dir_all(cache_dir.join("sections")).unwrap();
     fs::write(
         cache_dir.join("meta.json"),
-        r#"{"number":1939,"title":"gwt-spec: Watcher SPEC","labels":["gwt-spec","phase/review"],"state":"open","updated_at":"2026-04-14T00:00:00Z","comment_ids":[]}"#,
+        r#"{"number":1939,"title":"gwt-spec: Watcher SPEC","labels":["design","documentation"],"state":"open","updated_at":"2026-04-14T00:00:00Z","comment_ids":[]}"#,
     )
     .unwrap();
     fs::write(

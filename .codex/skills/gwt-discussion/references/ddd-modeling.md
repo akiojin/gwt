@@ -22,7 +22,7 @@ map to crate boundaries and major subsystems.
 |---|---|---|
 | Core | `gwt-core` | Git operations, PTY management, configuration, data model |
 | TUI | `gwt` | Terminal UI rendering, input handling, screen management |
-| Specs | GitHub Issue (`gwt-spec` label) | Feature specification artifacts |
+| Specs | GitHub Issue (SPEC body header) | Feature specification artifacts |
 | Skills | `.claude/skills/` | Agent skill definitions |
 
 ### Identification process

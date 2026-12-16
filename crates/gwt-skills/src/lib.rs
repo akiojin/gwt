@@ -851,8 +851,7 @@ mod tests {
                 "expected duplicate-search-first guidance in {relative}"
             );
             for required in [
-                "design-required tag",
-                "gwt-spec",
+                "SPEC body header",
                 "issue.spec.create",
                 "issue.spec.edit",
                 "roundtrip",
@@ -1062,7 +1061,7 @@ mod tests {
                 "expected discussion skill to describe optional subagent-based objective review in {relative}"
             );
             assert!(
-                !discussion_skill.contains("gh issue list --label gwt-spec --state open"),
+                !discussion_skill.contains("gh issue list --label"),
                 "unexpected direct gh issue list guidance in {relative}"
             );
             assert!(
@@ -1898,7 +1897,7 @@ mod tests {
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             assert!(
                 content.contains("current user's language"),
-                "expected gwt-spec language contract in {relative}"
+                "expected SPEC language contract in {relative}"
             );
         }
 
@@ -2977,7 +2976,7 @@ mod tests {
                     "Before Ready PR creation or enabling auto-merge",
                     "fresh `verify.run` evidence",
                     "only proven AC checkboxes through `issue.edit`",
-                    "`issue.spec.edit` for a `gwt-spec` owner",
+                    "`issue.spec.edit` for a SPEC owner",
                     "read the owner back",
                     "Leave unproven criteria unchecked",
                     "same launch active through merge and post-merge settlement",

@@ -515,7 +515,7 @@ pub fn sample_issue_snapshot() -> IssueSnapshot {
         number: IssueNumber(42),
         title: "Coverage gate".to_string(),
         body: "Raise the project coverage gate.\n".to_string(),
-        labels: vec!["gwt-spec".to_string(), "coverage".to_string()],
+        labels: vec!["design".to_string(), "coverage".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("2026-04-20T00:00:00Z"),
         comments: vec![CommentSnapshot {

@@ -94,11 +94,12 @@ impl IssueMonitorState {
             .dependency_facts
             .iter()
             .map(|(&number, facts)| (number, facts.is_spec))
-            .chain(
-                self.inbox
-                    .iter()
-                    .map(|item| (item.issue.number, has_gwt_spec_label(&item.issue.labels))),
-            )
+            .chain(self.inbox.iter().map(|item| {
+                (
+                    item.issue.number,
+                    gwt_github::body::is_spec_body(item.issue.body.as_deref().unwrap_or_default()),
+                )
+            }))
             .collect::<BTreeMap<_, _>>();
         self.issue_tiers
             .keys()

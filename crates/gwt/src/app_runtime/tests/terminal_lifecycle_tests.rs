@@ -4988,7 +4988,7 @@ fn issue3165_spawn_admission_revalidates_hydrated_comment_sources() {
     let mut source = sample_issue_snapshot(
         42,
         "Comment-resident SPEC",
-        &["gwt-spec"],
+        &["design"],
         "<!-- gwt-spec id=42 version=1 -->\n\
          <!-- sections:\n\
          spec=comment:420\n\

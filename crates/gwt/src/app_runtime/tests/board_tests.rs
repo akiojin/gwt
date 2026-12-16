@@ -994,7 +994,7 @@ fn app_runtime_load_knowledge_bridge_replies_with_cache_backed_issue_and_spec_vi
         .write_snapshot(&sample_issue_snapshot(
             1930,
             "SPEC-1930: Cache-backed SPEC bridge",
-            &["gwt-spec", "phase/implementation"],
+            &[],
             concat!(
                 "<!-- gwt-spec id=1930 version=1 -->\n",
                 "<!-- sections:\n",

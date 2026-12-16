@@ -7,7 +7,7 @@ first; where it differs from this reference, the project spec wins.
 
 ## What changes from Issue registration
 
-- The owner is a file, not a `gwt-spec` Issue. There is no
+- The owner is a file, not a SPEC Issue. There is no
   `issue.spec.create` / `issue.spec.edit` / roundtrip step.
 - The identity is a spec ID chosen at registration, not a GitHub Issue
   number.
@@ -150,7 +150,7 @@ gate and is not replaced by this list.
 
 ## Common mistakes
 
-- Creating a `gwt-spec` Issue as well as the file. One design has one owner.
+- Creating a SPEC Issue as well as the file. One design has one owner.
 - Reusing the Issue-store body (`## 背景`, `## 成功基準`, checkbox criteria).
   Move the verification command of a success criterion into the
   `検証方法` of the matching acceptance criterion.

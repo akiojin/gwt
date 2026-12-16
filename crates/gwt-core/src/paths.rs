@@ -667,7 +667,7 @@ pub fn gwt_repo_local_discussions_path(repo_root: &Path) -> PathBuf {
 /// scratch, stored branch-independently in the home project dir (the same
 /// placement convention as Board / Work state) and shared by every worktree
 /// of the repository. Durable team-shared outcomes belong to GitHub
-/// (Issue / `gwt-spec` Issue), not to these files.
+/// (Issue / SPEC Issue), not to these files.
 pub fn gwt_work_notes_dir(repo_path: &Path) -> PathBuf {
     gwt_project_dir_for_repo_path(repo_path).join("work-notes")
 }
@@ -694,7 +694,7 @@ pub fn gwt_work_notes_discussions_path_for_hash(repo_hash: &RepoHash) -> PathBuf
         .join("discussions.md")
 }
 
-/// Return the machine-local record of the PM's last `gwt-spec` survey
+/// Return the machine-local record of the PM's last SPEC survey
 /// (`~/.gwt/projects/<repo-hash>/pm/spec-survey.json`).
 ///
 /// Issue #4680: the registration gate has to know whether this PM ran

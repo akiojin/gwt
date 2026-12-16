@@ -17,9 +17,9 @@ class SearchSourceCacheTests(unittest.TestCase):
             root = Path(tmp) / ".gwt/cache/issues/repo"
             issue = root / "1"
             issue.mkdir(parents=True)
-            meta = {"number": 1, "title": "alpha", "labels": ["gwt-spec"], "state": "open"}
+            meta = {"number": 1, "title": "alpha", "labels": [], "state": "open"}
             (issue / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-            (issue / "body.md").write_text("alpha body", encoding="utf-8")
+            (issue / "body.md").write_text("<!-- gwt-spec id=test version=1 -->\nalpha body", encoding="utf-8")
             ordinary = root / "2"
             ordinary.mkdir()
             (ordinary / "meta.json").write_text('{"title":"ordinary","labels":[]}', encoding="utf-8")

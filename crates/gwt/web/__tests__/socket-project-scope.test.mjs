@@ -609,9 +609,8 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   offline.selectedNumber = 50160001;
   offline.selectionGeneration += 1;
   knowledge.requestKnowledgeBridge("offline", "issue", true);
-  const phase = { kind: "update_knowledge_bridge_phase", id: "offline", request_id: 999,
-    issue_number: 50160001, target_phase: "implementation" };
-  context.send(phase);
+  const write = { kind: "create_issue", id: "offline", request_id: 999, title: "New issue" };
+  context.send(write);
   context.send({ kind: "load_knowledge_bridge", id: "foreign", request_id: 998, knowledge_kind: "issue", refresh: false });
   context.connectSocket(true);
   sockets.at(-1).open();
@@ -620,9 +619,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   assert.ok(forcedReads[0].request_id > forcedQueued.request_id);
   assert.equal(forcedReads[0].selected_number, 50160001, "the replacement uses the latest selection");
   assert.equal(forcedReads[0].refresh, true, "the unsent owner's coalesced Refresh intent survives replacement");
-  const phaseIndex = sockets.at(-1).sent.findIndex(message => message.kind === phase.kind && message.request_id === phase.request_id);
-  assert.notEqual(phaseIndex, -1, "the queued write is retained");
-  assert.ok(phaseIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
+  const writeIndex = sockets.at(-1).sent.findIndex(message => message.kind === write.kind && message.request_id === write.request_id);
+  assert.notEqual(writeIndex, -1, "the queued write is retained");
+  assert.ok(writeIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
     "full recovery still reads after queued writes");
   assert.equal(sockets.at(-1).sent.filter(message => message.id === "foreign").length, 1,
     "a read outside the current workspace is not silently discarded");

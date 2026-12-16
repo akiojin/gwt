@@ -118,7 +118,7 @@ class Cp932SafetyTests(unittest.TestCase):
             self.assertEqual(meta["note"], "日本語コメントを含む")
 
     def test_load_cached_spec_documents_under_cp932_locale(self):
-        """_load_cached_spec_documents reads gwt-spec labelled issues with
+        """_load_cached_spec_documents reads header-bearing issues with
         their sections/spec.md content. Japanese spec text must round-trip
         cleanly under a cp932 default locale."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,12 +126,13 @@ class Cp932SafetyTests(unittest.TestCase):
             cache_root = Path(tmp) / ".gwt" / "cache" / "issues" / repo_hash
             issue = cache_root / "1930"
             (issue / "sections").mkdir(parents=True, exist_ok=True)
+            (issue / "body.md").write_text("<!-- gwt-spec id=test version=1 -->", encoding="utf-8")
             (issue / "meta.json").write_text(
                 json.dumps(
                     {
                         "number": 1930,
                         "title": "SPEC-1930: 秦泉寺仕様",
-                        "labels": ["gwt-spec"],
+                        "labels": [],
                         "state": "open",
                     },
                     ensure_ascii=False,

@@ -1,20 +1,21 @@
 ---
 id: work-item-model-unification
-title: 作業アイテムモデル統一 — タグのみの SPEC/Issue 区別と Execute/Curate 入口一本化
+title: 作業アイテムモデル統一 — 本文による SPEC/Issue 判定と Execute/Curate 入口一本化
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
   - intake-lane-removal
 issues:
+  - 8632
   - 3273
 supersedes_issues:
   - 3273
   - 3266
 ---
 
-# 作業アイテムモデル統一 — タグのみの SPEC/Issue 区別と Execute/Curate 入口一本化
+# 作業アイテムモデル統一 — 本文による SPEC/Issue 判定と Execute/Curate 入口一本化
 
 > 転記注記: 原典は Issue #3273 の本文格納型 SPEC（`artifact:spec`、本文に Current Baseline（2026-08-07）を含む。data-model／plan／quickstart／research はコメント側の別 artifact で、data-model は設計節へ要約、plan／research／quickstart／tasks は転記対象外）。FR-001〜FR-012 は原典 ID を保持し、受け入れシナリオ AS-1〜AS-8 を AC-001〜AC-008 へ、成功基準 6 項目を AC-009〜AC-014 へ対応づけた。原典に非機能要件の節はないため「なし」と明記する。状態注記: Issue は open。入口一本化の主要部は PR #3279 で配信済みで、2026-07-28 の検証コメント（FR-003／FR-005／FR-006／FR-010／FR-011 が develop v9.69.1 で未達のため close 不可）と同日のスコープ確定（残スコープを FR-011 に限定）、2026-08-06／08-07 の PM 監査（task 全件完了・実装残件なし、残るのは FR-011 の alias 撤去と最終検証）により、現行の実効要件は FR-011 のみであることを原典の Current Baseline と合わせて記録する。
 
@@ -32,7 +33,7 @@ Execute レーンの入口が gwt-build-spec と gwt-fix-issue の 2 本に分�
 - Issue Monitor の inbox は非永続（毎ポーリング再構築）で、プロンプトとブランチは起動時に再生成されるため、統一によるキュー互換問題は存在しない
 - branch prefix（work/issue-N と feature/spec-N）を parse する production コードは存在せず、GitHub workflows も prefix 非依存
 
-結論として、SPEC と Issue は本質的に同一の作業アイテム（GitHub Issue）であり、残すべき区別は「設計成果物を要するか」という状態のみである。区別を「2 つの種別」から「1 つの Issue の状態（タグ）」へ再定義し、入口・プロンプト・ブランチ・ビューの表面分岐を全廃する。
+結論として、SPEC と Issue は本質的に同一の作業アイテム（GitHub Issue）であり、残すべき区別は「設計成果物を要するか」という状態のみである。区別を「2 つの種別」から「1 つの Issue の状態」へ再定義し、入口・プロンプト・ブランチ・ビューの表面分岐を全廃する。
 
 ## 対象外
 
@@ -45,11 +46,11 @@ Execute レーンの入口が gwt-build-spec と gwt-fix-issue の 2 本に分�
 ## 用語
 
 - 作業アイテム（Work Item）: すべての作業単位。実体は GitHub Issue
-- 設計要タグ: gwt-spec ラベル。意味を「種別」から「設計成果物を要する・持つ状態」へ再定義する
+- 設計要否の判定には Issue 本文先頭の SPEC ヘッダーを使う。
 - 段階的成果物: spec・plan・tasks セクション。設計が必要な Issue にのみ添付される
 - gwt-execute: Execute レーンの統一入口スキル
-- design-gated mode: 設計要タグ付き Issue の実行モード。plan と tasks の完備が実装の前提
-- direct mode: タグ無し Issue の実行モード。root cause 証明と closure comment の規律を維持
+- design-gated mode: SPEC ヘッダー付き Issue の実行モード。plan と tasks の完備が実装の前提
+- direct mode: SPEC ヘッダー無し Issue の実行モード。root cause 証明と closure comment の規律を維持
 - standalone mode: Issue に紐づかないタスク直接実行モード（現行を維持）
 
 ## 振る舞い
@@ -60,21 +61,25 @@ Edge Cases（原典）:
 
 - Existing feature/spec-N branches and worktrees must remain usable and must not be renamed automatically.
 - Existing serialized linked_issue_kind values of spec and issue must continue to deserialize during the transition.
-- gwt-spec label matching must be case-insensitive, including labels such as GWT-SPEC or Gwt-Spec.
-- A gwt-spec-tagged Issue without complete plan/tasks artifacts must be blocked before implementation and routed to gwt-plan-spec.
+- Classify SPEC Issues by the leading body header, regardless of labels.
+- A SPEC Issue without complete plan/tasks artifacts must be blocked before implementation and routed to gwt-plan-spec.
 - Older Issue Monitor payloads without launch_plan must fall back to the same unified branch and prompt as backend-generated payloads.
 - Legacy prompts ($gwt-build-spec SPEC-N and $gwt-fix-issue #N) must route through aliases during the transition instead of failing abruptly.
 
 ## 機能要件
 
-- **FR-001**: Execute レーンの統一入口スキル gwt-execute を提供し、owner Issue の設計要タグと成果物状態から design-gated・direct・standalone の 3 mode を自動導出しなければならない
+- **FR-001**: Execute レーンの統一入口スキル gwt-execute を提供し、owner Issue のSPEC ヘッダーと成果物状態から design-gated・direct・standalone の 3 mode を自動導出しなければならない
+  - 廃止済み（裁定69） Execute レーンの統一入口スキル gwt-execute を提供し、owner Issue の設計要タグと成果物状態から design-gated・direct・standalone の 3 mode を自動導出しなければならない
 - **FR-002**: 起動プロンプト生成は単一形式「$gwt-execute #N」に統一し、種別による分岐（issue_monitor_launch_prompt の kind match と web 側 issue-monitor-surface.js の二重定義）を削除しなければならない
 - **FR-003**: SPEC-N という別名参照体系を廃止し、owner_label・Board 表示・起動プロンプトの参照を #N に統一しなければならない（過去文書・履歴の既存言及は残置する）
 - **FR-004**: 新規起動のブランチ名は一律 work/issue-N とし、LinkedIssueKind による prefix 分岐を削除しなければならない。既存ブランチと worktree の rename は行わない
 - **FR-005**: LinkedIssueKind の表面分岐を全廃しなければならない。wire と persist の互換のため serde 値 spec・issue の受理は維持し、挙動のみ統一する
-- **FR-006**: gwt-spec タグ判定を単一ヘルパーに集約し、大文字小文字の扱いを case-insensitive に統一しなければならない
-- **FR-007**: workflow-policy の owner gate は「設計要タグ有り かつ plan・tasks いずれかが未完なら実装ブロック」として再定義し、拒否メッセージの案内先を統一入口に更新しなければならない（intake から到達不能な gwt-fix-issue 案内の摩擦を解消する）
-- **FR-008**: Knowledge Bridge は `Issue` を唯一の可視入口とする単一ビューとタグフィルタに統合し、is_spec_entry による 2 ビュー分割と独立した `SPEC` カードを廃止しなければならない。persist 互換の WindowPreset::Spec は読み込み可能なまま `Issue` 画面へ転送し、`Issue` 自体を削除または `Work Items` へ改名してはならない
+- **FR-006**: Issue ストアの設計要否は本文先頭の現行または旧 SPEC ヘッダーで判定する。ラベルを読み書きしない。
+  - 廃止済み（裁定69） gwt-spec タグ判定を単一ヘルパーに集約し、大文字小文字の扱いを case-insensitive に統一しなければならない
+- **FR-007**: workflow-policy の owner gate は「SPEC ヘッダー有り かつ plan・tasks いずれかが未完なら実装ブロック」として再定義し、拒否メッセージの案内先を統一入口に更新しなければならない（intake から到達不能な gwt-fix-issue 案内の摩擦を解消する）
+  - 廃止済み（裁定69） workflow-policy の owner gate は「設計要タグ有り かつ plan・tasks いずれかが未完なら実装ブロック」として再定義し、拒否メッセージの案内先を統一入口に更新しなければならない（intake から到達不能な gwt-fix-issue 案内の摩擦を解消する）
+- **FR-008**: Knowledge Bridge は `Issue` を唯一の可視入口とする単一ビューに統合し、is_spec_entry による 2 ビュー分割と独立した `SPEC` カードを廃止しなければならない。persist 互換の WindowPreset::Spec は読み込み可能なまま `Issue` 画面へ転送し、`Issue` 自体を削除または `Work Items` へ改名してはならない
+  - 廃止済み（裁定69） Knowledge Bridge は `Issue` を唯一の可視入口とする単一ビューとタグフィルタに統合し、is_spec_entry による 2 ビュー分割と独立した `SPEC` カードを廃止しなければならない。persist 互換の WindowPreset::Spec は読み込み可能なまま `Issue` 画面へ転送し、`Issue` 自体を削除または `Work Items` へ改名してはならない
 - **FR-009**: Curate レーンの登録入口を gwt-register-issue に一本化し、gwt-register-spec の安全な create から edit への roundtrip 機能を設計成果物付き登録モードとして吸収しなければならない
 - **FR-010**: 統一入口の lifecycle と Stop-block gate は単一系統に統一し、SPEC-1935 FR-014s（gwt-fix-issue の Stop-block 禁止）を supersede しなければならない（SPEC-3248 FR-034 の方向と整合）
 - **FR-011**: 旧スキル名（gwt-build-spec・gwt-fix-issue・gwt-register-spec）は 1 リリースサイクルの間 alias 転送スキルとして維持し、その後削除しなければならない
@@ -92,18 +97,27 @@ Edge Cases（原典）:
 
 ## 受け入れ基準
 
-- **AC-001**（原典 AS-1）: Given gwt-spec タグ付きで plan と tasks が完備された Issue、when 「$gwt-execute #N」で起動する、then design-gated mode が自動選択され tasks 駆動の TDD 実装と進捗チェックボックス更新が行われる
-- **AC-002**（原典 AS-2）: Given タグ無しの Issue、when 「$gwt-execute #N」で起動する、then direct mode が自動選択され root cause 調査ゲートと Spec Status 分類を経て closure comment まで完了する
-- **AC-003**（原典 AS-3）: Given gwt-spec タグ付きだが plan または tasks が未完の Issue、when 実装を開始しようとする、then workflow-policy が実装をブロックし gwt-plan-spec への誘導を返す
-- **AC-004**（原典 AS-4）: Given Issue Monitor の自律起動、when タグ有り・無しいずれの Issue を起動する、then 単一のプロンプト形式「$gwt-execute #N」とブランチ形式 work/issue-N が使われる
+- **AC-001**（原典 AS-1）: 本文先頭に SPEC ヘッダーを持ち plan・tasks が完備された Issue は、ラベルがなくても設計済みとしてタスク駆動で実装する。
+  - 廃止済み（裁定69） Given gwt-spec タグ付きで plan と tasks が完備された Issue、when 「$gwt-execute #N」で起動する、then design-gated mode が自動選択され tasks 駆動の TDD 実装と進捗チェックボックス更新が行われる
+- **AC-002**（原典 AS-2）: Given SPEC ヘッダー無しの Issue、when 「$gwt-execute #N」で起動する、then direct mode が自動選択され root cause 調査ゲートと Spec Status 分類を経て closure comment まで完了する
+  - 廃止済み（裁定69） Given タグ無しの Issue、when 「$gwt-execute #N」で起動する、then direct mode が自動選択され root cause 調査ゲートと Spec Status 分類を経て closure comment まで完了する
+- **AC-003**（原典 AS-3）: 本文先頭に SPEC ヘッダーを持つ Issue の plan または tasks が未完なら、実装をブロックして gwt-plan-spec に誘導する。
+  - 廃止済み（裁定69） Given gwt-spec タグ付きだが plan または tasks が未完の Issue、when 実装を開始しようとする、then workflow-policy が実装をブロックし gwt-plan-spec への誘導を返す
+- **AC-004**（原典 AS-4）: Given Issue Monitor の自律起動、when SPEC ヘッダーの有り・無しいずれの Issue を起動する、then 単一のプロンプト形式「$gwt-execute #N」とブランチ形式 work/issue-N が使われる
+  - 廃止済み（裁定69） Given Issue Monitor の自律起動、when タグ有り・無しいずれの Issue を起動する、then 単一のプロンプト形式「$gwt-execute #N」とブランチ形式 work/issue-N が使われる
 - **AC-005**（原典 AS-5）: Given 移行期間中に旧形式プロンプト（$gwt-build-spec SPEC-N または $gwt-fix-issue #N）を受けたエージェント、when スキルを解決する、then alias スキルが統一入口へ転送し同一動作となる
-- **AC-006**（原典 AS-6）: Given 新規作業の登録、when gwt-register-issue で登録する、then 常に Issue が作成され、設計が必要な場合のみ成果物添付と設計要タグ付与が行われる（旧 gwt-register-spec の機能を吸収）
-- **AC-007**（原典 AS-7）: Given Add Window または Knowledge Bridge、when 作業アイテム一覧を開く、then `Issue` が唯一の可視入口として残り、`SPEC` の独立カードは表示されず、gwt-spec 付き Issue は同じ一覧内でタグ／フィルタにより識別される
+- **AC-006**（原典 AS-6）: Given 新規作業の登録、when gwt-register-issue で登録する、then 常に Issue が作成され、設計が必要な場合のみ成果物添付とSPEC ヘッダーの記載が行われる（旧 gwt-register-spec の機能を吸収）
+  - 廃止済み（裁定69） Given 新規作業の登録、when gwt-register-issue で登録する、then 常に Issue が作成され、設計が必要な場合のみ成果物添付と設計要タグ付与が行われる（旧 gwt-register-spec の機能を吸収）
+- **AC-007**（原典 AS-7）: Add Window と Knowledge Bridge は Issue の一覧を共通の入口とし、SPEC ヘッダーを持つ Issue も同じ一覧に含める。
+  - 廃止済み（裁定69） Given Add Window または Knowledge Bridge、when 作業アイテム一覧を開く、then `Issue` が唯一の可視入口として残り、`SPEC` の独立カードは表示されず、gwt-spec 付き Issue は同じ一覧内でタグ／フィルタにより識別される
 - **AC-008**（原典 AS-8）: Given 既存の feature/spec-N ブランチと worktree、when 統一後のバイナリで操作する、then 既存ブランチはそのまま動作し rename は要求されない
 - **AC-009**（原典 成功基準）: Execute レーンの入口が 1 つになり、利用者が SPEC か Issue かを判断せずに作業を開始できる
-- **AC-010**（原典 成功基準）: 設計要タグ付き Issue は plan と tasks が完備されるまで実装がブロックされ、設計先行の規律が維持される
-- **AC-011**（原典 成功基準）: タグ無し Issue は root cause 証明と closure comment の規律が維持される
-- **AC-012**（原典 成功基準）: Issue Monitor の自律起動がタグ有無に関わらず単一経路で成功する
+- **AC-010**（原典 成功基準）: SPEC ヘッダー付き Issue は plan と tasks が完備されるまで実装がブロックされ、設計先行の規律が維持される
+  - 廃止済み（裁定69） 設計要タグ付き Issue は plan と tasks が完備されるまで実装がブロックされ、設計先行の規律が維持される
+- **AC-011**（原典 成功基準）: SPEC ヘッダー無し Issue は root cause 証明と closure comment の規律が維持される
+  - 廃止済み（裁定69） タグ無し Issue は root cause 証明と closure comment の規律が維持される
+- **AC-012**（原典 成功基準）: Issue Monitor の自律起動がSPEC ヘッダーの有無に関わらず単一経路で成功する
+  - 廃止済み（裁定69） Issue Monitor の自律起動がタグ有無に関わらず単一経路で成功する
 - **AC-013**（原典 成功基準）: 既存 SPEC 資産（セクション構造と成果物）が引き続き読み書きできる
 - **AC-014**（原典 成功基準）: 全テスト（Rust・frontend・Playwright・parity）が green で、clippy と fmt が clean
 

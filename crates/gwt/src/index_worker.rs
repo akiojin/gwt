@@ -4816,7 +4816,7 @@ mod tests {
         let meta_path = issue_dir.join("meta.json");
         std::fs::write(
             &meta_path,
-            r#"{"title":"Legacy SPEC","state":"open","labels":["gwt-spec"],"generation":"initial"}"#,
+            r#"{"title":"Legacy SPEC","state":"open","labels":["design"],"generation":"initial"}"#,
         )
         .unwrap();
         let body = format!("{}original ending", "x".repeat(2000));
@@ -4832,7 +4832,7 @@ mod tests {
             .clone();
         std::fs::write(
             &meta_path,
-            r#"{"title":"Legacy SPEC","state":"open","labels":["gwt-spec"],"generation":"refreshed transport"}"#,
+            r#"{"title":"Legacy SPEC","state":"open","labels":["design"],"generation":"refreshed transport"}"#,
         )
         .unwrap();
         std::fs::write(cache_root.join("refresh-meta.json"), "{\"refreshed\":2}").unwrap();

@@ -23,13 +23,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const DETACHED_REPO_CACHE_DIR: &str = "__detached__";
-const SPEC_LABEL: &str = "gwt-spec";
-/// Substring that uniquely identifies a SPEC body header. We do not run the
-/// full regex here because callers only need to decide whether to fetch
-/// comments — a positive substring match is enough to trigger the comment
-/// fetch path. The actual structural parse still happens later in
-/// [`gwt_github::body::SpecBody::parse`].
-const SPEC_BODY_HEADER_MARKER: &str = "<!-- gwt-spec id=";
 const ISSUE_CACHE_REFRESH_META_FILE: &str = "refresh-meta.json";
 #[cfg(test)]
 const ISSUE_CACHE_REFRESH_LIMIT: &str = "1000";
@@ -814,16 +807,9 @@ pub fn issue_cache_has_entries(cache_root: &Path) -> bool {
     })
 }
 
-/// Decide whether an Issue should be fetched as a SPEC (with comments) during
-/// `sync_issue_cache_from_remote`. The label `gwt-spec` is the primary signal,
-/// but the body header is also authoritative — without this fallback, an
-/// Issue whose `gwt-spec` label has been removed (or was never applied) but
-/// whose body still carries section markers referencing comments would be
-/// cached without those comments, and the next [`gwt_github::cache::Cache::write_snapshot`]
-/// would fail with `MissingComment`.
+/// Section-managed Issues require the full comment snapshot.
 fn is_spec_issue(snapshot: &IssueSnapshot) -> bool {
-    snapshot.labels.iter().any(|label| label == SPEC_LABEL)
-        || snapshot.body.contains(SPEC_BODY_HEADER_MARKER)
+    gwt_github::body::is_spec_body(&snapshot.body)
 }
 
 fn gh_executable() -> std::ffi::OsString {
@@ -895,50 +881,6 @@ pub fn issue_cache_refresh_status(
         stale,
         stale_by_secs,
     }
-}
-
-/// SPEC-2017 US-8 — Apply label add / remove operations to a GitHub
-/// Issue via `gh issue edit`. The flags are passed in a single command
-/// so the API call is atomic; either all labels are written or none
-/// are. `labels_to_add` and `labels_to_remove` are deduplicated by the
-/// caller (`update_knowledge_phase`).
-pub(crate) fn write_issue_labels_via_gh(
-    repo_path: &Path,
-    issue_number: u64,
-    labels_to_add: &[String],
-    labels_to_remove: &[String],
-) -> Result<(), String> {
-    if labels_to_add.is_empty() && labels_to_remove.is_empty() {
-        return Ok(());
-    }
-    // Preserve the caller-facing unsandboxed-gh denial (Issue #3675 AC-2).
-    if let Some(detail) =
-        gwt_core::process_console::unsandboxed_gh_denial(&format!("gh issue edit #{issue_number}"))
-    {
-        return Err(format!("gh issue edit #{issue_number}: {detail}"));
-    }
-    let number = issue_number.to_string();
-    let mut args = vec!["issue", "edit", number.as_str()];
-    for label in labels_to_add {
-        args.extend(["--add-label", label]);
-    }
-    for label in labels_to_remove {
-        args.extend(["--remove-label", label]);
-    }
-    let label = format!("gh issue edit #{issue_number}");
-    let output = capture_gh_blocking(
-        gh_executable(),
-        &args,
-        SpawnOptions::new(&label).current_dir(gh_repo_cwd(repo_path)),
-    )
-    .map_err(|err| format!("{label}: {err}"))?;
-    if !output.success() {
-        return Err(format!(
-            "gh issue edit #{issue_number}: {}",
-            output.stderr.trim()
-        ));
-    }
-    Ok(())
 }
 
 /// Run one `gh` read for the Issue cache under the shared GitHub quota gate.
@@ -1456,8 +1398,12 @@ mod tests {
         let _markers = clear_gh_sandbox_markers();
         let temp = tempdir().expect("tempdir");
 
-        let error = write_issue_labels_via_gh(temp.path(), 42, &["bug".to_string()], &[])
-            .expect_err("an unsandboxed gh label write must be refused in test builds");
+        let error = run_gh_issue_command(
+            temp.path(),
+            &["issue", "edit", "42", "--add-label", "bug"],
+            "label write",
+        )
+        .expect_err("an unsandboxed gh label write must be refused in test builds");
 
         assert!(
             error.contains(gwt_core::process_console::REAL_GH_BLOCKED_ERROR_CODE),
@@ -1897,7 +1843,7 @@ exit 1\n",
                 .sections
                 .get(&gwt_github::SectionName("plan".to_string())),
             Some(&"Plan body for stripped".to_string()),
-            "plan section content from comment must be present even without gwt-spec label"
+            "plan section content from comment must be present even without SPEC header"
         );
         assert_eq!(entry.snapshot.comments.len(), 1);
         assert_eq!(entry.snapshot.comments[0].id, gwt_github::CommentId(777));
@@ -1936,7 +1882,7 @@ exit 1\n",
             <!-- artifact:spec BEGIN -->\\nSpec body\\n<!-- artifact:spec END -->\\n\\n\
             <!-- artifact:tasks BEGIN -->\\n- [ ] T-001\\n<!-- artifact:tasks END -->";
         let view_json = format!(
-            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
+            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
         );
         let fake_gh = repo_path.join("gh.cmd");
         fs::write(
@@ -2016,7 +1962,7 @@ exit /b 1\r\n"
             <!-- artifact:spec BEGIN -->\\nSpec body\\n<!-- artifact:spec END -->\\n\\n\
             <!-- artifact:tasks BEGIN -->\\n- [ ] T-001\\n<!-- artifact:tasks END -->";
         let view_json = format!(
-            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
+            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
         );
         let fake_gh = repo_path.join("fake-gh");
         fs::write(
@@ -2496,14 +2442,14 @@ updated_43="${{FAKE_UPDATED_43:-{v1}}}"
 case "$1 $2" in
   "issue list" | "api repos/"*)
     if [ "$1" = "api" ]; then printf 'HTTP/2.0 200 OK\n\r\n'; fi
-    printf '[{{"author":{{"login":"OriginalCreator"}},"number":7,"title":"Plain","body":"Body","labels":[{{"name":"bug"}}],"state":"OPEN","url":"https://example.test/issues/7","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/42","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"%s"}}]\n' "$updated_43"
+    printf '[{{"author":{{"login":"OriginalCreator"}},"number":7,"title":"Plain","body":"Body","labels":[{{"name":"bug"}}],"state":"OPEN","url":"https://example.test/issues/7","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"<!-- gwt-spec id=42 version=1 -->Spec body 42","labels":[{{"name":"design"}}],"state":"OPEN","url":"https://example.test/issues/42","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"<!-- gwt-spec id=43 version=1 -->Spec body 43","labels":[{{"name":"design"}}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"%s"}}]\n' "$updated_43"
     exit 0
     ;;
   "issue view")
     if [ "$3" = "42" ]; then
-      printf '{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"{v1}","comments":[]}}\n'
+      printf '{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"<!-- gwt-spec id=42 version=1 -->Spec body 42","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"{v1}","comments":[]}}\n'
     else
-      printf '{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"%s","comments":[]}}\n' "$updated_43"
+      printf '{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"<!-- gwt-spec id=43 version=1 -->Spec body 43","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"%s","comments":[]}}\n' "$updated_43"
     fi
     exit 0
     ;;
@@ -2589,11 +2535,11 @@ case "$2" in
     if [ "$page" -lt 11 ]; then
       printf 'Link: <https://api.github.com/repos/o/r/issues?state=open&labels=gwt-queued&per_page=100&page=%s>; rel="next"\r\n\r\n[]' "$((page + 1))"
     else
-      printf '\r\n[{{"number":42,"title":"Canonical queue row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}},{{"number":99,"title":"Beyond general list","state":"open","labels":[{{"name":"gwt-spec"}},{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}}]'
+      printf '\r\n[{{"number":42,"title":"Canonical queue row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}},{{"number":99,"title":"Beyond general list","state":"open","body":"<!-- gwt-spec id=99 version=1 -->","labels":[{{"name":"design"}},{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}}]'
     fi
     ;;
   *)
-    printf 'HTTP/2.0 200 OK\n\r\n[{{"number":7,"title":"Still open","state":"open","labels":[{{"name":"gwt-queued"}},{{"name":"bug"}},{{"name":"gwt-spec"}}],"updated_at":"{UPDATED_V1}"}},{{"number":42,"title":"Stale general row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V1}"}}]'
+    printf 'HTTP/2.0 200 OK\n\r\n[{{"number":7,"title":"Still open","state":"open","body":"<!-- gwt-spec id=7 version=1 -->","labels":[{{"name":"gwt-queued"}},{{"name":"bug"}},{{"name":"design"}}],"updated_at":"{UPDATED_V1}"}},{{"number":42,"title":"Stale general row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V1}"}}]'
     ;;
 esac
 "###
@@ -2614,8 +2560,8 @@ esac
             ScopedEnvOverride::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), false));
         let cache = Cache::new(cache_root.clone());
         for (number, labels, updated_at) in [
-            (7, vec!["bug", "gwt-spec", "gwt-queued"], UPDATED_V1),
-            (99, vec!["bug", "gwt-spec"], UPDATED_V2),
+            (7, vec!["bug", "design", "gwt-queued"], UPDATED_V1),
+            (99, vec!["bug", "design"], UPDATED_V2),
             (777, vec!["bug", "gwt-queued"], UPDATED_V1),
         ] {
             cache
@@ -2623,7 +2569,12 @@ esac
                     author_login: Some("OriginalCreator".into()),
                     number: IssueNumber(number),
                     title: format!("Cached {number}"),
-                    body: format!("Cached body {number}"),
+                    body: match number {
+                        7 | 99 => {
+                            format!("<!-- gwt-spec id={number} version=1 -->\nCached body {number}")
+                        }
+                        _ => format!("Cached body {number}"),
+                    },
                     state: if number == 99 {
                         IssueState::Closed
                     } else {
@@ -2641,8 +2592,11 @@ esac
         let queued = cache
             .load_entry(IssueNumber(99))
             .expect("11th label page reaches cache");
-        assert_eq!(queued.snapshot.labels, ["bug", "gwt-spec", "gwt-queued"]);
-        assert_eq!(queued.snapshot.body, "Cached body 99");
+        assert_eq!(queued.snapshot.labels, ["bug", "design", "gwt-queued"]);
+        assert_eq!(
+            queued.snapshot.body,
+            "<!-- gwt-spec id=99 version=1 -->\nCached body 99"
+        );
         assert_eq!(queued.snapshot.title, "Cached 99");
         assert_eq!(queued.snapshot.updated_at.0, UPDATED_V2);
         assert_eq!(queued.snapshot.state, IssueState::Open);
@@ -2650,9 +2604,9 @@ esac
         assert_eq!(current.snapshot.title, "Canonical queue row");
         let unqueued = cache.load_entry(IssueNumber(7)).unwrap();
         assert_eq!(unqueued.snapshot.state, IssueState::Open);
-        assert_eq!(unqueued.snapshot.labels, ["bug", "gwt-spec"]);
+        assert_eq!(unqueued.snapshot.labels, ["bug", "design"]);
         assert_eq!(
-            unqueued.snapshot.body, "Cached body 7",
+            unqueued.snapshot.body, "<!-- gwt-spec id=7 version=1 -->\nCached body 7",
             "matching SPEC skips the body refresh"
         );
         let outside_general = cache.load_entry(IssueNumber(777)).unwrap();
@@ -2878,8 +2832,12 @@ esac
         )
         .expect_err("expired read");
         assert!(read.contains("deadline expired"), "{read}");
-        let write = write_issue_labels_via_gh(temp.path(), 42, &["bug".into()], &[])
-            .expect_err("expired label write");
+        let write = run_gh_issue_command(
+            temp.path(),
+            &["issue", "edit", "42", "--add-label", "bug"],
+            "label write",
+        )
+        .expect_err("expired label write");
         assert!(write.contains("deadline expired"), "{write}");
         assert!(probe_rate_limit_payload(temp.path()).is_none());
         assert!(

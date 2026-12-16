@@ -3404,7 +3404,7 @@ fn parse_owner_issue(
         );
     }
     labels.sort();
-    let kind = if labels.iter().any(|label| label == "gwt-spec") {
+    let kind = if crate::body::is_spec_body(&body) {
         RepositoryIssueKind::Spec
     } else {
         RepositoryIssueKind::Plain
@@ -3686,11 +3686,11 @@ query($owner:String!,$repo:String!,$after:String){
 "#;
 
 const LIST_SPEC_ISSUES_QUERY: &str = r#"
-query($owner:String!,$repo:String!,$after:String){
+query($owner:String!,$repo:String!,$after:String,$states:[IssueState!]){
   rateLimit{cost remaining resetAt nodeCount}
   repository(owner:$owner, name:$repo){
-    issues(labels:["gwt-spec"], first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
-      nodes{ number title state updatedAt labels(first:20){nodes{name}} }
+    issues(states:$states, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
+      nodes{ number title body state updatedAt labels(first:20){nodes{name}} }
       pageInfo{ hasNextPage endCursor }
     }
   }
@@ -4174,26 +4174,27 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
-        let value = self.graphql(
-            LIST_SPEC_ISSUES_QUERY,
-            json!({
-                "owner": self.owner,
-                "repo": self.repo,
-                "after": serde_json::Value::Null,
-            }),
-        )?;
-        let nodes = value
-            .get("data")
-            .and_then(|d| d.get("repository"))
-            .and_then(|r| r.get("issues"))
-            .and_then(|i| i.get("nodes"))
-            .and_then(|n| n.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let mut out: Vec<SpecSummary> = nodes
-            .into_iter()
-            .filter_map(|v| {
+        let mut after: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let states = filter.state.map(|state| match state {
+            IssueState::Open => ["OPEN"],
+            IssueState::Closed => ["CLOSED"],
+        });
+        loop {
+            let value = self.graphql(
+                LIST_SPEC_ISSUES_QUERY,
+                json!({"owner":self.owner,"repo":self.repo,"after":after,"states":states}),
+            )?;
+            let (nodes, more, next) = page_connection(
+                &value,
+                &["data", "repository", "issues"],
+                "list_spec_issues",
+            )?;
+            out.extend(nodes.iter().filter_map(|v| {
+                if !crate::body::is_spec_body(v.get("body")?.as_str()?) {
+                    return None;
+                }
                 let number = v.get("number").and_then(serde_json::Value::as_u64)?;
                 let title = v
                     .get("title")
@@ -4229,16 +4230,18 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                     labels,
                     updated_at: UpdatedAt(updated_at),
                 })
-            })
-            .collect();
-
-        // Apply filters.
-        if let Some(phase) = &filter.phase {
-            out.retain(|s| {
-                s.labels
-                    .iter()
-                    .any(|l| l == &format!("phase/{phase}") || l == phase.as_str())
-            });
+            }));
+            if !more {
+                break;
+            }
+            after = Some(
+                next.filter(|s| !s.is_empty() && seen.insert(s.to_string()))
+                    .ok_or_else(|| ApiError::PartialPage {
+                        operation: "list_spec_issues".into(),
+                        completed_pages: seen.len(),
+                    })?
+                    .to_owned(),
+            );
         }
         if let Some(state) = filter.state {
             out.retain(|s| s.state == state);

@@ -25,8 +25,7 @@ use gwt_github::{
 };
 
 use crate::{
-    has_gwt_spec_label, knowledge_launch_target_branch_name, LaunchWizardPreviousProfile,
-    LinkedIssueKind, WindowState,
+    knowledge_launch_target_branch_name, LaunchWizardPreviousProfile, LinkedIssueKind, WindowState,
 };
 
 mod schedule;
@@ -469,7 +468,7 @@ impl MergedIssueSettlement {
 /// Issue #3917: decide what settling a merged delivery does for `issue`.
 ///
 /// Pure and syntactic: Issue #5126 forbids substituting PR prose or delegation
-/// for unchecked criteria. Returns `None` for a closed Issue or a `gwt-spec`
+/// for unchecked criteria. Returns `None` for a closed Issue or a SPEC
 /// Issue whose tasks are not all complete (phase merges never settle the SPEC).
 pub fn decide_merged_issue_settlement(
     issue: &IssueMonitorIssue,
@@ -478,10 +477,7 @@ pub fn decide_merged_issue_settlement(
     if issue.state != IssueMonitorIssueState::Open {
         return None;
     }
-    let is_spec = issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = issue.is_spec();
     if is_spec && issue.readiness != IssueMonitorReadiness::ReadyWithCompletedTasks {
         return None;
     }
@@ -3182,7 +3178,7 @@ impl IssueMonitorDependencyFacts {
                 issue.body.as_deref().unwrap_or(""),
                 issue.number,
             ),
-            is_spec: has_gwt_spec_label(&issue.labels),
+            is_spec: issue.is_spec(),
             state: issue.state,
             updated_at: issue.updated_at.clone(),
             source_hash: IssueMonitorDependencyObservation::new(issue, None).source_hash,
@@ -3305,7 +3301,7 @@ pub struct IssueMonitorIssue {
     pub labels: Vec<String>,
     pub state: IssueMonitorIssueState,
     /// The acceptance-criteria source text the autonomous gate classifies.
-    /// The Issue body; for a gwt-spec Issue whose `spec` section is routed to
+    /// The Issue body; for a SPEC Issue whose `spec` section is routed to
     /// a comment, the assembled section is appended so the block is seen
     /// regardless of storage (Issue #3930 AC-4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3318,6 +3314,17 @@ pub struct IssueMonitorIssue {
     /// is fail-closed for ordinary linked-PR completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+}
+
+impl IssueMonitorIssue {
+    fn is_spec(&self) -> bool {
+        // A failed targeted read may omit the body. Retain the existing
+        // readiness evidence until a refreshed body can classify the owner.
+        match self.body.as_deref() {
+            None | Some("") => self.readiness != IssueMonitorReadiness::NotApplicable,
+            Some(body) => gwt_github::body::is_spec_body(body),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4569,7 +4576,7 @@ pub struct IssueMonitorFleetNeedsHuman {
 
 /// What a pre-claim completion readback concluded about one candidate.
 ///
-/// Issue #3928 AC-2: the readback is a live GitHub call for a gwt-spec Issue,
+/// Issue #3928 AC-2: the readback is a live GitHub call for a SPEC Issue,
 /// so GitHub's rate limit can refuse it mid-scan. A refusal is neither "already
 /// delivered" nor "safe to claim" — collapsing it onto either would launch on an
 /// unread state or mint a false completion — and propagating it as an error
@@ -6336,12 +6343,7 @@ fn issue_monitor_candidate_exclusion(
     if let Some(exclusion) = issue_monitor_source_exclusion(issue, source_repository) {
         return Some(exclusion);
     }
-    if issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-        && !issue.readiness.is_launch_ready()
-    {
+    if issue.is_spec() && !issue.readiness.is_launch_ready() {
         return Some((
             MonitorInboxState::NotReady,
             ISSUE_MONITOR_NOT_READY_REASON.to_string(),
@@ -7454,7 +7456,7 @@ impl AutonomousIssueRecord {
 }
 
 pub fn issue_monitor_linked_issue_kind(issue: &IssueMonitorIssue) -> LinkedIssueKind {
-    if has_gwt_spec_label(&issue.labels) {
+    if issue.is_spec() {
         LinkedIssueKind::Spec
     } else {
         LinkedIssueKind::Issue
@@ -10578,10 +10580,7 @@ impl IssueMonitorState {
     }
 
     fn issue_completion_decision(issue: &IssueMonitorIssue) -> IssueCompletionDecision {
-        let is_spec = issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+        let is_spec = issue.is_spec();
         if !is_spec {
             return if issue.state == IssueMonitorIssueState::Closed {
                 IssueCompletionDecision::Complete
@@ -11184,7 +11183,7 @@ impl IssueMonitorState {
             );
             let is_spec = self
                 .inbox_item(issue_number)
-                .map(|item| has_gwt_spec_label(&item.issue.labels))
+                .map(|item| item.issue.is_spec())
                 .unwrap_or_else(|| {
                     self.pending_launch_deliveries.iter().any(|delivery| {
                         delivery.issue_number == issue_number
@@ -14052,7 +14051,7 @@ impl IssueMonitorState {
         let automatic = if self.launch_auto {
             let is_spec = self
                 .inbox_item(issue_number)
-                .map(|item| has_gwt_spec_label(&item.issue.labels))
+                .map(|item| item.issue.is_spec())
                 .unwrap_or_else(|| {
                     // Cold settings writers have only the durable delivery.
                     self.pending_launch_deliveries.iter().any(|delivery| {
@@ -17223,11 +17222,7 @@ impl IssueMonitorState {
         if record.evidence == IssueCompletionEvidence::Legacy {
             return (true, Some("legacy_unverified".to_string()));
         }
-        let is_spec = item
-            .issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+        let is_spec = item.issue.is_spec();
         if !is_spec {
             return (true, Some("github_issue_open".to_string()));
         }
@@ -19483,7 +19478,7 @@ impl IssueMonitorState {
     }
 
     /// Issue #3944 AC-4: project a readiness failure as `not_ready` with its
-    /// reason — the same row state a gwt-spec Issue without plan/tasks gets —
+    /// reason — the same row state a SPEC Issue without plan/tasks gets —
     /// and drop the row from the launch queue. The next scan re-evaluates it,
     /// so fixing the Issue body or the repository settings is the whole remedy.
     fn mark_autonomous_not_ready(&mut self, issue_number: u64, reason: String) {
@@ -21147,7 +21142,7 @@ impl IssueMonitorState {
             );
             // SPEC task readiness owns slice completion, even when the
             // recognized acceptance block describes an already delivered slice.
-            let remaining_work = if has_gwt_spec_label(&issue.labels) {
+            let remaining_work = if issue.is_spec() {
                 Self::issue_completion_decision(&issue) == IssueCompletionDecision::Incomplete
             } else {
                 !criteria.unchecked.is_empty()
@@ -28938,7 +28933,7 @@ impl IssueMonitorState {
             && self.inbox_item(number).is_some_and(|item| {
                 let issue = &item.issue;
                 issue.state == IssueMonitorIssueState::Open
-                    && has_gwt_spec_label(&issue.labels)
+                    && issue.is_spec()
                     && Self::issue_completion_decision(issue) == IssueCompletionDecision::Incomplete
                     && self.allows_issue_labels(issue)
                     && issue_monitor_candidate_exclusion(issue, self.source_repository).is_none()
@@ -28964,7 +28959,7 @@ impl IssueMonitorState {
             && !self.failed_issues.contains_key(&number)
             && self.inbox_item(number).is_some_and(|item| {
                 item.issue.state == IssueMonitorIssueState::Open
-                    && has_gwt_spec_label(&item.issue.labels)
+                    && item.issue.is_spec()
                     && item.issue.readiness == IssueMonitorReadiness::NotReady
             })
         {
@@ -31464,7 +31459,11 @@ mod tests {
 
         // Each input the facts are derived from, changed on its own Issue.
         candidates[0].body = Some("Blocked-by: #45".into());
-        candidates[1].labels = vec!["gwt-spec".into()];
+        candidates[1].body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            candidates[1].number,
+            candidates[1].body.as_deref().unwrap_or_default()
+        ));
         candidates[2].state = IssueMonitorIssueState::Closed;
         candidates[3].readiness = IssueMonitorReadiness::Ready;
         candidates[4].updated_at = Some("2026-08-02T00:00:00Z".into());
@@ -32198,7 +32197,11 @@ mod tests {
     #[test]
     fn launch_plan_uses_unified_execute_prompt_and_work_issue_branch() {
         let mut spec_issue = issue(3164);
-        spec_issue.labels.push("gwt-spec".to_string());
+        spec_issue.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            spec_issue.number,
+            spec_issue.body.as_deref().unwrap_or_default()
+        ));
         let spec_plan = issue_monitor_launch_plan(&spec_issue);
 
         assert_eq!(spec_plan.branch_name, "work/issue-3164");
@@ -35771,7 +35774,11 @@ mod tests {
         assert!(facts.get("running_tier").is_none());
         assert_eq!(monitor.prefs(), before, "projection never mutates policy");
 
-        monitor.inbox[0].issue.labels.push("GWT-SPEC".to_string());
+        monitor.inbox[0].issue.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            monitor.inbox[0].issue.number,
+            monitor.inbox[0].issue.body.as_deref().unwrap_or_default()
+        ));
         let wire = serde_json::to_value(monitor.status_view()).unwrap();
         assert_eq!(wire["tier_facts"][1]["next_minimum_tier"], 1);
         monitor.issue_tiers.get_mut(&42).unwrap().floor = 9;
@@ -44486,9 +44493,9 @@ mod tests {
             author_login: None,
             number,
             title: format!("SPEC {number}"),
-            labels: vec!["auto-improve".to_string(), "gwt-spec".to_string()],
+            labels: vec!["auto-improve".to_string()],
             state: IssueMonitorIssueState::Open,
-            body: None,
+            body: Some(format!("<!-- gwt-spec id={number} version=1 -->")),
             url: None,
             readiness,
             updated_at: Some(updated_at.to_string()),
@@ -53596,7 +53603,7 @@ mod tests {
         // Issue #5016: the recognized block is checked, while later SPEC
         // amendments and the task artifact still contain unfinished work.
         candidate.body = Some(
-            "## Acceptance Criteria\n- [x] AC-1: delivered slice\n\n\
+            "<!-- gwt-spec id=42 version=1 -->\n## Acceptance Criteria\n- [x] AC-1: delivered slice\n\n\
              ## Later amendment\n- [ ] AC-2: remaining work\n"
                 .into(),
         );
@@ -54453,7 +54460,11 @@ mod tests {
         let mut held = issue(1);
         held.labels.push("hold".to_string());
         let mut not_ready = issue(2);
-        not_ready.labels.push("gwt-spec".to_string());
+        not_ready.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            not_ready.number,
+            not_ready.body.as_deref().unwrap_or_default()
+        ));
         not_ready.readiness = IssueMonitorReadiness::NotReady;
         scan_issue_monitor_candidates(&mut monitor, &[held, not_ready, issue(3)], now);
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3]);
@@ -55016,12 +55027,25 @@ mod tests {
             ..IssueMonitorConfig::default()
         });
         let mut queued_parent = issue(10);
-        queued_parent.labels = vec!["gwt-spec".into(), "gwt-queued".into()];
+        queued_parent.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            queued_parent.number,
+            queued_parent.body.as_deref().unwrap_or_default()
+        ));
+        queued_parent.labels = vec!["gwt-queued".into()];
         queued_parent.readiness = IssueMonitorReadiness::Ready;
         let mut ranked_parent = issue(20);
-        ranked_parent.labels = vec!["gwt-spec".into()];
+        ranked_parent.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            ranked_parent.number,
+            ranked_parent.body.as_deref().unwrap_or_default()
+        ));
         let mut idle_parent = issue(30);
-        idle_parent.labels = vec!["gwt-spec".into()];
+        idle_parent.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            idle_parent.number,
+            idle_parent.body.as_deref().unwrap_or_default()
+        ));
         monitor.set_priority_order(vec![20]);
         let (child_of_queued, a) = issue_7845_sub_issue(11, 10);
         let (child_of_ranked, b) = issue_7845_sub_issue(21, 20);
@@ -55085,7 +55109,11 @@ mod tests {
         monitor.set_autonomous_mode(true);
         monitor.set_terminal_queue_auto_refill(true, 1);
         let mut parent = issue(7007);
-        parent.labels = vec!["gwt-spec".into()];
+        parent.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            parent.number,
+            parent.body.as_deref().unwrap_or_default()
+        ));
         monitor.set_priority_order(vec![7007]);
         let (blocked, a) = issue_7845_sub_issue(7654, 7007);
         let mut blocked = blocked;
@@ -56734,7 +56762,11 @@ mod tests {
         monitor.set_autonomous_mode(true);
         monitor.set_auto_close_merged_issues_with_effect_revocation(Some(true));
         let mut candidate = checked_issue(42);
-        candidate.labels.push("gwt-spec".into());
+        candidate.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            candidate.number,
+            candidate.body.as_deref().unwrap_or_default()
+        ));
         scan_queued_candidates(&mut monitor, &[candidate], "2026-09-01T00:00:00Z");
         monitor.capture_acceptance_snapshot(
             42,
@@ -56838,7 +56870,11 @@ mod tests {
             monitor.set_autonomous_mode(autonomous);
             monitor.set_auto_close_merged_issues_with_effect_revocation(Some(true));
             let mut candidate = checked_issue(42);
-            candidate.labels.push("gwt-spec".into());
+            candidate.body = Some(format!(
+                "<!-- gwt-spec id={} version=1 -->\n{}",
+                candidate.number,
+                candidate.body.as_deref().unwrap_or_default()
+            ));
             candidate.readiness = IssueMonitorReadiness::ReadyWithCompletedTasks;
             scan_queued_candidates(&mut monitor, &[candidate.clone()], "2026-09-01T00:00:00Z");
             monitor.capture_acceptance_snapshot(
@@ -57591,18 +57627,24 @@ mod tests {
             IssueMonitorReadiness::ReadyWithOpenTasks,
             "2026-08-01T00:00:00Z",
         );
-        spec_open.body = all_checked.body.clone();
+        spec_open.body = Some(format!(
+            "<!-- gwt-spec id=45 version=1 -->\n{}",
+            all_checked.body.as_deref().unwrap()
+        ));
         assert_eq!(
             decide_merged_issue_settlement(&spec_open, true),
             None,
-            "AC-3: a phase merge of a gwt-spec Issue never settles"
+            "AC-3: a phase merge of a SPEC Issue never settles"
         );
         let mut spec_done = spec_issue(
             46,
             IssueMonitorReadiness::ReadyWithCompletedTasks,
             "2026-08-01T00:00:00Z",
         );
-        spec_done.body = all_checked.body.clone();
+        spec_done.body = Some(format!(
+            "<!-- gwt-spec id=46 version=1 -->\n{}",
+            all_checked.body.as_deref().unwrap()
+        ));
         assert_eq!(
             decide_merged_issue_settlement(&spec_done, true),
             Some(Close { delegated: false })
@@ -58662,7 +58704,12 @@ mod tests {
             } else {
                 issue(42)
             };
-            candidate.body = Some("## Acceptance Criteria\n- [x] AC-1: implementation\n- [ ] AC-2: observe one day (measurement)\n".into());
+            let header = if completed_spec {
+                "<!-- gwt-spec id=42 version=1 -->\n"
+            } else {
+                ""
+            };
+            candidate.body=Some(format!("{header}## Acceptance Criteria\n- [x] AC-1: implementation\n- [ ] AC-2: observe one day (measurement)\n"));
             scan_queued_candidates(&mut monitor, &[candidate.clone()], "2026-09-01T00:00:00Z");
             if completed_spec {
                 monitor.record_merged(42);
@@ -59998,7 +60045,7 @@ mod tests {
             "2026-09-07T03:00:00Z",
         );
         candidate.body = Some(
-            "## Acceptance Criteria\n- [x] AC-1: delivered slice\n\n\
+            "<!-- gwt-spec id=42 version=1 -->\n## Acceptance Criteria\n- [x] AC-1: delivered slice\n\n\
              ## Later amendment\n- [ ] AC-2: next slice\n"
                 .into(),
         );
@@ -60106,7 +60153,10 @@ mod tests {
             IssueMonitorReadiness::ReadyWithOpenTasks,
             "2026-09-07T03:00:00Z",
         );
-        candidate.body = Some("## Acceptance Criteria\n- [ ] AC-2: next slice\n".into());
+        candidate.body = Some(
+            "<!-- gwt-spec id=42 version=1 -->\n## Acceptance Criteria\n- [ ] AC-2: next slice\n"
+                .into(),
+        );
         let mut monitor = launched_monitor_for_issue(candidate.clone(), "old-tab::slice");
         monitor.record_attempt(42);
         monitor.set_autonomous_phase(42, AutonomousPhase::Delivering);

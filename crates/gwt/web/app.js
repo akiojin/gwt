@@ -5646,7 +5646,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           // SPEC-3064 Phase 3 (E6d): knowledge bridge state and rendering
           // live in the knowledge kanban surface.
-          case "knowledge_bridge_phase_updated":
           case "knowledge_error":
             applyKnowledgeReceiveEvent(event);
             break;

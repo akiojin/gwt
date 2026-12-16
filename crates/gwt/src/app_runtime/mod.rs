@@ -11958,7 +11958,6 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
-            | FrontendEvent::UpdateKnowledgeBridgePhase { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -12426,7 +12425,6 @@ impl AppRuntime {
             | FrontendEvent::RequestWorkAdvisory { id, .. }
             | FrontendEvent::SelectKnowledgeBridgeEntry { id, .. }
             | FrontendEvent::EditIssueSubtask { id, .. }
-            | FrontendEvent::UpdateKnowledgeBridgePhase { id, .. }
             | FrontendEvent::RunBranchCleanup { id, .. }
             | FrontendEvent::SyncBranchCleanup { id, .. }
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
@@ -13129,18 +13127,6 @@ impl AppRuntime {
                 knowledge_kind,
                 request_id,
                 number,
-            ),
-            FrontendEvent::UpdateKnowledgeBridgePhase {
-                id,
-                request_id,
-                issue_number,
-                target_phase,
-            } => self.update_knowledge_bridge_phase_events(
-                &client_id,
-                &id,
-                request_id,
-                issue_number,
-                target_phase.as_deref(),
             ),
             FrontendEvent::EditIssueSubtask {
                 id,

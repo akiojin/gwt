@@ -1105,16 +1105,11 @@ impl Cache {
     /// SPEC-2017 T-008 — Atomically rewrite the `labels` array on the
     /// cached `meta.json` for `number`.
     ///
-    /// This is the local mirror of a Kanban phase change: after the
-    /// frontend D&D pushes the new labels through the GitHub API, the
-    /// cache needs to reflect the same labels so the next render shows
-    /// the card in the right column without waiting for a full refresh.
-    ///
     /// `body.md`, `sections/*`, and `comments/*` are intentionally left
     /// alone — only the labels array is rewritten. Returns
     /// [`CacheError::Io`] when the entry is missing on disk so the
     /// caller can surface a typed error instead of silently succeeding.
-    pub fn apply_phase_change(
+    pub fn apply_labels(
         &self,
         number: IssueNumber,
         new_labels: Vec<String>,
@@ -1420,7 +1415,7 @@ mod summary_tests {
                 author_login: None,
                 number,
                 title: format!("Issue {number}"),
-                labels: vec!["phase/ready".to_owned()],
+                labels: vec!["category-ready".to_owned()],
                 state: "open".to_owned(),
                 updated_at: "2026-10-14T00:00:00Z".to_owned(),
                 comment_ids: vec![1],
@@ -1566,9 +1561,12 @@ mod summary_tests {
         let writer = Cache::new(temp.path().to_path_buf());
         let first = reader.list_summaries().unwrap();
         writer
-            .apply_phase_change(IssueNumber(1), vec!["phase/verify".to_owned()])
+            .apply_labels(IssueNumber(1), vec!["category-verify".to_owned()])
             .unwrap();
-        assert_eq!(reader.list_summaries().unwrap()[0].labels, ["phase/verify"]);
+        assert_eq!(
+            reader.list_summaries().unwrap()[0].labels,
+            ["category-verify"]
+        );
 
         let mut snapshot = writer.load_entry(IssueNumber(1)).unwrap().snapshot;
         snapshot.title = "snapshot write".to_owned();

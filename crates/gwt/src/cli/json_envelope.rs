@@ -925,7 +925,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             section: required_string(params, "section")?,
         }),
         "issue.spec.list" => CliCommand::Issue(IssueCommand::SpecList {
-            phase: optional_string(params, "phase")?,
             state: optional_string(params, "state")?,
         }),
         "issue.spec.audit" => CliCommand::Issue(IssueCommand::SpecAudit {
@@ -2570,7 +2569,6 @@ fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError>
             "action",
             "labels",
             "confirm_queue",
-            "confirm_design_gate",
             "confirm_auto_merge",
         ],
         "issue.label",
@@ -2600,7 +2598,6 @@ fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError>
         action,
         labels,
         confirm_queue: optional_bool(params, "confirm_queue")?.unwrap_or(false),
-        confirm_design_gate: optional_bool(params, "confirm_design_gate")?.unwrap_or(false),
         confirm_auto_merge: optional_bool(params, "confirm_auto_merge")?.unwrap_or(false),
     }))
 }
@@ -8313,7 +8310,7 @@ mod tests {
             CliCommand::Issue(IssueCommand::SpecReadSection { .. })
         ));
         assert!(matches!(
-            ok("issue.spec.list", json!({"phase": "plan", "state": "open"})),
+            ok("issue.spec.list", json!({"state": "open"})),
             CliCommand::Issue(IssueCommand::SpecList { .. })
         ));
         assert!(matches!(

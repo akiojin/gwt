@@ -25,7 +25,7 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 - Decide plain Issue vs design-required Work Item
 - Create the plain Issue when the work is narrow enough
 - Create a design-required Work Item when discussion has produced complete
-  artifacts, applying the `gwt-spec` design-required tag and section body safely
+  artifacts, writing the SPEC header and section body safely
 - Register the design as a spec file through a pull request when the project
   keeps its specs as files (see `SPEC store` below)
 
@@ -59,9 +59,9 @@ not from the request:
 - **File store**: the repository has spec files at `specs/<area>/<id>.md` with
   an `id:` front matter key (for example a `specs/core/spec-management.md`
   that governs them). A new spec is one new file delivered by a pull request.
-  Follow [spec file registration](spec-file.md). Do not create a `gwt-spec`
+  Follow [spec file registration](spec-file.md). Do not create a SPEC
   Issue for the same design.
-- **Issue store**: every other project. A new spec is a `gwt-spec` Issue
+- **Issue store**: every other project. A new spec is a SPEC Issue
   created with `issue.spec.create` -> `issue.spec.edit` -> roundtrip read.
 
 Duplicate search, the `Spec Status` contract, and the one-owner rule apply to
@@ -86,7 +86,7 @@ If duplicate search finds an existing owner SPEC, treat that SPEC as the decisio
 - Do not create both a plain Issue and a design-required Work Item for the same request.
 - Plain Issue creation is valid only for `ALIGNED` or `IMPLEMENTATION-GAP`.
 - `SPEC-GAP` and `SPEC-AMBIGUOUS` are stop rules until `gwt-discussion` produces a complete design or existing owner update path.
-- Issue-store design-required registration must apply the `gwt-spec` design-required tag and use `issue.spec.create`, `issue.spec.edit`, and a roundtrip `issue.spec.section` read.
+- Issue-store design-required registration must write the SPEC body header using `issue.spec.create`, `issue.spec.edit`, and a roundtrip `issue.spec.section` read.
 - For file-store registration, pass the checks in [spec file registration](spec-file.md) before opening a pull request. In `akiojin/gwt`, spec PRs covered by repository automation merge as soon as all required CI checks pass. Follow step 6 of that reference to confirm coverage. In other repositories, follow the project's approval and auto-merge rules.
 - Do not register the same design in both stores.
 
@@ -109,7 +109,7 @@ Registration records verifiable criteria. The local launch queue controls unatte
     un-prefixed `- [ ]` line in the same block is dropped from the
     readiness snapshot and from the review verdict. Put notes and
     sub-tasks outside the acceptance block.
-  - Design-required (`gwt-spec`) Issues keep the block in the `spec`
+  - Design-required (SPEC) Issues keep the block in the `spec`
     section; the classifier reads it wherever the storage layer placed that
     section (body or comment), so no body rewrite is needed. Never put the
     block in the `tasks` section: it is not read as criteria, and readiness

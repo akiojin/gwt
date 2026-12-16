@@ -35,13 +35,6 @@ pub use quick_start::{load_quick_start_entries, load_sessions};
 
 const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
 const BRANCH_TYPE_PREFIXES: [&str; 4] = ["feature/", "bugfix/", "hotfix/", "release/"];
-pub const GWT_SPEC_LABEL: &str = "gwt-spec";
-
-pub fn has_gwt_spec_label(labels: &[String]) -> bool {
-    labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case(GWT_SPEC_LABEL))
-}
 
 /// Distinguishes the source bridge so branch names seed as `issue-{n}` vs
 /// `spec-{n}` (kept independent of `linked_issue_number` because Branches-window

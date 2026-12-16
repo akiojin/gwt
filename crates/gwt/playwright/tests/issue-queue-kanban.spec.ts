@@ -256,7 +256,7 @@ test("Issue #6880 artifact diagnostics recover to queued without a requeue reque
   await page.evaluate(() => {
     const fixture = window as any;
     fixture.__queueActivity([]);
-    fixture.__queueSetEntries([{ number: 42, state: "open", labels: ["gwt-spec"], related_work_refs: [],
+    fixture.__queueSetEntries([{ number: 42, state: "open", labels: ["design"], related_work_refs: [],
       title: "Reposted multipart SPEC artifacts" }]);
   });
   const reasons: string[] = [];
@@ -1206,7 +1206,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
       unqueued_open_count:7,last_scan_at:"2026-10-25T00:00:00Z"});
     (window as any).__queueSetEntries([
       ...Array.from({length:7},(_,index)=>({number:index+100,title:`Backlog issue ${index+1}`,state:"open",labels:["bug"]})),
-      {number:3,title:"Operator queued issue",state:"open",labels:["gwt-spec"]},
+      {number:3,title:"Operator queued issue",state:"open",labels:["design"]},
       {number:4,title:"Auto-refilled issue",state:"open",labels:["bug"]},
       {number:5,title:"Running issue",state:"open",labels:[]},
       {number:6,title:"Completed issue",state:"closed",labels:[]},
@@ -1240,7 +1240,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
     await expect(row(page,number)).toHaveCSS("border-left-width","3px");
     expect(await row(page,number).locator(".knowledge-row-number").evaluate(node=>node.nextElementSibling?.className)).toBe("knowledge-row-title");
   }
-  await expect(row(page,3).locator(".issue-card-label")).toHaveText("gwt-spec");
+  await expect(row(page,3).locator(".issue-card-label")).toHaveText("design");
   await expect(row(page,5).locator(".issue-card-updated + .issue-agent-status")).toHaveCount(1);
   const theme=info.project.name.includes("light")?"light":"dark";
   await page.setViewportSize({width:1600,height:1400});

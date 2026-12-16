@@ -836,7 +836,7 @@ mod tests {
         );
 
         assert!(out.contains("#42 [OPEN] Coverage gate"));
-        assert!(out.contains("labels: gwt-spec, coverage"));
+        assert!(out.contains("labels: design, coverage"));
         assert!(out.contains("=== comment:7 (2026-04-20T01:00:00Z) ==="));
         assert!(out.contains("#128 [OPEN] Enforce coverage"));
         assert!(out.contains("ci: SUCCESS"));
