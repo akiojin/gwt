@@ -254,9 +254,9 @@ fn issue_label_is_safety_sensitive(params: Option<&serde_json::Value>) -> bool {
     match action {
         "add" => false,
         "remove" => labels.iter().any(|label| {
-            label.as_str().is_some_and(|label| {
-                label.eq_ignore_ascii_case("hold") || label.eq_ignore_ascii_case("gwt-spec")
-            })
+            label
+                .as_str()
+                .is_some_and(|label| label.eq_ignore_ascii_case("hold"))
         }),
         _ => true,
     }

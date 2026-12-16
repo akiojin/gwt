@@ -2976,7 +2976,7 @@ fn workspace_ensure_agent_identity_matches(
 ///
 /// Two legacy spellings reach the same SPEC owner and are safe to upgrade:
 /// `Issue #<n>` (a Work started as a plain Issue that later gained the
-/// `gwt-spec` label) and `SPEC #<n>` (SPEC #3431 FR-070 — the spelling the
+/// SPEC label) and `SPEC #<n>` (SPEC #3431 FR-070 — the spelling the
 /// knowledge-launch wizard stamped before it was aligned with the binding).
 /// Both are one-way: nothing downgrades a durable SPEC owner.
 ///

@@ -35,7 +35,7 @@ For protected CI, the exact-head WebView check enforces review before merge.
 
 Before Ready PR creation or enabling auto-merge, compare the owner Issue's
 acceptance criteria with the fresh `verify.run` evidence. Update only proven
-AC checkboxes through `issue.edit` (`issue.spec.edit` for a `gwt-spec` owner),
+AC checkboxes through `issue.edit` (`issue.spec.edit` for a SPEC owner),
 then read the owner back to confirm the saved state. Leave unproven criteria
 unchecked, including delivery criteria until `origin/develop` contains the
 source. Keep the same launch active through merge and post-merge settlement;

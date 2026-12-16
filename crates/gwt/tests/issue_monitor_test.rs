@@ -57,6 +57,13 @@ fn scan_queued_candidates_with_provenance(
     scan_issue_monitor_candidates_with_provenance(monitor, issues, source, root, now)
 }
 
+fn spec_issue(number: u64, labels: &[&str]) -> IssueMonitorIssue {
+    let mut entry = issue(number, labels);
+    entry.body = Some(format!(
+        "<!-- gwt-spec id={number} version=1 -->\nBody {number}"
+    ));
+    entry
+}
 fn issue(number: u64, labels: &[&str]) -> IssueMonitorIssue {
     IssueMonitorIssue {
         author_login: None,
@@ -506,14 +513,14 @@ fn legacy_monitor_issue_without_readiness_defaults_to_not_applicable() {
 }
 
 #[test]
-fn monitor_maps_gwt_spec_label_to_spec_launch_kind() {
+fn monitor_maps_spec_header_to_spec_launch_kind() {
     let mut monitor = test_monitor(IssueMonitorConfig {
         enabled: true,
         ..IssueMonitorConfig::default()
     });
     monitor.set_gui_connected(true);
     monitor.terminal_queue_push(&[3165], "test", "2026-08-01T00:00:00Z");
-    monitor.record_claimed(issue(3165, &["gwt-spec"]), "claim-spec");
+    monitor.record_claimed(spec_issue(3165, &[]), "claim-spec");
 
     let launch = monitor
         .next_launch_request("2026-07-02T00:00:00Z")
@@ -1071,14 +1078,14 @@ fn scan_candidates_preserves_readiness_exclusion_with_retired_hold_labels() {
         enabled: true,
         ..IssueMonitorConfig::default()
     });
-    let mut ready_spec = issue(40, &["GWT-SPEC"]);
+    let mut ready_spec = spec_issue(40, &[]);
     ready_spec.readiness = IssueMonitorReadiness::Ready;
-    let mut not_ready_spec = issue(41, &["gwt-spec"]);
+    let mut not_ready_spec = spec_issue(41, &[]);
     not_ready_spec.readiness = IssueMonitorReadiness::NotReady;
-    let mut held_not_ready_spec = issue(42, &["gwt-spec", "HoLd"]);
+    let mut held_not_ready_spec = spec_issue(42, &["HoLd"]);
     held_not_ready_spec.readiness = IssueMonitorReadiness::NotReady;
     let hold_family_alias = issue(43, &["hold/manual"]);
-    let unenriched_spec = issue(44, &["gwt-spec"]);
+    let unenriched_spec = spec_issue(44, &[]);
     let on_hold_alias = issue(45, &["on-hold"]);
     let blocked_alias = issue(46, &["blocked"]);
 
@@ -1135,7 +1142,7 @@ fn scan_candidates_requeues_when_ready_and_ignores_hold_label_changes() {
         enabled: true,
         ..IssueMonitorConfig::default()
     });
-    let mut candidate = issue(42, &["gwt-spec"]);
+    let mut candidate = spec_issue(42, &[]);
     candidate.readiness = IssueMonitorReadiness::NotReady;
 
     scan_queued_candidates(
@@ -1197,7 +1204,7 @@ fn readiness_and_hold_changes_do_not_cancel_in_flight_or_terminal_work() {
         enabled: true,
         ..IssueMonitorConfig::default()
     });
-    let mut candidate = issue(42, &["gwt-spec"]);
+    let mut candidate = spec_issue(42, &[]);
     candidate.readiness = IssueMonitorReadiness::Ready;
     scan_queued_candidates(
         &mut monitor,
@@ -1268,7 +1275,7 @@ fn scan_exclusion_retains_attempting_claim_for_late_result_reconciliation() {
         });
         monitor.set_gui_connected(true);
         monitor.set_source_repository(Some(("akiojin", "gwt")));
-        let mut candidate = issue(42, &["gwt-spec"]);
+        let mut candidate = spec_issue(42, &[]);
         candidate.author_login = Some("akiojin".into());
         candidate.readiness = IssueMonitorReadiness::Ready;
         scan_queued_candidates(
@@ -1350,7 +1357,7 @@ fn autonomous_pre_gate_keeps_not_ready_and_source_exclusions_non_terminal() {
                 ..IssueMonitorPrefs::default()
             },
         );
-        let mut candidate = issue(42, &["gwt-spec", "auto-merge"]);
+        let mut candidate = spec_issue(42, &["auto-merge"]);
         monitor.set_source_repository(Some(("akiojin", "gwt")));
         candidate.author_login = Some("akiojin".into());
         candidate.readiness = IssueMonitorReadiness::NotReady;
@@ -3053,7 +3060,7 @@ fn legacy_failure_migration_is_one_shot_even_when_no_initial_target_exists() {
 /// Issue #4436 AC-1 / AC-2: a readiness read that failed for one Issue is
 /// reported on that Issue's own row, and the pass is not declared failed.
 ///
-/// One `gwt-spec` Issue whose cache entry could not be parsed used to publish
+/// One SPEC Issue whose cache entry could not be parsed used to publish
 /// `issue readiness refresh failed: …` as the monitor-wide `last_error`, which
 /// put `issue.monitor.status` into `error` for a scan whose list and whose
 /// other Issues had refreshed completely. The reason never reached the row it
@@ -3068,7 +3075,7 @@ fn a_readiness_refresh_failure_lands_on_its_own_row_not_on_the_whole_scan() {
         linked_prs: Default::default(),
         open_pr_observations: std::collections::BTreeMap::new(),
         open_pr_observed_at: None,
-        issues: vec![issue(4378, &["bug"]), issue(4388, &["gwt-spec"])],
+        issues: vec![issue(4378, &["bug"]), spec_issue(4388, &[])],
         urgent_assignments: Default::default(),
         source: IssueMonitorCandidateSource::Live,
         live_error: None,

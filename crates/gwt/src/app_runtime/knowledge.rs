@@ -8,8 +8,7 @@
 //!   [`KnowledgeSearchTask`], [`ProjectIndexSearchTask`])
 //! - [`AppRuntime::load_knowledge_bridge_events`] /
 //!   [`AppRuntime::search_knowledge_bridge_events`] /
-//!   [`AppRuntime::search_project_index_events`] /
-//!   [`AppRuntime::update_knowledge_bridge_phase_events`] — Knowledge window
+//!   [`AppRuntime::search_project_index_events`] — Knowledge window
 //!   loaders and the blocking-task spawns backing them
 //! - [`AppRuntime::rebuild_index_cell_events`] /
 //!   [`AppRuntime::refresh_index_status_events`] — Settings.Index per-cell
@@ -376,8 +375,6 @@ mod related_snapshot_cache_tests {
                 related_work_count: 0,
                 related_session_count: 0,
                 match_score: None,
-                phase: None,
-                has_unknown_phase: false,
                 is_spec: false,
                 parent_spec: None,
                 monitor_state: None,
@@ -618,8 +615,6 @@ mod monitor_snapshot_cache_tests {
             related_work_count: 0,
             related_session_count: 0,
             match_score: None,
-            phase: None,
-            has_unknown_phase: false,
             is_spec: false,
             parent_spec: None,
             monitor_state: Some(gwt::MonitorInboxState::Launched),
@@ -872,22 +867,6 @@ pub(super) fn knowledge_error_event(
     }
 }
 
-fn knowledge_phase_update_error_event(
-    id: impl Into<String>,
-    request_id: u64,
-    issue_number: u64,
-    message: impl Into<String>,
-) -> BackendEvent {
-    BackendEvent::KnowledgeBridgePhaseUpdated {
-        id: id.into(),
-        request_id,
-        issue_number,
-        result: gwt::protocol::KnowledgePhaseUpdateResult::Error {
-            message: message.into(),
-        },
-    }
-}
-
 fn knowledge_cache_revision(project_root: &Path) -> Option<String> {
     let root = gwt::issue_cache::issue_cache_root_for_repo_path(project_root)?;
     gwt_github::Cache::new(root).revision().ok()
@@ -1046,18 +1025,6 @@ fn apply_knowledge_monitor_projection(
             .exclusion_reason
             .clone_from(&projection.exclusion_reason);
     }
-}
-
-fn apply_latest_knowledge_monitor_projection_to_entry(
-    project_root: &Path,
-    entry: &mut gwt::KnowledgeListItem,
-    monitor_snapshot: &KnowledgeMonitorSnapshot,
-) {
-    let snapshot = monitor_snapshot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(project_root);
-    apply_knowledge_monitor_projection(std::slice::from_mut(entry), snapshot.as_deref());
 }
 
 fn augment_knowledge_bridge_related_works(
@@ -2383,121 +2350,6 @@ impl AppRuntime {
                 client_id, event,
             )]));
         });
-    }
-
-    /// SPEC-2017 US-8 — Apply a Kanban phase change to the owning
-    /// GitHub Issue. Validates that the target window is a knowledge
-    /// bridge surface and dispatches a blocking task that calls
-    /// `gwt::update_knowledge_phase`. The result is delivered as
-    /// [`BackendEvent::KnowledgeBridgePhaseUpdated`] so the optimistic
-    /// frontend UI can either confirm or rollback.
-    pub(crate) fn update_knowledge_bridge_phase_events(
-        &self,
-        client_id: &str,
-        id: &str,
-        request_id: u64,
-        issue_number: u64,
-        target_phase: Option<&str>,
-    ) -> Vec<OutboundEvent> {
-        let target_phase = target_phase.map(str::to_string);
-        self.knowledge_label_update_events(
-            client_id,
-            id,
-            request_id,
-            issue_number,
-            move |project_root| {
-                gwt::update_knowledge_phase(project_root, issue_number, target_phase.as_deref())
-            },
-        )
-    }
-
-    fn knowledge_label_update_events(
-        &self,
-        client_id: &str,
-        id: &str,
-        request_id: u64,
-        issue_number: u64,
-        update: impl FnOnce(&Path) -> Result<gwt::KnowledgeListItem, String> + Send + 'static,
-    ) -> Vec<OutboundEvent> {
-        let Some(address) = self.window_lookup.get(id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Window not found",
-                ),
-            )];
-        };
-        let Some(tab) = self.tab(&address.tab_id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Project tab not found",
-                ),
-            )];
-        };
-        let Some(window) = tab.workspace.window(&address.raw_id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Window not found",
-                ),
-            )];
-        };
-        if knowledge_kind_for_preset(window.preset).is_none() {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Window is not a knowledge bridge",
-                ),
-            )];
-        }
-
-        let proxy = self.proxy.clone();
-        let client_id = client_id.to_string();
-        let id_owned = id.to_string();
-        let project_root = tab.project_root.clone();
-        let monitor_snapshot = self.knowledge_monitor_snapshot.clone();
-        self.blocking_tasks.spawn(move || {
-            let event = match update(&project_root) {
-                Ok(mut fresh_entry) => {
-                    apply_latest_knowledge_monitor_projection_to_entry(
-                        &project_root,
-                        &mut fresh_entry,
-                        &monitor_snapshot,
-                    );
-                    BackendEvent::KnowledgeBridgePhaseUpdated {
-                        id: id_owned,
-                        request_id,
-                        issue_number,
-                        result: gwt::protocol::KnowledgePhaseUpdateResult::Ok {
-                            fresh_entry: Box::new(fresh_entry),
-                        },
-                    }
-                }
-                Err(error) => BackendEvent::KnowledgeBridgePhaseUpdated {
-                    id: id_owned,
-                    request_id,
-                    issue_number,
-                    result: gwt::protocol::KnowledgePhaseUpdateResult::Error { message: error },
-                },
-            };
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &client_id, event,
-            )]));
-        });
-        Vec::new()
     }
 
     /// SPEC-1939 US-5 / T-IDX-102: handle a per-cell rebuild request from the

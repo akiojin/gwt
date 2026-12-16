@@ -2748,7 +2748,7 @@ fn default_cli_env_routes_gh_backed_methods_and_internal_dispatch() {
 #[test]
 fn client_ref_forwards_issue_client_methods_to_the_underlying_fake_client() {
     let client = FakeIssueClient::new();
-    client.seed(sample_issue_snapshot(7, &["gwt-spec", "phase/in-progress"]));
+    client.seed(sample_issue_snapshot(7, &[]));
     let client_ref = ClientRef { inner: &client };
 
     assert!(matches!(

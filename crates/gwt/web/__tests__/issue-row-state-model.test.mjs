@@ -528,7 +528,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
       monitor_state: "queued",
       queue_position: 1,
       is_spec: true,
-      labels: ["gwt-spec", "auto-merge", "bug"],
+      labels: ["design", "auto-merge", "bug"],
     }),
     queue: { index: 0, length: 3 },
   });
@@ -636,7 +636,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
       monitor_state: "source_excluded",
       exclusion_reason: "untrusted feedback; PM triage required",
       is_spec: true,
-      labels: ["gwt-spec", "auto-merge"],
+      labels: ["design", "auto-merge"],
     }),
   });
   assert.deepEqual(sourceExcluded.primary, {
@@ -850,7 +850,7 @@ test("every rendered Issue row has one primary badge, at most two secondary item
       monitor_state: "queued",
       queue_position: 1,
       is_spec: true,
-      labels: ["gwt-spec", "auto-merge", "bug", "enhancement"],
+      labels: ["design", "auto-merge", "bug", "enhancement"],
     }),
     knowledgeEntry(44, { monitor_state: "queued", queue_position: 2, labels: ["auto-merge"] }),
     knowledgeEntry(3671, {
@@ -874,7 +874,7 @@ test("every rendered Issue row has one primary badge, at most two secondary item
     knowledgeEntry(45, {
       monitor_state: "source_excluded",
       exclusion_reason: "untrusted feedback; PM triage required",
-      labels: ["gwt-spec", "auto-merge"],
+      labels: ["design", "auto-merge"],
       is_spec: true,
     }),
     knowledgeEntry(49),

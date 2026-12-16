@@ -2,8 +2,8 @@
 
 Use the existing build lifecycle JSON operations for Issue-backed work.
 The operation names and state file remain compatibility surfaces. The `spec`
-parameter carries the owner Issue number; it does not require a `gwt-spec`
-label. Keep that same number throughout the lifecycle.
+parameter carries the owner Issue number; it does not require a SPEC
+header. Keep that same number throughout the lifecycle.
 
 - `build.start` with `params.spec:<n>` for every Issue owner, including plain
   Issues in direct mode.

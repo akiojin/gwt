@@ -376,7 +376,7 @@ Failure path: run JSON operation `discuss.goal_failed` with `params.proposal:\"{
 }
 
 /// Issue #4680 (AC-3 / AC-4): the PM registers a new Issue only after it has
-/// established which `gwt-spec` owns the area.
+/// established which SPEC owns the area.
 ///
 /// The gate asks whether the PM looked, never what it found. An Issue that
 /// belongs to no spec registers exactly as before — the remedy for a denial
@@ -399,9 +399,9 @@ fn evaluate_pm_spec_survey_guard(
         return Ok(HookOutput::Silent);
     }
     Ok(HookOutput::pre_tool_use_permission(
-        "establish the owning gwt-spec before registering",
+        "establish the owning SPEC before registering",
         "Run JSON operation `issue.spec.list` first, then register.\n\n\
-It returns every open `gwt-spec` with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
+It returns every open SPEC with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
 Read the candidate owner's body, spec/plan/tasks, and all addenda, corrections, and comments. Compare them with current develop, source code, tests, merged PRs, and closed Issues before deciding what remains. Update the existing owner's FR/AC, or justify an independently deliverable child Issue that names its parent.\n\n\
 For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found."
             .to_string(),

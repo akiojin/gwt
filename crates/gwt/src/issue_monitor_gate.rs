@@ -126,7 +126,7 @@ impl AcceptanceCriteria {
     pub fn rejection_reason(&self) -> Option<String> {
         Some(match self.defect.as_ref()? {
             AcceptanceDefect::MissingHeading => "no acceptance criteria heading found (the Issue \
-                 body is scanned, plus the `spec` section of a gwt-spec Issue wherever it is \
+                 body is scanned, plus the `spec` section of a SPEC Issue wherever it is \
                  stored); add a `## 受け入れ基準` / `## 受け入れ条件` / `## Acceptance Criteria` \
                  heading followed by `- [ ] AC-1: ...` checklist items (`## 成功基準` is not \
                  scanned)"

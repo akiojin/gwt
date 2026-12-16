@@ -896,14 +896,7 @@ impl IssueClient for FakeIssueClient {
         let mut out: Vec<SpecSummary> = state
             .issues
             .values()
-            .filter(|i| i.labels.iter().any(|l| l == "gwt-spec"))
-            .filter(|i| match &filter.phase {
-                Some(p) => i
-                    .labels
-                    .iter()
-                    .any(|l| l == &format!("phase/{p}") || l == p.as_str()),
-                None => true,
-            })
+            .filter(|i| crate::body::is_spec_body(&i.body))
             .filter(|i| match filter.state {
                 Some(s) => i.state == s,
                 None => true,
@@ -1122,7 +1115,7 @@ impl OwnerRepositoryClient for FakeIssueClient {
         if input.body.len() > 65_536 {
             return Err(OwnerMutationError::PreSubmit(ApiError::BodyTooLarge));
         }
-        let expected_kind = if input.labels.iter().any(|label| label == "gwt-spec") {
+        let expected_kind = if crate::body::is_spec_body(&input.body) {
             RepositoryIssueKind::Spec
         } else {
             RepositoryIssueKind::Plain
@@ -1357,11 +1350,11 @@ mod owner_repository_tests {
             repository: repository.clone(),
             number: IssueNumber(number),
             title: format!("owner {number}"),
-            body: format!("body {number}"),
-            labels: match kind {
-                RepositoryIssueKind::Plain => Vec::new(),
-                RepositoryIssueKind::Spec => vec!["gwt-spec".to_string()],
+            body: match kind {
+                RepositoryIssueKind::Plain => format!("body {number}"),
+                RepositoryIssueKind::Spec => format!("<!-- gwt-spec id={number} version=1 -->"),
             },
+            labels: vec![],
             state,
             kind,
             updated_at: UpdatedAt::new(format!("u{number}")),
@@ -1784,17 +1777,17 @@ mod owner_repository_tests {
     }
 
     #[test]
-    fn fake_owner_issue_kind_is_derived_from_requested_labels() {
+    fn fake_owner_issue_kind_is_derived_from_body() {
         let client = FakeIssueClient::new();
         let repository = RepositoryIdentity::gwt_upstream();
-        let labels = vec!["triage".to_string(), "gwt-spec".to_string()];
+        let labels = vec!["triage".to_string()];
 
         let created = client
             .create_owner_issue(
                 &repository,
                 &CreateRepositoryIssue {
                     title: "SPEC-3305".to_string(),
-                    body: "body".to_string(),
+                    body: "<!-- gwt-spec id=3305 version=1 -->".to_string(),
                     labels: labels.clone(),
                 },
                 &deadline(),

@@ -451,7 +451,6 @@ fn format_issue_help() -> String {
         "  number, title, section, body, labels, refresh",
         "  action=add|remove, labels               issue.label; remove accepts one label",
         "  confirm_queue                         Confirm removal of hold",
-        "  confirm_design_gate                   Confirm removal of gwt-spec",
         "  confirm_auto_merge                    Deprecated, ignored",
         "  structured                             Treat issue.spec body as structured JSON",
         "  replace                                Replace structured SPEC section instead of merging",

@@ -9538,7 +9538,7 @@ fn monitor_relaunch_fixture_with_settlement(
     let (title, labels, owner_kind) = match linked_issue_kind {
         LinkedIssueKind::Spec => (
             "SPEC: monitor relaunch safety",
-            &["gwt-spec"],
+            &["design"],
             gwt::cli::execution_state::ExecutionOwnerKind::Spec,
         ),
         LinkedIssueKind::Issue => (

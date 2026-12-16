@@ -1904,7 +1904,7 @@ fn cached_readiness_failures(
         .collect()
 }
 
-/// The legacy empty section index (SPEC #2780): a `gwt-spec` body whose index
+/// The legacy empty section index (SPEC #2780): a SPEC body whose index
 /// map is the JSON literal `{}`.
 ///
 /// The SPEC parser reads this as a malformed entry rather than as "no
@@ -1920,11 +1920,11 @@ fn body_declares_an_empty_section_index(body: &str) -> bool {
         .any(|(entries, _)| entries.trim() == "{}")
 }
 
-/// Issue #4436 AC-3: whether a `gwt-spec` labelled Issue actually carries a
+/// Issue #4436 AC-3: whether a SPEC labelled Issue actually carries a
 /// SPEC the readiness classifier can read.
 ///
 /// The legacy create-body transport produced Issues whose body header says
-/// `gwt-spec` but which declare no sections — no `spec`, no `plan`, no
+/// SPEC but which declare no sections — no `spec`, no `plan`, no
 /// `tasks`, and nothing `issue.spec.section` can return. Such an Issue can
 /// never become launch-ready through the structured path, so classifying it as
 /// `NotReady` parked it silently and forever. Its body is still a perfectly
@@ -1976,10 +1976,7 @@ where
     let mut refresh_count = 0;
 
     for issue in issues {
-        let is_spec = issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+        let is_spec = gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default());
         if !is_spec {
             candidates.push(issue_monitor_candidate(
                 issue,
@@ -2080,18 +2077,14 @@ where
                 }
             }
         };
-        // Issue #4436 AC-3: a `gwt-spec` Issue with an empty section index has
+        // Issue #4436 AC-3: a SPEC Issue with an empty section index has
         // no structured artifacts to classify and never will, so it is read as
         // the plain Issue its body already is instead of being parked as
         // `NotReady` with nothing to fix.
         let current_is_spec = cache_matches_live
-            || entry.as_ref().is_none_or(|entry| {
-                entry
-                    .snapshot
-                    .labels
-                    .iter()
-                    .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-            });
+            || entry
+                .as_ref()
+                .is_none_or(|entry| gwt_github::body::is_spec_body(&entry.snapshot.body));
         let degraded_to_plain = entry.as_ref().is_some_and(spec_cache_entry_has_no_sections);
         let readiness = match entry.as_ref() {
             Some(_) if !current_is_spec || degraded_to_plain => {
@@ -2108,7 +2101,7 @@ where
         if degraded_to_plain {
             tracing::warn!(
                 issue = issue.number,
-                "gwt-spec Issue has no SPEC sections; evaluating its body as a plain Issue"
+                "SPEC Issue has no SPEC sections; evaluating its body as a plain Issue"
             );
         }
         let candidate = match entry {
@@ -2698,12 +2691,10 @@ fn cache_live_plain_issue_sources(
     issues: &[gwt_git::issue::Issue],
 ) -> Result<(), String> {
     let cache = Cache::new(cache_root.to_path_buf());
-    for issue in issues.iter().filter(|issue| {
-        !issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    }) {
+    for issue in issues
+        .iter()
+        .filter(|issue| !gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default()))
+    {
         let number = IssueNumber(issue.number);
         let generation = cache
             .current_generation(number)
@@ -2936,11 +2927,7 @@ fn try_refresh_issue_monitor_candidate_number(
     // it. A fresh revision must carry fresh launch prerequisites as well:
     // retaining old labels/readiness can bypass a newly added hold or missing
     // plan/tasks, while an old body feeds stale acceptance to the gate.
-    let is_spec = entry
-        .snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(&entry.snapshot.body);
     let readiness = if is_spec && !spec_cache_entry_has_no_sections(&entry) {
         spec_cache_entry_readiness(&entry)
     } else {
@@ -3065,7 +3052,7 @@ pub struct LinkedPrProbeBatch {
 }
 
 impl LinkedPrProbeBatch {
-    /// Reuse complete timelines from this scan and read missing gwt-spec Issues in bulk.
+    /// Reuse complete timelines from this scan and read missing SPEC Issues in bulk.
     pub fn prefetch<'a>(
         owner: &str,
         repo: &str,
@@ -3174,10 +3161,7 @@ impl LinkedPrProbeBatch {
 }
 
 fn is_spec_candidate(issue: &IssueMonitorIssue) -> bool {
-    issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
+    gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default())
 }
 
 fn spec_completion_is_possible(issue: &IssueMonitorIssue) -> bool {
@@ -3267,10 +3251,7 @@ pub fn try_issue_completed_by_merged_pr_classified(
     repo: &str,
     issue: &IssueMonitorIssue,
 ) -> Result<bool, IssueMonitorCompletionProbeFailure> {
-    let is_spec = issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default());
     if !is_spec {
         return Ok(issue.state == IssueMonitorIssueState::Closed);
     }
@@ -3291,10 +3272,7 @@ pub fn linked_pr_completion_is_fresh_for_issue(
     issue: &IssueMonitorIssue,
     prs: &[crate::cli::LinkedPrSummary],
 ) -> bool {
-    let is_spec = issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default());
     if !is_spec {
         return issue.state == IssueMonitorIssueState::Closed;
     }
@@ -4463,22 +4441,8 @@ fn spec_owner_in_cache(root: &Path, issue_number: u64) -> Option<u64> {
         }
         owner
     };
-    if summary.labels.iter().any(|label| label == "gwt-spec") {
+    if gwt_github::body::is_spec_body(&summary.body) {
         return remember(Some(issue_number));
-    }
-    // A legacy, differently cased SPEC label assembled its comment-backed
-    // sections before looking for Related SPECs. Preserve that rare fallback.
-    if summary
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    {
-        return cache
-            .load_entry(number)
-            .map(cached_issue_monitor_candidate)?
-            .body
-            .as_deref()
-            .and_then(crate::knowledge_bridge::parent_spec_from_body);
     }
     remember(crate::knowledge_bridge::parent_spec_from_body(
         &summary.body,
@@ -4549,11 +4513,7 @@ fn load_issue_monitor_dependency_candidates(
 }
 
 fn cached_issue_monitor_candidate(entry: CacheEntry) -> IssueMonitorIssue {
-    let is_spec = entry
-        .snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(&entry.snapshot.body);
     let (readiness, body) = if is_spec {
         (
             spec_cache_entry_readiness(&entry),
@@ -4818,9 +4778,9 @@ mod linked_pr_batch_tests {
             author_login: None,
             number,
             title: format!("SPEC {number}"),
-            labels: vec!["gwt-spec".to_string()],
+            labels: vec![],
             state: IssueMonitorIssueState::Open,
-            body: None,
+            body: Some(format!("<!-- gwt-spec id={number} version=1 -->")),
             url: None,
             readiness: IssueMonitorReadiness::ReadyWithCompletedTasks,
             updated_at: Some("2026-09-01T00:00:00Z".to_string()),
@@ -5104,8 +5064,8 @@ pub(crate) mod tests {
         let (_, failures) = issue_monitor_candidates_with_readiness_and_refresh_limit(
             Some(temp.path()),
             vec![
-                live_issue(42, &["gwt-spec"], Some("2026-10-22T00:00:00Z")),
-                live_issue(43, &["gwt-spec"], Some("2026-10-22T00:00:00Z")),
+                live_spec(42, &[], Some("2026-10-22T00:00:00Z")),
+                live_spec(43, &[], Some("2026-10-22T00:00:00Z")),
             ],
             temp.path(),
             1,
@@ -6107,6 +6067,12 @@ pub(crate) mod tests {
         }
     }
 
+    fn live_spec(number: u64, labels: &[&str], updated_at: Option<&str>) -> gwt_git::issue::Issue {
+        let mut issue = live_issue(number, labels, updated_at);
+        issue.body = Some(format!("<!-- gwt-spec id={number} version=1 -->"));
+        issue
+    }
+
     fn live_issue(number: u64, labels: &[&str], updated_at: Option<&str>) -> gwt_git::issue::Issue {
         gwt_git::issue::Issue {
             author_login: None,
@@ -6130,7 +6096,7 @@ pub(crate) mod tests {
         let scan_deadline = now + std::time::Duration::from_secs(60);
         let _scan = gwt_core::operation_deadline::ScopedOperationDeadline::enter(scan_deadline);
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("t1"))],
+            vec![live_spec(42, &[], Some("t1"))],
             temp.path(),
             |_| {
                 let deadline = gwt_core::operation_deadline::current().unwrap();
@@ -6160,7 +6126,7 @@ pub(crate) mod tests {
                  <!-- artifact:plan BEGIN -->\n{plan}\n<!-- artifact:plan END -->\n\n\
                  <!-- artifact:tasks BEGIN -->\n{tasks}\n<!-- artifact:tasks END -->"
             ),
-            labels: vec!["gwt-spec".to_string()],
+            labels: vec![],
             state: IssueState::Open,
             updated_at: UpdatedAt::new(updated_at),
             comments: Vec::new(),
@@ -6199,9 +6165,9 @@ pub(crate) mod tests {
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(42, &["GWT-SPEC"], Some("2026-08-05T10:00:00Z")),
-                live_issue(43, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(44, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+                live_spec(42, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(43, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(44, &[], Some("2026-08-05T10:00:00Z")),
             ],
             dir.path(),
             |_| {
@@ -6227,7 +6193,7 @@ pub(crate) mod tests {
             issues[0].title, "Issue 42",
             "cache reuse preserves live metadata"
         );
-        assert_eq!(issues[0].labels, vec!["GWT-SPEC"]);
+        assert!(issues[0].labels.is_empty());
         assert_eq!(issues[1].readiness, crate::IssueMonitorReadiness::NotReady);
         assert_eq!(issues[2].readiness, crate::IssueMonitorReadiness::NotReady);
     }
@@ -6260,7 +6226,7 @@ pub(crate) mod tests {
         replacement.title = "Replacement title".into();
         replacement.author_login = Some("akiojin".into());
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("2026-11-08T15:38:53Z"))],
+            vec![live_spec(42, &[], Some("2026-11-08T15:38:53Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6283,8 +6249,9 @@ pub(crate) mod tests {
         // A later close/label change must travel with that same authoritative read.
         replacement.state = IssueState::Closed;
         replacement.labels = vec!["bug".into()];
+        replacement.body = "Replaced by plain Issue".into();
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("2026-11-08T15:38:53Z"))],
+            vec![live_spec(42, &[], Some("2026-11-08T15:38:53Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6319,7 +6286,7 @@ pub(crate) mod tests {
         issue.body = "## Related SPECs\n\nSPEC-2805 (moved)\n".to_string();
         cache.write_snapshot(&issue).unwrap();
         assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(2805));
-        issue.labels = vec!["gwt-spec".to_string()];
+        issue.body = "<!-- gwt-spec id=42 version=1 -->".into();
         cache.write_snapshot(&issue).unwrap();
         assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(42));
     }
@@ -6342,7 +6309,7 @@ pub(crate) mod tests {
             cache.write_snapshot(&snapshot).unwrap();
             let mut refreshes = 0;
             let (issues, errors) = issue_monitor_candidates_with_readiness(
-                vec![live_issue(42, &["gwt-spec"], Some(revision))],
+                vec![live_spec(42, &[], Some(revision))],
                 dir.path(),
                 |_| {
                     refreshes += 1;
@@ -6421,16 +6388,16 @@ pub(crate) mod tests {
         }
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(41, &["gwt-spec"], Some("t1")),
-                live_issue(42, &["gwt-spec"], Some("t1")),
-                live_issue(43, &["gwt-spec"], Some("t1")),
-                live_issue(44, &["gwt-spec"], Some("t1")),
-                live_issue(45, &["gwt-spec"], Some("t1")),
-                live_issue(46, &["gwt-spec"], Some("t1")),
-                live_issue(47, &["gwt-spec"], Some("t1")),
-                live_issue(48, &["gwt-spec"], Some("t1")),
-                live_issue(49, &["gwt-spec"], Some("t1")),
-                live_issue(50, &["gwt-spec"], Some("t1")),
+                live_spec(41, &[], Some("t1")),
+                live_spec(42, &[], Some("t1")),
+                live_spec(43, &[], Some("t1")),
+                live_spec(44, &[], Some("t1")),
+                live_spec(45, &[], Some("t1")),
+                live_spec(46, &[], Some("t1")),
+                live_spec(47, &[], Some("t1")),
+                live_spec(48, &[], Some("t1")),
+                live_spec(49, &[], Some("t1")),
+                live_spec(50, &[], Some("t1")),
             ],
             dir.path(),
             |_| panic!("matching cache must not refresh"),
@@ -6494,7 +6461,7 @@ pub(crate) mod tests {
         ));
 
         let complete_spec = IssueMonitorIssue {
-            labels: vec!["gwt-spec".to_string()],
+            body: Some("<!-- gwt-spec id=42 version=1 -->".into()),
             readiness: IssueMonitorReadiness::ReadyWithCompletedTasks,
             ..ordinary.clone()
         };
@@ -6537,8 +6504,8 @@ pub(crate) mod tests {
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(42, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(43, &["gwt-spec"], None),
+                live_spec(42, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(43, &[], None),
                 live_issue(44, &["bug"], Some("2026-08-05T10:00:00Z")),
             ],
             dir.path(),
@@ -6583,8 +6550,8 @@ pub(crate) mod tests {
         let (issues, errors) = issue_monitor_candidates_with_readiness_and_refresh_limit(
             None,
             vec![
-                live_issue(42, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(43, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+                live_spec(42, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(43, &[], Some("2026-08-05T10:00:00Z")),
             ],
             dir.path(),
             1,
@@ -6618,11 +6585,10 @@ pub(crate) mod tests {
         let cache = Cache::new(dir.path().to_path_buf());
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(45, &["gwt-spec"], Some("2026-08-05T10:00:00Z"))],
+            vec![live_spec(45, &[], Some("2026-08-05T10:00:00Z"))],
             dir.path(),
             |_| {
                 let mut malformed = github_issue(45);
-                malformed.labels = vec!["gwt-spec".to_string()];
                 malformed.updated_at = UpdatedAt::new("2026-08-05T10:00:00Z");
                 malformed.body = "<!-- gwt-spec id=45 version=1 -->\n<!-- sections: plan=comment:999 tasks=body -->".to_string();
                 cache
@@ -6657,9 +6623,9 @@ pub(crate) mod tests {
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(50, &["gwt-spec"], Some("2026-09-16T02:35:00Z")),
-                live_issue(51, &["gwt-spec"], Some("2026-09-16T02:35:00Z")),
-                live_issue(52, &["gwt-spec"], Some("2026-09-16T02:35:00Z")),
+                live_spec(50, &[], Some("2026-09-16T02:35:00Z")),
+                live_spec(51, &[], Some("2026-09-16T02:35:00Z")),
+                live_spec(52, &[], Some("2026-09-16T02:35:00Z")),
             ],
             dir.path(),
             |number| {
@@ -6697,7 +6663,7 @@ pub(crate) mod tests {
         );
         cache.write_snapshot(&broken).unwrap();
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("2026-09-16T02:35:00Z"))],
+            vec![live_spec(42, &[], Some("2026-09-16T02:35:00Z"))],
             dir.path(),
             |_| Ok(()),
         );
@@ -6722,7 +6688,7 @@ pub(crate) mod tests {
         assert!(status["inbox"][0].get("needs_human_reason").is_none());
     }
 
-    /// Issue #4436 AC-3: the legacy create-body transport left `gwt-spec`
+    /// Issue #4436 AC-3: the legacy create-body transport left SPEC
     /// Issues whose section index is `{}`. No structured artifact can ever be
     /// read from one, so classifying it `NotReady` parked it with nothing to
     /// fix. Its body is an ordinary Issue body and is read as one.
@@ -6731,7 +6697,6 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = Cache::new(dir.path().to_path_buf());
         let mut empty_spec = github_issue(4388);
-        empty_spec.labels = vec!["gwt-spec".to_string()];
         empty_spec.updated_at = UpdatedAt::new("2026-09-16T02:35:00Z");
         empty_spec.body = "<!-- gwt-spec id=4388 version=1 -->\n\
                            <!-- sections: {} -->\n\n\
@@ -6740,11 +6705,7 @@ pub(crate) mod tests {
         let refreshed = empty_spec.clone();
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(
-                4388,
-                &["gwt-spec"],
-                Some("2026-09-16T02:35:00Z"),
-            )],
+            vec![live_spec(4388, &[], Some("2026-09-16T02:35:00Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6774,8 +6735,8 @@ pub(crate) mod tests {
         let cache = Cache::new(dir.path().to_path_buf());
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(46, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(47, &["gwt-spec"], None),
+                live_spec(46, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(47, &[], None),
             ],
             dir.path(),
             |number| {
@@ -6808,7 +6769,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = Cache::new(dir.path().to_path_buf());
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(48, &["gwt-spec"], Some("2026-08-05T10:00:00Z"))],
+            vec![live_spec(48, &[], Some("2026-08-05T10:00:00Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6825,7 +6786,7 @@ pub(crate) mod tests {
                                <!-- artifact:spec BEGIN -->\nSpec\n<!-- artifact:spec END -->\n\n\
                                <!-- artifact:tasks BEGIN -->\n- [ ] T-001\n<!-- artifact:tasks END -->"
                             .to_string(),
-                        labels: vec!["gwt-spec".to_string()],
+                        labels: vec!["design".to_string()],
                         state: IssueState::Open,
                         updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"),
                         comments: vec![CommentSnapshot {
@@ -7372,7 +7333,7 @@ pub(crate) mod tests {
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
         monitor.terminal_queue_push(&[42], "test", now);
         monitor.record_candidate(IssueMonitorIssue {
-            labels: vec!["gwt-spec".into()],
+            body: Some("<!-- gwt-spec id=42 version=1 -->".into()),
             readiness: IssueMonitorReadiness::Ready,
             ..issue(42)
         });
@@ -8185,9 +8146,11 @@ pub(crate) mod tests {
 
         let now = "2026-09-07T04:00:01Z";
         let mut candidate = issue(42);
-        candidate.labels.push("gwt-spec".into());
         candidate.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
-        candidate.body = Some("## Acceptance Criteria\n- [ ] AC-2: next slice\n".into());
+        candidate.body = Some(
+            "<!-- gwt-spec id=42 version=1 -->\n## Acceptance Criteria\n- [ ] AC-2: next slice\n"
+                .into(),
+        );
         let mut base = test_monitor(IssueMonitorConfig {
             enabled: true,
             max_active: 1,
@@ -8953,7 +8916,7 @@ pub(crate) mod tests {
                  <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                  <!-- artifact:tasks BEGIN -->\n- [ ] T-001\n<!-- artifact:tasks END -->"
             ),
-            labels: vec!["gwt-spec".to_string()],
+            labels: vec!["design".to_string()],
             state: IssueState::Open,
             updated_at: UpdatedAt::new("t1"),
             comments,
@@ -9019,7 +8982,17 @@ pub(crate) mod tests {
 
         let live = expected
             .iter()
-            .map(|(number, _)| live_issue(*number, &["gwt-spec"], Some("t1")))
+            .map(|(number, _)| {
+                let mut issue = live_spec(*number, &[], Some("t1"));
+                issue.body = Some(
+                    cache
+                        .load_entry(IssueNumber(*number))
+                        .unwrap()
+                        .snapshot
+                        .body,
+                );
+                issue
+            })
             .collect();
         let (issues, errors) = issue_monitor_candidates_with_readiness(live, dir.path(), |_| {
             panic!("cache matches live; no refresh expected")
@@ -9090,7 +9063,7 @@ pub(crate) mod tests {
                  -->\n\n\
                  <!-- artifact:tasks BEGIN -->\n- [x] T-001: 実装\n<!-- artifact:tasks END -->"
             ),
-            labels: vec!["gwt-spec".to_string(), "auto-merge".to_string()],
+            labels: vec!["design".to_string(), "auto-merge".to_string()],
             state: IssueState::Open,
             updated_at: UpdatedAt::new("t1"),
             comments: vec![
@@ -9275,8 +9248,8 @@ pub(crate) mod tests {
         let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let repo = shrink_probe_repo(temp.path(), &[]);
         let previous = IssueMonitorIssue {
-            labels: vec!["gwt-spec".into(), "gwt-queued".into()],
-            body: Some("old acceptance criteria".into()),
+            labels: vec!["design".into(), "gwt-queued".into()],
+            body: Some("<!-- gwt-spec id=42 version=1 -->\nold acceptance criteria".into()),
             readiness: IssueMonitorReadiness::ReadyWithOpenTasks,
             ..issue(42)
         };
@@ -9344,9 +9317,8 @@ pub(crate) mod tests {
             .contains("plan/tasks"));
         assert!(monitor.queued_issue_numbers().is_empty());
 
-        // Removing the SPEC label must match the ordinary plain-Issue loader,
-        // even when the old section index still refers to a SPEC comment.
-        snapshot = spec_with_storage(42, "## Acceptance Criteria\n- [ ] AC-1: work", true);
+        // A plain body supersedes the previous SPEC, even with cached comments.
+        snapshot.body = "Plain issue".into();
         snapshot.labels = vec!["gwt-queued".into()];
         snapshot.updated_at = UpdatedAt::new("2026-10-16T00:00:04Z");
         write_remote(&snapshot);
@@ -9789,7 +9761,7 @@ pub(crate) mod tests {
         let mut spec = github_issue(3165);
         spec.author_login = Some("OriginalCreator".into());
         spec.title = "SPEC: Missing plan and tasks".to_string();
-        spec.labels = vec!["gwt-spec".to_string()];
+        spec.body = "<!-- gwt-spec id=3165 version=1 -->".into();
         let ready_spec = structured_spec(3166, "t1", "Plan body", "- [ ] T-001");
         let mut closed = github_issue(3000);
         closed.title = "Closed issue".to_string();
@@ -9806,7 +9778,7 @@ pub(crate) mod tests {
         assert_eq!(candidates[1].number, 3165);
         assert_eq!(candidates[1].author_login, spec.author_login);
         assert_eq!(candidates[1].title, "SPEC: Missing plan and tasks");
-        assert_eq!(candidates[1].labels, vec!["gwt-spec"]);
+        assert!(candidates[1].labels.is_empty());
         assert_eq!(candidates[1].state, IssueMonitorIssueState::Open);
         assert_eq!(
             candidates[1].readiness,
@@ -10432,7 +10404,7 @@ exit 1
         monitor.set_source_repository(Some(("akiojin", "gwt")));
         let mut not_ready = issue(50);
         not_ready.author_login = Some("akiojin".into());
-        not_ready.labels = vec!["gwt-spec".to_string(), "auto-merge".to_string()];
+        not_ready.body = Some("<!-- gwt-spec id=50 version=1 -->".into());
         not_ready.readiness = IssueMonitorReadiness::NotReady;
         let mut held = issue(51);
         held.author_login = Some("akiojin".into());

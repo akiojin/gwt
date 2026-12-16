@@ -2,11 +2,12 @@
 id: issue-spec-store
 title: GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
 issues:
+  - 8632
   - 1930
   - 8149
 supersedes_issues:
@@ -149,7 +150,8 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 
 ### FR 群 A: ストレージと本文フォーマット
 
-- **FR-001**: 1 SPEC = 1 GitHub Issue、`gwt-spec` ラベル必須、`phase/{draft|planning|implementation|review|done}` のいずれか 1 つを付与。
+- **FR-001**: 旧形式の SPEC Issue は本文の既存ヘッダー（FR-002 または旧形式の ID）で識別する。裁定69 によりラベルでの識別・進捗管理を廃止する。仕様ファイルの状態には既存の status を用いる。
+  - 廃止済み（裁定69） 1 SPEC = 1 GitHub Issue、`gwt-spec` ラベル必須、`phase/{draft|planning|implementation|review|done}` のいずれか 1 つを付与。
 - **FR-002**: Issue 本文先頭に HTML コメントでメタヘッダ `<!-- gwt-spec id=<issue_number> version=1 -->` を持つ。
 - **FR-003**: Issue 本文に `<!-- sections: ... -->` の index マップを持ち、各セクションが `body` または `comment:<comment_id>` にマップされる。
 - **FR-004**: 各セクションの境界は HTML コメント `<!-- artifact:<name> BEGIN -->`／`<!-- artifact:<name> END -->` のペアで囲む（本文側・コメント側ともに）。
@@ -164,9 +166,12 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 - **FR-011**: `gwt issue spec <n>` は全セクションを stdout に出力する（本文とコメントをセクション順に並べた展開結果）。
 - **FR-012**: `gwt issue spec <n> --section <name>` は指定セクションのみを出力する。存在しなければ非ゼロ終了し、stderr に可用セクション一覧を出す。
 - **FR-013**: `gwt issue spec <n> --edit <section> -f <file>` は指定セクションだけを書き換える。`-f -` で stdin 読み込みを許可する。
-- **FR-014**: `gwt issue spec list [--phase=<p>] [--label=<l>]` は GraphQL 1 回で `gwt-spec` Issue を列挙する。
-- **FR-015**: `gwt issue spec create --title <t> -f <body_file>` は新規 SPEC Issue を作成し、セクションを自動配分した上で `phase/draft` ラベルを付与する。
-- **FR-016**: `gwt issue spec pull [--all | <n>...]` は cache を強制更新する。`--all` は `gwt-spec` ラベル全件を対象にし、差分がある Issue のみ更新する。
+- **FR-014**: 一覧は状態指定を受け付け、Issue 本文をページごとに取得して SPEC を識別する。
+  - 廃止済み（裁定69） `gwt issue spec list [--phase=<p>] [--label=<l>]` は GraphQL 1 回で `gwt-spec` Issue を列挙する。
+- **FR-015**: 作成時はセクションを自動配分し、利用者が指定したラベルだけを渡す。
+  - 廃止済み（裁定69） `gwt issue spec create --title <t> -f <body_file>` は新規 SPEC Issue を作成し、セクションを自動配分した上で `phase/draft` ラベルを付与する。
+- **FR-016**: 一括取得は本文で識別した SPEC Issue の差分を対象とする。
+  - 廃止済み（裁定69） `gwt issue spec pull [--all | <n>...]` は cache を強制更新する。`--all` は `gwt-spec` ラベル全件を対象にし、差分がある Issue のみ更新する。
 - **FR-017**: `gwt issue spec repair <n>` は cache／index マップを Issue の実状から再構築する。
 - **FR-018**: `gwt issue migrate-specs [--dry-run | --execute] [--rollback]` は `specs/SPEC-*/` を Issue 化する。（差異注記 (5) 参照）
 - **FR-019**: エージェント向けの SPEC/Issue canonical surface は `gwt issue spec ...`、`gwt issue spec pull ...`、`gwt-search`、`~/.gwt/cache/issues/` とする。Bash tool からの direct `gh issue`、`gh pr`、Issue/PR-oriented `gh api` はサポート対象外であり、managed hooks により block され得る。GitHub API／`gh` CLI の利用は `gwt-github` と gwt-managed workflow の内部実装詳細としてのみ許容する。
@@ -218,7 +223,8 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 
 ### FR 群 F: 起動時インデックス
 
-- **FR-050**: `gwt` 起動時に `gwt-spec` ラベルの Issue リストを GraphQL 1 回で取得し、`updated_at` 差分があるものだけ `pull` して cache を更新する。
+- **FR-050**: 一覧の更新時は更新日時の差分により必要な SPEC だけを取得する。
+  - 廃止済み（裁定69） `gwt` 起動時に `gwt-spec` ラベルの Issue リストを GraphQL 1 回で取得し、`updated_at` 差分があるものだけ `pull` して cache を更新する。
 - **FR-051**: 起動時同期はバックグラウンドスレッドで実行され、TUI 起動自体はブロックしない。
 - **FR-052**: ネットワーク未接続・認証失敗時は cache のみで起動し、警告を `~/.gwt/logs/` に記録する。
 - **FR-053**: 起動時以外のバックグラウンド自動同期は行わない。明示的に `gwt issue spec pull --all` を呼んだときのみ更新する。（現行コードでは守られていない。差異注記 (2) 参照）
@@ -266,7 +272,8 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 - **AC-001**: 既に `gwt issue spec pull 2001` でキャッシュされた SPEC に対して `gwt issue spec 2001` を実行すると、更新検知のために GraphQL を 1 回実行し、未更新であればキャッシュを使用する（原典 US-1 シナリオ 1）。
 - **AC-002**: 未キャッシュの SPEC に対して `gwt issue spec 2001` を実行すると、GraphQL 1 回で Issue 本文と全コメントを取得し、セクション分割してキャッシュに書き出す（原典 US-1 シナリオ 2）。
-- **AC-003**: 11 個の SPEC がある状態で `gwt issue spec list --phase=implementation` を実行すると、GraphQL 1 回でフィルタ済み一覧を返す（原典 US-1 シナリオ 3）。
+- **AC-003**: ラベルなしの SPEC Issue もページ境界を越えて列挙する。本文にヘッダーがない通常 Issue を含めない。
+  - 廃止済み（裁定69） 11 個の SPEC がある状態で `gwt issue spec list --phase=implementation` を実行すると、GraphQL 1 回でフィルタ済み一覧を返す（原典 US-1 シナリオ 3）。
 
 ### US-2
 
@@ -305,7 +312,8 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 ### US-7
 
-- **AC-024**: `gwt` の起動初期化フェーズで、1 GraphQL 呼び出しで `gwt-spec` ラベル Issue の更新差分を取得し、必要なものだけ cache を更新する（原典 US-7 シナリオ 1）。
+- **AC-024**: 一覧の差分から必要なキャッシュだけを更新する。
+  - 廃止済み（裁定69） `gwt` の起動初期化フェーズで、1 GraphQL 呼び出しで `gwt-spec` ラベル Issue の更新差分を取得し、必要なものだけ cache を更新する（原典 US-7 シナリオ 1）。
 - **AC-025**: cache 更新が発生すると、watcher が差分を ChromaDB のインデックスに反映する（原典 US-7 シナリオ 2）。
 - **AC-026**: 起動中にネットワーク未接続の場合、既存 cache を使い、警告をログに記録する（起動は失敗しない）（原典 US-7 シナリオ 3）。
 - **AC-027**: 起動時以外の更新は `gwt issue spec pull --all` を手動で叩くことで行う（バックグラウンド同期は行わない）（原典 US-7 シナリオ 4。現行コードでは守られていない。差異注記 (2) 参照）。
@@ -314,7 +322,8 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 - **AC-028**: Knowledge Bridge window で SPEC 一覧を開くと、cache から即座にレンダリングされる（原典 US-8 シナリオ 1。#2017）。
 - **AC-029**: SPEC 詳細画面でセクションを切り替えると、cache のセクションファイルを読み取り瞬時に表示する（API コール 0）（原典 US-8 シナリオ 2。#2017）。
-- **AC-030**: フェーズ変更操作を実行すると、managed Issue update path でラベルを更新し、cache の meta.json も反映する（原典 US-8 シナリオ 3。#2017／#1938）。
+- **AC-030**: 画面と CLI に旧フェーズを指定する操作はなく、移行処理もフェーズを書き込まない。
+  - 廃止済み（裁定69） フェーズ変更操作を実行すると、managed Issue update path でラベルを更新し、cache の meta.json も反映する（原典 US-8 シナリオ 3。#2017／#1938）。
 
 ### US-9
 
@@ -405,3 +414,4 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - v1 r2（2026-12-08、#8149）：未判定リストの再判定で本ファイルへ束ねるとされた Issue #4250・#4390・#4613・#4838・#7825・#1327・#1714（キャッシュ部分）を束ねた。FR 群 G（FR-054〜FR-070）と受け入れ基準 AC-059〜AC-076 を追記し、原典の記述のうち後続の Issue と逆になるものを差異注記 (8) に記録した（原典の文面は変えていない）。現行コードで確かめられなかった受け入れ基準は転記せず、冒頭の注記に列挙した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1930 の spec コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件（FR-029、AC-010、AC-016）を原典の全文に差し替えた。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 3 件）
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行を含む全 151 行を原典の箇条と突き合わせ、本文が原典の切り詰めだった 4 件（AC-005、AC-007、FR-056、FR-065）を原典の全文に差し替えた。振る舞いのエッジケース 2 項目（Issue の転送・番号付け替え、マイグレーション後の旧 SPEC-N 参照）と、対象外 3 項目（GitHub Projects、楽観ロック、CI/bot 投稿）の落ちていた語句を原典どおりに戻した。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 4 件）
+- v4 r1（2026-12-16、#8632）：旧 SPEC ラベルの読み書きとフェーズ管理を廃止した。

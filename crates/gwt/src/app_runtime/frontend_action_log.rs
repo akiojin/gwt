@@ -400,15 +400,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .window(id)
                 .target(number.to_string())
         }
-        FrontendEvent::UpdateKnowledgeBridgePhase {
-            id,
-            issue_number,
-            target_phase,
-            ..
-        } => FrontendUserActionLog::new("update_knowledge_bridge_phase", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(target_phase.as_deref().unwrap_or("backlog")),
         FrontendEvent::RebuildIndexCell {
             project_root,
             scope,

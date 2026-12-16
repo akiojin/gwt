@@ -46,10 +46,10 @@ fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
 }
 
 // #3426: the unified Issue surface preset collapses to LinkedIssueKind::Issue,
-// so the wizard must re-canonicalize the kind from the cached gwt-spec label
+// so the wizard must re-canonicalize the kind from the cached SPEC header
 // before seeding the Work owner context.
 #[test]
-fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() {
+fn app_runtime_issue_launch_wizard_prefers_cached_spec_header_over_preset_kind() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -62,8 +62,8 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .write_snapshot(&sample_issue_snapshot(
             1921,
             "SPEC-1921: agent management",
-            &["gwt-spec", "phase/implementation"],
-            "spec body",
+            &[],
+            "<!-- gwt-spec id=1921 version=1 -->\nspec body",
             "2026-08-03T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -90,12 +90,12 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
     assert_eq!(
         context.owner.as_deref(),
         Some("SPEC-1921"),
-        "cached gwt-spec label evidence must override the collapsed preset kind,          in the durable binding spelling (SPEC #3431 FR-070)"
+        "cached SPEC header evidence must override the collapsed preset kind,          in the durable binding spelling (SPEC #3431 FR-070)"
     );
     // #3426: the re-canonicalization is scoped to the owner label. The wizard's
     // own linked-issue kind still comes from the caller, because it also drives
     // the read-only "Linked issue" section and the manual branch suffix, and a
-    // gwt-spec label must not hide the section or seed `spec-1921`.
+    // SPEC header must not hide the section or seed `spec-1921`.
     let view = runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
@@ -106,7 +106,7 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .view();
     assert!(
         view.show_linked_issue,
-        "a cached gwt-spec Issue opened from the unified surface must keep its Linked issue section"
+        "a cached SPEC Issue opened from the unified surface must keep its Linked issue section"
     );
     assert_eq!(view.branch_name, "work/issue-1921");
 }
@@ -130,8 +130,8 @@ fn app_runtime_spec_launch_wizard_seeds_canonical_spec_workspace_owner() {
         .write_snapshot(&sample_issue_snapshot(
             3431,
             "PM エージェント",
-            &["gwt-spec"],
-            "Resident project manager",
+            &[],
+            "<!-- gwt-spec id=3431 version=1 -->\nResident project manager",
             "2026-08-07T00:00:00Z",
         ))
         .expect("write issue cache");

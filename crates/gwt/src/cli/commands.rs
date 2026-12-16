@@ -43,10 +43,9 @@ pub enum IssueCommand {
         replace: bool,
     },
     SpecList {
-        phase: Option<String>,
         state: Option<String>,
     },
-    /// Issue #4146: scan gwt-spec Issues and report the ones whose `tasks`
+    /// Issue #4146: scan SPEC Issues and report the ones whose `tasks`
     /// section carries task rows with no checkbox, the shape that read as
     /// "all complete" before the completion accounting was fixed.
     SpecAudit {
@@ -136,14 +135,14 @@ pub enum IssueCommand {
     },
     /// Issue #3865: update a plain Issue in place. Every field is optional and
     /// only the supplied ones are sent; `body` is a whole-body replacement and
-    /// is refused for `gwt-spec` Issues, whose body is section-managed.
+    /// is refused for SPEC Issues, whose body is section-managed.
     Edit {
         number: u64,
         title: Option<String>,
         body: Option<String>,
         labels: Option<Vec<String>>,
     },
-    /// SPEC #4249 FR-001: move a plain or `gwt-spec` Issue to closed. `reason`
+    /// SPEC #4249 FR-001: move a plain or SPEC Issue to closed. `reason`
     /// is the GitHub `state_reason`; `comment` is posted before the close so the
     /// rationale is already on the Issue when it drops out of the Monitor inbox.
     Close {
@@ -162,7 +161,6 @@ pub enum IssueCommand {
         action: IssueLabelAction,
         labels: Vec<String>,
         confirm_queue: bool,
-        confirm_design_gate: bool,
         confirm_auto_merge: bool,
     },
     Comment {

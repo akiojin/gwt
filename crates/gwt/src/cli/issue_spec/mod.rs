@@ -80,18 +80,10 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     }
     let head = args[0].as_str();
     if head == "list" {
-        let mut phase: Option<String> = None;
         let mut state: Option<String> = None;
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
-                "--phase" => {
-                    i += 1;
-                    if i >= args.len() {
-                        return Err(CliParseError::MissingFlag("--phase"));
-                    }
-                    phase = Some(args[i].clone());
-                }
                 "--state" => {
                     i += 1;
                     if i >= args.len() {
@@ -103,7 +95,7 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
             }
             i += 1;
         }
-        return Ok(IssueCommand::SpecList { phase, state });
+        return Ok(IssueCommand::SpecList { state });
     }
     if head == "audit" {
         let mut state: Option<String> = None;
@@ -367,9 +359,8 @@ pub(super) fn run<E: CliEnv>(
             let raw = read_cli_input(env, file.as_deref())?;
             write_structured_spec_section(env, out, number, section, &raw, replace)?
         }
-        IssueCommand::SpecList { phase, state } => {
+        IssueCommand::SpecList { state } => {
             let filter = SpecListFilter {
-                phase,
                 state: state.as_deref().and_then(|value| match value {
                     "open" => Some(gwt_github::client::IssueState::Open),
                     "closed" => Some(gwt_github::client::IssueState::Closed),
@@ -382,14 +373,8 @@ pub(super) fn run<E: CliEnv>(
                     gwt_github::client::IssueState::Open => "OPEN",
                     gwt_github::client::IssueState::Closed => "CLOSED",
                 };
-                let phase_label = spec
-                    .labels
-                    .iter()
-                    .find(|label: &&String| label.starts_with("phase/"))
-                    .cloned()
-                    .unwrap_or_default();
                 out.push_str(&format!(
-                    "Issue #{} [{state_marker}] [{phase_label}] {}\n",
+                    "Issue #{} [{state_marker}] {}\n",
                     spec.number.0, spec.title
                 ));
             }
@@ -445,7 +430,7 @@ pub(super) fn run<E: CliEnv>(
                     ops.read_section(summary.number, &SectionName("spec".to_string()))
                         .ok();
                 }
-                out.push_str("pulled all gwt-spec issues\n");
+                out.push_str("pulled all SPEC issues\n");
             } else if numbers.is_empty() {
                 return Err(SpecOpsError::SectionNotFound(
                     "pull requires --all or <n>".into(),
@@ -535,7 +520,7 @@ pub(super) fn run<E: CliEnv>(
     Ok(code)
 }
 
-/// Issue #4146 AC-4: report every gwt-spec Issue whose `tasks` section carries
+/// Issue #4146 AC-4: report every SPEC Issue whose `tasks` section carries
 /// task rows with no checkbox.
 ///
 /// Those rows used to be invisible to the completion count, so a section could
@@ -564,9 +549,7 @@ fn audit_spec_tasks<E: CliEnv>(
         },
         cache,
     );
-    let list = env
-        .client()
-        .list_spec_issues(&SpecListFilter { phase: None, state })?;
+    let list = env.client().list_spec_issues(&SpecListFilter { state })?;
     let scanned = list.len();
     let tasks = SectionName("tasks".to_string());
     let mut flagged = 0usize;
@@ -616,7 +599,7 @@ fn section_sha256(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
-/// The marker prefix of the Issue body: the `gwt-spec` header and the
+/// The marker prefix of the Issue body: the SPEC header and the
 /// `sections:` index, with the inline artifact blocks stripped off.
 fn marker_header(body: &str) -> String {
     match body.find("<!-- artifact:") {

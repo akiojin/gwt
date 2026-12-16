@@ -294,11 +294,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
     }
     // Issue #5126: journaled Close effects may predate an Issue edit or an
     // upgrade. Recheck the live checklist even if a prior marker already landed.
-    let source = if snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    {
+    let source = if gwt_github::body::is_spec_body(&snapshot.body) {
         let comments = snapshot
             .comments
             .iter()
@@ -544,7 +540,6 @@ mod tests {
         else {
             panic!("snapshot")
         };
-        snapshot.labels = vec!["gwt-spec".to_string()];
         snapshot.body =
             "<!-- gwt-spec id=42 version=1 -->\n<!-- sections:\nspec=comment:1\n-->".to_string();
         snapshot.comments.push(CommentSnapshot {
@@ -785,10 +780,10 @@ mod tests {
         else {
             panic!("snapshot")
         };
-        snapshot.labels = vec!["gwt-spec".to_string()];
-        snapshot
-            .body
-            .push_str("\n<!-- gwt-spec id=42 version=1 -->\n<!-- sections:\nspec=comment:99\n-->");
+        snapshot.body = format!(
+            "<!-- gwt-spec id=42 version=1 -->\n<!-- sections:\nspec=comment:99\n-->\n{}",
+            snapshot.body
+        );
         client.seed(snapshot);
         let unreadable = settle_merged_issue(
             &client,

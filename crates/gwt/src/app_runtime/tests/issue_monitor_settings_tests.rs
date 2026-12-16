@@ -2100,9 +2100,9 @@ fn app_runtime_issue_monitor_profile_save_switches_the_head_to_a_second_provider
         author_login: None,
         number: 3165,
         title: "Auto tier SPEC delivery".into(),
-        labels: vec!["gwt-spec".into()],
+        labels: vec![],
         state: gwt::IssueMonitorIssueState::Open,
-        body: None,
+        body: Some("<!-- gwt-spec id=3165 version=1 -->".into()),
         url: None,
         readiness: gwt::IssueMonitorReadiness::Ready,
         updated_at: None,
@@ -2953,8 +2953,8 @@ fn app_runtime_agent_window_initial_title_uses_branch_issue_link_title() {
         .write_snapshot(&sample_issue_snapshot(
             2468,
             "SPEC: Branch linked purpose",
-            &["gwt-spec"],
-            "Spec body",
+            &[],
+            "<!-- gwt-spec id=2468 version=1 -->\nSpec body",
             "2026-05-06T00:00:00Z",
         ))
         .expect("write issue cache");

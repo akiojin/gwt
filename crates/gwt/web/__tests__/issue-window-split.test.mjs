@@ -45,8 +45,6 @@ function knowledgeEntry(number, overrides = {}) {
     labels: [],
     linked_branch_count: 0,
     match_score: null,
-    phase: null,
-    has_unknown_phase: false,
     is_spec: false,
     monitor_state: "launched",
     queue_position: null,

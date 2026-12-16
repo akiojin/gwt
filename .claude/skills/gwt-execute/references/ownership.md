@@ -1,8 +1,7 @@
 # gwt-execute
 
 Unified Execute-lane entrypoint for implementation work. Treat every owner as a
-Work Item: a GitHub Issue number plus labels and artifacts. `gwt-spec` is a
-design-required tag, not a separate execution kind.
+Work Item: a GitHub Issue number plus labels and artifacts. A SPEC body header selects design-gated execution.
 
 ## External evidence and execution authority
 

@@ -67,8 +67,7 @@ export function auditClosedAcceptance(repository, spawn = spawnSync) {
 // Follow the SPEC routing index, never stale/unreferenced artifact comments.
 function acceptanceSource(issue, read) {
   const body = issue.body ?? "";
-  const isSpec = issue.labels?.some((label) =>
-    (typeof label === "string" ? label : label.name)?.toLowerCase() === "gwt-spec");
+  const isSpec = /^\s*<!--(?:\s*gwt-spec\s+id=\S+\s+version=\d+\s*| GWT_SPEC_ID:(?:#|SPEC-)\d+ )-->/.test(body);
   if (!isSpec) return body;
   const index = body.match(/<!--\s*sections:\s*([\s\S]*?)-->/)?.[1];
   const route = index?.match(/^[ \t]*spec[ \t]*=(.*)$/m)?.[1].trim();

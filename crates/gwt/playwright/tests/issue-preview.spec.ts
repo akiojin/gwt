@@ -894,8 +894,6 @@ async function installIssuePreviewBackend(page, { agentStatus = "running", issue
         labels: ["bug"],
         linked_branch_count: 0,
         match_score: 100,
-        phase: null,
-        has_unknown_phase: false,
         is_spec: false,
         monitor_state: "launched",
         queue_position: null,

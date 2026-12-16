@@ -13818,11 +13818,11 @@ if [ "$GWT_FAKE_GH_MODE" = "branch_protection_fail" ]; then
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "claim_probe_fail" ] || [ "$GWT_FAKE_GH_MODE" = "claim_probe_rate_limited" ]; then
-  printf '%s\n' '[{"number":43,"title":"Live SPEC","body":"Live body","labels":[{"name":"auto-improve"},{"name":"gwt-spec"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}]'
+  printf '%s\n' '[{"number":43,"title":"Live SPEC","body":"<!-- gwt-spec id=43 version=1 -->\nLive body","labels":[{"name":"auto-improve"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}]'
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "claim_probe_timeout" ]; then
-  printf '%s' '[{"number":43,"title":"Live SPEC","body":"Live body","labels":[{"name":"auto-improve"},{"name":"gwt-spec"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}'
+  printf '%s' '[{"number":43,"title":"Live SPEC","body":"<!-- gwt-spec id=43 version=1 -->\nLive body","labels":[{"name":"auto-improve"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}'
   number=44
   while [ "$number" -le 243 ]; do
     printf ',{"number":%s,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","updatedAt":"2026-08-15T00:00:00Z"}' "$number"
@@ -21551,7 +21551,7 @@ exit 0
                        <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                        <!-- artifact:tasks BEGIN -->\n- [x] Complete\n<!-- artifact:tasks END -->"
                     .to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
                 state: gwt_github::IssueState::Open,
                 updated_at: gwt_github::UpdatedAt::new("2026-08-15T00:00:00Z"),
                 comments: Vec::new(),
@@ -21646,7 +21646,7 @@ exit 0
                        <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                        <!-- artifact:tasks BEGIN -->\n- [x] Complete\n<!-- artifact:tasks END -->"
                     .to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
                 state: gwt_github::IssueState::Open,
                 updated_at: gwt_github::UpdatedAt::new("2026-08-15T00:00:00Z"),
                 comments: Vec::new(),
@@ -21724,7 +21724,7 @@ exit 0
                        <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                        <!-- artifact:tasks BEGIN -->\n- [x] Complete\n<!-- artifact:tasks END -->"
                     .to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
                 state: gwt_github::IssueState::Open,
                 updated_at: gwt_github::UpdatedAt::new("2026-08-15T00:00:00Z"),
                 comments: Vec::new(),
@@ -26948,9 +26948,11 @@ exit 1
         for number in [42, 43, 44, 45, 46, 48] {
             let mut issue = sample_issue_monitor_issue(number);
             issue.author_login = Some("akiojin".into());
-            issue
-                .labels
-                .extend(["gwt-spec".into(), "server".into(), "gwt-queued".into()]);
+            issue.labels.extend(["server".into(), "gwt-queued".into()]);
+            issue.body = Some(format!(
+                "<!-- gwt-spec id={number} version=1 -->\n{}",
+                issue.body.as_deref().unwrap_or_default()
+            ));
             issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
             monitor.terminal_queue_push(&[number], "test", &now);
             monitor.record_candidate(issue.clone());
@@ -29183,7 +29185,11 @@ exit 1
         assert!(monitor.mark_pending_effect_attempting(&key));
         let attempting = monitor.pending_effects()[0].clone();
 
-        issue.labels.push("gwt-spec".to_string());
+        issue.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            issue.number,
+            issue.body.as_deref().unwrap_or_default()
+        ));
         issue.readiness = crate::IssueMonitorReadiness::NotReady;
         monitor.terminal_queue_push(&[issue.number], "test", "2026-07-27T00:00:00Z");
         monitor.record_candidate(issue);
@@ -29244,7 +29250,11 @@ exit 1
             let mut issue = sample_issue_monitor_issue(42);
             monitor.set_source_repository(Some(("akiojin", "gwt")));
             issue.author_login = Some("akiojin".into());
-            issue.labels.push("gwt-spec".to_string());
+            issue.body = Some(format!(
+                "<!-- gwt-spec id={} version=1 -->\n{}",
+                issue.number,
+                issue.body.as_deref().unwrap_or_default()
+            ));
             issue.readiness = crate::IssueMonitorReadiness::Ready;
             monitor.terminal_queue_push(&[issue.number], "test", "2026-07-27T00:00:00Z");
             monitor.record_candidate(issue.clone());

@@ -635,7 +635,6 @@ mod tests {
     fn admission_defers_changed_readiness_at_the_same_issue_revision() {
         let mut monitor = queued_monitor();
         let mut issue = monitor.inbox_item(42).unwrap().issue.clone();
-        issue.labels.push("gwt-spec".into());
         issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
         issue.body = Some(String::new());
         monitor.record_candidate(issue);
