@@ -2,7 +2,7 @@
 
 use std::{
     io::{self, Write},
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -11,13 +11,23 @@ use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
 use str0m::{
     net::{Protocol, Receive},
-    Event, Input, Output,
+    Candidate, Event, Input, Output,
 };
-use tokio::{net::UdpSocket, sync::watch};
+use tokio::{
+    net::UdpSocket,
+    sync::{mpsc, watch},
+};
+use uuid::Uuid;
 
 use crate::{
-    mobile_connection::{AuthorizationError, MobileConnection, MobileInputRequest},
-    mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    mobile_connection::{
+        AuthorizationError, HostBinding, MobileAuthorization, MobileConnection, MobileInputRequest,
+    },
+    mobile_host::{
+        registration_client::OutboundSignal,
+        signal::{BrowserSignal, HostSignal},
+        transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
@@ -838,6 +848,183 @@ impl MobileSessionLauncher {
             self.now,
             self.stop.clone(),
         ))
+    }
+}
+
+/// One connection the coordinator announced as an approved device's
+/// reconnect, after the registration client bound it to that device on the
+/// ledger (`claim_reconnect`). `socket` is bound to the IP the Host offers as
+/// its only candidate.
+pub struct MobileReconnect {
+    pub host: HostBinding,
+    pub connection_id: Uuid,
+    pub device_id: String,
+    pub client_id: String,
+    pub socket: UdpSocket,
+    pub authorization: Arc<RwLock<MobileAuthorization>>,
+}
+
+/// Why `establish_reconnect` returned no session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EstablishError {
+    #[error("the reconnect signals ended or arrived out of order")]
+    Signal,
+    #[error("the mobile WebRTC peer failed")]
+    Peer,
+    #[error("the mobile UDP socket failed")]
+    Transport,
+    #[error(transparent)]
+    Authorization(AuthorizationError),
+}
+
+/// Turn one reconnect's relayed signals into an authenticated session for
+/// `drive_peer`. The browser's offer gets the Host answer; ICE, DTLS and the
+/// data channel then come up over `socket`. Only then does the Host send an
+/// `auth_challenge` bound to the verified peer, and only the matching
+/// `auth_proof` from the device's key yields the session. Data channel frames
+/// before that are dropped unread. The caller bounds the whole exchange by
+/// dropping this future; the returned session must be driven at once.
+pub async fn establish_reconnect(
+    reconnect: MobileReconnect,
+    mut signals: mpsc::Receiver<BrowserSignal>,
+    outbound: mpsc::Sender<OutboundSignal>,
+    mut now: impl FnMut() -> u64,
+) -> Result<MobileSession, EstablishError> {
+    let MobileReconnect {
+        host,
+        connection_id,
+        device_id,
+        client_id,
+        socket,
+        authorization,
+    } = reconnect;
+    let send = |signal| {
+        let outbound = &outbound;
+        async move {
+            outbound
+                .send(OutboundSignal {
+                    connection_id,
+                    signal,
+                })
+                .await
+                .map_err(|_| EstablishError::Signal)
+        }
+    };
+    let local = socket.local_addr().map_err(|_| EstablishError::Transport)?;
+    let Some(BrowserSignal::Offer { sdp }) = signals.recv().await else {
+        return Err(EstablishError::Signal);
+    };
+    let candidate = Candidate::host(local, "udp").map_err(|_| EstablishError::Transport)?;
+    let (mut peer, answer) =
+        HostWebRtcPeer::accept_offer(host, connection_id, &sdp, candidate, Instant::now())
+            .map_err(|_| EstablishError::Peer)?;
+    send(HostSignal::Answer { sdp: answer }).await?;
+
+    let mut open = false;
+    let mut challenge: Option<(String, ProjectKey)> = None;
+    let mut datagram = vec![0; DATAGRAM_BYTES];
+    loop {
+        let deadline = loop {
+            match peer.poll_output().map_err(|_| EstablishError::Peer)? {
+                Output::Transmit(packet) => {
+                    socket
+                        .send_to(&packet.contents, packet.destination)
+                        .await
+                        .map_err(|_| EstablishError::Transport)?;
+                }
+                Output::Timeout(deadline) => break deadline,
+                Output::Event(Event::ChannelOpen(_, _)) => open = true,
+                // Nothing from the browser is read before it is authenticated.
+                Output::Event(_) => {}
+            }
+        };
+        if open && challenge.is_none() {
+            let binding = peer.peer_binding().ok_or(EstablishError::Peer)?;
+            let (issued, project) = {
+                let mut authority = authorization
+                    .write()
+                    .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?;
+                let project = authority
+                    .devices()
+                    .into_iter()
+                    .find(|device| device.id() == device_id)
+                    .map(|device| ProjectKey::parse(device.project()))
+                    .ok_or(EstablishError::Authorization(
+                        AuthorizationError::UnknownDevice,
+                    ))?
+                    .map_err(|_| {
+                        EstablishError::Authorization(AuthorizationError::InvalidDevice)
+                    })?;
+                let issued = authority
+                    .challenge_peer_bound(&device_id, &project, &binding, now())
+                    .map_err(EstablishError::Authorization)?;
+                (issued, project)
+            };
+            let signing_payload = String::from_utf8(issued.signing_payload)
+                .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?;
+            send(HostSignal::AuthChallenge {
+                challenge_id: issued.id.clone(),
+                signing_payload,
+            })
+            .await?;
+            challenge = Some((issued.id, project));
+        }
+
+        tokio::select! {
+            signal = signals.recv() => match signal {
+                Some(BrowserSignal::Candidate { candidate, sdp_mid, sdp_m_line_index }) => {
+                    // A rejected candidate, such as mDNS, leaves the peer usable.
+                    let _ = peer.add_remote_candidate(
+                        &candidate,
+                        sdp_mid.as_deref(),
+                        sdp_m_line_index,
+                    );
+                }
+                Some(BrowserSignal::EndOfCandidates {}) => {}
+                Some(BrowserSignal::AuthProof { challenge_id, signature }) => {
+                    let Some((issued, project)) = challenge.take() else {
+                        return Err(EstablishError::Signal);
+                    };
+                    if challenge_id != issued {
+                        return Err(EstablishError::Signal);
+                    }
+                    let binding = peer.peer_binding().ok_or(EstablishError::Peer)?;
+                    let session = authorization
+                        .write()
+                        .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?
+                        .authenticate_peer_bound(&issued, &binding, &signature, now())
+                        .map_err(EstablishError::Authorization)?;
+                    return Ok(MobileSession {
+                        peer,
+                        socket,
+                        connection: Arc::new(MobileConnection::new(authorization, session)),
+                        client_id,
+                        project,
+                    });
+                }
+                _ => return Err(EstablishError::Signal),
+            },
+            received = socket.recv_from(&mut datagram) => {
+                let (len, source) = received.map_err(|_| EstablishError::Transport)?;
+                let Ok(contents) = datagram[..len].try_into() else {
+                    continue;
+                };
+                let input = Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                peer.handle_input(input).map_err(|_| EstablishError::Peer)?;
+            }
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                peer.handle_input(Input::Timeout(Instant::now()))
+                    .map_err(|_| EstablishError::Peer)?;
+            }
+        }
     }
 }
 
