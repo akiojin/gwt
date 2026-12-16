@@ -1651,6 +1651,60 @@ mod tests {
         assert!(hub.scope("phone").is_none());
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_launcher_routes_session_input_to_the_host_transport_until_it_stops() {
+        use std::sync::Arc;
+
+        use crate::{
+            agent_capability::AgentCapabilityRegistry,
+            mobile_transport::{MobileSessionEnd, MobileSessionLauncher},
+            project_transport::{TransportEvent, TransportState},
+        };
+
+        let live = live_session().await;
+        let hub = live.hub.clone();
+        let (host_inputs, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "host-instance".into(),
+            Arc::new(move |event| {
+                if let TransportEvent::MobileInput(request) = event {
+                    let _ = host_inputs.send(request);
+                }
+            }),
+        );
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let launcher = MobileSessionLauncher::new(
+            tokio::runtime::Handle::current(),
+            transport,
+            hub.clone(),
+            stop_rx,
+            || LIVE_NOW,
+        );
+        let session = launcher.launch(live.session, |id: &str| id == LIVE_PANE);
+        wait_for_client(&hub).await;
+
+        live.browser
+            .send(BrowserCommand::Write(format!(
+                r#"{{"type":"terminal_input","window":"{LIVE_PANE}","data":"pwd\r","sequence":"0"}}"#
+            )))
+            .unwrap();
+        let request = received
+            .recv()
+            .await
+            .expect("no input reached the Host transport");
+        assert_eq!(request.window_id(), LIVE_PANE);
+        assert_eq!(request.data(), "pwd\r");
+        assert_eq!(request.client_id(), "phone");
+
+        assert!(!launcher.is_stopped());
+        stop.send(true).unwrap();
+        assert!(launcher.is_stopped());
+        assert_eq!(session.await.unwrap(), MobileSessionEnd::Stopped);
+        assert!(hub.scope("phone").is_none());
+    }
+
     #[test]
     fn admission_leaves_the_input_sequence_to_final_dispatch() {
         use std::sync::{Arc, RwLock};

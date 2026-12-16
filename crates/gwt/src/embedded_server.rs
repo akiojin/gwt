@@ -44,12 +44,18 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
+use gwt::mobile_transport::MobileSessionLauncher;
 use gwt::FrontendEvent;
 #[cfg(test)]
 use gwt::RuntimeHookEvent;
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
-use tokio::{io::AsyncWriteExt, net::TcpListener, runtime::Runtime, sync::oneshot};
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpListener,
+    runtime::Runtime,
+    sync::{oneshot, watch},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -147,6 +153,10 @@ pub struct EmbeddedServer {
     agent_capability_issuer: AgentCapabilityIssuer,
     shutdown_tx: Option<oneshot::Sender<()>>,
     agent_shutdown_tx: Option<oneshot::Sender<()>>,
+    /// Issue #6476: authenticated mobile sessions run on this server's runtime
+    /// with its clients and transport, and stop with it.
+    mobile_sessions: MobileSessionLauncher,
+    mobile_stop_tx: watch::Sender<bool>,
     // Same rationale as `ServerState::access_log`: tests read it via the
     // `access_log()` accessor; production code (main bootstrap) does not yet
     // surface the sink to the UI.
@@ -321,6 +331,14 @@ impl EmbeddedServer {
         // This router is deliberately capability-only; future agent routes can
         // be added here and reuse the same authenticated principal boundary.
         let agent_app = agent_router(server_state.transport(), access_log.clone());
+        let (mobile_stop_tx, mobile_stop_rx) = watch::channel(false);
+        let mobile_sessions = MobileSessionLauncher::new(
+            runtime.handle().clone(),
+            server_state.transport(),
+            server_state.clients.clone(),
+            mobile_stop_rx,
+            unix_now_secs,
+        );
 
         // SPEC-3016: every embedded frontend asset route (entrypoints, root
         // JS modules, vendor JS/CSS, stylesheets, fonts) is registered from
@@ -445,6 +463,8 @@ impl EmbeddedServer {
             agent_capability_issuer,
             shutdown_tx: Some(shutdown_tx),
             agent_shutdown_tx: Some(agent_shutdown_tx),
+            mobile_sessions,
+            mobile_stop_tx,
             access_log,
         })
     }
@@ -466,12 +486,21 @@ impl EmbeddedServer {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.mobile_stop_tx.send_replace(true);
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
         if let Some(tx) = self.agent_shutdown_tx.take() {
             let _ = tx.send(());
         }
+    }
+
+    /// Starts authenticated mobile sessions whose terminal input reaches the
+    /// runtime as `UserEvent::MobileInput`.
+    // The signaling stage that creates sessions is the next slice (#6476).
+    #[allow(dead_code)]
+    pub(crate) fn mobile_sessions(&self) -> MobileSessionLauncher {
+        self.mobile_sessions.clone()
     }
 
     pub(crate) fn agent_capability_issuer(&self) -> AgentCapabilityIssuer {
@@ -485,6 +514,14 @@ impl EmbeddedServer {
             .issue(&project_root, "session-1")
             .expect("canonical embedded-server test session")
     }
+}
+
+/// Trusted Unix time for mobile session authorization, as for mobile input.
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 fn route_root_js_modules(mut router: Router<ServerState>) -> Router<ServerState> {
@@ -1387,6 +1424,24 @@ mod tests {
             committed_cancellation.cancel(),
             "timeout after the commit CAS must be reported as ambiguous"
         );
+    }
+
+    #[test]
+    fn shutdown_stops_the_mobile_session_launcher() {
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, _events) = AppEventProxy::stub();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            ClientHub::default(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let launcher = server.mobile_sessions();
+        assert!(!launcher.is_stopped());
+        server.shutdown();
+        assert!(launcher.is_stopped());
+        assert!(server.mobile_sessions().is_stopped());
     }
 
     #[test]
