@@ -24,7 +24,10 @@ pub(super) enum PmRequestTaskOperation {
         request: gwt::protocol::PmRequestTaskUserRequest,
         task_key: Option<String>,
     },
-    Update(gwt::protocol::PmRequestTaskUpdateRequest),
+    Update {
+        request: gwt::protocol::PmRequestTaskUpdateRequest,
+        task_key: Option<String>,
+    },
     Complete {
         request: gwt::protocol::PmRequestTaskCompleteRequest,
         task_key: Option<String>,
@@ -209,7 +212,11 @@ fn request_task_result(
             };
             (request, action)
         }
-        PmRequestTaskOperation::Update(request) => {
+        PmRequestTaskOperation::Update {
+            mut request,
+            task_key,
+        } => {
+            request.task.id = resolve_request_task_id(store, request.task.id, task_key)?;
             let task_id = request.task.id.clone();
             let receipt = store.apply(
                 &Actor {

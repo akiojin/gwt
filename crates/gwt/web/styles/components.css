@@ -5593,6 +5593,24 @@ button.workspace-board-ref:focus-visible {
 .task-decisions__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 .task-decisions__option--recommended { border-color: var(--color-focus-ring); }
 .task-progress { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-3); }
+.task-progress[hidden] { display: none; }
+.home-tasks { max-width: 72rem; width: 100%; margin-inline: auto; }
+.home-tasks > * { flex-shrink: 0; }
+.home-tasks > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.home-tasks > header h1 { margin: 0; font-size: var(--type-xl); }
+.home-tasks > button, .home-tasks__detail > button { align-self: flex-start; }
+.home-tasks > p:empty { display: none; }
+.home-tasks__policies h2 { display: inline-block; margin: 0; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--type-xs); }
+.home-tasks__policies ul { margin: var(--space-2) 0; padding-inline-start: var(--space-4); }
+.home-tasks .task-card { margin-block: var(--space-2); }
+.home-tasks .task-card h2 { display: inline; margin-inline-start: var(--space-2); font-size: var(--type-md); }
+.home-tasks__detail { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+.home-tasks__detail[hidden] { display: none; }
+.home-tasks__detail h2 { margin: var(--space-3) 0 var(--space-1); font-size: var(--type-md); }
+.home-tasks__detail h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--type-sm); }
+.home-tasks__detail label { display: flex; flex-direction: column; gap: var(--space-1); }
+.home-tasks__detail textarea, .home-tasks__detail input { color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: var(--space-2); }
+.home-tasks__detail textarea { min-height: 4rem; }
 .task-progress__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .task-progress__header h1 { margin: 0; font-size: var(--type-xl); }
 .task-progress__eyebrow { margin: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); letter-spacing: var(--tracking-wide); }

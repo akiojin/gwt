@@ -307,6 +307,7 @@ export function HomeConversation({ store, actions }) {
             </button>
           </p>
         </div>
+        {!view.decisionsOnly ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Tasks</button> : null}
         {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
       </header>
 

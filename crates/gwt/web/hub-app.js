@@ -16,12 +16,13 @@ import { HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-rout
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createHomeConversation } from "./home-conversation.js";
+import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments"]);
+const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 
@@ -209,8 +210,21 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     onOpenFolder: () => openFolderDialog(),
     onClone: mode => openCloneDialog(mode),
     onOpenProjects: () => showView("projects"),
+    onOpenTasks: () => showView("tasks"),
   });
   const homeView = home.element;
+  const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
+  const tasksView = tasks.element;
+  tasksView.hidden = true;
+  let view = "home";
+  const tasksRefresh = createUiStateStore(null);
+  let lastTasksHomeRequest = 0;
+  tasksRefresh.subscribe(value => value, requestId => {
+    if (view === 'tasks' && Number.isSafeInteger(requestId) && requestId > lastTasksHomeRequest) {
+      lastTasksHomeRequest = requestId;
+      tasks.refresh();
+    }
+  });
   const setup = createFirstRunSetup({
     document: doc, send,
     onOpenFolder: () => openFolderDialog(),
@@ -271,13 +285,15 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     }
   }
   projectsView.append(header, search, openSection.element, recentSection.element, orphanSection.element, addSection);
-  root.append(notice, error, homeView, projectsView, setupView, environmentsView);
+  root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
 
-  let view = "home";
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
     root.dataset.hubView = view;
     homeView.hidden = view !== "home";
+    tasksView.hidden = view !== "tasks";
+    if (view === "tasks") tasks.open();
+    else tasks.dispose();
     projectsView.hidden = view !== "projects";
     setupView.hidden = view !== "setup";
     const showEnvironments = view === "environments";
@@ -573,6 +589,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
 
   function receive(event) {
     if (event && picker.receive(event)) return;
+    if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;

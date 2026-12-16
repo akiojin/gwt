@@ -12933,13 +12933,14 @@ impl AppRuntime {
             FrontendEvent::UpdatePmRequestTask {
                 id,
                 request_id,
+                task_key,
                 request,
             } => self.pm_request_task_events(
                 context,
                 client_id,
                 &id,
                 request_id,
-                pm_chat::PmRequestTaskOperation::Update(request),
+                pm_chat::PmRequestTaskOperation::Update { request, task_key },
             ),
             FrontendEvent::CompletePmRequestTask {
                 id,

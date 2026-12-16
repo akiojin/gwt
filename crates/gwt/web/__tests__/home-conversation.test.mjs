@@ -84,7 +84,7 @@ function fixture(search = "") {
   };
   const home = () => document.querySelector("[data-home]");
   const topics = () => [...home().querySelectorAll(".gwt-home__timeline > [data-home-topic]")];
-  return { app, document, socket, timers, reads, sends, answers, defers, load, home, topics };
+  return { app, document, socket, sockets, timers, reads, sends, answers, defers, load, home, topics };
 }
 
 const dNew = decision("d-new", 26, "Save and push the unsaved changes?", ["Save and push", "Leave them"]);
@@ -397,4 +397,132 @@ test("Issue #8086: every tab shows both sides of the PM conversation in order", 
   assert.match(seen[0], /Working on the queue\./);
   assert.match(seen[1], /You.*to Alpha.*Ship the nightly fix/);
   assert.match(seen[2], /Shipping it now\./);
+});
+
+test('Home opens request tasks in one action without replacing the conversation', async () => {
+  const { document, home, load } = fixture();
+  load([alpha], [project(alpha, [])]);
+  const button = home().querySelector('[data-home-tasks]');
+  assert.ok(button, 'Home exposes a Tasks action');
+  await click(button);
+  assert.ok(document.querySelector('[aria-label="Request tasks"]'));
+  assert.ok(home().querySelector('[role="log"]'), 'conversation remains mounted');
+});
+
+
+test("Home Tasks loads project details and submits completion with fresh evidence", async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]);
+  await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1];
+  assert.match(projectSocket.url, /repo_hash=0123456789abcdef/);
+  projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
+      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Prepare report', status: 'in_progress' }] } } });
+  await settle();
+  const panel = document.querySelector('[aria-label="Request tasks"]');
+  assert.match(panel.textContent, /Prepare report/);
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View task details'));
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: {
+    state: 'detail', key: 'one', revision: 4, detail: { status: 'in_progress', review_required: false,
+      condition_revision: 2, review_generation: 3, purpose: { text: 'Prepare report' }, completion_conditions: [] } } });
+  await settle();
+  const fields = panel.querySelectorAll('textarea'); fields[0].value = 'Finished';
+  fields[0].dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  fields[1].value = 'Report delivered'; fields[1].dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Mark complete'));
+  const complete = projectSocket.sent.find(event => event.kind === 'complete_pm_request_task');
+  assert.deepEqual(complete.request.evidence, ['Report delivered']);
+  assert.equal(complete.request.expected_revision, 4);
+});
+
+test('Home Tasks reuses Home refreshes with the last task snapshot version', async () => {
+  const { app, home, load, sockets, socket, reads } = fixture();
+  load([alpha], [project(alpha, [])]);
+  await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const first = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: first.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
+  app.home.connected();
+  socket.deliver({ kind: 'home_conversation', request_id: reads().at(-1).request_id + 1, projects: [project(alpha, [])] });
+  const last = projectSocket.sent.filter(event => event.kind === 'load_pm_reports').at(-1);
+  assert.ok(last.request_id > first.request_id);
+  assert.deepEqual(last.version, { epoch: 'a', revision: 1 });
+});
+
+test('Home Tasks exposes task completion status as a labelled checkbox', async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
+      state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Prepare report', status: 'completed' }] } } });
+  await settle();
+  const checkbox = document.querySelector('[aria-label="Completed: Prepare report"]');
+  assert.ok(checkbox);
+  assert.equal(checkbox.checked, true);
+});
+
+test('Home Tasks separates standing instructions from task checkboxes', async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: alpha.project_key,
+    workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: {
+      standing_instructions: ['Keep the user informed'], request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
+  await settle();
+  const policy = document.querySelector('[aria-label="Standing instructions"]');
+  assert.ok(policy);
+  assert.match(policy.textContent, /Keep the user informed/);
+  assert.equal(policy.querySelector('input[type="checkbox"]'), null);
+});
+
+test('Home Tasks sends a bounded title correction through the selected key', async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: alpha.project_key,
+    workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
+      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Original', status: 'pending' }] } } });
+  await settle();
+  const panel = document.querySelector('[aria-label="Request tasks"]');
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View task details'));
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: { state: 'detail', key: 'one', revision: 4,
+    detail: { status: 'pending', editable_draft: { id: '', title: 'Original', purpose: 'Purpose', completion_conditions: ['Done'],
+      issue_numbers: [], goal_ids: [], assignee: null }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
+  await settle();
+  const title = panel.querySelector('[aria-label="Task title"]');
+  assert.ok(title);
+  title.value = 'Corrected'; title.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  const reason = panel.querySelector('textarea'); reason.value = 'Correct title'; reason.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  const criterion = panel.querySelector('[aria-label="Completion criterion 1"]');
+  assert.ok(criterion); criterion.value = 'Verified'; criterion.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Save correction'));
+  const updated = projectSocket.sent.find(event => event.kind === 'update_pm_request_task');
+  assert.equal(updated.task_key, 'one'); assert.equal(updated.request.task.title, 'Corrected');
+  assert.deepEqual(updated.request.task.completion_conditions, ['Verified']);
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: updated.request_id, result: { state: 'ready',
+    receipt: { action: 'update', operation_id: updated.request.operation_id, revision: 5 } } });
+  await settle();
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Reload details'));
+  const reload = projectSocket.sent.filter(event => event.kind === 'load_pm_request_task').at(-1);
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: reload.request_id, result: { state: 'detail', key: 'one', revision: 5,
+    detail: { status: 'pending', editable_draft: { ...updated.request.task, title: 'Current title' }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
+  await settle();
+  assert.equal(panel.querySelector('[aria-label="Task title"]').value, 'Current title');
 });

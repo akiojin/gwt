@@ -876,6 +876,8 @@ pub enum FrontendEvent {
     UpdatePmRequestTask {
         id: String,
         request_id: u64,
+        #[serde(default)]
+        task_key: Option<String>,
         request: PmRequestTaskUpdateRequest,
     },
     CompletePmRequestTask {

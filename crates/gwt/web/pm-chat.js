@@ -326,21 +326,35 @@ export function createPmWindowModel() {
         error: 'The read was not confirmed. Reconnect, then reload details.' },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }
-  function requestPmTaskMutation(windowId, reason, action) {
+  function requestPmTaskMutation(windowId, reason, action, evidence = null) {
     const previous = model.read().windows[windowId], selected = previous?.taskDetail;
     const statuses = action === 'reopen' ? ['completed'] : ['pending', 'in_progress', 'waiting', 'completed'];
     if (!previous?.sessionId || previous.taskMutation?.status === 'pending' || selected?.status !== 'ready'
       || selected.stale || !statuses.includes(selected.data?.status)
       || selected.revision < (previous.requestTasks?.revision || 0) || !String(reason ?? '').trim()) return null;
+    if (action === 'complete' && (!['pending', 'in_progress', 'waiting'].includes(selected.data?.status)
+      || selected.data.review_required !== false || !Number.isSafeInteger(selected.data.condition_revision)
+      || selected.data.condition_revision < 1 || !Number.isSafeInteger(selected.data.review_generation)
+      || selected.data.review_generation < 1 || !String(evidence ?? '').trim())) return null;
+    if (action === 'update' && (!selected.data?.editable_draft || !evidence
+      || !String(evidence.title ?? '').trim() || !String(evidence.purpose ?? '').trim()
+      || !Array.isArray(evidence.completion_conditions) || !evidence.completion_conditions.length
+      || evidence.completion_conditions.some(value => !String(value ?? '').trim()))) return null;
     const requestId = ++requestSequence, operationId = `task-${action}-${globalThis.crypto.randomUUID()}`;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
       taskMutation: { action, key: selected.key, requestId, operationId, revision: selected.revision, status: 'pending', error: null },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
-    return { kind: action === 'reopen' ? 'reopen_pm_request_task' : 'cancel_pm_request_task', id: windowId, request_id: requestId, task_key: selected.key,
-      request: { operation_id: operationId, expected_revision: selected.revision, reason, task_id: '' } };
+    return { kind: `${action}_pm_request_task`, id: windowId, request_id: requestId, task_key: selected.key,
+      request: { operation_id: operationId, expected_revision: selected.revision, reason,
+        ...(action === 'update' ? { task: { ...selected.data.editable_draft, id: '',
+          title: evidence.title, purpose: evidence.purpose, completion_conditions: evidence.completion_conditions } }
+          : { task_id: '', ...(action === 'complete' ? { condition_revision: selected.data.condition_revision,
+            review_generation: selected.data.review_generation, evidence: [evidence] } : {}) }) } };
   }
   function requestPmTaskCancel(windowId, reason) { return requestPmTaskMutation(windowId, reason, 'cancel'); }
   function requestPmTaskReopen(windowId, reason) { return requestPmTaskMutation(windowId, reason, 'reopen'); }
+  function requestPmTaskComplete(windowId, reason, evidence) { return requestPmTaskMutation(windowId, reason, 'complete', evidence); }
+  function requestPmTaskUpdate(windowId, reason, draft) { return requestPmTaskMutation(windowId, reason, 'update', draft); }
   function markPmTaskMutationUnavailable(windowId, requestId) {
     const previous = model.read().windows[windowId], mutation = previous?.taskMutation;
     if (mutation?.status !== 'pending' || mutation.requestId !== requestId) return;
@@ -358,7 +372,7 @@ export function createPmWindowModel() {
   }
   function readPmWindowState() { return model.read(); }
   function subscribePmWindowState(select, render) { return model.subscribe(select, render); }
-  return { requestPmReports, requestPmConversation, requestPmTaskDetail, markPmTaskDetailUnavailable, requestPmTaskCancel, requestPmTaskReopen, markPmTaskMutationUnavailable, requestPmChatSend, markPmChatSendUnavailable, expirePmChatSend, requestPmDecisionAnswer, requestPmDecisionDefer, markPmDecisionUnavailable, expirePmDecision, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, readPmWindowState, subscribePmWindowState };
+  return { requestPmReports, requestPmConversation, requestPmTaskDetail, markPmTaskDetailUnavailable, requestPmTaskCancel, requestPmTaskReopen, requestPmTaskComplete, requestPmTaskUpdate, markPmTaskMutationUnavailable, requestPmChatSend, markPmChatSendUnavailable, expirePmChatSend, requestPmDecisionAnswer, requestPmDecisionDefer, markPmDecisionUnavailable, expirePmDecision, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, readPmWindowState, subscribePmWindowState };
 }
 
 // Read-only report view. The caller owns polling and the unchanged terminal.

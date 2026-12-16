@@ -1,6 +1,6 @@
 //! Bounded, read-only summaries. TaskStore remains the tracking authority.
 
-use gwt_core::pm_request_tasks::{ActorKind, Snapshot, TaskStatus, TaskStore};
+use gwt_core::pm_request_tasks::{ActorKind, Snapshot, TaskDraft, TaskStatus, TaskStore};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,6 +72,10 @@ impl PmTaskBoundedText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PmTaskDetail {
     pub status: TaskStatus,
+    pub condition_revision: u64,
+    pub review_generation: u64,
+    pub review_required: bool,
+    pub editable_draft: Option<TaskDraft>,
     pub original: Option<PmTaskBoundedText>,
     pub purpose: PmTaskBoundedText,
     pub completion_conditions: Vec<PmTaskBoundedText>,
@@ -106,6 +110,29 @@ pub fn task_detail(state: &Snapshot, selected_key: &str) -> Option<PmTaskDetail>
         .completion
         .as_ref()
         .map_or(&[][..], |completion| completion.evidence.as_slice());
+    let draft = &task.draft;
+    let bounded = draft.title.chars().count() <= 240
+        && draft.purpose.chars().count() <= 1000
+        && draft.completion_conditions.len() <= 20
+        && draft
+            .completion_conditions
+            .iter()
+            .all(|value| value.chars().count() <= 1000)
+        && draft.issue_numbers.len() <= 50
+        && draft.goal_ids.len() <= 50
+        && draft
+            .goal_ids
+            .iter()
+            .all(|value| value.chars().count() <= 240)
+        && draft
+            .assignee
+            .as_ref()
+            .is_none_or(|value| value.chars().count() <= 240);
+    let editable_draft = bounded.then(|| {
+        let mut draft = draft.clone();
+        draft.id.clear();
+        draft
+    });
     let mut history = Vec::new();
     let mut history_total = 0;
     for receipt in state.receipts.iter().rev().filter(|receipt| {
@@ -128,6 +155,10 @@ pub fn task_detail(state: &Snapshot, selected_key: &str) -> Option<PmTaskDetail>
     }
     Some(PmTaskDetail {
         status: task.status,
+        condition_revision: task.condition_revision,
+        review_generation: task.review_generation,
+        review_required: task.review_required,
+        editable_draft,
         original: state
             .sources
             .get(&task.source_id)
@@ -285,6 +316,14 @@ mod tests {
         assert_eq!(detail.history[0].actor_id.total_chars, 241);
         assert_eq!(detail.history[0].reason.text, "由".repeat(1000));
         let serialized = serde_json::to_string(&detail).unwrap();
+        let metadata = serde_json::to_value(&detail).unwrap();
+        assert_eq!(metadata["condition_revision"], 1);
+        assert_eq!(metadata["review_generation"], 1);
+        assert_eq!(metadata["review_required"], false);
+        assert!(
+            metadata["editable_draft"].is_null(),
+            "truncated fields must not be editable"
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&serialized).unwrap()["status"],
             "completed"
@@ -303,6 +342,13 @@ mod tests {
             );
         }
         snapshot.sources.clear();
+        let saved = snapshot.tasks.get_mut("private-task").unwrap();
+        saved.draft.purpose = "A bounded purpose".into();
+        saved.draft.completion_conditions = vec!["A bounded condition".into()];
+        let editable =
+            serde_json::to_value(task_detail(&snapshot, &selected_key).unwrap()).unwrap();
+        assert_eq!(editable["editable_draft"]["id"], "");
+        assert_eq!(editable["editable_draft"]["purpose"], "A bounded purpose");
         assert!(task_detail(&snapshot, &selected_key)
             .unwrap()
             .original
