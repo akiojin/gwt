@@ -995,20 +995,22 @@ impl Drop for IssueMonitorScanTiming {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     static CANDIDATE_RECONCILIATION_PROBE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Issue #8651: stand in for reconciliation I/O that runs until its deadline.
-/// Restores the preceding probe on drop.
-#[cfg(test)]
+/// Restores the preceding probe on drop. Its only caller is the Unix-only
+/// daemon server test module, so it is gated the same way (Issue #8658):
+/// a plain `#[cfg(test)]` leaves it dead code in the Windows lib test build.
+#[cfg(all(test, unix))]
 pub(crate) struct ScopedCandidateReconciliationProbe {
     previous: Option<Box<dyn FnMut()>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl ScopedCandidateReconciliationProbe {
     pub(crate) fn set(probe: impl FnMut() + 'static) -> Self {
         Self {
@@ -1018,7 +1020,7 @@ impl ScopedCandidateReconciliationProbe {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for ScopedCandidateReconciliationProbe {
     fn drop(&mut self) {
         CANDIDATE_RECONCILIATION_PROBE.with(|current| current.replace(self.previous.take()));
@@ -1027,7 +1029,7 @@ impl Drop for ScopedCandidateReconciliationProbe {
 
 /// Test seam inside candidate reconciliation. A no-op outside tests.
 pub(crate) fn candidate_reconciliation_io_probe() {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     CANDIDATE_RECONCILIATION_PROBE.with(|current| {
         if let Some(probe) = current.borrow_mut().as_mut() {
             probe();
