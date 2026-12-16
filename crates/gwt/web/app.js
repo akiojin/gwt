@@ -6067,9 +6067,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Issue #7646 AC-6: the project settings' PM row follows the same PM.
       function syncAppChromePm() {
         const pmWindow = (pmLauncherModel.read().workspace?.windows || []).find(windowData => windowData?.is_pm);
-        const { name, avatar } = projectPm(rosterModel.read(), pmWindow);
+        const roster = rosterModel.read();
+        const { name, avatar } = projectPm(roster, pmWindow);
         appChrome.setPm({ name, avatar, decisions: decisionCountsModel.read().total });
-        pmSettingsPanel.setPmMember({ name, avatar });
+        // Issue #8639 AC-2: projectPm answers "" until the roster arrives.
+        const known = roster?.revision != null;
+        pmSettingsPanel.setPmMember({ name, avatar, known });
       }
 
       // A reply older than the newest one applied changes nothing.
