@@ -3,11 +3,17 @@
 use std::{
     io::{self, Write},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
+use str0m::{
+    net::{Protocol, Receive},
+    Event, Input, Output,
+};
+use tokio::{net::UdpSocket, sync::watch};
 
 use crate::{
     mobile_connection::{AuthorizationError, MobileConnection, MobileInputRequest},
@@ -15,7 +21,7 @@ use crate::{
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
-    project_transport::{ClientProjectBinding, ClientQueue, DrainStep},
+    project_transport::{ClientHub, ClientProjectBinding, ClientQueue, ClientScope, DrainStep},
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
 
@@ -698,6 +704,200 @@ pub fn admit_command(
         })?
         .flatten()
         .ok_or(MobileCommandError::Scope)
+}
+
+/// Longest wait before the session rechecks its authorization. Revocation
+/// has no wakeup of its own, so this bounds how long a revoked session lives.
+const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(1);
+/// Larger than any datagram str0m sends or accepts.
+const DATAGRAM_BYTES: usize = 2048;
+
+/// One authenticated connection, ready for `drive_peer`. `socket` is the UDP
+/// socket whose address the Host offered as its candidate, bound to that IP.
+pub struct MobileSession {
+    pub peer: HostWebRtcPeer,
+    pub socket: UdpSocket,
+    pub connection: Arc<MobileConnection>,
+    pub client_id: String,
+    pub project: ProjectKey,
+}
+
+/// Why `drive_peer` returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileSessionEnd {
+    /// The caller requested the stop.
+    Stopped,
+    /// The WebRTC connection or its data channel closed.
+    PeerClosed,
+    /// The Host closed the client queue.
+    ClientClosed,
+    /// The connection's authorization ended.
+    Authorization(AuthorizationError),
+    /// The UDP socket failed.
+    Transport,
+}
+
+/// Drive one authenticated connection until it ends. While it runs, its
+/// client is registered on `hub` for its Project: queued terminal events go
+/// to the data channel through `MobileReadPump`, and admitted terminal input
+/// goes to `submit_input`. Every turn first rechecks the read authorization.
+/// Snapshot resync requests are accepted but not yet served. On return the
+/// client is unregistered and the peer closed.
+pub async fn drive_peer(
+    session: MobileSession,
+    hub: ClientHub,
+    submit_input: impl FnMut(Arc<MobileInputRequest>),
+    allows_pane: impl Fn(&str) -> bool,
+    now: impl FnMut() -> u64,
+    stop: watch::Receiver<bool>,
+) -> MobileSessionEnd {
+    let MobileSession {
+        mut peer,
+        socket,
+        connection,
+        client_id,
+        project,
+    } = session;
+    let queue = hub.register_scoped(client_id.clone(), ClientScope::Project(project.clone()));
+    let end = match hub.capture_project_binding(&client_id) {
+        Some(client) => {
+            run_session(
+                &mut peer,
+                &socket,
+                &connection,
+                &queue,
+                &client,
+                &client_id,
+                &project,
+                submit_input,
+                allows_pane,
+                now,
+                stop,
+            )
+            .await
+        }
+        None => MobileSessionEnd::ClientClosed,
+    };
+    hub.unregister(&client_id);
+    peer.close();
+    end
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_session(
+    peer: &mut HostWebRtcPeer,
+    socket: &UdpSocket,
+    connection: &Arc<MobileConnection>,
+    queue: &ClientQueue,
+    client: &ClientProjectBinding,
+    client_id: &str,
+    project: &ProjectKey,
+    mut submit_input: impl FnMut(Arc<MobileInputRequest>),
+    allows_pane: impl Fn(&str) -> bool,
+    mut now: impl FnMut() -> u64,
+    mut stop: watch::Receiver<bool>,
+) -> MobileSessionEnd {
+    let Ok(local) = socket.local_addr() else {
+        return MobileSessionEnd::Transport;
+    };
+    let mut pump = MobileReadPump::new(project.clone());
+    let mut datagram = vec![0; DATAGRAM_BYTES];
+    loop {
+        if *stop.borrow_and_update() {
+            return MobileSessionEnd::Stopped;
+        }
+        let Some(binding) = peer.peer_binding() else {
+            return MobileSessionEnd::PeerClosed;
+        };
+        if let Err(error) = connection.with_authorized_read(project, &binding, &mut now, || Ok(()))
+        {
+            return MobileSessionEnd::Authorization(error);
+        }
+        match pump.pump(queue, peer, connection, client, &mut now, &allows_pane) {
+            Ok(MobileReadPumpStatus::Closed) => return MobileSessionEnd::ClientClosed,
+            Ok(_) => {}
+            Err(MobileReadSendError::Authorization(error)) => {
+                return MobileSessionEnd::Authorization(error)
+            }
+            Err(_) => return MobileSessionEnd::PeerClosed,
+        }
+
+        let deadline = loop {
+            match peer.poll_output() {
+                Err(_) => return MobileSessionEnd::PeerClosed,
+                Ok(Output::Transmit(packet)) => {
+                    if socket
+                        .send_to(&packet.contents, packet.destination)
+                        .await
+                        .is_err()
+                    {
+                        return MobileSessionEnd::Transport;
+                    }
+                }
+                Ok(Output::Timeout(deadline)) => break deadline,
+                Ok(Output::Event(Event::ChannelData(data))) => {
+                    match admit_command(
+                        &data.data,
+                        data.binary,
+                        peer,
+                        connection,
+                        client,
+                        client_id,
+                        project,
+                        &mut now,
+                        &allows_pane,
+                    ) {
+                        Ok(MobileInbound::TerminalInput(request)) => submit_input(request),
+                        // Served by a later slice; the client resyncs again.
+                        Ok(MobileInbound::SnapshotResync) => {}
+                        Err(MobileCommandError::Invalid(_) | MobileCommandError::Scope) => {}
+                        Err(MobileCommandError::Authorization(error)) => {
+                            return MobileSessionEnd::Authorization(error)
+                        }
+                        Err(MobileCommandError::Transport(_)) => {
+                            return MobileSessionEnd::PeerClosed
+                        }
+                    }
+                }
+                Ok(Output::Event(_)) => {}
+            }
+        };
+        let deadline = deadline.min(Instant::now() + AUTHORIZATION_RECHECK);
+
+        tokio::select! {
+            changed = stop.changed() => {
+                if changed.is_err() {
+                    return MobileSessionEnd::Stopped;
+                }
+            }
+            received = socket.recv_from(&mut datagram) => {
+                let Ok((len, source)) = received else {
+                    return MobileSessionEnd::Transport;
+                };
+                let Ok(contents) = datagram[..len].try_into() else {
+                    continue;
+                };
+                let input = Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                if peer.handle_input(input).is_err() {
+                    return MobileSessionEnd::PeerClosed;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                if peer.handle_input(Input::Timeout(Instant::now())).is_err() {
+                    return MobileSessionEnd::PeerClosed;
+                }
+            }
+            _ = queue.wait_ready() => {}
+        }
+    }
 }
 
 #[cfg(test)]

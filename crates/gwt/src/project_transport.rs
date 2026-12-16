@@ -986,6 +986,13 @@ impl ClientQueue {
         })
     }
 
+    /// Wait until a message or the close may be ready, without taking it, for
+    /// a single consumer that drains with `try_next`. It may wake spuriously.
+    /// Cancel-safe: an enqueue that races the wait keeps its wakeup.
+    pub async fn wait_ready(&self) {
+        self.notify.notified().await;
+    }
+
     /// Await the next drain step. Cancel-safe: a popped message is returned
     /// synchronously, never lost across an await point.
     pub async fn next(&self) -> DrainStep {

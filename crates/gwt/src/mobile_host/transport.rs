@@ -1290,6 +1290,367 @@ mod tests {
         assert!(admitted.next().is_none());
     }
 
+    /// Browser side of a real-socket session, driven by its own task.
+    enum BrowserCommand {
+        Write(String),
+    }
+
+    enum BrowserEvent {
+        Open,
+        Data(Vec<u8>),
+    }
+
+    async fn run_browser(
+        mut rtc: Rtc,
+        socket: tokio::net::UdpSocket,
+        channel: str0m::channel::ChannelId,
+        mut commands: tokio::sync::mpsc::UnboundedReceiver<BrowserCommand>,
+        events: tokio::sync::mpsc::UnboundedSender<BrowserEvent>,
+    ) {
+        let local = socket.local_addr().unwrap();
+        let mut buf = vec![0; 2048];
+        loop {
+            let deadline = loop {
+                match rtc.poll_output() {
+                    Ok(Output::Transmit(packet)) => {
+                        let _ = socket.send_to(&packet.contents, packet.destination).await;
+                    }
+                    Ok(Output::Timeout(deadline)) => break deadline,
+                    Ok(Output::Event(Event::ChannelOpen(_, _))) => {
+                        let _ = events.send(BrowserEvent::Open);
+                    }
+                    Ok(Output::Event(Event::ChannelData(data))) => {
+                        let _ = events.send(BrowserEvent::Data(data.data));
+                    }
+                    Ok(Output::Event(_)) => {}
+                    Err(_) => return,
+                }
+            };
+            tokio::select! {
+                received = socket.recv_from(&mut buf) => {
+                    let Ok((len, source)) = received else { return };
+                    let Ok(contents) = buf[..len].try_into() else { continue };
+                    let input = Input::Receive(
+                        Instant::now(),
+                        Receive {
+                            proto: str0m::net::Protocol::Udp,
+                            source,
+                            destination: local,
+                            contents,
+                        },
+                    );
+                    if rtc.handle_input(input).is_err() {
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    if rtc.handle_input(Input::Timeout(Instant::now())).is_err() {
+                        return;
+                    }
+                }
+                command = commands.recv() => match command {
+                    Some(BrowserCommand::Write(frame)) => {
+                        let mut channel = rtc.channel(channel).unwrap();
+                        assert!(channel.write(false, frame.as_bytes()).unwrap());
+                    }
+                    None => return,
+                },
+            }
+        }
+    }
+
+    /// Drive the Host over its real socket until both ends opened the channel.
+    async fn open_host(
+        host: &mut HostWebRtcPeer,
+        socket: &tokio::net::UdpSocket,
+        browser_events: &mut tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+    ) {
+        let local = socket.local_addr().unwrap();
+        let mut buf = vec![0; 2048];
+        let (mut host_open, mut browser_open) = (false, false);
+        loop {
+            if host_open && browser_open {
+                return;
+            }
+            let deadline = loop {
+                match host.poll_output().unwrap() {
+                    Output::Transmit(packet) => {
+                        socket
+                            .send_to(&packet.contents, packet.destination)
+                            .await
+                            .unwrap();
+                    }
+                    Output::Timeout(deadline) => break deadline,
+                    Output::Event(Event::ChannelOpen(_, _)) => host_open = true,
+                    Output::Event(_) => {}
+                }
+            };
+            tokio::select! {
+                event = browser_events.recv(), if !browser_open => {
+                    browser_open = matches!(event, Some(BrowserEvent::Open));
+                }
+                received = socket.recv_from(&mut buf) => {
+                    let (len, source) = received.unwrap();
+                    host.handle_input(Input::Receive(
+                        Instant::now(),
+                        Receive {
+                            proto: str0m::net::Protocol::Udp,
+                            source,
+                            destination: local,
+                            contents: buf[..len].try_into().unwrap(),
+                        },
+                    ))
+                    .unwrap();
+                }
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    host.handle_input(Input::Timeout(Instant::now())).unwrap();
+                }
+            }
+        }
+    }
+
+    struct LiveSession {
+        project: gwt_core::repo_hash::ProjectKey,
+        hub: crate::project_transport::ClientHub,
+        authorization:
+            std::sync::Arc<std::sync::RwLock<crate::mobile_connection::MobileAuthorization>>,
+        device_id: String,
+        session: crate::mobile_transport::MobileSession,
+        browser: tokio::sync::mpsc::UnboundedSender<BrowserCommand>,
+        browser_events: tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+        _dir: tempfile::TempDir,
+    }
+
+    const LIVE_NOW: u64 = 1_000_000;
+    const LIVE_PANE: &str = "claude-1";
+
+    /// A Host and browser on real loopback UDP sockets, connected and
+    /// authenticated, with the Host session not yet driven.
+    async fn live_session() -> LiveSession {
+        use std::sync::{Arc, RwLock};
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{MobileAuthorization, MobileConnection},
+            mobile_transport::MobileSession,
+            project_transport::ClientHub,
+        };
+
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing(
+                "Phone",
+                key.public_key().as_ref(),
+                project.clone(),
+                LIVE_NOW,
+            )
+            .unwrap();
+        let device = authorization.approve(&pending.id, LIVE_NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let host_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let browser_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser
+            .add_local_candidate(
+                Candidate::host(browser_socket.local_addr().unwrap(), "udp").unwrap(),
+            )
+            .unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            Candidate::host(host_socket.local_addr().unwrap(), "udp").unwrap(),
+            now,
+        )
+        .unwrap();
+        browser
+            .sdp_api()
+            .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
+            .unwrap();
+
+        let (browser_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut browser_events) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run_browser(
+            browser,
+            browser_socket,
+            channel,
+            commands,
+            events,
+        ));
+        // A hang here fails by the test runner's timeout.
+        open_host(&mut host, &host_socket, &mut browser_events).await;
+
+        let peer = host.peer_binding().unwrap();
+        let session = {
+            let mut auth = authorization.write().unwrap();
+            auth.claim_reconnect(device.id(), host.connection_id, LIVE_NOW)
+                .unwrap();
+            let challenge = auth
+                .challenge_peer_bound(device.id(), &project, &peer, LIVE_NOW)
+                .unwrap();
+            let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+            auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), LIVE_NOW)
+                .unwrap()
+        };
+        let connection = Arc::new(MobileConnection::new(authorization.clone(), session));
+        LiveSession {
+            project: project.clone(),
+            hub: ClientHub::default(),
+            authorization,
+            device_id: device.id().to_owned(),
+            session: MobileSession {
+                peer: host,
+                socket: host_socket,
+                connection,
+                client_id: "phone".into(),
+                project,
+            },
+            browser: browser_tx,
+            browser_events,
+            _dir: dir,
+        }
+    }
+
+    async fn wait_for_client(hub: &crate::project_transport::ClientHub) {
+        while hub.scope("phone").is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drives_an_authenticated_session_between_the_queue_and_the_host_input() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use serde_json::Value;
+
+        use crate::{
+            mobile_connection::AuthorizationError,
+            mobile_transport::{drive_peer, MobileSessionEnd},
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
+        };
+
+        let LiveSession {
+            project,
+            hub,
+            authorization,
+            device_id,
+            session,
+            browser,
+            mut browser_events,
+            _dir,
+        } = live_session().await;
+        let (inputs, mut submitted) = tokio::sync::mpsc::unbounded_channel();
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            session,
+            hub.clone(),
+            move |request| {
+                let _ = inputs.send(request);
+            },
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+
+        let input = |window: &str, sequence: u64| {
+            BrowserCommand::Write(format!(
+                r#"{{"type":"terminal_input","window":"{window}","data":"ls\r","sequence":"{sequence}"}}"#
+            ))
+        };
+        // An input for a pane outside the scope is dropped and the session stays.
+        browser.send(input("other-pane", 0)).unwrap();
+        browser.send(input(LIVE_PANE, 0)).unwrap();
+        let request = submitted.recv().await.expect("no input reached the Host");
+        assert_eq!(request.window_id(), LIVE_PANE);
+        assert_eq!(request.data(), "ls\r");
+        assert_eq!(
+            request.dispatch(
+                || Some(project.clone()),
+                || LIVE_NOW,
+                |window, data| Ok((window.to_owned(), data.to_owned()))
+            ),
+            Ok((LIVE_PANE.to_owned(), "ls\r".to_owned()))
+        );
+
+        // Only the admitted pane's output reaches the browser.
+        let output = |id: &str, data: &[u8]| {
+            OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalOutput {
+                    id: id.into(),
+                    data_base64: STANDARD.encode(data),
+                },
+            )
+        };
+        hub.dispatch(vec![
+            output("other-pane", b"hidden"),
+            output(LIVE_PANE, b"visible"),
+        ]);
+        let frame = loop {
+            match browser_events.recv().await {
+                Some(BrowserEvent::Data(data)) => break data,
+                Some(BrowserEvent::Open) => {}
+                None => panic!("no output reached the browser"),
+            }
+        };
+        let frame: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(frame["kind"], "terminal_output");
+        assert_eq!(frame["id"], LIVE_PANE);
+        assert_eq!(frame["data_base64"], STANDARD.encode(b"visible"));
+
+        // Revocation ends the session without further traffic.
+        authorization.write().unwrap().revoke(&device_id).unwrap();
+        let end = driver.await.unwrap();
+        assert_eq!(
+            end,
+            MobileSessionEnd::Authorization(AuthorizationError::Revoked)
+        );
+        assert!(hub.scope("phone").is_none());
+        assert!(submitted.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_request_ends_the_session_and_unregisters_its_client() {
+        use crate::mobile_transport::{drive_peer, MobileSessionEnd};
+
+        let live = live_session().await;
+        let hub = live.hub.clone();
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            live.session,
+            hub.clone(),
+            |_| panic!("no input was sent"),
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+        stop.send(true).unwrap();
+        let end = driver.await.unwrap();
+        assert_eq!(end, MobileSessionEnd::Stopped);
+        assert!(hub.scope("phone").is_none());
+    }
+
     #[test]
     fn admission_leaves_the_input_sequence_to_final_dispatch() {
         use std::sync::{Arc, RwLock};
