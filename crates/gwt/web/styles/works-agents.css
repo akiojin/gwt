@@ -228,7 +228,7 @@
 .agents-surface .settings-status { overflow-wrap: anywhere; }
 .roster-pm-identity { border: 1px solid var(--color-border); padding: var(--space-3); background: var(--color-surface-elevated); }
 .roster-pm-name:enabled { color: var(--color-link); }
-.roster-pm-name { border: 0; background: transparent; min-height: 44px; text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
+.roster-pm-name { border: 0; background: transparent; text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
 .roster-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .roster-tabs button[aria-selected="true"] { border-color: var(--color-state-active); color: var(--color-text); background: var(--color-surface-elevated); }
 .roster-tabs button { color: var(--color-text-muted); }
