@@ -2756,7 +2756,10 @@ fn client_ref_forwards_issue_client_methods_to_the_underlying_fake_client() {
         gwt_github::client::FetchResult::Updated(_)
     ));
     client_ref
-        .patch_body(IssueNumber(7), "Updated body")
+        .patch_body(
+            IssueNumber(7),
+            "<!-- gwt-spec id=7 version=1 -->\nUpdated body",
+        )
         .expect("patch body");
     client_ref
         .patch_title(IssueNumber(7), "Updated title")

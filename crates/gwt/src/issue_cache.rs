@@ -2535,11 +2535,11 @@ case "$2" in
     if [ "$page" -lt 11 ]; then
       printf 'Link: <https://api.github.com/repos/o/r/issues?state=open&labels=gwt-queued&per_page=100&page=%s>; rel="next"\r\n\r\n[]' "$((page + 1))"
     else
-      printf '\r\n[{{"number":42,"title":"Canonical queue row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}},{{"number":99,"title":"Beyond general list","state":"open","labels":[{{"name":"design"}},{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}}]'
+      printf '\r\n[{{"number":42,"title":"Canonical queue row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}},{{"number":99,"title":"Beyond general list","state":"open","body":"<!-- gwt-spec id=99 version=1 -->","labels":[{{"name":"design"}},{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}}]'
     fi
     ;;
   *)
-    printf 'HTTP/2.0 200 OK\n\r\n[{{"number":7,"title":"Still open","state":"open","labels":[{{"name":"gwt-queued"}},{{"name":"bug"}},{{"name":"design"}}],"updated_at":"{UPDATED_V1}"}},{{"number":42,"title":"Stale general row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V1}"}}]'
+    printf 'HTTP/2.0 200 OK\n\r\n[{{"number":7,"title":"Still open","state":"open","body":"<!-- gwt-spec id=7 version=1 -->","labels":[{{"name":"gwt-queued"}},{{"name":"bug"}},{{"name":"design"}}],"updated_at":"{UPDATED_V1}"}},{{"number":42,"title":"Stale general row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V1}"}}]'
     ;;
 esac
 "###
@@ -2569,7 +2569,12 @@ esac
                     author_login: Some("OriginalCreator".into()),
                     number: IssueNumber(number),
                     title: format!("Cached {number}"),
-                    body: format!("Cached body {number}"),
+                    body: match number {
+                        7 | 99 => {
+                            format!("<!-- gwt-spec id={number} version=1 -->\nCached body {number}")
+                        }
+                        _ => format!("Cached body {number}"),
+                    },
                     state: if number == 99 {
                         IssueState::Closed
                     } else {
@@ -2588,7 +2593,10 @@ esac
             .load_entry(IssueNumber(99))
             .expect("11th label page reaches cache");
         assert_eq!(queued.snapshot.labels, ["bug", "design", "gwt-queued"]);
-        assert_eq!(queued.snapshot.body, "Cached body 99");
+        assert_eq!(
+            queued.snapshot.body,
+            "<!-- gwt-spec id=99 version=1 -->\nCached body 99"
+        );
         assert_eq!(queued.snapshot.title, "Cached 99");
         assert_eq!(queued.snapshot.updated_at.0, UPDATED_V2);
         assert_eq!(queued.snapshot.state, IssueState::Open);
@@ -2598,7 +2606,7 @@ esac
         assert_eq!(unqueued.snapshot.state, IssueState::Open);
         assert_eq!(unqueued.snapshot.labels, ["bug", "design"]);
         assert_eq!(
-            unqueued.snapshot.body, "Cached body 7",
+            unqueued.snapshot.body, "<!-- gwt-spec id=7 version=1 -->\nCached body 7",
             "matching SPEC skips the body refresh"
         );
         let outside_general = cache.load_entry(IssueNumber(777)).unwrap();
