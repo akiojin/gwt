@@ -4840,16 +4840,18 @@ fn agent_roster_view_from_snapshot(
             session_id: session.id.clone(),
             name: session.agent_name.clone(),
             provider: Some(session.agent_id.command().to_string()),
-            role: if gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path) {
-                Some("pm")
-            } else if session.review_dispatch {
-                Some("review")
-            } else if session.agent_member_id.is_some() || session.execution_binding.is_some() {
-                Some("implementation")
-            } else {
-                None
-            }
-            .map(str::to_string),
+            // Only Sessions resolved to this member reach history_for. This
+            // includes proven legacy aliases without an embedded member ID.
+            role: Some(
+                if is_pm(&session.id, Some(&session.worktree_path)) {
+                    "pm"
+                } else if session.review_dispatch {
+                    "review"
+                } else {
+                    "implementation"
+                }
+                .to_string(),
+            ),
             model: session.model.clone(),
             reasoning: session.reasoning_level.clone(),
             environment: environment.map(|environment| environment.name.clone()),
@@ -7712,6 +7714,50 @@ mod bounded_cache_merge_tests {
         assert!(unknown["reasoning"].is_null());
         assert!(unknown["environment"].is_null());
         assert!(unknown["environment_model"].is_null());
+    }
+
+    #[test]
+    fn roster_history_uses_proven_legacy_session_alias_for_implementation_role() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let context = ProjectContext {
+            tab_id: "project".into(),
+            project_key: gwt_core::paths::project_scope_hash(&root),
+            generation: 1,
+            project_root: root.clone(),
+        };
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut legacy = gwt_agent::Session::new(&root, "work/legacy", gwt_agent::AgentId::Codex);
+        legacy.agent_name = Some("Maple".into());
+        legacy.linked_issue_number = Some(4777);
+        legacy.update_status(gwt_agent::AgentStatus::Stopped);
+        legacy.save(&sessions).unwrap();
+        let mut prefs = serde_json::to_value(gwt::IssueMonitorPrefs::default()).unwrap();
+        prefs["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
+            "agent_member_id":legacy.id,"origin_session_id":legacy.id,"agent_id":"codex","name":"Maple",
+            "created_at":legacy.created_at.to_rfc3339()
+        }]});
+        gwt::save_issue_monitor_prefs(
+            &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+            &serde_json::from_value(prefs).unwrap(),
+        )
+        .unwrap();
+        gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let mut unrelated = legacy.clone();
+        unrelated.id = "unresolved".into();
+        let view = agent_roster_view(
+            &context,
+            &[Arc::new(legacy), Arc::new(unrelated)],
+            &[],
+            true,
+            &sessions,
+        )
+        .unwrap();
+        let history = &view.members[0].history;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].role.as_deref(), Some("implementation"));
     }
 
     #[test]

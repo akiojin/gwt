@@ -215,6 +215,11 @@ difference to PM Reports once.
 The selected member's ID stays visible while names change. The project's **Agents**
 surface shows recorded sessions under **Agent history**.
 
+An independent review appears on the assigned reviewer’s row. If gwt cannot
+identify an available member who was not involved in implementation, look under
+**Review windows** for the target Issue and any known implementers. Select the
+review task to open its terminal in **Works**.
+
 **Settings > Supported Agents** shows the complete catalog, installation status,
 and installed versions. Install missing CLIs there; update actions appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
