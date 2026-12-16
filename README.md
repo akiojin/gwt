@@ -215,7 +215,7 @@ difference to PM Reports once.
 The selected member's ID stays visible while names change. The project's **Agents**
 surface shows recorded sessions under **Agent history**.
 
-Select the PM’s name in the **Works** list or full-screen terminal to go to the PM row in **Agents**. Choose **Open PM terminal** to return to the same live terminal in **Works**.
+Select the PM’s name in the **Works** list or full-screen terminal to go to the PM row in **Agents**. Select the PM’s name there to return to the same live terminal in **Works**. **Open PM terminal** opens the dedicated PM view.
 
 An independent review appears on the assigned reviewer’s row. If gwt cannot
 identify an available member who was not involved in implementation, look under

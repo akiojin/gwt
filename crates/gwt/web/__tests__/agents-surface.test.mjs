@@ -179,6 +179,8 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
   assert.equal(f.surface.selectPm(target), true);
   identity.querySelector('[data-action="pm-terminal"]').click();
+  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Works");
+  identity.querySelector("button.roster-pm-name").click();
   assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
   const waiting = waitingDetails => {
@@ -193,13 +195,13 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(identity.querySelector(".window-role-badge").textContent, "PM");
   const children = [...f.surface.element.children];
   assert.ok(children.indexOf(identity) < children.indexOf(f.surface.element.querySelector(".roster-team")));
-  assert.deepEqual([...identity.querySelectorAll("button")].map(button => button.textContent), ["Open PM terminal"]);
+  assert.deepEqual([...identity.querySelectorAll("button")].map(button => button.textContent), ["Yuu", "Open PM terminal"]);
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "2");
   assert.equal(f.surface.element.querySelectorAll(".roster-list .roster-row").length, 2);
   assert.equal(f.surface.element.querySelector('.roster-row[aria-selected="true"]').dataset.memberId, "m1");
   withPm("Yuu updated"); f.flush();
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu updated");
-  const staleOpen = identity.querySelector('[data-action="pm-terminal"]').onclick;
+  const staleOpen = identity.querySelector("button.roster-pm-name").onclick;
   pm.status = "error";
   withPm("Yuu updated");
   f.activityModel.update(() => ({ count: 1, agents: [current] }));
