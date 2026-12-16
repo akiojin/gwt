@@ -320,6 +320,21 @@ test("Agents current pill, row task and Now task open the exact assignment, whil
   f.flush(); assert.equal(f.surface.element.querySelector(".roster-now"), null);
 });
 
+test("Issue #4777 member links cannot follow the same runtime IDs into another host or project", async () => {
+  const f = await fixture();
+  const links = () => [".roster-workers .roster-purpose", ".roster-current", ".roster-now button", ".roster-open"]
+    .map(selector => f.surface.element.querySelector(selector));
+  for (const snapshot of [{ host_id: "next" }, { host_id: "next", project_key: "beta" }]) {
+    const previous = links();
+    f.activityModel.update(state => ({ ...state, snapshot }));
+    for (const button of previous) button.click();
+    assert.equal(f.opened.length, 0, "old actions must reject the new scope before repaint");
+    f.flush();
+    for (const button of links()) button.click();
+    assert.deepEqual(f.opened.splice(0), [current, current, current, current]);
+  }
+});
+
 test("Issue #6362 Agents keeps census-proven work busy before catalog hydration and across project tabs", async () => {
   const f = await fixture();
   const catalog = f.windowCatalogModel.read().catalog;
@@ -766,6 +781,12 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.equal(recovery?.textContent, "Open saved work in Works"); recovery.click();
   assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Works");
   assert.deepEqual(f.saved, []);
+  f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
+  recovery.click();
+  assert.equal(f.opened.length, 1);
+  f.flush();
+  f.surface.element.querySelector('[data-action="open-saved-work"]').click();
+  assert.equal(f.opened.length, 2, "recovery is rebound to the new host after repaint");
   f.switchModel.update(state => ({ ...state, disconnected: true })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Unknown.*Reconnect/s);
   f.switchModel.update(() => ({ ...switchingState(), intents: [{ ...intent, stage: "completed" }], notice: { member_id: "m1", message: "No saved request was observed. Request again to recheck the current member." } })); f.flush();
