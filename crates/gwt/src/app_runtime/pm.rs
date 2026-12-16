@@ -902,13 +902,25 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let reply_to = client_id.to_string();
         let worker_context = context.clone();
+        // Issue #8639 AC-3: a first PM status that arrives late must be
+        // explainable from the log — queued behind other work, or reading
+        // under the PM and registry locks a daemon worker holds.
+        let requested = std::time::Instant::now();
         let spawned = self.blocking_tasks.try_spawn(move || {
+            let queue_wait_ms = requested.elapsed().as_millis();
             worker_reads.run(&worker_key, || {
+                let read_started = std::time::Instant::now();
                 let status = pm_status_from_launch_prefs(
                     &sessions_dir,
                     &root,
                     &pm_registry::PmPrefs::default(),
                     running.as_ref(),
+                );
+                tracing::info!(
+                    client_id = %reply_to,
+                    queue_wait_ms,
+                    read_ms = read_started.elapsed().as_millis(),
+                    "PM status reply prepared"
                 );
                 let mut events = vec![OutboundEvent::reply(&reply_to, status)];
                 match pm_registry::take_pm_settings_migration_notice(&root) {

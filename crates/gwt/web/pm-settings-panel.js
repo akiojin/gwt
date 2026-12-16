@@ -20,6 +20,8 @@ const LOOP_INTERVAL_HELP =
   "Default: 60 seconds. Minimum: 10 seconds. Changes apply to all projects on the next cycle without restarting the Project Manager.";
 const PROFILE_HELP =
   "Agent, model, and effort changes apply after restart for all projects. Changing agents requires a new conversation.";
+// Issue #8639: the reason every PM operation is disabled before the first pm_status.
+const LOADING_REASON = "Available after the Project Manager status loads.";
 const RESTART_CONFIRM =
   "Restart the Project Manager and resume the previous conversation?\n\n"
   + "If the configured agent cannot resume it, a new conversation will start.";
@@ -43,6 +45,8 @@ function normalizedLoopInterval(value) {
 // project during hydration.
 function emptyStatus() {
   return {
+    // Issue #8639 AC-1: no pm_status yet. Loading, not unavailable.
+    received: false,
     available: false,
     paused: false,
     autoStart: true,
@@ -110,6 +114,7 @@ function agentLabel(state, agentId) {
 // Issue #8511: the one Project Manager state, decided from pm_status alone.
 // Agents and the rail PM dot both read it, so they never disagree.
 function pmStateOf(state) {
+  if (state?.received === false) return { kind: "loading", text: "Loading Project Manager status…" };
   if (!state?.available) return { kind: "unavailable", text: "Project Manager unavailable for this project." };
   if (state.isRunning) return { kind: "running", text: "Running" };
   const block = state.startBlock;
@@ -147,7 +152,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   const model = createUiStateStore(emptyStatus(), { scheduleFrame });
   // Issue #7646 AC-6 (A-26): the PM the ledger designates for this project,
   // the same one the footer names.
-  const pmMember = createUiStateStore({ name: "", avatar: null }, { scheduleFrame });
+  const pmMember = createUiStateStore({ name: "", avatar: null, known: false }, { scheduleFrame });
   const canEdit = () => { const state = model.read(); return state.available && !!projectKey && state.projectKey === projectKey; };
   const mounts = new Map();
   const boundDocuments = new Set();
@@ -279,7 +284,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     view.watchingAvatar.hidden = !member.name;
     view.watchingName.textContent = member.name
       ? `${member.name} is this device's Project Manager.`
-      : "To create a Project Manager, open First-run setup in Settings.";
+      : member.known ? "To create a Project Manager, open First-run setup in Settings." : "";
   }
 
   // Issue status and project execution events must not reset an interval
@@ -364,11 +369,30 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       view.restart.disabled = true;
       view.restartNew.disabled = !canEdit() || state.startBlock.kind !== "registration_review";
     }
+    // Issue #8639 AC-1: until the first pm_status, every operation is disabled
+    // and says it is waiting for the status rather than leaving it unexplained.
+    const loading = pmState.kind === "loading";
+    for (const [control, text, key] of [
+      [view.restart, RESTART_CONFIRM, "pm-restart"],
+      [view.restartNew, RESTART_NEW_CONFIRM, "pm-restart-new"],
+      [view.repair, null, "pm-repair"],
+      [view.openMember, null, "pm-open-member"],
+    ]) {
+      if (loading) setControlExplanation(control, LOADING_REASON, key);
+      else if (text) setControlExplanation(control, text, key);
+      else clearControlExplanation(control);
+    }
     view.intervalError.hidden = true;
     view.intervalError.textContent = "";
     view.intervalInput.setAttribute("aria-invalid", "false");
     view.explanations.refresh();
     onRender();
+  }
+
+  function clearControlExplanation(control) {
+    delete control.dataset.issueExplanation;
+    delete control.dataset.issueExplanationKey;
+    control.removeAttribute("aria-description");
   }
 
   function setIntervalError(view, message) {
@@ -574,10 +598,10 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     const own = !!projectKey && status?.project_key === projectKey && status.available === true
       && typeof status.paused === "boolean" && typeof status.auto_start === "boolean" && validInterval;
     model.update(previous => {
-      if (!own) return { ...previous, available: false, repairProjectKey: status?.project_key,
+      if (!own) return { ...previous, received: true, available: false, repairProjectKey: status?.project_key,
         foreignProjectKey: status?.project_key && status.project_key !== projectKey ? status.project_key : null };
       const next = normalizeStatus(status);
-      return { ...next, repairProjectKey: status.project_key, foreignProjectKey: null };
+      return { ...next, received: true, repairProjectKey: status.project_key, foreignProjectKey: null };
     });
   }
 
@@ -611,8 +635,10 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       executionStatus = status;
       updatePatrol();
     },
-    setPmMember({ name = "", avatar = null } = {}) {
-      pmMember.update(() => ({ name: String(name || "").trim(), avatar: avatar || null }));
+    // Issue #8639 AC-2: `known` says the roster has arrived, so an empty name
+    // means "no PM" rather than "not loaded yet".
+    setPmMember({ name = "", avatar = null, known = false } = {}) {
+      pmMember.update(() => ({ name: String(name || "").trim(), avatar: avatar || null, known: Boolean(known) }));
     },
     bindEntryPoints({ document: entryDocument = document } = {}) {
       if (!entryDocument || boundDocuments.has(entryDocument)) return this;

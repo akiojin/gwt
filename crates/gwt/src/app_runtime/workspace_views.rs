@@ -5120,9 +5120,24 @@ impl AppRuntime {
             )
         });
         if !pm_status_epoch
-            .zip(current_epoch)
+            .as_ref()
+            .zip(current_epoch.as_ref())
             .is_some_and(|(captured, current)| captured == current)
         {
+            // Issue #8639 AC-3: say when a reply is dropped, so a late first
+            // status can be told apart from a slow read in the log.
+            for event in &events {
+                if let (BackendEvent::PmStatus { .. }, super::DispatchTarget::Client(client_id)) =
+                    (&event.event, &event.target)
+                {
+                    tracing::info!(
+                        client_id = %client_id,
+                        captured_epoch = ?pm_status_epoch.as_ref().map(|(_, epoch)| *epoch),
+                        current_epoch = ?current_epoch.as_ref().map(|(_, epoch)| *epoch),
+                        "PM status reply dropped for a newer broadcast"
+                    );
+                }
+            }
             // Only a proven current owner and publication may refresh PM
             // settings. The roster receipt remains valid independently.
             events.retain(|event| !matches!(event.event, BackendEvent::PmStatus { .. }));

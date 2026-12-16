@@ -896,6 +896,47 @@ test("PM settings name the Project Manager looking after this project and follow
   assert.doesNotMatch(row().textContent, /Hikari/);
 });
 
+// Issue #8639 AC-1: before the first pm_status the panel is loading, not
+// unavailable. The buttons stay disabled and say why.
+test("#8639: the panel says it is loading until the first PM status arrives", () => {
+  const { panel, views: [view], flush } = fixture();
+  flush();
+  const status = required(view, '[data-role="pm-running-as"]');
+  assert.equal(status.textContent, "Loading Project Manager status…");
+  assert.equal(status.dataset.pmState, "loading");
+  for (const role of ["pm-restart", "pm-restart-new", "pm-repair", "pm-open-member"]) {
+    const button = required(view, `[data-role="${role}"]`);
+    assert.equal(button.disabled, true, `${role} waits for the status`);
+    assert.match(button.dataset.issueExplanation || "", /status loads/, `${role} says why it is disabled`);
+  }
+
+  panel.applyStatus(RUNNING_STATUS);
+  assert.doesNotMatch(status.textContent, /Loading/);
+  const restart = required(view, '[data-role="pm-restart"]');
+  assert.equal(restart.disabled, false);
+  assert.doesNotMatch(restart.dataset.issueExplanation, /status loads/);
+  assert.equal(required(view, '[data-role="pm-repair"]').dataset.issueExplanation, undefined);
+
+  panel.applyStatus({ available: false });
+  assert.equal(status.textContent, "Project Manager unavailable for this project.",
+    "a delivered unavailable status still says unavailable");
+});
+
+// Issue #8639 AC-2: an empty PM name only means "no PM" once the roster has
+// arrived; before that the First-run setup hint would send people the wrong way.
+test("#8639: the First-run setup hint waits for the roster", () => {
+  const { document, panel, flush } = fixture();
+  const row = () => document.querySelector('[data-role="pm-watching"]');
+  panel.setPmMember({ name: "" }); flush();
+  assert.doesNotMatch(row().textContent, /First-run setup/);
+  panel.setPmMember({ name: "", known: true }); flush();
+  assert.match(row().textContent, /First-run setup/);
+  panel.setPmMember({ name: "Hikari", known: true }); flush();
+  assert.match(row().textContent, /Hikari is this device's Project Manager/);
+  assert.match(appJs, /pmSettingsPanel\.setPmMember\(\{ name, avatar, known \}\)/,
+    "app.js tells the panel whether the roster has arrived");
+});
+
 test("#8553: patrol and drain changes preserve pending interval edits and validation", () => {
   const { panel, views: [view], sent } = fixture();
   panel.applyStatus(RUNNING_STATUS);
