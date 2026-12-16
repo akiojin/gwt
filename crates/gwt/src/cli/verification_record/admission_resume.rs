@@ -38,10 +38,10 @@ fn candidate(
 }
 
 fn run_resume(worktree: &Path, id: &str, token: &str, admitted: bool) -> io::Result<()> {
-    let Ok(session) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
+    let Ok(session) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
         return Ok(());
     };
-    if std::env::var_os(gwt_agent::GWT_PANE_WS_URL_ENV).is_none() {
+    if gwt_core::env::var_os(gwt_agent::GWT_PANE_WS_URL_ENV).is_none() {
         return Ok(());
     }
     let coordinator =

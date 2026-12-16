@@ -15,6 +15,7 @@ fn registry_monitor_pane(
     let root = runtime.tab(tab_id).unwrap().project_root.clone();
     pane_control_tests::control_init_repo(&root);
     seed_owner_fixture_roster(&root, 8);
+    configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
     let owner = Arc::new(
         owner_fixture_block_on(
             gwt::project_runtime::test_support::ProjectOwnerHarness::start_with_monitor(&root),
@@ -67,8 +68,7 @@ fn handle_work_events_ingested_commits_prepared_state_and_refreshes_only_on_chan
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
     let tab = sample_project_tab(
@@ -86,7 +86,7 @@ fn handle_work_events_ingested_commits_prepared_state_and_refreshes_only_on_chan
     let mut seed = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
         "work-session-ingest-seed",
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     );
     seed.status_category = Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Active);
     seed.title = Some("seed".to_string());
@@ -131,8 +131,7 @@ fn handle_work_events_ingested_reconciles_from_the_startup_inventory() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("not-a-repo");
     fs::create_dir_all(&repo).expect("project root");
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -166,8 +165,7 @@ fn inactive_project_completion_refreshes_projection_cache_before_tab_change() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     fs::create_dir_all(&repo_a).expect("repo-a dir");
@@ -185,7 +183,7 @@ fn inactive_project_completion_refreshes_projection_cache_before_tab_change() {
     let mut seed = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
         "work-inactive-cache",
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     );
     seed.status_category = Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Idle);
     seed.title = Some(branch.to_string());
@@ -289,7 +287,7 @@ fn assign_and_merge_workspace_groups_unifies_same_branch_rows() {
             pr_number: None,
             pr_url: None,
             pr_state: None,
-            board_refs: Vec::new(),
+            board_refs: Default::default(),
             agents: Vec::new(),
             works: Vec::new(),
             lifecycle_state: lifecycle.to_string(),
@@ -501,7 +499,7 @@ fn mark_remote_only_flags_fetched_branches_without_local_worktree() {
             pr_number: None,
             pr_url: None,
             pr_state: None,
-            board_refs: Vec::new(),
+            board_refs: Default::default(),
             agents: Vec::new(),
             works: Vec::new(),
             lifecycle_state: "paused".to_string(),
@@ -586,7 +584,7 @@ fn workspace_group_representative_is_the_newest_row_by_instant_not_by_text() {
             pr_number: None,
             pr_url: None,
             pr_state: None,
-            board_refs: Vec::new(),
+            board_refs: Default::default(),
             agents: Vec::new(),
             works: Vec::new(),
             lifecycle_state: "paused".to_string(),
@@ -659,7 +657,7 @@ fn mark_merged_classifies_done_equivalent_for_stale_merged_rows() {
             pr_number: None,
             pr_url: None,
             pr_state: pr_state.map(str::to_string),
-            board_refs: Vec::new(),
+            board_refs: Default::default(),
             agents: Vec::new(),
             works: Vec::new(),
             lifecycle_state: lifecycle.to_string(),
@@ -675,12 +673,10 @@ fn mark_merged_classifies_done_equivalent_for_stale_merged_rows() {
         }
     }
 
-    let merge_at = chrono::Utc::now();
-    let stale =
-        (merge_at - chrono::Duration::hours(2)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let fresh =
-        (merge_at + chrono::Duration::hours(2)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let merged: HashMap<String, chrono::DateTime<chrono::Utc>> =
+    let merge_at = gwt_core::timestamp::UtcTimestamp::now();
+    let stale = (merge_at - time::Duration::hours(2)).to_rfc3339_seconds();
+    let fresh = (merge_at + time::Duration::hours(2)).to_rfc3339_seconds();
+    let merged: HashMap<String, gwt_core::timestamp::UtcTimestamp> =
         [("work/merged".to_string(), merge_at)]
             .into_iter()
             .collect();
@@ -737,7 +733,7 @@ fn mark_cleanup_candidates_exposes_no_changes_reason_without_merged_badge() {
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: Vec::new(),
+        board_refs: Default::default(),
         agents: Vec::new(),
         works: Vec::new(),
         lifecycle_state: "paused".to_string(),
@@ -819,7 +815,7 @@ fn mark_cleanup_candidates_sets_blocked_reason_for_live_agent_and_process() {
             pr_number: None,
             pr_url: None,
             pr_state: Some("MERGED".to_string()),
-            board_refs: Vec::new(),
+            board_refs: Default::default(),
             agents: Vec::new(),
             works: Vec::new(),
             lifecycle_state: "active".to_string(),
@@ -852,7 +848,7 @@ fn mark_cleanup_candidates_sets_blocked_reason_for_live_agent_and_process() {
             pr_number: None,
             pr_url: None,
             pr_state: None,
-            board_refs: Vec::new(),
+            board_refs: Default::default(),
             agents: Vec::new(),
             works: Vec::new(),
             lifecycle_state: "paused".to_string(),
@@ -927,7 +923,7 @@ fn derive_work_summary_falls_back_to_journal_then_recorded_title() {
         super::super::derive_work_summary(
             None,
             Some("journal recorded purpose"),
-            Some("gwt-build-spec"),
+            Some("gwt-execute"),
             Some("work/x"),
         )
         .as_deref(),
@@ -1032,7 +1028,7 @@ fn apply_work_summary_external_sources_prefers_pr_then_ai_then_commit_subject() 
         pr_number: None,
         pr_url: None,
         pr_state: None,
-        board_refs: vec![],
+        board_refs: Default::default(),
         agents: vec![],
         works: Vec::new(),
         lifecycle_state: "paused".to_string(),
@@ -1117,7 +1113,7 @@ fn is_summary_noise_flags_merge_and_release_commits() {
 #[test]
 fn is_identifier_like_title_classifies_shapes() {
     assert!(super::super::is_identifier_like_title("gwt-manage-pr"));
-    assert!(super::super::is_identifier_like_title("gwt-build-spec"));
+    assert!(super::super::is_identifier_like_title("gwt-execute"));
     assert!(super::super::is_identifier_like_title(
         "work-work-20260601-0908-9ffe416f"
     ));
@@ -1354,8 +1350,7 @@ fn a_launch_whose_agent_window_vanished_releases_its_slot_on_the_scheduled_tick(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1462,8 +1457,7 @@ fn issue_4328_scheduled_scan_preserves_a_launch_registered_after_canvas_capture(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1557,8 +1551,7 @@ fn a_launch_whose_agent_window_still_exists_keeps_its_slot_on_the_scheduled_tick
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1992,10 +1985,8 @@ fn pm_cleanup_holds_the_shared_lifecycle_lock_through_probe_and_remove() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let codex_home = temp.path().join(".codex");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2018,9 +2009,9 @@ fn pm_cleanup_holds_the_shared_lifecycle_lock_through_probe_and_remove() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let worker_repo = repo.clone();
-    let worker_gwt_home = temp.path().join(".gwt");
+    let worker_env = gwt_core::env::overrides();
     let worker = thread::spawn(move || {
-        let _worker_home = ScopedGwtHome::set(worker_gwt_home);
+        let _worker_env = worker_env.install();
         gwt::pm_registry::cleanup_pm_worktree_for_repo_path(&worker_repo, |_worktree, entry| {
             if entry == "cleanup-barrier.txt" {
                 entered_tx.send(()).expect("signal cleanup probe");
@@ -2073,10 +2064,9 @@ fn pm_cleanup_keeps_worktree_when_codex_trust_revocation_fails() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2108,10 +2098,9 @@ fn pm_cleanup_retains_project_trust_when_local_work_keeps_the_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2147,8 +2136,7 @@ fn pm_ensure_focuses_live_pm_instead_of_spawning() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);

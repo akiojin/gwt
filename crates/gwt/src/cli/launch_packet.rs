@@ -20,7 +20,7 @@
 
 use std::{io, path::Path};
 
-use chrono::{DateTime, Utc};
+use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
 /// Worktree-relative path of the packet.
@@ -53,7 +53,7 @@ pub struct PhaseLaunchPacket {
     pub artifacts: Vec<PacketArtifactRef>,
     /// Canonical commands to refresh and read the owner's sections.
     pub refresh_commands: Vec<String>,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: UtcTimestamp,
 }
 
 /// Write the packet for a launch. Best-effort from the launch path: a
@@ -105,7 +105,7 @@ fn write(
             format!("gwtd {{\"operation\":\"issue.spec.pull\",\"params\":{{\"numbers\":[{owner_number}]}}}}"),
             format!("gwtd {{\"operation\":\"issue.spec.section\",\"params\":{{\"number\":{owner_number},\"section\":\"tasks\"}}}}"),
         ],
-        generated_at: Utc::now(),
+        generated_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     let serialized = serde_json::to_vec_pretty(&packet)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
@@ -128,7 +128,6 @@ pub fn load(worktree: &Path) -> io::Result<Option<PhaseLaunchPacket>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
 
     // T-275 staged core: launches emit the packet; operability references
     // flow in from the T-274 ledger when it exists.
@@ -138,8 +137,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 

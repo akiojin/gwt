@@ -1,4 +1,4 @@
-//! SPEC body validation for `gwt-register-spec` (SPEC-2784).
+//! SPEC body validation for `gwt-register-issue` (SPEC-2784).
 //!
 //! Pure validation of a SPEC body string against the 7-section canonical
 //! contract. Returns a list of issues rather than `Result<_, _>` so the
@@ -25,7 +25,7 @@ pub struct ValidationIssue {
 }
 
 /// Validation configuration. `default_rules()` returns the canonical
-/// 8-section / FR-NNN rule set used by `gwt-register-spec`.
+/// 8-section / FR-NNN rule set used by `gwt-register-issue`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationRules {
     pub title_prefix: &'static str,

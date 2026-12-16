@@ -49,6 +49,19 @@ fn pm_restore_owner_fixture(
     (executor, owner)
 }
 
+fn pm_registration_for_saved_session(
+    session: &gwt_agent::Session,
+) -> gwt::pm_registry::PmRegistration {
+    gwt::pm_registry::PmRegistration {
+        session_id: session.id.clone(),
+        agent_id: session.agent_id.command().into(),
+        worktree_path: session.worktree_path.to_string_lossy().into_owned(),
+        created_at: Some(session.created_at.to_rfc3339()),
+        consecutive_crashes: 0,
+        next_not_before: None,
+    }
+}
+
 fn drain_pm_owner_restore(
     runtime: &mut AppRuntime,
     recorded: &Arc<Mutex<Vec<UserEvent>>>,
@@ -107,8 +120,7 @@ fn pm_ensure_refuses_a_second_pm_for_the_same_repository_across_split_stores() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = split_store_repo(temp.path());
 
     let live_tab = sample_project_tab_with_window_at(
@@ -198,8 +210,7 @@ fn pm_ensure_still_spawns_when_the_other_stores_pm_is_not_live() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = split_store_repo(temp.path());
     fs::write(repo.linked.join("LINKED.md"), "linked-only commit\n")
         .expect("write linked-only commit");
@@ -296,8 +307,7 @@ fn restore_refuses_a_window_bound_to_another_stores_pm_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -364,8 +374,7 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let own_pm_worktree = create_detached_pm_worktree_fixture(&repo);
@@ -396,6 +405,7 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         gwt_agent::AgentId::Custom("fixture".into()),
     );
     session.id = "session-own-pm".to_string();
+    session.agent_name = Some("Fixture resident PM".into());
     session.agent_session_id = Some("native-own-pm".to_string());
     session.restore_window_on_startup = true;
     session.update_status(gwt_agent::AgentStatus::Stopped);
@@ -411,7 +421,7 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
     );
     gwt::pm_registry::try_register_pm(
         &gwt::pm_registry::pm_prefs_path_for_repo_path(&repo),
-        pm_registration_fixture("session-own-pm", &own_pm_worktree),
+        pm_registration_for_saved_session(&session),
         |_| false,
     )
     .expect("register the store's own PM");
@@ -509,7 +519,7 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
 /// Issue #4394 AC-1 / AC-5: a GUI restart brings back exactly one PM window.
 ///
 /// The incident canvas held three windows in this store's own `pm/worktree`
-/// while `pm.json` named only one of them. The #3607 gate compares stores, so
+/// while `agents.json` named only one of them. The #3607 gate compares stores, so
 /// all three came back and two unregistered PMs kept posting rulings.
 #[test]
 fn restore_brings_back_only_the_registered_pm_of_the_stores_pm_worktree() {
@@ -517,8 +527,7 @@ fn restore_brings_back_only_the_registered_pm_of_the_stores_pm_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let own_pm_worktree = create_detached_pm_worktree_fixture(&repo);
@@ -557,14 +566,20 @@ fn restore_brings_back_only_the_registered_pm_of_the_stores_pm_worktree() {
             gwt_agent::AgentId::Custom("fixture".into()),
         );
         session.id = session_id.to_string();
+        if session_id == registered {
+            session.agent_name = Some("Fixture resident PM".into());
+        }
         session.agent_session_id = Some(format!("native-{session_id}"));
         session.restore_window_on_startup = true;
         session.update_status(gwt_agent::AgentStatus::Stopped);
         session.save(&runtime.sessions_dir).expect("save session");
     }
+    let registered_session =
+        gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{registered}.toml")))
+            .expect("saved registered target");
     gwt::pm_registry::try_register_pm(
         &gwt::pm_registry::pm_prefs_path_for_repo_path(&repo),
-        pm_registration_fixture(registered, &own_pm_worktree),
+        pm_registration_for_saved_session(&registered_session),
         |_| false,
     )
     .expect("register one PM");
@@ -642,8 +657,7 @@ fn pm_registration_succession_marks_the_replaced_session_unrestorable() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -693,8 +707,7 @@ fn pm_ensure_respects_auto_start_opt_out() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -773,8 +786,7 @@ fn pm_ensure_prepares_the_worktree_off_the_event_loop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -895,8 +907,6 @@ fn pm_ensure_never_touches_git_on_the_event_loop_thread() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -946,8 +956,7 @@ fn pm_ensure_refuses_a_second_in_flight_worktree_preparation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -984,8 +993,7 @@ fn pm_git_metadata_failure_waits_for_repair_then_starts_normally() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     fs::rename(repo.join(".git"), temp.path().join("saved-git")).unwrap();
@@ -1018,8 +1026,7 @@ fn failed_pm_worktree_preparation_is_reported_and_spawns_nothing() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1032,6 +1039,7 @@ fn failed_pm_worktree_preparation_is_reported_and_spawns_nothing() {
 
     let events = runtime.handle_pm_worktree_prepared(
         super::super::pm::PmWorktreeContinuation::FreshSpawn {
+            restart_source: None,
             tab_id: "tab-1".to_string(),
             project_root: repo.clone(),
         },
@@ -1129,8 +1137,7 @@ fn restore_drain_with_no_restored_windows_finishes_inside_500ms() {
     let mut fastest = Duration::MAX;
     for _ in 0..3 {
         let temp = tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         init_git_clone_with_origin(&repo);
         let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1164,8 +1171,6 @@ fn pm_startup_worker_keeps_its_budget_when_the_parent_deadline_has_expired() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1185,6 +1190,7 @@ fn pm_startup_worker_keeps_its_budget_when_the_parent_deadline_has_expired() {
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         runtime.spawn_pm_worktree_preparation(
             super::super::pm::PmWorktreeContinuation::FreshSpawn {
+                restart_source: None,
                 tab_id: "tab-1".to_string(),
                 project_root: repo.clone(),
             },
@@ -1219,8 +1225,6 @@ fn pm_ensure_refreshes_existing_unregistered_pm_worktree_to_latest_origin_develo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -1262,8 +1266,6 @@ fn pm_refresh_resolves_managed_asset_collisions_from_old_head() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -1348,8 +1350,6 @@ fn pm_refresh_stays_fresh_across_tracked_in_worktree_plugin_symlinks() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -1482,8 +1482,7 @@ fn pm_refresh_restores_old_checkout_and_assets_when_regeneration_fails() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     assert_pm_refresh_failure_restores_old_checkout_and_assets(temp.path(), false);
 }
@@ -1497,8 +1496,7 @@ fn pm_refresh_restores_old_checkout_when_the_fast_forward_is_blocked() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     assert_pm_refresh_failure_restores_old_checkout_and_assets(temp.path(), true);
 }
@@ -1509,8 +1507,7 @@ fn pm_refresh_preserves_colliding_legacy_work_history_in_readable_shards() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -1568,8 +1565,7 @@ fn pm_refresh_classifies_user_collision_and_preserves_old_checkout() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -1616,8 +1612,7 @@ fn repeated_pm_refresh_does_not_treat_pure_generated_hook_config_as_local_work()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -1671,8 +1666,7 @@ fn pm_safe_boundary_rejects_a_worktree_owned_by_a_different_project_hash() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo_a = temp.path().join("project-a/repo");
     let repo_b = temp.path().join("project-b/repo");
@@ -1727,8 +1721,7 @@ fn pm_process_refresh_rejects_a_foreign_worktree_before_any_mutation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo_a = temp.path().join("project-a/repo");
     let repo_b = temp.path().join("project-b/repo");
@@ -1754,7 +1747,7 @@ fn pm_process_refresh_rejects_a_foreign_worktree_before_any_mutation() {
     let project_dir = gwt_core::paths::gwt_project_dir_for_repo_path(&repo_a);
     let scratch = project_dir.join("project-state/pm-scratch/tasks/todo.md");
     let identity = project_dir.join("project-state/pm-worktree-identity.json");
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         prefs.worktree_freshness = Some(gwt::pm_registry::PmWorktreeFreshness {
             state: gwt::pm_registry::PmWorktreeFreshnessState::Fresh,
@@ -1825,8 +1818,7 @@ fn pm_process_refresh_rejects_a_swapped_linked_worktree_admin_before_mutation() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1902,8 +1894,7 @@ fn pm_process_refresh_persists_inspect_unknown_when_identity_storage_is_unsafe()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1926,7 +1917,7 @@ fn pm_process_refresh_persists_inspect_unknown_when_identity_storage_is_unsafe()
         fs::read(&external).expect("external identity remains"),
         b"external identity must remain unchanged\n"
     );
-    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .expect("reload PM prefs")
         .worktree_freshness
         .expect("identity storage failure freshness");
@@ -1946,8 +1937,7 @@ fn pm_safe_boundary_persists_inspect_unknown_for_corrupt_local_identity() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1960,7 +1950,7 @@ fn pm_safe_boundary_persists_inspect_unknown_for_corrupt_local_identity() {
     gwt::pm_registry::refresh_pm_worktree_at_safe_boundary(&outcome.worktree)
         .expect_err("safe boundary must reject corrupt local identity");
 
-    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .expect("reload PM prefs")
         .worktree_freshness
         .expect("identity inspection failure freshness");
@@ -1980,8 +1970,7 @@ fn pm_safe_boundary_persists_inspect_unknown_when_git_root_becomes_unreadable() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2015,8 +2004,7 @@ fn pm_safe_boundary_persists_inspect_unknown_for_a_swapped_linked_admin() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2063,8 +2051,7 @@ fn bare_layout_safe_boundary_migrates_an_existing_identity_missing_pm() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let opened_project = temp.path().join("managed-project");
     let (bare_repo, _develop_worktree) =
@@ -2096,8 +2083,6 @@ fn bare_layout_uses_one_pm_project_identity_for_refresh_status_and_safe_boundary
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let opened_project = temp.path().join("managed-project");
     let (_bare_repo, _develop_worktree) =
@@ -2129,8 +2114,6 @@ fn bare_layout_remote_unavailable_materializes_bare_head_for_fresh_spawn() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let opened_project = temp.path().join("managed-project");
     let (bare_repo, _develop_worktree) =
@@ -2180,8 +2163,6 @@ fn pm_ensure_migrates_legacy_notes_before_refreshing_existing_unregistered_pm_wo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2227,8 +2208,6 @@ fn pm_ensure_externalizes_modified_tracked_legacy_notes_then_restores_project_co
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2274,8 +2253,6 @@ fn pm_ensure_preserves_existing_pm_worktree_and_records_cached_target_when_fetch
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2331,8 +2308,6 @@ fn pm_ensure_preserves_tracked_local_work_and_records_local_work_stage() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2380,8 +2355,6 @@ fn pm_ensure_materializes_the_resident_branch_instead_of_a_detached_head() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2413,8 +2386,6 @@ fn pm_refresh_keeps_a_pushed_but_unmerged_pm_commit_on_the_resident_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2472,8 +2443,6 @@ fn pm_refresh_fast_forwards_the_resident_branch_when_it_has_no_local_commits() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2517,8 +2486,6 @@ fn pm_refresh_adopts_a_legacy_detached_worktree_onto_the_resident_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2562,8 +2529,6 @@ fn pm_ensure_focuses_live_registered_pm_without_refreshing_its_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -2618,8 +2583,6 @@ fn persisted_pm_resume_config_reinjects_project_state_scratch_dir() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2645,8 +2608,6 @@ fn persisted_pm_config_restores_permission_policy() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2704,8 +2665,6 @@ fn persisted_pm_resume_config_reinjects_the_pm_bootstrap_prompt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2784,8 +2743,6 @@ fn persisted_non_pm_resume_config_gains_no_bootstrap_prompt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2842,8 +2799,6 @@ fn restored_pm_session_with_a_resume_handle_launches_with_resume() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2885,8 +2840,6 @@ fn restored_session_without_a_resume_handle_logs_the_reason() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2933,8 +2886,6 @@ fn repeated_restores_never_accumulate_sessions_without_a_resume_handle() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -2968,9 +2919,6 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _gwt_home = ScopedGwtHome::set(temp.path());
     for (origin, expected_route) in [
         (
             super::super::startup::RestoreOrigin::Automatic,
@@ -2982,6 +2930,7 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
         ),
     ] {
         let case_root = temp.path().join(format!("{origin:?}"));
+        let _gwt_home = ScopedGwtHome::set(&case_root);
         let repo = case_root.join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_repo_with_initial_commit(&repo);
@@ -3148,8 +3097,6 @@ fn assert_pm_cold_restore_cache(ensure_before_queue: bool, supersede_before_comp
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     let origin = init_git_clone_with_origin(&repo);
@@ -3166,6 +3113,7 @@ fn assert_pm_cold_restore_cache(ensure_before_queue: bool, supersede_before_comp
         "",
         gwt_agent::AgentId::Custom("fixture".into()),
     );
+    session.agent_name = Some("Fixture resident PM".into());
     session.agent_session_id = Some("pm-conversation-resume".to_string());
     session.project_state_root = Some(repo.clone());
     session.restore_window_on_startup = true;
@@ -3176,7 +3124,7 @@ fn assert_pm_cold_restore_cache(ensure_before_queue: bool, supersede_before_comp
     // PM worktree.
     gwt::pm_registry::try_register_pm(
         &gwt::pm_registry::pm_prefs_path_for_repo_path(&repo),
-        pm_registration_fixture(&session.id, &pm_worktree),
+        pm_registration_for_saved_session(&session),
         |_| false,
     )
     .expect("register the resuming PM");

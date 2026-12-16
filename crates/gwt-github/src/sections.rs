@@ -7,7 +7,7 @@
 //! been split across multiple comments to stay under the GitHub 65,536 byte
 //! comment limit.
 
-use std::fmt;
+use std::{fmt, sync::LazyLock};
 
 use regex::Regex;
 
@@ -69,14 +69,18 @@ pub enum SectionParseError {
 /// Parse an Issue body or comment body and return every section it contains
 /// in source order.
 pub fn extract_sections(text: &str) -> Result<Vec<ExtractedSection>, SectionParseError> {
-    let begin_re = Regex::new(
-        r"(?m)<!--\s*artifact:(?P<name>[A-Za-z0-9_./\-]+)\s+BEGIN(?:\s+part=(?P<idx>\d+)/(?P<total>\d+))?\s*-->",
-    )
-    .expect("valid begin regex");
-    let end_re = Regex::new(
-        r"(?m)<!--\s*artifact:(?P<name>[A-Za-z0-9_./\-]+)\s+END(?:\s+part=(?P<idx>\d+)/(?P<total>\d+))?\s*-->",
-    )
-    .expect("valid end regex");
+    static BEGIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m)<!--\s*artifact:(?P<name>[A-Za-z0-9_./\-]+)\s+BEGIN(?:\s+part=(?P<idx>\d+)/(?P<total>\d+))?\s*-->",
+        )
+        .expect("valid begin regex")
+    });
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m)<!--\s*artifact:(?P<name>[A-Za-z0-9_./\-]+)\s+END(?:\s+part=(?P<idx>\d+)/(?P<total>\d+))?\s*-->",
+        )
+        .expect("valid end regex")
+    });
 
     // Collect all markers with their positions in a single pass so we can walk
     // them in source order.
@@ -95,7 +99,7 @@ pub fn extract_sections(text: &str) -> Result<Vec<ExtractedSection>, SectionPars
     }
 
     let mut markers: Vec<Marker<'_>> = Vec::new();
-    for cap in begin_re.captures_iter(text) {
+    for cap in BEGIN.captures_iter(text) {
         let full = cap.get(0).expect("begin full match");
         let name = cap.name("name").expect("begin name").as_str();
         let part =
@@ -124,7 +128,7 @@ pub fn extract_sections(text: &str) -> Result<Vec<ExtractedSection>, SectionPars
             marker_end: full.end(),
         });
     }
-    for cap in end_re.captures_iter(text) {
+    for cap in END.captures_iter(text) {
         let full = cap.get(0).expect("end full match");
         let name = cap.name("name").expect("end name").as_str();
         let part =

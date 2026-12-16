@@ -567,7 +567,7 @@ pub(super) fn collect(project_root: &Path) -> FleetReport {
                     &mut state,
                     &project_root,
                 );
-                let now = chrono::Utc::now().to_rfc3339();
+                let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
                 crate::scan_issue_monitor_candidates(&mut state, &candidates, &now);
                 serde_json::to_value(state.agent_status_at(&now).inbox)
                     .map_err(|error| error.to_string())
@@ -606,7 +606,7 @@ pub(super) fn collect(project_root: &Path) -> FleetReport {
             enrich_delivery(&project_root, &monitor, &mut entries);
             return FleetReport {
                 project_root,
-                observed_at: chrono::Utc::now().to_rfc3339(),
+                observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 sources,
                 entries,
             };
@@ -719,7 +719,7 @@ pub(super) fn collect(project_root: &Path) -> FleetReport {
     ));
     FleetReport {
         project_root,
-        observed_at: chrono::Utc::now().to_rfc3339(),
+        observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         sources,
         entries,
     }
@@ -1128,11 +1128,11 @@ mod tests {
         let runtime_path = gwt_core::paths::gwt_sessions_dir().join("runtime/123/session.json");
         std::fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
         std::fs::write(&runtime_path, "{}").unwrap();
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path,
         );
-        let _token = gwt_core::test_support::ScopedEnvVar::set(
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "fleet-stalled-capability",
         );
@@ -1162,7 +1162,7 @@ mod tests {
                 drop(socket);
             });
         });
-        let _url = gwt_core::test_support::ScopedEnvVar::set(
+        let _url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_PANE_WS_URL_ENV,
             format!("ws://{address}/internal/pane-ws"),
         );

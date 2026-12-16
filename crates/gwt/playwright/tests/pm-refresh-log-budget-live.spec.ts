@@ -61,7 +61,7 @@ test("isolated GUI keeps PM diagnostic volume bounded", async ({ page }, info) =
       }
     }
   }
-  const preferences = JSON.parse(await readFile(join(state!, "pm.json"), "utf8"));
+  const preferences = JSON.parse(await readFile(join(home!, ".gwt/machine-state/pm-settings.json"), "utf8"));
   const monitor = JSON.parse(await readFile(join(state!, "issue-monitor.json"), "utf8"));
   expect(preferences.settings.auto_start).toBe(false);
   expect(monitor.enabled).toBe(false);

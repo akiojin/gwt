@@ -431,17 +431,23 @@ fn start_daemon<E: CliEnv>(
     let action = crate::daemon_publisher::resolve_project_daemon_bootstrap(
         &gwt_home,
         &scope,
-        None,
+        Some(env!("CARGO_PKG_VERSION")),
         &is_process_alive_pid,
     )
     .map_err(config_error)?;
 
     match action {
-        DaemonBootstrapAction::Reuse(endpoint)
-        | DaemonBootstrapAction::RetireStaleVersion { endpoint } => {
-            // `resolve_bootstrap_action` never compares versions, so the
-            // second arm is unreachable here; the GUI supervisor is the
-            // version-aware caller (Issue #4038 AC-6).
+        DaemonBootstrapAction::RetireStaleVersion { endpoint } => Err(config_error(format!(
+            "Project daemon {} (pid {}) cannot serve gwtd {}. Stop it and start the updated daemon before migrating Agent storage.",
+            endpoint.daemon_version, endpoint.pid, env!("CARGO_PKG_VERSION")
+        ))),
+        DaemonBootstrapAction::Reuse(endpoint) => {
+            // Development builds can still share a version across the cutover.
+            // Never migrate underneath a running daemon or promote an old writer.
+            let prefs = gwt_home.join("projects").join(&scope.repo_hash).join("project-state/agents.json");
+            crate::agent_registry::require_storage_ready()
+                .and_then(|()| crate::agent_registry::require_pm_storage_ready(&prefs))
+                .map_err(|err| config_error(format!("Stop the existing project daemon before migration: {err}")))?;
             if startup_intent == gwt_core::daemon::DaemonStartIntent::Standalone
                 && endpoint.startup_intent == gwt_core::daemon::DaemonStartIntent::GuiManaged
             {
@@ -475,10 +481,18 @@ fn start_daemon<E: CliEnv>(
             Ok(0)
         }
         DaemonBootstrapAction::Spawn { endpoint_path } => {
+            // A standalone daemon can be the first writer after an upgrade.
+            // Complete the cutover before publishing its endpoint.
+            crate::agent_registry::prepare_agent_storage()
+                .map_err(|err| config_error(format!("Agent storage migration failed: {err}")))?;
             // Pass `env.stdout()` directly so `serve_blocking` can
             // flush its readiness lines while the serve loop is still
             // running. Returning the buffer-only `out` here would mean
             // those lines are visible only after shutdown.
+            // Issue #8121: this process serves every Work update of the
+            // project, so it appends them instead of rewriting the history.
+            #[cfg(not(test))]
+            gwt_core::workspace_projection::enable_work_items_overlay_writes();
             server::serve_blocking(scope, endpoint_path, startup_intent, env.stdout())
         }
     }
@@ -508,7 +522,6 @@ mod tests {
             io::{BufRead, BufReader, ErrorKind, Write},
             sync::mpsc,
             thread,
-            time::Instant,
         };
 
         listener
@@ -519,7 +532,7 @@ mod tests {
             let mut connection_count = 0;
             let expected_connection_count = expected_probe_connections + 1;
             for connection_index in 0..expected_connection_count {
-                let deadline = Instant::now() + Duration::from_secs(2);
+                // The next connection or the command exit ends this wait.
                 let (mut stream, _) = loop {
                     match await_command_exit.try_recv() {
                         Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
@@ -530,9 +543,7 @@ mod tests {
                     match listener.accept() {
                         Ok(connection) => break connection,
                         Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                            if Instant::now() >= deadline {
-                                return connection_count;
-                            }
+                            // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the command exit decides.
                             thread::sleep(Duration::from_millis(10));
                         }
                         Err(err) => panic!("accept subscriber: {err}"),
@@ -586,8 +597,9 @@ mod tests {
                 )
                 .expect("write ack");
                 stream.flush().expect("flush ack");
+                // The test body owns the sender and releases after the command returns.
                 await_command_exit
-                    .recv_timeout(Duration::from_secs(5))
+                    .recv()
                     .expect("command must finish before server closes subscriber");
             }
             connection_count

@@ -9,6 +9,10 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerLaunchMetadata {
+    /// The GUI requested an additional fresh Session. This only controls
+    /// pane reuse and never authorizes replacing an execution holder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_alongside: bool,
     #[serde(default)]
     pub selected_agent_member_id: Option<String>,
     pub inherited_agent_name: Option<String>,
@@ -90,6 +94,9 @@ fn private_launch_env_key(key: &str) -> bool {
             | gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV
             | gwt_agent::GWT_SESSION_ID_ENV
             | gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV
+            | crate::account_homes::COPILOT_TOKEN_ENV
+            | "GH_TOKEN"
+            | "GITHUB_TOKEN"
     )
 }
 
@@ -323,6 +330,9 @@ pub struct LaunchFeedbackContext {
     /// review window, drops the implementation claim, and takes an active
     /// slot while the implementation window is still running.
     pub issue_monitor_review_dispatch: bool,
+    /// The GUI retains the original request while the fresh review is pending.
+    #[serde(skip)]
+    pub pending_review_dispatch: Option<std::sync::Arc<crate::AutonomousReviewDispatch>>,
 }
 
 impl LaunchFeedbackContext {

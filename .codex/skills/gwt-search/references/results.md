@@ -3,7 +3,7 @@
 ```json
 {"ok": true, "query": "...", "results": [
   {"scope": "issues", "title": "#42 Add vector search for Issues", "subtitle": "open", "preview": "enhancement", "distance": 0.08, "target": {"kind": "issue", "number": 42}},
-  {"scope": "specs", "title": "SPEC-1939: Semantic search platform", "subtitle": "open · phase/review", "preview": "...", "distance": 0.09, "target": {"kind": "spec", "spec_id": 1939}},
+  {"scope": "specs", "title": "SPEC-1939: Semantic search platform", "subtitle": "open", "preview": "...", "distance": 0.09, "target": {"kind": "spec", "spec_id": 1939}},
   {"scope": "files", "title": "src/git/issue.rs", "subtitle": "GitHub Issue commands", "preview": "", "distance": 0.12, "target": {"kind": "file", "path": "src/git/issue.rs"}}
 ], "suggestions": []}
 ```

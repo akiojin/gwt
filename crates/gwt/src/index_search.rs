@@ -8,7 +8,7 @@ use std::{
 };
 
 use gwt_core::index_coordinator::{
-    IndexCoordinator, TargetKey, INTERACTIVE_SEARCH_ADMISSION_DEADLINE,
+    HeavyWaitCause, IndexCoordinator, TargetKey, INTERACTIVE_SEARCH_ADMISSION_DEADLINE,
 };
 use serde_json::Value;
 
@@ -28,6 +28,10 @@ const SEARCH_LEASE_CONTENTION_REASONS: [&str; 3] = [
     "search admission deadline expired",
     "search coordinator unavailable",
 ];
+/// Issue #7493: the attempt ended while the resident worker was still loading
+/// its model. The token is the one `index.status` reports for the same cause.
+const SEARCH_WORKER_WARMING_REASON: &str = "query_worker_warming";
+const SEARCH_UNAVAILABLE_WARMING_RECOVERY: &str = "The query worker is still loading its embedding model and keeps loading after this attempt (index.status reports query_worker_warming until it is ready); retry after the indicated delay instead of running index.repair.";
 const SEARCH_UNAVAILABLE_LEASE_RECOVERY: &str = "Another index job holds the host-wide heavy lease (see holder and index.status); a background holder yields at its next checkpoint, so retry after the indicated delay instead of starting index.rebuild.";
 const SEARCH_UNAVAILABLE_RUNNER_RECOVERY: &str = "The index runner failed to start or finish; check index.status for runtime health and run index.repair when a scope reports repair_required, then retry after the indicated delay.";
 const SEARCH_UNAVAILABLE_COMMON_RECOVERY: &str = "For a known, approved owner, code investigation and approved implementation may proceed while retrying. Before choosing or routing an owner or creating an Issue/SPEC, recover semantic search or use the index-independent GitHub search as the duplicate preflight: gh search issues --repo <owner>/<repo> '<query>'.";
@@ -91,7 +95,9 @@ pub(crate) struct IndexSearchUnavailable {
 impl IndexSearchUnavailable {
     /// Caller action for this reason, plus the shared start/fallback guidance.
     pub(crate) fn recovery(&self) -> String {
-        let specific = if SEARCH_LEASE_CONTENTION_REASONS.contains(&self.reason.as_str()) {
+        let specific = if self.reason == SEARCH_WORKER_WARMING_REASON {
+            SEARCH_UNAVAILABLE_WARMING_RECOVERY
+        } else if SEARCH_LEASE_CONTENTION_REASONS.contains(&self.reason.as_str()) {
             SEARCH_UNAVAILABLE_LEASE_RECOVERY
         } else {
             SEARCH_UNAVAILABLE_RUNNER_RECOVERY
@@ -367,6 +373,8 @@ pub(crate) fn search_project_index_attempt(
                 "query_encode",
                 "query",
                 "assemble",
+                // Issue #8112 AC-1: contained in index_read + query.
+                "verify_members",
             ] {
                 if let Some(elapsed) = timings
                     .get(phase)
@@ -586,7 +594,7 @@ const REPAIR_JOIN_WINDOW: Duration = Duration::from_secs(3);
 /// Default (and env-shortenable) wait for missing / corrupt scope repair
 /// before returning `INDEX_NOT_READY` (FR-388: 30 seconds).
 fn search_repair_wait_ms() -> u64 {
-    std::env::var("GWT_INDEX_SEARCH_REPAIR_WAIT_MS")
+    gwt_core::env::var("GWT_INDEX_SEARCH_REPAIR_WAIT_MS")
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(30_000)
@@ -600,7 +608,7 @@ fn search_repair_wait_ms() -> u64 {
 const SEARCH_REPAIR_BUDGET_MS: u64 = 30 * 60 * 1_000;
 
 fn search_repair_budget_ms() -> u64 {
-    std::env::var("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS")
+    gwt_core::env::var("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS")
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(SEARCH_REPAIR_BUDGET_MS)
@@ -609,7 +617,7 @@ fn search_repair_budget_ms() -> u64 {
 /// Hard attempt budget. Fault-injection tests may shorten it, but environment
 /// input can never extend the production 30-second ceiling.
 fn search_attempt_deadline_ms() -> u64 {
-    std::env::var("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS")
+    gwt_core::env::var("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .unwrap_or(SEARCH_ATTEMPT_HARD_LIMIT_MS)
@@ -936,9 +944,13 @@ fn spawn_tracked_repair_with(
     // further downstream, ever recovered. The budget stays finite so a wedged
     // runner still releases its admission (Issue #3866). Thread-local
     // deadlines do not cross `std::thread::spawn`, so the absolute expiry is
-    // captured here rather than inside the worker.
+    // captured here rather than inside the worker. The same holds for the
+    // caller's environment overrides (SPEC #4072), which the worker installs
+    // so it resolves the same home and runner settings as the search.
     let deadline = Instant::now() + Duration::from_millis(search_repair_budget_ms());
+    let env_overrides = gwt_core::env::overrides();
     let task: RepairTask = Box::new(move || {
+        let _env_overrides = env_overrides.install();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _lease = lease;
         job();
@@ -1211,47 +1223,91 @@ fn search_unavailable_error(reason: impl Into<String>) -> IndexSearchAttemptErro
     })
 }
 
+/// A transport that ended without an answer. While the resident worker is
+/// still loading its model the cause is that load, not a broken runner, and
+/// `index.status` names it the same way (Issue #7493).
+fn search_transport_unavailable(worker_dir: &Path, fallback: &str) -> IndexSearchAttemptError {
+    let warming =
+        crate::index_resources::query_worker_status_at(worker_dir).model_state == "warming";
+    search_unavailable_error(if warming {
+        SEARCH_WORKER_WARMING_REASON
+    } else {
+        fallback
+    })
+}
+
 /// Claim the host-wide heavy lease for one query encode (FR-417).
 ///
 /// Admission shares the search attempt's absolute deadline. If the slot is
 /// unavailable, return the existing retryable error without starting model
 /// work alongside the current holder.
+///
+/// The second value is the holder this search waited behind (Issue #8112
+/// AC-1): `None` when the lease was free or was never requested.
 fn acquire_search_heavy_lease(
     project_root: &Path,
     repo_hash: &str,
     worktree_hash: Option<&str>,
-) -> Result<gwt_core::index_coordinator::HeavyLease, IndexSearchAttemptError> {
-    let deadline = gwt_core::operation_deadline::ensure_remaining("search heavy admission")
-        .map_err(|_| search_unavailable_error("search admission deadline expired"))?;
+) -> (
+    Result<gwt_core::index_coordinator::HeavyLease, IndexSearchAttemptError>,
+    Option<HeavyWaitCause>,
+) {
+    let deadline = match gwt_core::operation_deadline::ensure_remaining("search heavy admission") {
+        Ok(deadline) => deadline,
+        Err(_) => {
+            return (
+                Err(search_unavailable_error(
+                    "search admission deadline expired",
+                )),
+                None,
+            )
+        }
+    };
     let timeout = deadline.map_or(INTERACTIVE_SEARCH_ADMISSION_DEADLINE, |deadline| {
         INTERACTIVE_SEARCH_ADMISSION_DEADLINE
             .min(deadline.saturating_duration_since(Instant::now()))
     });
-    let coordinator = IndexCoordinator::open_default()
-        .map_err(|_| search_unavailable_error("search coordinator unavailable"))?;
+    let coordinator = match IndexCoordinator::open_default() {
+        Ok(coordinator) => coordinator,
+        Err(_) => {
+            return (
+                Err(search_unavailable_error("search coordinator unavailable")),
+                None,
+            )
+        }
+    };
     let key = TargetKey::search(repo_hash, worktree_hash);
-    coordinator
-        .acquire_interactive_search_heavy(&key, timeout)
-        .map(|mut heavy| {
+    match coordinator.acquire_interactive_search_heavy(&key, timeout) {
+        Ok(mut heavy) => {
             heavy.record_runner_context(project_root, "search-multi", "interactive");
-            heavy
-        })
-        .map_err(|error| {
+            let waited_behind = heavy.waited_behind();
+            (Ok(heavy), waited_behind)
+        }
+        Err(error) => {
             tracing::debug!(
                 target: "gwt::index",
                 %error,
                 "search heavy admission failed"
             );
-            IndexSearchAttemptError::Unavailable(IndexSearchUnavailable {
-                reason: "search heavy lease unavailable".to_string(),
-                retry_after_ms: SEARCH_RETRY_AFTER_MS,
-                holder: coordinator
-                    .heavy_lease_status()
-                    .ok()
-                    .and_then(|status| crate::index_resources::index_runner_holder(&status))
-                    .map(Box::new),
-            })
-        })
+            let status = coordinator.heavy_lease_status().ok();
+            let waited_behind = status
+                .as_ref()
+                .and_then(|status| status.wait_cause())
+                .or(Some(HeavyWaitCause::Other));
+            (
+                Err(IndexSearchAttemptError::Unavailable(
+                    IndexSearchUnavailable {
+                        reason: "search heavy lease unavailable".to_string(),
+                        retry_after_ms: SEARCH_RETRY_AFTER_MS,
+                        holder: status
+                            .and_then(|status| crate::index_resources::index_runner_holder(&status))
+                            .map(Box::new),
+                    },
+                )),
+                waited_behind,
+            )
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1279,12 +1335,18 @@ fn run_batch_scope_search(
     // pending interactive claimant is also what makes a running background
     // build hand the lease back at its next document checkpoint.
     let admission_started = Instant::now();
-    let heavy = acquire_search_heavy_lease(project_root, repo_hash, worktree_hash);
-    crate::perf::record_route_phase(
-        crate::perf::PerfRoute::Search,
-        "admission",
-        admission_started.elapsed(),
-    );
+    let (heavy, waited_behind) = acquire_search_heavy_lease(project_root, repo_hash, worktree_hash);
+    let admission = admission_started.elapsed();
+    crate::perf::record_route_phase(crate::perf::PerfRoute::Search, "admission", admission);
+    // Issue #8112 AC-1: the same wait again under the holder that caused it,
+    // only for a search that actually waited.
+    if let Some(cause) = waited_behind {
+        crate::perf::record_route_phase(
+            crate::perf::PerfRoute::Search,
+            &format!("admission.{}", cause.as_str()),
+            admission,
+        );
+    }
     let _heavy = heavy?;
     let worker_dir = search_worker_dir();
     let deadline = gwt_core::operation_deadline::current()
@@ -1318,15 +1380,20 @@ fn run_batch_scope_search(
         &args,
         gwt_core::process_console::SpawnOptions::new("project index search-multi")
             .current_dir(project_root)
-            .forward_output(false),
+            .forward_output(false)
+            // Issue #7493: the cold worker this starts must finish loading
+            // its model after the attempt deadline, or no retry ever finds
+            // it warm.
+            .allow_resident_descendant(true),
     );
     crate::perf::record_route_phase(
         crate::perf::PerfRoute::Search,
         "runner_transport",
         runner_started.elapsed(),
     );
-    let output =
-        output.map_err(|_| search_unavailable_error("project index runner unavailable"))?;
+    let output = output.map_err(|_| {
+        search_transport_unavailable(&worker_dir, "project index runner unavailable")
+    })?;
     if !output.success() {
         return Err(classify_failed_runner_output(&output));
     }
@@ -1443,7 +1510,10 @@ fn resident_search_request(
         Ok(frame) => serde_json::from_slice(&frame)
             .map_err(|_| search_unavailable_error("search worker transport failed"))
             .and_then(classify_search_payload),
-        Err(_) => Err(search_unavailable_error("search worker transport failed")),
+        Err(_) => Err(search_transport_unavailable(
+            worker_dir,
+            "search worker transport failed",
+        )),
     })
 }
 
@@ -2180,6 +2250,36 @@ mod tests {
             Instant::now() + Duration::from_secs(10)
         )
         .is_none());
+    }
+
+    #[test]
+    fn unanswered_transport_names_a_warming_worker_like_index_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let reason_and_recovery = |state: &str| {
+            std::fs::write(
+                directory.path().join("endpoint.json"),
+                json!({"pid": std::process::id(), "model_state": state}).to_string(),
+            )
+            .unwrap();
+            match search_transport_unavailable(directory.path(), "project index runner unavailable")
+            {
+                IndexSearchAttemptError::Unavailable(unavailable) => {
+                    (unavailable.reason.clone(), unavailable.recovery())
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+        };
+
+        let (reason, recovery) = reason_and_recovery("warming");
+        assert_eq!(reason, "query_worker_warming");
+        assert!(recovery.contains("index.status"), "{recovery}");
+        assert!(
+            recovery.contains("instead of running index.repair"),
+            "{recovery}"
+        );
+
+        let (reason, _) = reason_and_recovery("cold");
+        assert_eq!(reason, "project index runner unavailable");
     }
 
     #[test]
@@ -3291,15 +3391,11 @@ mod tests {
     fn search_admission_failure_reports_the_foreign_holder_and_start_guidance() {
         use gwt_core::{
             index_coordinator::{JobAdmission, JobPriority},
-            test_support::{env_lock, ScopedEnvVar},
+            test_support::ScopedGwtHome,
         };
 
-        let _env = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("isolated home");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = ScopedGwtHome::set(temp.path());
         let coordinator = IndexCoordinator::open_default().unwrap();
         let JobAdmission::Owner(job) = coordinator
             .request_job(
@@ -3318,14 +3414,17 @@ mod tests {
             Instant::now() + Duration::from_millis(100),
         );
 
-        let error = match acquire_search_heavy_lease(
-            &temp.path().join("request-project"),
-            "request-repo",
-            None,
-        ) {
+        let (admission, waited_behind) =
+            acquire_search_heavy_lease(&temp.path().join("request-project"), "request-repo", None);
+        let error = match admission {
             Ok(_) => panic!("foreign holder must block admission"),
             Err(error) => error,
         };
+        // Issue #8112 AC-1: the refused wait is attributed to its holder.
+        assert_eq!(
+            waited_behind,
+            Some(gwt_core::index_coordinator::HeavyWaitCause::BackgroundIssueIndex)
+        );
         assert_eq!(error.error_code(), Some("SEARCH_UNAVAILABLE"));
         let diagnostic = error.to_string();
         assert!(
@@ -3424,27 +3523,27 @@ mod tests {
 
     #[test]
     fn search_attempt_environment_can_only_shorten_the_hard_limit() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _long = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "60000");
+        let _long = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "60000");
         assert_eq!(search_attempt_deadline_ms(), SEARCH_ATTEMPT_HARD_LIMIT_MS);
         drop(_long);
-        let _short = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "125");
+        let _short = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "125");
         assert_eq!(search_attempt_deadline_ms(), 125);
     }
 
     #[test]
     fn hanging_git_context_probe_is_bounded_and_maps_to_search_unavailable() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("tempdir");
-        let _hang = ScopedEnvVar::set("GWT_INDEX_TEST_GIT_HANG", "1");
-        let _pre_spawn = ScopedEnvVar::set("GWT_INDEX_TEST_GIT_PRESPAWN_MS", "100");
-        let _deadline = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "150");
+        let _hang = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_HANG", "1");
+        let _pre_spawn = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_PRESPAWN_MS", "100");
+        let _deadline = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "150");
 
         let started = Instant::now();
         let error = search_project_index_attempt(
@@ -3471,12 +3570,12 @@ mod tests {
 
     #[test]
     fn git_context_spawn_failure_maps_to_search_unavailable() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("tempdir");
-        let _spawn_failure = ScopedEnvVar::set("GWT_INDEX_TEST_GIT_SPAWN_FAILURE", "1");
+        let _spawn_failure = ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_SPAWN_FAILURE", "1");
 
         let error = search_project_index_attempt(
             temp.path(),
@@ -3525,7 +3624,8 @@ mod tests {
         // Reject the missing root before Git probes: this fixture covers the
         // worker's failure log, even when a real context probe would be slow.
         let project_root = temp.path().join("missing-project");
-        let _git_hang = gwt_core::test_support::ScopedEnvVar::set("GWT_INDEX_TEST_GIT_HANG", "1");
+        let _git_hang =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_INDEX_TEST_GIT_HANG", "1");
         let output = tempfile::NamedTempFile::new().expect("repair log");
         // Repairs run on another thread, so a thread-local subscriber cannot
         // observe this event. Other log-capture tests use scoped subscribers.
@@ -3578,7 +3678,11 @@ mod tests {
         );
 
         assert!(!spawned);
-        assert!(wait_for_index_search_repairs(Duration::from_millis(50)));
+        // The rollback is synchronous, so nothing is left to settle; the bound
+        // only cuts a hang.
+        assert!(wait_for_index_search_repairs(
+            gwt_core::deadline_budget::HANG_GUARD
+        ));
         let lease = RepairLease::admit(key).expect("spawn failure released the repair key");
         drop(lease);
     }
@@ -3652,7 +3756,7 @@ mod tests {
 
     #[test]
     fn repair_budget_expiry_releases_the_lease_and_allows_re_admission() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3664,7 +3768,7 @@ mod tests {
         let (result_tx, result_rx) = std::sync::mpsc::channel();
         // The search deadline is far shorter than the repair budget: only the
         // budget may end the repair process.
-        let _budget = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "600");
+        let _budget = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "600");
         let expires_at = Instant::now() + Duration::from_millis(150);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(expires_at);
 
@@ -3732,15 +3836,14 @@ mod tests {
     /// must still settle on its own finite budget (Issue #3866).
     #[test]
     fn queued_rebuild_runner_hang_settles_on_the_repair_budget_not_the_search_deadline() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().expect("tempdir");
-        // Unlike ScopedGwtHome, process environment reaches the repair worker
-        // thread. Give this fixture its own coordinator, even within one suite.
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        // Give this fixture its own coordinator, even within one suite. The
+        // repair worker thread installs this thread's overrides.
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let expected_coordinator = temp.path().join(".gwt/runtime/index-coordinator");
         assert_eq!(
             gwt_core::index_coordinator::coordinator_root(),
@@ -3758,14 +3861,14 @@ mod tests {
         let remote = format!("https://example.com/deadline-repair-{remote_suffix}.git");
         run_git_at(&repo, &["remote", "add", "origin", remote.as_str()]);
         let marker = temp.path().join("rebuild-started.marker");
-        let _hang = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
-        let _marker = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_MARKER", &marker);
+        let _hang = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
+        let _marker = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_MARKER", marker.as_os_str());
         // Coverage instrumentation makes startup of the child test binary
         // materially slower than an idle production runner, so the budget has
         // to cover a cold start. The search deadline stays far below it: the
         // budget alone may end the rebuild.
         let repair_budget = Duration::from_secs(8);
-        let _budget = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "8000");
+        let _budget = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_BUDGET_MS", "8000");
         let search_expiry = Instant::now() + Duration::from_secs(1);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(search_expiry);
 

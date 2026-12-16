@@ -37,7 +37,11 @@ fn auto_issue(number: u64) -> IssueMonitorIssue {
 
 fn completed_auto_spec(number: u64) -> IssueMonitorIssue {
     let mut issue = auto_issue(number);
-    issue.labels.push("gwt-spec".to_string());
+    issue.body = Some(format!(
+        "<!-- gwt-spec id={} version=1 -->\n{}",
+        issue.number,
+        issue.body.as_deref().unwrap_or_default()
+    ));
     issue.readiness = gwt::IssueMonitorReadiness::ReadyWithCompletedTasks;
     issue
 }
@@ -169,7 +173,7 @@ fn rejected_review_does_not_reach_deliver() {
     ));
     assert!(matches!(
         route_autonomous_gate(&inputs),
-        GateAction::Remediate(_)
+        GateAction::Hold(_)
     ));
 }
 
@@ -295,6 +299,7 @@ fn unverified_branch_protection_blocks_eligibility() {
 fn gate_not_ready_until_verdict_returns() {
     let mut monitor = autonomous_monitor();
     let issue = auto_issue(42);
+    monitor.terminal_queue_push(&[42], "operator", "2026-06-29T00:00:00Z");
     let decision =
         monitor.prepare_autonomous_candidate(&issue, &verified(), "2026-06-29T00:00:00Z");
     assert_eq!(decision, EligibilityDecision::Eligible);
@@ -340,7 +345,7 @@ fn fr_family_decision_boundaries_are_observable() {
     // FR-001/FR-003 (two-stage opt-in): the eligibility DECISION is a returned
     // value, and a non-candidate leaves no autonomous state behind.
     let mut plain = auto_issue(43);
-    plain.labels.clear(); // no auto-merge label ⇒ human gate
+    plain.labels.clear(); // Outside the queue, regardless of the labels.
     let ineligible =
         monitor.prepare_autonomous_candidate(&plain, &verified(), "2026-07-02T00:00:00Z");
     assert!(matches!(ineligible, EligibilityDecision::HumanGate(_)));
@@ -531,7 +536,9 @@ mod idle_windows {
                     *number,
                     IssueMonitorExecutionObservation {
                         settlement: *settlement,
+                        reaped_at: None,
                         process_held: false,
+                        process_hold_proven: false,
                         holder_host_dead: false,
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,

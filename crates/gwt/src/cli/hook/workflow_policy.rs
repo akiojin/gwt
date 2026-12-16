@@ -166,7 +166,7 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
 }
 
 fn load_session_from_env() -> Option<Session> {
-    let session_id = std::env::var(GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV).ok()?;
     let session_path = gwt_sessions_dir().join(format!("{session_id}.toml"));
     Session::load_and_migrate(&session_path).ok()
 }
@@ -182,6 +182,35 @@ fn agent_workspace_identity_missing(
     worktree_root: &Path,
     session: &Session,
 ) -> Result<bool, HookError> {
+    let projection_root = if session.worktree_path.exists() {
+        session.worktree_path.as_path()
+    } else {
+        worktree_root
+    };
+    let read_missing = || {
+        load_workspace_projection(projection_root).map(|projection| {
+            projection.as_ref().is_some_and(|projection| {
+                projection
+                    .latest_agent_for_session(&session.id)
+                    .is_some_and(|agent| {
+                        !agent.is_unassigned()
+                            && (agent
+                                .title_summary
+                                .as_deref()
+                                .is_none_or(|title| title.trim().is_empty())
+                                || agent
+                                    .current_focus
+                                    .as_deref()
+                                    .is_none_or(|focus| focus.trim().is_empty()))
+                    })
+            })
+        })
+    };
+    // A complete identity needs no gate. Only missing or unreadable
+    // identities require checking authority against the full Work history.
+    if matches!(read_missing(), Ok(false)) {
+        return Ok(false);
+    }
     // The title requirement is meaningful only for the same Session/container
     // that workspace.update itself can mutate. A stale ambient Session must
     // not brick an unrelated cwd, repository, or branch before the user can
@@ -191,11 +220,6 @@ fn agent_workspace_identity_missing(
     {
         return Ok(false);
     }
-    let projection_root = if session.worktree_path.exists() {
-        session.worktree_path.as_path()
-    } else {
-        worktree_root
-    };
     // Issue #5078 (AC-4): a restored window of a Completed execution has no
     // work left to label, and the Host refuses its `workspace.update`. Holding
     // the gate there only loops; the window must reach settlement and close.
@@ -203,28 +227,7 @@ fn agent_workspace_identity_missing(
     if crate::cli::execution_state::is_completed(projection_root) {
         return Ok(false);
     }
-    let Some(projection) = load_workspace_projection(projection_root)? else {
-        return Ok(false);
-    };
-    let Some(agent) = projection.latest_agent_for_session(&session.id) else {
-        return Ok(false);
-    };
-    if agent.is_unassigned() {
-        return Ok(false);
-    }
-    let title_summary_missing = agent
-        .title_summary
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none();
-    let current_focus_missing = agent
-        .current_focus
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none();
-    Ok(title_summary_missing || current_focus_missing)
+    read_missing().map_err(Into::into)
 }
 
 fn evaluate_title_summary_guard(
@@ -254,7 +257,7 @@ Required command shape:\n\
 Good example: \"purpose\":\"Agent title improvement\"\n\
 Bad example: \"purpose\":\"Agent title improvement complete\"\n\n\
 Use the configured narrative language for the purpose. Keep progress, completion, blocker state, and long detail in current_focus, summary, or Board body.\n\n\
-workspace.ensure accepts purpose alone; include current_focus to describe the current activity. If it is refused on authority grounds, inspect execution.status and follow its available recovery before retrying ensure. Run each operation as a single-segment gwtd command.\n\n\
+workspace.ensure accepts purpose alone; include current_focus to describe the current activity. If it is refused on authority grounds, inspect execution.status and follow its available recovery before retrying ensure. Run each operation as its own gwtd invocation.\n\n\
 While the gate is closed you may also run execution.adopt, execution.repair, execution.reopen, workspace.reopen, workspace.repair_close_proof, execution.release_prepared, and memory.add, and escalate with board.post kind:\"blocked\" or issue.comment. If recovery cannot proceed, record execution.blocked with params.reason. Completion, shell commits and pushes stay blocked until the gate is lifted.",
         ));
     }
@@ -330,6 +333,7 @@ fn is_review_dispatch_denied_operation(operation: &str) -> bool {
         return false;
     }
     operation.starts_with("execution.")
+        || operation.starts_with("agent.registry.")
         || operation.starts_with("workspace.")
         || operation.starts_with("build.")
         || operation.starts_with("pr.")
@@ -372,7 +376,7 @@ Failure path: run JSON operation `discuss.goal_failed` with `params.proposal:\"{
 }
 
 /// Issue #4680 (AC-3 / AC-4): the PM registers a new Issue only after it has
-/// established which `gwt-spec` owns the area.
+/// established which SPEC owns the area.
 ///
 /// The gate asks whether the PM looked, never what it found. An Issue that
 /// belongs to no spec registers exactly as before — the remedy for a denial
@@ -395,9 +399,9 @@ fn evaluate_pm_spec_survey_guard(
         return Ok(HookOutput::Silent);
     }
     Ok(HookOutput::pre_tool_use_permission(
-        "establish the owning gwt-spec before registering",
+        "establish the owning SPEC before registering",
         "Run JSON operation `issue.spec.list` first, then register.\n\n\
-It returns every open `gwt-spec` with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
+It returns every open SPEC with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
 Read the candidate owner's body, spec/plan/tasks, and all addenda, corrections, and comments. Compare them with current develop, source code, tests, merged PRs, and closed Issues before deciding what remains. Update the existing owner's FR/AC, or justify an independently deliverable child Issue that names its parent.\n\n\
 For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found."
             .to_string(),
@@ -669,6 +673,7 @@ pub(crate) fn is_identity_gate_exempt_operation(operation: &str) -> bool {
             operation,
             "execution.adopt"
             | "execution.repair"
+            | "execution.rebind"
             // Repair proves an existing Work's immutable source history;
             // a broken assignment must not prevent its own bounded recovery.
             | "workspace.work_repair"
@@ -775,15 +780,49 @@ pub(crate) fn identity_gate_admits_operation(operation: &str) -> bool {
 
 fn is_workspace_identity_update_command(command: &str) -> bool {
     let segments = super::segments::split_command_segments(command);
-    if segments.len() == 1
-        && segments
-            .first()
-            .is_some_and(|segment| is_gwtd_only_segment(segment))
-        && is_workspace_identity_update_json_segment(command)
+    let payload = match segments.as_slice() {
+        [segment] if is_gwtd_only_segment(segment) => Some(command),
+        [_, segment] if matches!(segment.as_str(), r#""$GWT_BIN""# | r#""${GWT_BIN}""#) => {
+            resolved_gwtd_heredoc_body(command, segment)
+        }
+        _ => None,
+    };
+    payload.is_some_and(|payload| {
+        !has_file_output_redirection(command) && is_workspace_identity_update_json_segment(payload)
+    })
+}
+
+fn resolved_gwtd_heredoc_body<'a>(command: &'a str, binary: &str) -> Option<&'a str> {
+    let (assignment, invocation) = command.trim_start().split_once('\n')?;
+    let value = assignment.trim_end().strip_prefix("GWT_BIN=")?;
+    let quoted_path = ['\'', '"']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+    let path = quoted_path.unwrap_or(value);
+    // Accept a literal resolved path without admitting shell expansions.
+    if !path.starts_with('/')
+        || !path.ends_with("/gwtd")
+        || !path.chars().all(|ch| {
+            ch.is_alphanumeric()
+                || matches!(ch, '/' | '.' | '_' | '-')
+                || (ch == ' ' && quoted_path.is_some())
+        })
     {
-        return true;
+        return None;
     }
-    false
+
+    let (header, body) = invocation.split_once('\n')?;
+    let delimiter = header
+        .trim()
+        .strip_prefix(binary)?
+        .trim_start()
+        .strip_prefix("<<")?;
+    if delimiter.trim() != "'JSON'" {
+        return None;
+    }
+    body.split_once("\nJSON\n")
+        .map(|(body, _)| body)
+        .or_else(|| body.strip_suffix("\nJSON"))
 }
 
 fn is_gwtd_only_segment(segment: &str) -> bool {
@@ -868,7 +907,8 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
     }
     matches!(
         operation,
-        "workspace.candidates"
+        "agent.registry.status"
+            | "workspace.candidates"
             | "feedback.status"
             | "workspace.receipt"
             | "workspace.projection_list"
@@ -877,6 +917,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "board.config.show"
             | "board.config-show"
             | "concern.list"
+            | "decision.list"
             | "issue.view"
             | "issue.comments"
             | "issue.linked_prs"
@@ -924,6 +965,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "pm.status"
             | "project.execution.status"
             | "pm.report.list"
+            | "pm.theme.list"
             | "search"
     )
 }
@@ -1488,6 +1530,7 @@ mod tests {
             "pr.checks",
             "workspace.candidates",
             "verify.lease.status",
+            "agent.registry.status",
         ] {
             assert!(
                 !is_review_dispatch_denied_operation(operation),
@@ -1500,6 +1543,7 @@ mod tests {
             "verify.adjudicate",
             "verify.lease.acquire",
             "build.complete",
+            "agent.registry.reconcile",
         ] {
             assert!(
                 is_review_dispatch_denied_operation(operation),
@@ -2021,6 +2065,38 @@ mod tests {
     }
 
     #[test]
+    fn agent_registry_status_is_read_only_but_reconcile_requires_workspace_identity() {
+        assert!(is_read_only_json_envelope_operation(
+            "agent.registry.status"
+        ));
+        assert!(!is_read_only_json_envelope_operation(
+            "agent.registry.reconcile"
+        ));
+        let repo = tempfile::tempdir().unwrap();
+        let context = WorkflowContext::unknown().with_title_summary_missing(true);
+        let status = envelope_command("agent.registry.status", "{}");
+        assert_eq!(
+            evaluate_with_context(&bash_event(&status), repo.path(), &context).unwrap(),
+            HookOutput::Silent,
+            "registry diagnosis must remain reachable before workspace identity",
+        );
+        let reconcile = envelope_command("agent.registry.reconcile", "{}");
+        let refusal =
+            evaluate_with_context(&bash_event(&reconcile), repo.path(), &context).unwrap();
+        assert!(refusal.summary().contains("workspace.ensure"));
+        assert_eq!(
+            evaluate_with_context(
+                &bash_event(&reconcile),
+                repo.path(),
+                &WorkflowContext::unknown(),
+            )
+            .unwrap(),
+            HookOutput::Silent,
+            "legitimate reconciliation remains available after workspace identity",
+        );
+    }
+
+    #[test]
     fn issue_monitor_json_operations_have_the_expected_policy_classification() {
         assert!(is_read_only_json_envelope_operation("issue.monitor.status"));
         assert!(is_read_only_json_envelope_operation("issue.monitor.tiers"));
@@ -2163,6 +2239,47 @@ mod tests {
             evaluate_title_summary_guard(&bash_event(&update), true).unwrap(),
             HookOutput::PreToolUsePermission { .. }
         ));
+    }
+
+    #[test]
+    fn title_summary_guard_allows_resolved_binary_workspace_ensure() {
+        let ensure = envelope_command(
+            "workspace.ensure",
+            r#"{"purpose":"Identity recovery","current_focus":"Inspect owner"}"#,
+        );
+        let command = ensure.replacen(
+            "gwtd",
+            "GWT_BIN='/Applications/GWT.app/Contents/MacOS/gwtd'\n\"$GWT_BIN\"",
+            1,
+        );
+        assert_eq!(
+            evaluate_title_summary_guard(&bash_event(&command), true).unwrap(),
+            HookOutput::Silent
+        );
+        let pretty = r#"GWT_BIN=/Applications/GWT.app/Contents/MacOS/gwtd
+"${GWT_BIN}" <<'JSON'
+{
+  "schema_version": 1,
+  "operation": "workspace.ensure",
+  "params": {
+    "purpose": "Identity recovery"
+  }
+}
+JSON"#;
+        assert_eq!(
+            evaluate_title_summary_guard(&bash_event(pretty), true).unwrap(),
+            HookOutput::Silent
+        );
+        for rejected in [
+            format!("{command}\ncargo test -p gwt"),
+            format!("{command}\n> source.txt"),
+            format!("{ensure}\n> source.txt"),
+        ] {
+            assert!(matches!(
+                evaluate_title_summary_guard(&bash_event(&rejected), true).unwrap(),
+                HookOutput::PreToolUsePermission { .. }
+            ));
+        }
     }
 
     #[test]
@@ -2373,6 +2490,7 @@ mod tests {
         for command in [
             envelope_command("execution.adopt", r#"{"reason":"relaunch takeover"}"#),
             envelope_command("execution.repair", r#"{"reason":"integrity failure"}"#),
+            envelope_command("execution.rebind", r#"{"previous_worktree":"/old/repo"}"#),
             envelope_command("execution.reopen", r#"{"reason":"blocker resolved"}"#),
             envelope_command(
                 "execution.settle_delivered",

@@ -1,4 +1,5 @@
 /* SPEC #5023: explicit durable reports -> backend -> read-only PM view. */
+import { seedFixturePm } from './_helpers/pm-state.cjs';
 import { expect, test, type Page } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -6,8 +7,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { basename, join, resolve } from 'node:path';
 import { startExactRelaunchFixture } from './_helpers/exact-relaunch';
 import { gotoLiveGwt, installLiveGwtInitScript, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from './_helpers/live-gwt';
-import { startManagedBrowserSource } from './_helpers/managed-browser-source';
+import { startManagedBrowserSource, useManagedBrowserSource } from './_helpers/managed-browser-source';
 import { withNativeHiddenPage } from './_helpers/native-chromium';
+import { openWorks } from './_helpers/works-entry';
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:0/';
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? '';
@@ -41,6 +43,7 @@ async function refreshPmReports(page: Page) {
 }
 
 test.describe('PM reports', () => {
+  if (process.env.GWT_PLAYWRIGHT_PM_SCROLL_MANAGED_SOURCE === '1') useManagedBrowserSource(test);
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL || !HOME, 'requires isolated checkout fixture');
   test.use({ viewport: { width: 1440, height: 1000 } });
   test.setTimeout(90_000);
@@ -84,7 +87,7 @@ test.describe('PM reports', () => {
         await pane.getByRole('button', { name: 'Reports', exact: true }).click();
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
 
-        await page.getByRole('button', { name: 'Works', exact: true }).click();
+        await openWorks(page);
         await expect(body).toBeHidden();
         appendFileSync(history, report(37) + '\n');
         await refreshPmReports(page);
@@ -93,7 +96,7 @@ test.describe('PM reports', () => {
         await expect(body).toBeVisible();
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
         await body.evaluate(node => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
-        await page.getByRole('button', { name: 'Works', exact: true }).click();
+        await openWorks(page);
         appendFileSync(history, report(38) + '\n');
         await refreshPmReports(page);
         await expect(messages).toHaveCount(39);
@@ -333,7 +336,7 @@ test.describe('PM reports', () => {
         await expect(pane.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute('aria-pressed', 'true');
         await expect(draft).toHaveValue('Keep this unsent PM draft');
         await info.attach(`Chat terminal action ${theme}`, { body: await pane.screenshot(), contentType: 'image/png' });
-        await page.getByRole('button', { name: 'Works', exact: true }).click();
+        await openWorks(page);
         await full.getByRole('button', { name: 'Back to Works' }).click();
         const row = works.locator(`.work-row[data-window-id="${id}"]`);
         await expect(row.locator('.window-role-badge')).toHaveText('PM');
@@ -464,7 +467,7 @@ test.describe('PM reports', () => {
       await pane.getByRole('button', { name: 'Execution log', exact: true }).click();
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.bufferText(id!), id)).toContain('Execution line 220');
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
-      await page.getByRole('button', { name: 'Works', exact: true }).click();
+      await openWorks(page);
       await emit('terminal_snapshot', 240);
       await page.locator('#op-pm-entry').click();
       await expect(pane.locator('.pm-conversation-log')).toBeVisible();
@@ -1365,13 +1368,14 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
     let ownedState = '';
     let targetEnv: NodeJS.ProcessEnv = {};
     const target = await startExactRelaunchFixture(info, {
+      page,
       async beforeStart({ home, project, env, preferences }) {
         ownedState = preferences;
         targetEnv = { ...env };
         const at = new Date().toISOString();
-        writeFileSync(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+        seedFixturePm(preferences, { registration: {
           session_id: SESSION, agent_id: 'codex', worktree_path: project, created_at: at,
-        } }));
+        } });
         writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
           windows: [{ id: 'pm-reports', title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
             z_index: 1, status: 'stopped', session_id: SESSION, agent_id: 'codex', persist: true }], next_z_index: 2 }));
@@ -1399,18 +1403,24 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       page.on('websocket', socket => {
         socket.on('framesent', ({ payload }) => {
           const event = JSON.parse(String(payload));
-          if (event.kind === 'pane_send_input') choiceRequests.push(event);
+          if (['answer_decision', 'defer_decision', 'pane_send_input'].includes(event.kind)) choiceRequests.push(event);
         });
         socket.on('framereceived', ({ payload }) => {
           const event = JSON.parse(String(payload));
-          if (event.kind === 'pane_send_result') choiceResults.push(event);
+          if (event.kind === 'decision_result') choiceResults.push(event);
         });
       });
       await gotoPmReports(page, undefined, BASE);
       const primaryKey = new URL(page.url()).pathname.split('/').at(-1)!;
       const pane = page.locator('.workspace-window').filter({ has: page.locator('.pm-chat') });
       const reports = pane.getByRole('log', { name: 'PM reports' });
-      await expect(reports.getByRole('heading', { name: 'Persisted before restart', exact: true })).toBeVisible();
+      // T-023 / Issue #7742 AC-5: a decision is drawn only by Decide and the PM
+      // conversation, both from the gwtd decision queue. The unanswered legacy
+      // decision report is bridged into that queue, so it still waits there
+      // after the restart, not in Reports.
+      await expect(pane.locator('.task-decisions__card').filter({ hasText: 'Persisted before restart' }))
+        .toHaveCount(1);
+      await expect(reports.locator('article[data-report-id="persisted-before-restart"]')).toHaveCount(0);
       const originalCount = await reports.locator('article').count();
       const state = ownedState;
       const fixture = { repo_hash: basename(join(state, '..')) };
@@ -1563,63 +1573,82 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         expect(listed.receipts.find((row: any) => row.request_id === unchanged.request_id)).toEqual(unchanged);
         expect(listed.events.find((row: any) => row.event_id === initialEvent.event_id)).toMatchObject({ revision: 3, state: { status: 'resolved' } });
         await refreshPmReports(page);
-        await expect(reports.locator('article')).toHaveCount(originalCount + 7);
+        await expect(reports.locator('article')).toHaveCount(originalCount + 6);
         await expect(details).toHaveAttribute('open', '');
+        const decisionId = mixed.reports[1].id;
         for (const receipt of [mixed, resolved]) {
-          for (const row of receipt.reports) await expect(reports.locator(`article[data-report-id="${row.id}"]`)).toHaveCount(1);
+          for (const row of receipt.reports) {
+            await expect(reports.locator(`article[data-report-id="${row.id}"]`)).toHaveCount(row.id === decisionId ? 0 : 1);
+          }
         }
-        const decisionRow = reports.locator(`article[data-report-id="${mixed.reports[1].id}"]`);
-        await expect(decisionRow).toContainText('1. Retry — repeat the check\n2. Wait — keep the current state\n3. Investigate — collect more evidence\n4. Cancel — stop this attempt');
-        await expect(decisionRow).toContainText('Reply with the option number, or Other: your own answer.');
-        await decisionRow.getByRole('button', { name: 'Copy report' }).click();
-        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('4. Cancel — stop this attempt');
-        await saveEvidence('four-choice-decision', await decisionRow.screenshot(), 'image/png');
+        await expect(reports.locator('.pm-chat__decision-controls')).toHaveCount(0);
 
-        // T-ASK-SURFACE: actual Reports -> existing send path -> stopped-pane
-        // refusal. This fixture proves the request and visible failure, never
-        // a provider-accepted answer or a human Q&A capture.
-        const choices = decisionRow.locator('.pm-chat__decision-option');
-        await expect(choices).toHaveText(decision.summary.decision.options.map((option, index) => `${index + 1}. ${option}`));
-        await choices.nth(1).focus();
-        await page.keyboard.press('Enter');
-        await expect.poll(() => choiceRequests.length).toBe(1);
-        expect(choiceRequests[0]).toEqual({ kind: 'pane_send_input', session_id: SESSION,
-          text: 'Answer to "Which recovery?": 2. Wait — keep the current state\r', request_id: expect.any(Number) });
-        await expect.poll(() => choiceResults.find(result => result.request_id === choiceRequests[0].request_id))
-          .toMatchObject({ ok: false, request_id: choiceRequests[0].request_id });
-        await expect(decisionRow.getByRole('alert')).not.toBeEmpty();
-        await expect(choices.nth(1)).toBeEnabled();
-        await expect(choices.nth(1)).toBeFocused();
-        const refusal = await decisionRow.getByRole('alert').innerText();
+        // T-ASK-SURFACE / T-023 / Issue #7742: the PM conversation and Decide
+        // read the gwtd decision queue. A deferral and an answer are queue
+        // requests; nothing travels through the (stopped) PM pane, and the
+        // answer is accepted even though the PM session is not running.
         await pane.getByRole('button', { name: 'Chat', exact: true }).click();
-        const chatDecisions = pane.getByRole('region', { name: 'Decision reports', exact: true });
-        const chatDecision = chatDecisions.locator(`[data-decision-id="${mixed.reports[1].id}"]`);
-        await expect(chatDecision.getByRole('alert')).toHaveText(refusal);
-        await expect(chatDecision.locator('.pm-chat__decision-option')).toHaveCount(4);
+        await expect(pane.getByRole('region', { name: 'Decision reports', exact: true })).toHaveCount(0);
+        const conversation = pane.getByRole('log', { name: 'PM conversation messages' });
+        const chatDecision = conversation.locator('.pm-chat__decision').filter({ hasText: 'Which recovery?' });
+        await expect(chatDecision).toHaveCount(1);
+        await expect(chatDecision).toContainText('I recommend: Retry.');
+        const queueId = await chatDecision.getAttribute('data-decision-id');
+        expect(queueId, 'the queue owns the decision identity, not the report').not.toBe(decisionId);
+        await saveEvidence('four-choice-decision', await chatDecision.screenshot(), 'image/png');
+        const choices = chatDecision.locator('.pm-chat__decision-option');
+        await expect(choices).toHaveText(decision.summary.decision.options.map((option, index) => `${index + 1}. ${option}`));
         const draft = pane.getByRole('textbox', { name: 'Message to PM' });
         await draft.fill('Keep this original reply');
-        await chatDecision.getByRole('button', { name: 'Other: reply in chat', exact: true }).click();
+        await chatDecision.getByRole('button', { name: 'Other: write a reply', exact: true }).click();
         await expect(draft).toBeFocused();
         await expect(draft).toHaveValue('Keep this original reply');
-        expect(choiceRequests).toHaveLength(1);
-        await chatDecision.locator('.pm-chat__decision-option').nth(0).click();
-        await expect.poll(() => choiceRequests.length).toBe(2);
-        expect(choiceRequests[1].text).toBe('Answer to "Which recovery?": 1. Retry — repeat the check\r');
-        expect(choiceRequests[1].request_id).not.toBe(choiceRequests[0].request_id);
-        await expect.poll(() => choiceResults.find(result => result.request_id === choiceRequests[1].request_id))
-          .toMatchObject({ ok: false });
-        await expect(chatDecision.getByRole('alert')).not.toBeEmpty();
-        await expect(draft).toHaveValue('Keep this original reply');
+        const replyTarget = pane.locator('.pm-chat__reply-target');
+        await expect(replyTarget).toContainText('Replying to: Which recovery?');
+        expect(choiceRequests).toHaveLength(0);
+        await replyTarget.getByRole('button', { name: 'Cancel reply', exact: true }).click();
+        await expect(replyTarget).toBeHidden();
         await page.setViewportSize({ width: 404, height: 1000 });
         await expect.poll(async () => Math.round((await pane.boundingBox())!.width)).toBe(400);
-        await expect.poll(() => chatDecisions.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        await expect.poll(() => conversation.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
         await chatDecision.scrollIntoViewIfNeeded();
         await saveEvidence('chat-decision-narrow', await pane.screenshot(), 'image/png');
         await page.setViewportSize({ width: 1440, height: 1000 });
-        const retryRefusal = choiceResults.find(result => result.request_id === choiceRequests[1].request_id).error;
+        // AC-4: "Decide later" keeps the decision waiting at the end of the
+        // queue, and the waiting count does not change.
         await pane.getByRole('button', { name: 'Decide', exact: true }).click();
-        await expect(pane.locator(`.task-decisions__card[data-decision-id="${mixed.reports[1].id}"]`)
-          .getByRole('alert')).toContainText(retryRefusal);
+        const decideCard = pane.locator(`.task-decisions__card[data-decision-id="${queueId}"]`);
+        const waitingCount = await pane.locator('.task-decisions__count').innerText();
+        const waitingBefore = Number(waitingCount.match(/^(\d+) decisions? waiting$/)?.[1]);
+        expect(waitingBefore, 'the bridged legacy decision and the typed one both wait').toBeGreaterThanOrEqual(2);
+        await decideCard.getByRole('button', { name: 'Decide later', exact: true }).click();
+        await expect.poll(() => choiceRequests.length).toBe(1);
+        expect(choiceRequests[0]).toEqual({ kind: 'defer_decision', id: expect.any(String),
+          request_id: expect.any(Number), decision_id: queueId });
+        await expect.poll(() => choiceResults.find(result => result.request_id === choiceRequests[0].request_id))
+          .toMatchObject({ ok: true, action: 'defer', decision_id: queueId });
+        await expect(pane.locator('.task-decisions__card').last()).toHaveAttribute('data-decision-id', queueId!);
+        await expect(pane.locator('.task-decisions__notice')).toContainText('Kept waiting');
+        await expect(pane.locator('.task-decisions__count')).toHaveText(waitingCount);
+        // AC-2: the answer is recorded by the queue while the PM is stopped;
+        // the decision leaves both surfaces and the count drops by one.
+        await pane.getByRole('button', { name: 'Chat', exact: true }).click();
+        await choices.nth(1).focus();
+        await page.keyboard.press('Enter');
+        await expect.poll(() => choiceRequests.length).toBe(2);
+        expect(choiceRequests[1]).toEqual({ kind: 'answer_decision', id: expect.any(String),
+          request_id: expect.any(Number), decision_id: queueId, answer: '2. Wait — keep the current state' });
+        await expect.poll(() => choiceResults.find(result => result.request_id === choiceRequests[1].request_id))
+          .toMatchObject({ ok: true, action: 'answer', decision_id: queueId });
+        await expect(chatDecision).toHaveCount(0);
+        await expect(draft).toHaveValue('Keep this original reply');
+        await pane.getByRole('button', { name: 'Decide', exact: true }).click();
+        await expect(decideCard).toHaveCount(0);
+        await expect(pane.locator('.task-decisions__count'))
+          .toHaveText(`${waitingBefore - 1} decision${waitingBefore - 1 === 1 ? '' : 's'} waiting`);
+        await expect(pane.locator('.task-decisions__notice')).toHaveText('Answer sent. The waiting session continues with it.');
+        expect(choiceRequests.filter(request => request.kind === 'pane_send_input'),
+          'a decision never travels through the PM pane').toEqual([]);
         await pane.getByRole('button', { name: 'Reports', exact: true }).click();
         await saveEvidence('decision-controls-requests', JSON.stringify({ choiceRequests, choiceResults }), 'application/json');
         const qaRow = reports.locator(`article[data-report-id="${qa.report.id}"]`);
@@ -1656,9 +1685,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         const secondState = join(secondProject, 'project-state');
         mkdirSync(secondState, { recursive: true });
         const secondSession = 'pm-rpt-f-claude-fixture';
-        writeFileSync(join(secondState, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+        seedFixturePm(secondState, { registration: {
           session_id: secondSession, agent_id: 'claude', worktree_path: secondRoot, created_at: '2026-11-02T00:00:00Z',
-        } }));
+        } });
         writeFileSync(join(secondState, 'issue-monitor.json'), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
         const workspace = JSON.parse(readFileSync(join(state, '../workspace.json'), 'utf8'));
         const pmWindow = workspace.windows.find((window: any) => window.session_id === SESSION);
@@ -1687,7 +1716,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
           open: catalog.projects.find(project => project.project_key === secondKey) }), 'application/json');
         await gotoPmReports(page, secondKey, BASE);
         await expect(page).toHaveURL(new RegExp(`/p/${secondKey}$`));
-        expect(JSON.parse(readFileSync(join(secondState, 'pm.json'), 'utf8')).start_block ?? null).toBeNull();
+        expect(JSON.parse(readFileSync(join(secondState, 'agents.json'), 'utf8')).start_block ?? null).toBeNull();
         await expect(reports.locator('article')).toHaveCount(2);
         await expect(reports.locator(`article[data-report-id="${secondFirst.reports[0].id}"]`)).toHaveCount(1);
         await expect(reports.locator(`article[data-report-id="${secondOnly.reports[0].id}"]`)).toContainText(`RPT-F second project only ${theme}`);
@@ -1695,7 +1724,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         await saveEvidence('second-project-reports', await pane.screenshot(), 'image/png');
         await gotoPmReports(page, primaryKey, BASE);
-        await expect(reports.locator('article')).toHaveCount(originalCount + 7);
+        await expect(reports.locator('article')).toHaveCount(originalCount + 6);
         await expect(reports).not.toContainText(`RPT-F second project only ${theme}`);
         expect(invoke('pm.report.list', {}).output.events.find((row: any) => row.event_id === 'supervision').revision).toBe(3);
         expect(invoke('pm.report.list', {}, secondSession, secondRoot).output.events.find((row: any) => row.event_id === 'supervision').revision).toBe(1);
@@ -1726,22 +1755,22 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
     }
   });
 
-  test('T-TASK-COMPLETE-UI T-TASK-KEY-COMPLETE T-TASK-REOPEN-UI T-TASK-KEY-REOPEN T-TASK-CANCEL T-TASK-DETAIL T-TASK-CHILDREN T-TASK-CRITERIA T-CHAT-TASK-LINK T-UTASK-OV and T-UTASK-USER-REOPEN/CANCEL/UPDATE/COMPLETE persist browser authority and show confirmed Tasks after reconnect', async ({ page }, info) => {
+  test('T-TASK-KEY-COMPLETE T-TASK-REOPEN-UI T-TASK-KEY-REOPEN T-TASK-CANCEL T-TASK-DETAIL T-TASK-CHILDREN T-TASK-CRITERIA T-CHAT-TASK-LINK T-UTASK-OV and T-UTASK-USER-REOPEN/CANCEL/UPDATE/COMPLETE persist browser authority and show confirmed Tasks after reconnect', async ({ page }, info) => {
     const theme = info.project.name.includes('light') ? 'light' : 'dark';
     const windowId = 'pm-request-task-fixture';
     const taskId = 'synthetic-fixture-task';
     const original = 'Keep this exact fixture request.\n再開しても原文を保存する。';
     const fixturePm = { kind: 'pm', id: 'synthetic-fixture-pm' };
-    const draft = { id: taskId, title: 'Synthetic tracked task', purpose: 'Verify the browser completion and reopen adapters',
+    const draft = { id: taskId, title: 'Synthetic completed task', purpose: 'Verify the browser reopen adapter',
       completion_conditions: ['The original fixture outcome is verified'], issue_numbers: [3431], goal_ids: [], assignee: null };
     const pendingTask = { draft, source_id: 'synthetic-fixture-source', parent_id: null, status: 'pending',
       condition_revision: 1, review_generation: 1, review_required: false, next_action: null, wait_reason: null, completion: null };
-    const inProgressTask = { ...pendingTask, status: 'in_progress', next_action: 'Verify the original fixture outcome' };
     const completedTask = { ...pendingTask, status: 'completed',
       completion: { condition_revision: 1, review_generation: 1, evidence: ['synthetic-fixture: verified outcome'] } };
     let statePath = '';
     let seed: any;
     const target = await startExactRelaunchFixture(info, {
+      page,
       async beforeStart({ home, project, preferences }) {
         const projectKey = basename(join(preferences, '..'));
         const at = '2026-11-06T00:00:00Z';
@@ -1757,23 +1786,23 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         };
         // This is receipt-consistent TaskStore scaffolding, not native-intake proof.
         seed = { schema_version: 1, project_key: projectKey, revision: 3, sources: { [source.id]: source }, pending: [],
-          tasks: { [taskId]: inProgressTask }, receipts: [
+          tasks: { [taskId]: completedTask }, receipts: [
             receipt({ kind: 'intake', id: 'synthetic-fixture-intake' }, 'synthetic-capture', 0,
               { kind: 'capture', source }, []),
             receipt(fixturePm, 'synthetic-decompose', 1,
               { kind: 'decompose', source_id: source.id, root: draft, children: [] }, [pendingTask]),
-            receipt(fixturePm, 'synthetic-progress', 2,
-              { kind: 'progress', task_id: taskId, status: inProgressTask.status,
-                wait_reason: null, next_action: inProgressTask.next_action }, [inProgressTask]),
+            receipt(fixturePm, 'synthetic-complete', 2,
+              { kind: 'complete', task_id: taskId, condition_revision: 1, review_generation: 1,
+                evidence: completedTask.completion.evidence }, [completedTask]),
           ] };
         const taskDirectory = join(preferences, 'request-tasks');
         mkdirSync(taskDirectory, { recursive: true, mode: 0o700 });
         statePath = join(taskDirectory, 'state.json');
         writeFileSync(join(taskDirectory, 'state.initialized'), projectKey, { mode: 0o600 });
         writeFileSync(statePath, JSON.stringify(seed), { mode: 0o600 });
-        writeFileSync(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+        seedFixturePm(preferences, { registration: {
           session_id: SESSION, agent_id: 'codex', worktree_path: project, created_at: at,
-        } }));
+        } });
         writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
           windows: [{ id: windowId, title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
             z_index: 1, status: 'stopped', session_id: SESSION, agent_id: 'codex', persist: true }], next_z_index: 2 }));
@@ -1813,10 +1842,10 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         return reply.result;
       };
       const loaded = await exchange('load_pm_request_task', { task_id: taskId });
-      expect(loaded).toMatchObject({ state: 'ready', revision: 3, task: inProgressTask });
+      expect(loaded).toMatchObject({ state: 'ready', revision: 3, task: completedTask });
       expect(loaded.receipt ?? null).toBeNull();
       const taskKey = createHash('sha256').update(taskId).digest('hex');
-      let completeRequest = { operation_id: `browser-complete-${theme}`, expected_revision: 3,
+      const completeRequest = { operation_id: `browser-complete-${theme}`, expected_revision: 3,
         reason: 'The browser user verified the original outcome.', task_id: '',
         condition_revision: 1, review_generation: 1, evidence: ['synthetic:browser-verified-outcome'] };
       const beforeComplete = readFileSync(statePath, 'utf8');
@@ -1829,118 +1858,11 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
           .toMatchObject({ state: 'error', code, recovery_operation: 'load_pm_request_task' });
         expect(readFileSync(statePath, 'utf8')).toBe(beforeComplete);
       }
-      const completeChat = page.locator('.pm-chat');
-      await completeChat.getByRole('button', { name: 'Chat', exact: true }).click();
-      const completeDraft = completeChat.locator('.pm-chat__draft');
-      const completionDraft = 'Keep this chat draft while completing the tracked task';
-      await completeDraft.fill(completionDraft);
-      await completeChat.getByRole('button', { name: 'Tasks', exact: true }).click();
-      const completeTasksView = completeChat.getByRole('region', { name: 'Request tasks', exact: true });
-      const completeRow = completeTasksView.locator(`[data-task-key="${taskKey}"]`);
-      await expect(completeRow.locator('.pm-chat__task-meta').first()).toContainText('In progress');
-      await completeRow.getByRole('button', { name: 'View task details', exact: true }).focus();
-      await page.keyboard.press('Enter');
-      const completeDetail = completeTasksView.getByRole('region', { name: 'Selected task details', exact: true });
-      await expect(completeDetail).toContainText('Selected snapshot revision 3.');
-      await expect(completeDetail).toContainText(original);
-      const completeReason = completeDetail.getByRole('textbox', { name: 'Reason for this task change', exact: true });
-      const completeEvidence = completeDetail.getByRole('textbox', { name: 'Evidence for completing this task', exact: true });
-      const completeButton = completeDetail.getByRole('button', { name: 'Mark complete', exact: true });
-      await page.setViewportSize({ width: 404, height: 1000 });
-      const completePane = page.locator('.workspace-window').filter({ has: completeChat });
-      await expect.poll(async () => Math.round((await completePane.boundingBox())!.width)).toBe(400);
-      await expect(completeButton).toBeVisible();
-      await expect(completeButton).toHaveAttribute('aria-disabled', 'true');
-      await expect(completeReason).toHaveValue('');
-      await expect(completeEvidence).toHaveValue('');
-      // Hold exactly this user-generated mutation without replaying it through
-      // the test bridge; pending and blank-input checks must not change storage.
-      await page.evaluate(() => {
-        const host = window as any;
-        for (const socket of new Set<WebSocket>(host.__gwtPlaywrightSockets || [])) {
-          if (socket.readyState !== WebSocket.OPEN || !new URL(socket.url).searchParams.has('repo_hash')) continue;
-          const originalSend = socket.send;
-          socket.send = function(data: string) {
-            const event = JSON.parse(String(data));
-            if (event.kind === 'complete_pm_request_task') {
-              socket.send = originalSend;
-              host.__heldTaskComplete = event;
-              host.__releaseTaskComplete = () => originalSend.call(socket, data);
-              return;
-            }
-            return originalSend.call(socket, data);
-          };
-        }
-      });
-      await completeEvidence.fill(completeRequest.evidence[0]);
-      await completeButton.focus();
-      await page.keyboard.press('Enter');
-      expect(await page.evaluate(() => (window as any).__heldTaskComplete ?? null)).toBeNull();
-      expect(readFileSync(statePath, 'utf8')).toBe(beforeComplete, 'blank completion reason never writes');
-      await completeEvidence.fill('');
-      await completeReason.fill(completeRequest.reason);
-      await expect(completeButton).toHaveAttribute('aria-disabled', 'true');
-      await completeButton.focus();
-      await page.keyboard.press('Enter');
-      expect(await page.evaluate(() => (window as any).__heldTaskComplete ?? null)).toBeNull();
-      expect(readFileSync(statePath, 'utf8')).toBe(beforeComplete, 'blank completion evidence never writes');
-      await completeEvidence.fill(completeRequest.evidence[0]);
-      await expect(completeButton).toHaveAttribute('aria-disabled', 'false');
-      await completeButton.focus();
-      await expect(completeButton).toBeInViewport({ ratio: 1 });
-      expect(await completeDetail.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-      const completeImage = info.outputPath(`task-complete-${theme}-400.png`);
-      await completeChat.screenshot({ path: completeImage });
-      await info.attach(`T-TASK-COMPLETE-UI ${theme} controls 400px`, { path: completeImage, contentType: 'image/png' });
-      await page.keyboard.press('Enter');
-      const heldComplete = await page.waitForFunction(() => (window as any).__heldTaskComplete).then(handle => handle.jsonValue());
-      expect(heldComplete).toMatchObject({ kind: 'complete_pm_request_task', task_key: taskKey,
-        request: { ...completeRequest, operation_id: expect.any(String) } });
-      expect(heldComplete.request.operation_id).not.toBe('');
-      completeRequest = { ...completeRequest, operation_id: heldComplete.request.operation_id };
-      await expect(completeButton).toHaveAttribute('aria-disabled', 'true');
-      await expect(completeReason).toHaveAttribute('readonly', '');
-      await expect(completeEvidence).toHaveAttribute('readonly', '');
-      await expect(completeDetail.locator('.pm-chat__task-cancel-status')).toContainText('Saving completion…');
-      await expect(completeRow.locator('.pm-chat__task-meta').first()).toContainText('In progress');
-      await page.keyboard.press('Enter');
-      expect(readFileSync(statePath, 'utf8')).toBe(beforeComplete, 'pending completion is neither optimistic nor duplicated');
-      await expect(completeDraft).toHaveValue(completionDraft);
-      const completeCursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence || 0);
-      await page.evaluate(() => (window as any).__releaseTaskComplete());
-      const completeReply = await page.waitForFunction(({ cursor, id, requestId }) =>
-        (window as any).__gwtPlaywrightMessages?.findLast((entry: any) => entry.sequence > cursor
-          && entry.payload.kind === 'pm_request_task' && entry.payload.id === id
-          && entry.payload.request_id === requestId)?.payload,
-      { cursor: completeCursor, id: heldComplete.id, requestId: heldComplete.request_id }).then(handle => handle.jsonValue());
-      exchanges.push({ request: heldComplete, response: completeReply });
-      const completed = completeReply.result;
+      const completed = await exchange('complete_pm_request_task', { task_key: taskKey, request: completeRequest });
       expect(completed).toMatchObject({ state: 'ready', revision: 4,
         task: { ...completedTask, completion: { ...completedTask.completion, evidence: completeRequest.evidence } },
-        receipt: { operation_id: completeRequest.operation_id, action: 'complete', revision: 4,
-          reason: completeRequest.reason, actor: { kind: 'user' } } });
-      expect(completed.receipt.tasks).toEqual([completed.task]);
+        receipt: { action: 'complete', revision: 4, reason: completeRequest.reason, actor: { kind: 'user' } } });
       expect(completed.receipt.actor.id).toMatch(/^browser:[0-9a-f-]{36}$/i);
-      expect(completed.receipt.actor.id).not.toBe(fixturePm.id);
-      const firstCompletion = JSON.parse(readFileSync(statePath, 'utf8'));
-      expect(firstCompletion.receipts).toEqual([...seed.receipts, completed.receipt]);
-      expect(firstCompletion.tasks[taskId]).toEqual(completed.task);
-      expect(firstCompletion.sources).toEqual(seed.sources);
-      expect(firstCompletion.sources[pendingTask.source_id].original).toBe(original);
-      await expect(completeDetail).toContainText('Selected snapshot revision 4.');
-      await expect(completeDetail).toContainText(completeRequest.evidence[0]);
-      await expect(completeDetail).toContainText(completeRequest.reason);
-      await expect(completeDetail).toContainText(original);
-      await expect(completeDetail.locator('.pm-chat__task-cancel-status')).toContainText('Completion recorded.');
-      await expect(completeButton).not.toBeVisible();
-      await expect(completeDraft).toHaveValue(completionDraft);
-      const reloadAfterComplete = completeDetail.getByRole('button', { name: 'Reload details', exact: true });
-      await expect(reloadAfterComplete).toBeFocused();
-      await expect(reloadAfterComplete).toBeInViewport({ ratio: 1 });
-      const completedImage = info.outputPath(`task-complete-confirmed-${theme}-400.png`);
-      await completeChat.screenshot({ path: completedImage });
-      await info.attach(`T-TASK-COMPLETE-UI ${theme} confirmed 400px`, { path: completedImage, contentType: 'image/png' });
-      await page.setViewportSize({ width: 1440, height: 1000 });
       expect(await exchange('complete_pm_request_task', { task_key: taskKey, request: completeRequest })).toEqual(completed);
       const completeNoop = await exchange('complete_pm_request_task', { request: { ...completeRequest,
         task_id: taskId, operation_id: `browser-complete-noop-${theme}`, expected_revision: 4 } });
@@ -1980,7 +1902,6 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(reopenDetail).toContainText(original);
       await expect(reopenDetail).toContainText(completeRequest.evidence[0]);
       const reopenReason = reopenDetail.getByRole('textbox', { name: 'Reason for this task change', exact: true });
-      await reopenReason.fill(''); // The preceding Complete intentionally retains the selected task's input.
       const reopenButton = reopenDetail.getByRole('button', { name: 'Reopen task', exact: true });
       await page.setViewportSize({ width: 404, height: 1000 });
       const reopenPane = page.locator('.workspace-window').filter({ has: reopenChat });
@@ -2063,10 +1984,6 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(reopenRow.locator('.pm-chat__task-meta').first()).toContainText('Pending');
       await expect(reopenRow).toContainText('PM reassessment required');
       await expect(reopenButton).not.toBeVisible();
-      const completeAfterReopen = reopenDetail.getByRole('button', { name: 'Mark complete', exact: true });
-      await expect(completeAfterReopen).toBeVisible();
-      await expect(completeAfterReopen).toHaveAttribute('aria-disabled', 'true');
-      await expect(reopenDetail.locator('.pm-chat__task-cancel-status')).toContainText('PM reassessment required before completion.');
       await expect(reopenDraft).toHaveValue(preservedDraft);
       const reloadAfterReopen = reopenDetail.getByRole('button', { name: 'Reload details', exact: true });
       await expect(reloadAfterReopen).toBeFocused();

@@ -1403,6 +1403,7 @@ mod tests {
         };
         // Keep the deadline ahead of host time: only the test-local clock
         // advancing to expiry may reject this otherwise successful command.
+        // test-hygiene: allow-wall-clock-deadline Origin of the injected clock, not a wait: an hour ahead of host time so host expiry cannot decide the verdict.
         let start = std::time::Instant::now() + std::time::Duration::from_secs(3600);
         let expiry = start + std::time::Duration::from_millis(150);
         let _clock = ScopedOperationClock::set(start);

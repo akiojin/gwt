@@ -1,0 +1,879 @@
+---
+id: semantic-search-infrastructure
+title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
+area: search
+version: 4
+revision: 1
+status: current
+depends_on: []
+issues:
+  - 1939
+supersedes_issues:
+  - 1939
+  - 1927
+  - 1928
+---
+
+# セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
+
+> 転記注記：出典は Issue #1939 のコメントに再投稿された SPEC 本体（2026-11-12 再投稿、コメント issuecomment-6812990179 / 6812990435 / 6812990618 / 6812990868。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜、SC-001〜、NFR-001〜）に Phase 35〜71 の性能 Amendment 群と Issue 別 Addendum 群が積み重なった形である。機能要件は原典 ID（FR-001〜FR-426 と FR-6956。原典自体の欠番は FR-290〜FR-364）を保持し原典の出現順に転記した。成功基準と AS-19.1〜AS-19.3（SC-001〜SC-067 と AS-* 3件）は AC-001〜AC-070 へ通しで対応づけ、各行に原典 ID を併記した。Phase 71 の受け入れシナリオ AS-20〜AS-33 は原典 ID のまま受け入れ基準節（AC-062 の次）に置いた。Issue #4840 Addendum の AC-9 revised contract（原典 AC-9' / AC-9''）は、本仕様の AC 番号と紛れないよう AC-4840-9' / AC-4840-9'' として受け入れ基準節の末尾に置いた。Phase 69 の FR-371〜FR-378 は、原典が「当時の設計・未実装履歴として残す。競合する場合は Phase 70 を優先する」と注記しているため、その注記を各行に添えて転記した。非機能要件は原典に同番号の重複（NFR-011 / NFR-012 が Phase 70 系と別層で再出）があるため出現順に NF-001〜NF-017 へ対応づけ、原典の見出し名を併記した。末尾の Issue 別 Addendum（#3815、#4205、#4298、#4681、#4698、#4861、#4840、#5611、#6728、#6956、#6979）は、受け入れ基準が各 owner Issue 側にある契約文として「設計」節に要約転記した（FR-6956 は機能要件節に原典 ID で転記）。配送証跡の記録は要件ではないため転記対象外とし、状態注記に要約した。
+>
+> 検証済みの照合（2026-07-28 amendment request、コメント c9）：当該 amendment request の実体は 2026-11-12 再投稿版に取り込み済みであることを確認した。FR-399 / FR-400、NFR-011（Failure latency）、SC-053 / SC-054 が存在し、要求された Rust fast-fail 要件は FR-406 と AS-19.2 でカバーされる（healthy-store の query failure は typed non-retryable SEARCH_FAILED で、repair を開始しない。FR-400 は scope query exception 時の health 再確認）。
+>
+> 状態注記：本 Issue は 2026-06-20 に done で close され、2026-09-21 の PM 裁定で残件を #4527 へ分離して close された。2026-08-07 baseline 時点の残件は T-IDX-398（real E5 performance hard gate）と T-IDX-399（soak）の検証2件のみで、これらは #4527 側の計測・診断残件である。#6979 は owner Issue として OPEN のままで AC-2 / AC-3 は未測定（2026-11-12 時点の記録）。
+
+## 目的と対象範囲
+
+gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め込みによる SPEC・Issue・プロジェクトファイル・Board・Discussion の横断検索）の runtime contract、index lifecycle、自己修復と公開診断、host-wide な resource governance、atomic generation 公開、repair admission、性能 budget を定める。本仕様は #1927 の Search runtime 部分と #1928 の Phase 8 index lifecycle を統合した SEARCH ドメイン SPEC である。
+
+## 対象外
+
+- Knowledge Bridge / Index Window の consumer UX と project open responsiveness（SPEC #3170 が owner。本仕様は index runtime、resource governance、generation、repair admission、diagnostics を所有）。
+- 埋め込みモデル自体の選定変更（#3815 Addendum の範囲外事項として明記）。
+- tracked legacy index の推測による自動削除（#2790 の互換条件を満たす場合だけ扱う）。
+- Issues、Specs、Memory、Board、Works のstorage layout再設計。（原典 Phase 71 の Out of Scope）
+- Settings UI、Index Window、Knowledge BridgeのUX再設計。consumerは既存result / typed availability contractを利用する。（原典 Phase 71 の Out of Scope）
+- cross-repository embedding sharing。CASはrepo境界内に限定する。（原典 Phase 71 の Out of Scope）
+- 常駐model daemonへの移行。Phase 71はcontrolled one-shot runnerとhost-wide coordinatorを維持する。（原典 Phase 71 の Out of Scope）
+- content-only embeddingへの意味論変更。現行path-aware payloadを維持するためrenameは再embeddingを許容する。（原典 Phase 71 の Out of Scope）
+- GUI本体の継続CPU高騰、lease公平性、heavy分類は本sliceの完了条件に含めない。（原典 Issue #4205 の節）
+- daemon、embedding/ranking、index 構築、GUI、admission 期限の変更は範囲外。（原典 Issue #4698 の節）
+- Issue Monitor / PM runtime は対象外。（原典 Issue #4840 の節）
+- Base-delta storage, E5 behavior, ranking, heavy admission, publication/reader/GC protocols and GUI surfaces are outside this slice.（原典 Issue #6979 の節）
+
+## 用語
+
+- **repo-hash**：`~/.gwt/index/<repo-hash>/` のスコープを決めるリポジトリ識別子。
+- **generation**：原子的公開の単位となる index の版。active pointer で切り替える。
+- **heavy lease / coordinator**：host 全体で重い index 処理を直列化する調停機構。
+- **repair admission**：破損・陳腐化した index の修復を開始してよいかの判定経路。
+
+## 振る舞い
+
+- US-1: 検索ランタイムコントラクトの回復（P1、実装済み）。runner と venv の自己修復。
+- US-2: インデックスライフサイクル（P0、実装済み、follow-up あり）。
+- US-3: インデックス自己修復と公開診断（P0）。runner self-heal / status fields / audit logs まで完了（T-IDX-073..088）。
+- US-4: インデックス内容品質の回復（P1）。payload quality + manifest count check 完了（T-IDX-084..088）。
+- US-5: Index Health UX サーフェス（P1、実装済み。検証 follow-up は T-IDX-109..112）。
+- US-6: Dedicated Index Search Window と Board Semantic Search（P0）。
+
+### Current Baseline の層構造（原典の優先順位）
+
+- **2026-08-14 Current Baseline（normative）**：Phase 71 の canonical repo base、worktree overlay、repo-scoped embedding CAS、atomic worktree view、host-wide refresh broker を Phase 70〜70d の上に追加する。Files / FilesDocs の検索意味論、legacy per-worktree index の可用性、Phase 70 の host-wide heavy owner・typed degradation・atomic generation 契約は維持する。Primary Execution Owner は Issue #3772（#3553 fresh successor）、本仕様は bundled-required design owner、Issue #3264 は reference-only predecessor、SPEC #3170 は consumer responsiveness の reference / handoff owner。production watcher 常駐という #3553 の原因仮説は current source では確認できず、実際の重複負荷源は worktree ごとの bootstrap、missing/corrupt repair、manual rebuild、search auto-build と source-change retry であり、Phase 71 はこれらの refresh admission を一本化する。
+- **2026-08-07 Current Baseline（normative）**：Phase 70〜70d の host-wide coordinator、single search-multi、atomic generation、bounded cleanup、real-E5 batch correction、non-blocking consumer support が current architecture である。Phase 69 の T-IDX-370..380 と検証 checklist は Phase 70 により明示的に superseded された historical plan であり、未チェックでも active backlog に含めない。下位「状態」節の Phase 15 実装中や旧 follow-up 表記よりこの baseline を優先する。
+
+## 機能要件
+
+以下は原典の出現順の転記である（本体、Performance Amendment 群、Phase 35〜71、Issue 別 Addendum の順）。
+
+- **FR-001**: gwt-search ランタイムアセットがリポジトリで追跡され、`~/.gwt/runtime/` にコピーされる。
+- **FR-002**: ファイル検索の正規アクション名は `index-files` および `search-files` であり、`index` および `search` はエイリアスとして残す。
+- **FR-003**: `index-issues` は `--project-root` と `--db-path` の両方を必須とする。
+- **FR-004**: 検索スキルのドキュメントとコマンド例で正規のファイル検索アクション名を使用する。
+- **FR-005**: 検索ランタイムの修復は、Python または依存関係のセットアップが失敗したときに警告のみのデグラデーションを使用する。
+- **FR-006**: ブートストラップは Python 候補を実行してサポートされるランタイムであるか確認する。
+- **FR-007**: ブートストラップは動作する Python 3.10+ Store/ランチャーエントリポイントを受け入れる。
+- **FR-008**: 失敗ガイダンスは候補がまったく存在しない場合のみインストールを案内する。
+- **FR-009**: バージョン付き `python3.x` 実行ファイルを発見する。
+- **FR-010**: 起動時通知は安定したプロジェクトインデックスランタイム分類を使用する。
+- **FR-011**: `gwt-project-search` が正規スタンドアロンスキル名である。
+- **FR-012**: `gwt-file-search` は公開アセットとして配布されない。
+- **FR-013**: `index-files` はコードコレクションとドキュメントコレクションに分割する。
+- **FR-014**: コード中心のファイルコレクションは埋め込みスキルアセット等を除外する。
+- **FR-015**: ワークスペース初期化は `~/.gwt/runtime/chroma_index_runner.py` を作成または修復する。
+- **FR-016**: ワークスペース初期化は管理対象 venv を作成または修復する。
+- **FR-017**: 既存リポジトリ起動時にも同じランタイム修復経路を実行する。
+- **FR-018**: ランタイムブートストラップの失敗は警告通知へ格下げされる。
+- **FR-019**: ブートストラップ失敗時の警告通知には安定した区分とユーザー向け詳細を含める。
+- **FR-020**: すべてのベクトルインデックスデータは `~/.gwt/index/<repo-hash>/` 配下に集約される。
+- **FR-021**: `repo-hash` は正規化済み origin URL の SHA256[:16] として計算される。
+- **FR-022**: Issue インデックスは `~/.gwt/index/<repo-hash>/issues/` に格納され、Worktree から独立する。
+- **FR-023**: SPEC index は `~/.gwt/index/<repo-hash>/specs/` に格納され、File index は `~/.gwt/index/<repo-hash>/worktrees/<wt-hash>/{files,files-docs}/` に格納される。
+- **FR-024**: `notify` ウォッチャーが 2 秒デバウンス・100 パスバッチで増分再エンベディングをトリガーする。
+- **FR-025**: Worktree bootstrap helper は watcher 開始と整合性チェックの起点になる。
+- **FR-026**: `search-*` アクションは missing index に対する自動ビルドフォールバックと NDJSON 進捗出力を持つ。
+- **FR-027**: `.lock` センチネルファイルによる排他/共有ロック保護を行う。
+- **FR-028**: `intfloat/multilingual-e5-base` 埋め込みモデルと `passage:` / `query:` プレフィックスを使用する。
+- **FR-029**: bootstrap/reconcile は孤立 Worktree インデックスディレクトリを削除する。
+- **FR-030**: レガシー `$WORKTREE/.gwt/index/` は自動削除される。
+- **FR-031**: `GWT_REPO_HASH` および `GWT_WORKTREE_HASH` 環境変数をエクスポートする。
+- **FR-032**: 自動インデックスは常に有効であり、オプトアウト設定は提供しない。
+- **FR-033**: `index-specs` は `~/.gwt/cache/issues/<repo-hash>/` の `gwt-spec` Issue cache のみを入力とし、repo-scoped な SPEC index を更新する。
+- **FR-034**: `search-specs` は cache ベースの manifest diff を適用してから検索し、`worktree-hash` を必須としない。
+- **FR-035**: health 判定は sqlite の存在だけでなく、scope ごとの必須コレクション、document count、manifest、有効な layout を検証する。
+- **FR-036**: `search-files` / `search-files-docs` / `search-specs` は unhealthy scope を検出した場合、`--no-auto-build` が無い限り検索前に修復する。
+- **FR-037**: `--no-auto-build` 指定時に scope が missing または unhealthy であれば、rebuild を行わず明示的エラーを返す。
+- **FR-038**: `status` は各 scope について `exists`、`healthy`、`repair_required`、`document_count`、`reason`、`legacy_residue_detected`、`last_repair_at` を返す。
+- **FR-039**: `files` と `files-docs` は独立に health 判定され、片方だけ欠落していても partial failure として扱える。
+- **FR-040**: non-TUI の bootstrap 経路（desktop app startup、CLI bootstrap、agent worktree prepare）は同一の reconcile/self-heal helper を再利用する。
+- **FR-041**: `files` payload は `path`、抽出説明、bounded な本文を含む richer document 形式に更新する。
+- **FR-042**: `files-docs` payload は heading と本文断片を含み、docs relevance を改善する。
+- **FR-043**: owner artifact から stale TUI crate 前提を除去し、GUI / CLI / agent surfaces に置換する。
+- **FR-044**: 主要診断はログ専用ではなく公開 `status` 契約でも取得できる。
+- **FR-045**: `gwt index status` / `gwt index rebuild` は、detached CLI でも flush される同期 JSONL audit event を `~/.gwt/projects/<repo-hash>/logs/gwt.log.YYYY-MM-DD` へ書き、runner stderr の NDJSON progress と scope health metadata を同じログファイルに統合する。
+- **FR-046**: SPEC health は chunking による `document_count >= manifest_count` を許容しつつ、`document_count < manifest_count` を `count_mismatch` の unhealthy scope として報告する。
+- **FR-047**: GUI ブートストラップは status 取得で `repair_required` を検出した直後に、unhealthy と判定された全 scope (issues/specs/files/files-docs) についてバックグラウンド自動 rebuild を起動する。FR-032 と整合してオプトアウト設定は提供しない。
+- **FR-048**: 上部 badge と `ProjectIndexStatusState` は `ready` / `repairing` / `repair_required` / `error` / `checking` / `skipped` を表現する。`repairing` は黄系 + spinner、`error` は赤系（自動 rebuild 失敗）、`repair_required` は赤系（自動 rebuild 未起動 / 手動待ち）として区別する。
+- **FR-049**: Settings ウィンドウに `Index` タブを追加し、`scope × worktree` のヘルステーブル、各セルの `last_repair_at` / `document_count` / `reason`、scope 単位 (`Rebuild scope`) と worktree 単位 (`Rebuild worktree`) の Rebuild ボタンを提供する。テーブルは status WebSocket イベント受信時にリアルタイム更新する。
+- **FR-050**: worktree タブには対応 worktree の `files` / `files-docs` 集約ヘルスを反映する dot indicator を追加する。`issues` / `specs` は repo 共有のため worktree タブには反映しない。Superseded by SPEC-2013 FR-014/SC-008 for the project-tab dot surface: Index health is now owned by the dedicated Index window Health surface, and the project-tab dot reflects running Agent activity only.
+- **FR-051**: 上部 badge は scope 集約状態だけを表示し、click で Settings の `Index` タブを直接開く。バッジ文言には scope 名・worktree 名を含めない。
+- **FR-052**: 自動 rebuild は `(project_root, scope, worktree_hash)` 単位の in-flight 集合（`ProjectIndexBootstrapService` を拡張）で重複起動を抑制し、scope ごとに逐次起動して `.lock` 競合と I/O ピークを避ける。
+- **FR-053**: status payload は `state` を `ready|repairing|repair_required|error|checking|skipped` enum で公開し、`repairing` 中は `repair_started_at` と進捗 (`scopes_done` / `scopes_total`) を含める。
+- **FR-054**: `board` は repo-scoped index scope として `~/.gwt/index/<repo-hash>/board/` に格納され、`index-board` / `search-board` / `gwt index rebuild --scope board` / `status.board` を公開する。
+- **FR-055**: Board index は `~/.gwt/projects/<repo-hash>/coordination/events.manifest.json` と segmented event history を入力とし、legacy `$PROJECT/.gwt/coordination` を fallback として読む。
+- **FR-056**: Board search results は entry id、kind、author、title_summary、body preview、audience、topics、owners、distance を返し、GUI 側で Board audience scope に合わせて visibility filter を適用する。
+- **FR-057**: GUI は `WindowPreset::Index` / `WindowSurface::Index` を持ち、Canvas/Add Window と command palette から dedicated Index window を開ける。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-058**: Settings ウィンドウから Index tab/panel を撤去し、`settings:open target=index` は dedicated Index window へ route する。
+- **FR-059**: Index window は Search と Health の 2 tab を持ち、Search では scope toggles、Files/Docs worktree select、result list、preview detail、Open action を提供する。
+- **FR-060**: `search_project_index` WebSocket request は query、request_id、scope list、optional worktree hash を受け、`project_index_search_results` または `project_index_search_error` を client-scoped に返す。
+- **FR-061**: Index window Health tab は既存 health/rebuild table renderer を再利用し、Board を repo-shared row として表示する。
+- **FR-074**: Startup bootstrap checks the GitHub Issue cache TTL before Issue index TTL. When the Issue cache is stale, bootstrap refreshes the cache from GitHub in the background and must not block the initial GUI startup.
+- **FR-075**: The `issues` index metadata records a source cache fingerprint, source document count, and source cache refresh timestamp derived from the fields the Issue index actually embeds and exposes: number, title, body, state, and labels.
+- **FR-076**: `status` and `search-issues` compare the current source cache fingerprint with the persisted `issues` index metadata. If they differ, `issues` is reported as `repair_required=true` with reason `source_cache_changed`, and the existing auto-build/rebuild path refreshes the index from cache.
+- **FR-077**: Explicit Issue refresh/update actions (`gwtd issue view --refresh`, `gwtd issue comments --refresh`, `gwtd issue comment`, GUI manual refresh, and SPEC/Issue cache edits that refresh a snapshot) update the Issue search index immediately after the cache write when the source fingerprint changed.
+- **FR-078**: Search/open hot paths must not invoke remote GitHub commands. They may read local cache fingerprints and local index metadata, then use existing local auto-build behavior when the source cache changed.
+- **FR-079**: Startup remote refresh failures are fail-open. The application keeps using the existing cache/index, records a structured warning, and surfaces stale health through existing status diagnostics without blocking startup.
+- **FR-062**: Define a shared Index path policy artifact that is consumed by both Rust and the Python runner. The policy owns built-in deny prefixes, allowlisted durable knowledge files, binary extensions, skipped file extensions, and the maximum file size used by file indexing.
+- **FR-063**: Project-local ignore aggregation includes root `.gitignore`, nested `.gitignore` files, and `$GIT_DIR/info/exclude` resolved through `git rev-parse --git-path info/exclude`. Global user ignore files such as `core.excludesFile` are not part of the semantic index policy.
+- **FR-064**: The filesystem watcher, read-only file tree/content path filtering, and runner file collection apply the same allowlist-before-deny-before-project-ignore ordering.
+- **FR-065**: `tasks/lessons.md` and `tasks/memory.md` are durable knowledge allowlist entries even though `tasks/` remains denied by default. Other task artifacts such as `tasks/todo.md` and `tasks/spec-*` remain excluded.
+- **FR-066**: The built-in deny list includes gwt-generated surfaces and common dependency/build/cache directories so generated artifacts do not trigger watcher batches or dominate semantic file search when the target project forgot to list them in `.gitignore`.
+- **FR-067**: `search_project_index` accepts `match_mode` with values `semantic` and `all_terms`; missing values behave as `semantic` for compatibility.
+- **FR-068**: `all_terms` parses whitespace-separated terms and quoted phrases as required lexical conditions. Japanese queries without spaces are treated as one term in v1.
+- **FR-069**: Runner search actions accept the same match mode for all Index Search scopes: `issues`, `specs`, `memory`, `discussions`, `board`, `files`, and `files-docs`.
+- **FR-070**: `all_terms` keeps strict results separate from semantic suggestions. Strict results satisfy every required term/phrase; suggestions do not claim strict matching.
+- **FR-071**: Search results may expose `match_mode`, `matched_terms`, and `missing_terms` so GUI and agents can explain why a result was retained.
+- **FR-072**: The Index window exposes a `Semantic` / `All terms` segmented control near the search field and includes concise matched-term evidence in result rows/details.
+- **FR-073**: Generated `gwt-search` skill guidance documents when agents should use `all_terms` for high-precision multi-term lookup.
+- **FR-080**: Startup and `FrontendReady` reconnect status checks must probe only the current worktree plus repo-shared scopes. They must never fall back to all active worktrees when the current worktree cannot be resolved.
+- **FR-081**: Full all-worktree status is allowed only for an explicit Index Health request. It must be single-flight per project, reuse a short TTL cache, and skip sending `ProjectIndexStatus` when the serialized status payload is unchanged from the last emitted status for that project.
+- **FR-082**: All-worktree status probing must have a bounded batch budget so a repository with many active worktrees does not monopolize CPU/I/O. When the table cannot be completed in one budget window, gwt reports a partial status with clear coverage metadata and schedules no immediate unbounded retry.
+- **FR-083**: `ProjectIndexStatus` logs must summarize full-refresh work at the project level. Per-worktree status runner completion logs are debug-only unless the scope is unhealthy or the runner failed.
+- **FR-084**: WebSocket receive dispatcher は、`workspace_state` / `active_work_projection` / `window_list` / `project_index_status` / `launch_wizard_state` などの idempotent state event を、無制限の streamed event backlog の末尾まで starvation させない。
+- **FR-085**: `terminal_output` などの streamed event は相対順序と multiplicity を保持する。短い stream burst では既存通り streamed event が state event より先に flush され、端末入力エコーの体感遅延を増やさない。
+- **FR-086**: Dispatcher は default で bounded streamed chunk を持ち、chunk 超過時は最新 idempotent state を挿入してから残りの streamed event を続ける。per-frame budget による defer は維持する。
+- **FR-087**: Unit tests は、数百件規模の streamed backlog でも `workspace_state` が bounded index 以内に配送されること、streamed event の相対順序が崩れないこと、短い stream の既存優先挙動が維持されることを証明する。
+- **FR-088**: Successful `POST /internal/hook-live` responses with status `204` are treated as high-frequency internal control traffic. They must not be emitted as production INFO `gwt_access` records.
+- **FR-089**: Successful hook-live records must not consume slots in the in-memory access log ring, so a burst of internal hook forwarding cannot evict operator-relevant browser/LAN access entries.
+- **FR-090**: Non-successful hook-live responses, including unauthorized or malformed requests, remain visible through the access log path so failed or suspicious access remains diagnosable.
+- **FR-091**: Public browser assets, WebSocket upgrades, attachment upload requests, OAuth callbacks, and other non-hook-live access records keep the existing access log behavior.
+- **FR-092**: `RuntimeHookEventKind::RuntimeState` は browser 向け `BackendEvent::RuntimeHookEvent` として broadcast しない。mapped Agent window の状態更新は既存の `WindowState` / `TerminalStatus` によって維持する。
+- **FR-093**: `RuntimeHookEventKind::CoordinationEvent` は Board refresh の frontend trigger として引き続き browser へ broadcast する。
+- **FR-094**: hook daemon publish path、active window lookup、auto-close、status recompute、failed/unknown hook observability は既存の domain behavior を変えない。
+- **FR-095**: 大量の `RuntimeState` hook burst では browser-delivered `runtime_hook_event` が 0 件になり、hook-live body fan-out の WebSocket/dispatch work を少なくとも 10x 削減する。
+- **FR-096**: When a `RuntimeState` hook maps to an active window but the hook-derived state and composed window state are unchanged, gwt must not persist workspace state or emit duplicate `WindowState` / `TerminalStatus` browser events.
+- **FR-097**: The first `RuntimeState` transition to a new composed state must still persist and emit `WindowState` / `TerminalStatus` so browser chrome remains correct.
+- **FR-098**: Structural states such as `Stopped` / `Error` must still run auto-close and active-work projection behavior when they first change the composed state.
+- **FR-099**: `CoordinationEvent` delivery remains governed by Phase 22 and must not be affected by duplicate RuntimeState suppression.
+- **FR-100**: Ready `terminal_output` chunks are buffered per Agent window and flushed through xterm at most once per scheduled browser frame for normal burst sizes.
+- **FR-101**: Terminal output batching preserves per-window isolation, chunk order, multiplicity, and TextDecoder streaming semantics. It does not coalesce across Agent windows.
+- **FR-102**: Batching must not bypass the existing initial-fit gate: output received before a terminal runtime exists or before `runtime.isReady` remains held in `pendingOutputMap` / `deferredWrites` and only enters the batcher after the terminal is ready.
+- **FR-103**: `terminal_snapshot` reset/write remains authoritative for the window. Any queued streaming batch for that window must be cleared or drained before snapshot reset so older stream bytes cannot land after the snapshot.
+- **FR-104**: Window teardown clears any queued terminal output for that window so a delayed animation frame cannot write into a disposed xterm runtime.
+- **FR-105**: `renderAppState()` must not call `renderActiveWorkOverview()` on the `workspace_state` hot path.
+- **FR-106**: The `active_work_projection` receive case remains the only normal owner that mutates `activeWorkProjection` and redraws the Active Work overview.
+- **FR-107**: Board current-workspace audience updates continue to derive their IDs after both `workspace_state` and `active_work_projection` changes.
+- **FR-108**: `renderAppState()` must skip full `renderProjectTabs()` when the incoming tab shell key is unchanged from the currently rendered tab shell key.
+- **FR-109**: The tab shell key includes tab order, tab id, tab title, tab project root, and `active_tab_id`. It intentionally excludes workspace window geometry and viewport state.
+- **FR-110**: Runtime status dot updates continue through `applyStatus()` / `refreshProjectTabDots()` and must not require a full Project Tabs render on every `workspace_state`.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-111**: Any added, removed, reordered, renamed, re-rooted, or active-tab-changed project tab still triggers a full Project Tabs render immediately.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-112**: `renderProjectPicker()` must not call `renderRecentProjects()` while the picker is hidden because an active project tab exists.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-113**: The visible picker still renders Recent Projects when no active project tab exists.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-114**: The Open Project split menu continues to render current Recent Projects when the menu is opened, even if hidden picker renders were skipped.
+- **FR-115**: Re-rendering Recent Projects must be guarded by a recent-project key so unchanged lists do not rebuild the same DOM repeatedly.
+- **FR-116**: `renderWorkspace()` must apply viewport changes before evaluating any window-shell skip guard.
+- **FR-117**: `renderWorkspace()` must skip general window reconciliation when the workspace window render key is unchanged.
+- **FR-118**: The workspace window render key includes active tab identity, active window ids/order, all project window ids, visibility/group state, title/role/runtime shell fields, geometry/minimize/maximize/z-index, preset, and tab membership fields.
+- **FR-119**: The workspace window render key intentionally excludes workspace viewport state so viewport-only payloads update the canvas transform without rebuilding windows.
+- **FR-120**: Window add/remove/reorder, focus/z-index, geometry, status, title, preset, tab group, or active tab changes still trigger normal window reconciliation immediately.
+- **FR-121**: Unchanged-key viewport updates may still schedule maximized-window local sync when a visible maximized window exists, because maximized fill is viewport-relative.
+- **FR-122**: `renderWindowList()` must skip rebuilding the open panel rows when the computed window-list render key is unchanged.
+- **FR-123**: The window-list render key includes open/closed state, active tab identity, server-provided `window_list` entry identity/order, active workspace window identity/order, display title inputs, role/runtime/status fields, geometry, minimized/maximized state, z-index, preset, agent color, and tab grouping fields used by the rendered rows.
+- **FR-124**: The window-list render key intentionally excludes workspace viewport state so viewport-only `workspace_state` payloads do not rebuild the list.
+- **FR-125**: Closing the Window List panel still updates `hidden` and `aria-expanded` immediately even when the row key is unchanged.
+- **FR-126**: Opening the Window List panel forces or invalidates the key so the panel renders current rows before requesting the backend window list.
+- **FR-127**: Incoming `window_list` events still refresh the panel when the server entry list changes.
+- **FR-128**: `renderAppVersion()` must skip label DOM writes when the formatted app version label is unchanged.
+- **FR-129**: `renderProjectPicker()` must skip project picker class/error DOM writes when its visible state, error text, and visible Recent Projects key are unchanged.
+- **FR-130**: The project picker key must include the Recent Projects key only while the picker is visible, so hidden active-project workspace payloads do not rebuild hidden picker content.
+- **FR-131**: `renderProjectOnboarding()` must skip onboarding visibility/title/copy DOM writes when the active tab kind/project root onboarding key is unchanged.
+- **FR-132**: `updateActionAvailability()` must skip action button disabled writes when active-tab availability is unchanged, while still closing the Window List when availability changes to no active tab.
+- **FR-133**: Static project chrome keys must exclude workspace viewport/window geometry state so viewport-only `workspace_state` payloads do not rewrite unchanged chrome DOM.
+- **FR-134**: `ensureWindow()` must track a per-window render key and return before unchanged per-window DOM writes once the element exists and preset/body mounting is valid.
+- **FR-135**: The per-window key must include the DOM inputs used by `ensureWindow()`: display title/tooltip inputs, role/runtime/status fields, detail text, agent color, geometry/minimized/maximized/z-index, preset, tab grouping fields, and viewport-relative maximized fill inputs.
+- **FR-136**: The per-window key must keep visible maximized windows responsive to viewport changes by including the viewport-dependent maximized geometry when a window is maximized and not minimized.
+- **FR-137**: New windows, preset changes, removed windows, and hidden/visible transitions must continue to mount, unmount, and reveal through the existing reconciliation path.
+- **FR-138**: Status/detail changes for a single window must update that window immediately without rewriting unchanged sibling windows.
+- **FR-139**: Removing a window must clear its per-window render key so a later reused id or remount cannot inherit stale DOM state.
+- **FR-140**: `focusWindowLocally()` must return without class writes when the requested window is already focused and its element already has the `focused` class.
+- **FR-141**: When focus changes, `focusWindowLocally()` must remove `focused` from the previous focused element and add it to the next focused element without iterating every mounted window.
+- **FR-142**: If the requested focused element was remounted or lacks the `focused` class, `focusWindowLocally()` must reapply the class even when `focusedId` already matches.
+- **FR-143**: If the previous focused window has already been removed, focus updates must not throw and must still focus the requested element when present.
+- **FR-144**: `renderWorkspace()` must keep clearing `focusedId` when there is no valid topmost active window.
+- **FR-145**: `applyStatus()` must track a per-window runtime status key and return before chip/label/overlay/telemetry/window-list/project-tab-dot writes when normalized runtime state, effective detail, preset, and runtime visibility are unchanged.
+- **FR-146**: The runtime status key must include normalized runtime state, effective detail text, preset/runtime-status visibility, and the derived agent telemetry state.
+- **FR-147**: A changed runtime state or detail must still update `windowRuntimeStateMap`, `detailMap`, the visible status chip/title/overlay, Operator telemetry, Window List rows, and project tab dots.（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-148**: Status events for windows that are not mounted must still update the runtime/detail maps and refresh dependent list/tab-dot surfaces only when the runtime status key changes.
+- **FR-149**: Removing a window must clear its runtime status key with the other per-window render/runtime state.
+- **FR-150**: Preset/body remounts must not inherit stale runtime status DOM state; preset/runtime visibility changes must invalidate the runtime status key.
+- **FR-151**: Operator telemetry updates must pass through a stable counts key and skip `applyTelemetryCounts()` when the counts payload is unchanged.
+- **FR-152**: The counts key must include active, idle, blocked, done, agents, branches, git, hooks, and layers values when present so all Status Strip and Sidebar telemetry cells remain correct.
+- **FR-153**: `recomputeOperatorTelemetry()` must continue to aggregate agent state and Active Work projection counts as before, but unchanged aggregate counts must not rewrite DOM.
+- **FR-154**: Branch list telemetry must use the same guarded telemetry path so repeated identical `branch_entries` payloads do not rewrite the Git layer count.
+- **FR-155**: Changed telemetry counts must still update the Status Strip, Sidebar layer live state, and layer counters immediately.
+- **FR-156**: `terminal_output` handling MUST enqueue encoded chunks into the existing terminal output batcher without running base64 decode or `TextDecoder.decode()` inside the WebSocket receive path.
+- **FR-157**: The terminal output batcher MUST support a per-flush chunk merge hook so callers can defer decode/merge work until the scheduled flush while preserving per-window chunk order.
+- **FR-158**: Snapshot replay and initial-fit deferred output semantics MUST remain unchanged: hidden/not-ready terminals still buffer encoded chunks and replay them only after the initial fit handshake succeeds.
+- **FR-159**: A burst of repeated `terminal_output` messages for one ready window SHOULD schedule one flush and zero receive-path decode calls before that flush, while genuine output still appears in xterm in order.
+- **FR-160**: Decode batching MUST keep the existing per-frame output size budget so very large output bursts continue over later frames instead of creating an unbounded long task.
+- **FR-161**: The embedded browser verification MUST simulate at least 500 streamed WebSocket events before a project tab switch request and verify that the tab switch reaches the latest `workspace_state` without waiting for all streamed events to drain.
+- **FR-162**: The measurement MUST exercise the real embedded frontend, real `WebSocket` message event path, and real Project Tabs DOM. It MUST NOT use the direct `__gwt_test_inject` receive bypass for the measured events.
+- **FR-163**: The gate MUST record a click-to-active-tab latency metric and fail if the measured tab switch exceeds a conservative browser responsiveness ceiling under the synthetic burst.
+- **FR-164**: The burst size and bounded-stream policy MUST demonstrate at least a 10x starvation-margin relationship between total streamed backlog and the dispatcher chunk that may precede idempotent state.
+- **FR-165**: The test MUST preserve existing Project Tabs behavior: many tabs remain switchable, actions remain visible, and the Agent activity dot remains independent of Index health.
+- **FR-166**: The Project Tabs browser verification MUST start an app UI trace before the 500-event `terminal_output` WebSocket burst and stop it after the tab switch settles, collecting dispatcher timing, long-task, and rAF-gap entries through the existing `ui-trace` profiler.
+- **FR-167**: The verification MUST fail when a `long_task` or `raf_gap` entry exceeds the conservative responsiveness budget during the measured burst window.
+- **FR-168**: The verification MUST sample browser heap usage before and after the measured burst when Chromium exposes heap metrics, and MUST record unsupported memory APIs explicitly rather than pretending memory was measured.
+- **FR-169**: The test MUST assert a bounded heap-drift budget when heap metrics are available, proving the interaction does not accumulate unbounded per-event browser state.
+- **FR-170**: The trace stop payload MUST be sent through the same frontend socket send path used by the production UI trace command, so the measurement exercises production diagnostics wiring instead of a direct test-only profiler bypass.
+- **FR-171**: The measured scenario MUST preserve the Phase 36 tab-switch latency and 10x starvation-margin assertions.
+- **FR-172**: `PersistDispatcher::enqueue()` MUST skip a snapshot that is semantically identical to the currently pending latest snapshot, without advancing enqueue/completion counters or extending the coalesce deadline.
+- **FR-173**: After a snapshot writes successfully, later identical snapshots with the same session path, session state, workspace paths, and workspace states MUST be treated as no-op and MUST NOT perform another disk write.
+- **FR-174**: A snapshot that previously failed to write MUST remain retryable; duplicate suppression MUST only use successfully persisted snapshots or the currently pending latest snapshot.
+- **FR-175**: Any changed session state, workspace state, session path, workspace path, or workspace ordering MUST enqueue and persist normally.
+- **FR-176**: Existing coalesce, `wait_idle()`, and `Drop` drain semantics MUST remain intact for genuinely pending snapshots.
+- **FR-177**: `WorkspaceState::update_viewport()` MUST report whether the viewport actually changed and MUST leave state untouched when the incoming viewport equals the stored viewport.
+- **FR-178**: `AppRuntime::update_viewport_events()` MUST return no outbound events and MUST NOT call `persist()` when the active tab already stores the incoming viewport.
+- **FR-179**: A changed viewport MUST continue to update the active tab, enqueue persistence, and broadcast `workspace_state` exactly once.
+- **FR-180**: The no-op guard MUST use the stored `CanvasViewport` semantic value (`x`, `y`, `zoom`) and MUST NOT suppress real pan or zoom changes.
+- **FR-181**: Existing geometry update, stale geometry resync, and arrange/focus behavior MUST remain unchanged.
+- **FR-182**: `createViewportPersistThrottle.schedule()` MUST skip a payload that is semantically identical to the currently pending viewport without clearing/restarting the existing timer.
+- **FR-183**: After a viewport payload has been dispatched successfully by the throttle, later identical payloads MUST be no-ops until `x`, `y`, or `zoom` changes.
+- **FR-184**: `flushNow()` MUST still send a genuinely changed pending viewport immediately, and MUST remain a no-op when no changed payload is pending.
+- **FR-185**: The duplicate guard MUST compare viewport semantic values (`x`, `y`, `zoom`) rather than object identity, because the app mutates viewport objects during interaction.
+- **FR-186**: Existing tail debounce and max-wait behavior for genuinely changing pan/zoom gestures MUST remain intact.
+- **FR-187**: `zoomCanvasAt()` MUST compute the next clamped viewport before mutating `viewport` and MUST compare it against the current viewport by semantic values (`x`, `y`, `zoom`).
+- **FR-188**: When the clamped zoom operation produces the same `x`, `y`, and `zoom`, `zoomCanvasAt()` MUST return before `recordLocalViewportEdit()`, `applyViewport()`, and `persistViewport()`.
+- **FR-189**: A real zoom change MUST continue to update the viewport, apply the stage/grid transform, record the local edit guard, and schedule persistence exactly as before.
+- **FR-190**: The no-op guard MUST preserve zoom anchoring math for changed zoom values and MUST NOT suppress pan or non-zoom viewport changes.
+- **FR-191**: The comparison MUST use numeric viewport fields, not object identity, so it works even when a fresh next viewport object is constructed.
+- **FR-192**: `createSocketReceiveDispatcher.handle()` MUST NOT call `JSON.parse()` synchronously for string WebSocket `message` data.
+- **FR-193**: The dispatcher MUST still expose the event kind in `ws_message` trace metadata for string messages without parsing the full payload.
+- **FR-194**: Full JSON parsing for string messages MUST happen only in the scheduled flush path or `flushNow()` path, before calling `receive()`.
+- **FR-195**: Coalescing MUST still collapse idempotent string-message kinds to the latest occurrence before parsing full payloads, so repeated `workspace_state` strings do not all pay full parse cost.
+- **FR-196**: Parsed payload inputs passed through `enqueue()` or direct object `handle()` calls MUST keep existing behavior and ordering semantics.
+- **FR-197**: Existing streamed-event ordering, bounded streamed-before-state behavior, parse/receive trace metadata, error isolation, and budget deferral semantics MUST remain intact.
+- **FR-198**: The UI trace profiler MUST expose an active-state query that returns true only while a trace capture is running.
+- **FR-199**: UI trace wiring MUST expose the active-state query to callers without forcing them to call `record()` just to discover trace state.
+- **FR-200**: `createSocketReceiveDispatcher()` MUST accept an optional trace-active predicate and MUST skip `onTrace` callback calls while it returns false.
+- **FR-201**: Dispatcher trace fields for `ws_message`, `ws_receive`, `ws_flush_start`, `ws_flush_defer`, and `ws_flush_end` MUST be constructed lazily only when tracing is active.
+- **FR-202**: When tracing is active, existing trace event kinds and sanitized field semantics MUST remain intact for the browser budget gate.
+- **FR-203**: If no trace-active predicate is supplied, dispatcher unit-test behavior MUST remain compatible with direct `onTrace` use.
+- **FR-204**: `createTerminalOutputBatcher()` MUST schedule at most one global flush callback for all pending windows in the same frame.
+- **FR-205**: Per-window chunk order, per-window write isolation, and `maxCharsPerFlush` chunk budgeting MUST remain unchanged.
+- **FR-206**: If a window still has chunks after one flush because of `maxCharsPerFlush`, the batcher MUST schedule exactly one follow-up global flush.
+- **FR-207**: `flushNow(windowId)` MUST still synchronously drain the selected window and stale scheduled global callbacks MUST no-op safely.
+- **FR-208**: `clear(windowId)`, `pendingCount()`, and `pendingWindowCount()` MUST continue to report/drop per-window state correctly.
+- **FR-209**: `createTerminalOutputBatcher()` MUST expose a bounded default maximum number of pending windows written by one scheduled flush.
+- **FR-210**: When more windows are pending than the per-frame window budget, one flush MUST write only the first budgeted windows in insertion order and MUST schedule exactly one follow-up global flush.
+- **FR-211**: Per-window chunk order, per-window isolation, and `maxCharsPerFlush` chunk budgeting MUST remain unchanged.
+- **FR-212**: `flushNow(windowId)` MUST still synchronously drain the selected window regardless of the per-frame window budget.
+- **FR-213**: `clear(windowId)`, stale scheduled frames, `pendingCount()`, and `pendingWindowCount()` MUST continue to behave correctly across follow-up frame scheduling.
+- **FR-214**: `createTerminalOutputBatcher()` MUST expose a bounded default aggregate character budget for one scheduled flush.
+- **FR-215**: When pending multi-window output would exceed the aggregate frame character budget, the flush MUST stop after the last budget-fitting window/chunk group and schedule exactly one shared follow-up flush.
+- **FR-216**: The aggregate budget MUST be soft for a single oversized chunk: chunks MUST NOT be split merely to satisfy the aggregate frame budget.
+- **FR-217**: Per-window ordering, per-window isolation, `maxCharsPerFlush`, `maxWindowsPerFlush`, `flushNow(windowId)`, `clear(windowId)`, `pendingCount()`, and `pendingWindowCount()` MUST remain intact.
+- **FR-218**: The default aggregate budget MUST prevent the Phase 45 default from multiplying to 8 × `DEFAULT_MAX_CHARS_PER_FLUSH` in one callback.
+- **FR-219**: The frontend MUST route non-immediate terminal `fitTerminal()` requests through a shared scheduler instead of creating one independent `requestAnimationFrame` callback per terminal window.
+- **FR-220**: The scheduler MUST bound the number of terminal fits performed in one scheduled frame and schedule exactly one follow-up frame while pending fits remain.
+- **FR-221**: Multiple pending fits for the same window MUST coalesce to one fit; if any request needs geometry persistence, the coalesced fit MUST preserve `persist=true`.
+- **FR-222**: Existing fit behavior MUST remain unchanged once a fit is executed: visibility gating, xterm activation sequence, geometry persistence, and viewport refresh semantics stay owned by `fitTerminal()` / existing callers.
+- **FR-223**: Host resize and render/maximized geometry fit paths MUST use the shared scheduler so resize/render fan-out no longer scales as one callback or one immediate fit per visible terminal in a single frame.
+- **FR-224**: The frontend MUST route routine terminal viewport refresh requests through a shared scheduler instead of storing one independent refresh frame per terminal runtime.
+- **FR-225**: The scheduler MUST coalesce multiple refresh requests for the same terminal window to one pending refresh.
+- **FR-226**: The scheduler MUST bound the number of `terminal.refresh()` calls performed in one scheduled frame and schedule exactly one follow-up frame while refreshable windows remain pending.
+- **FR-227**: If a window becomes ineligible before the shared refresh runs, the scheduler MUST mark that runtime as pending so the existing visible/rearm path can refresh it later without spinning.
+- **FR-228**: Immediate activation/snapshot recovery paths MAY keep using `forceTerminalViewportRefresh()` because those paths complete readiness or snapshot correctness; routine output/scroll/visibility refresh scheduling MUST use the shared budgeted path.
+- **FR-229**: `createTerminalOutputBatcher()` MUST allow callers to provide a write eligibility predicate evaluated before chunk selection, decode, merge, or `write()`.
+- **FR-230**: If a pending window is not eligible, a scheduled flush MUST leave that window's chunks queued, MUST NOT call `mergeChunks()` or `write()`, and MUST NOT spin by scheduling another frame solely for ineligible work.
+- **FR-231**: Eligible windows in the same flush MUST continue to drain within the existing per-window and aggregate frame budgets while ineligible windows remain queued.
+- **FR-232**: The batcher MUST expose a way to re-arm already queued output when a hidden terminal becomes visible, using the same budgeted scheduled flush path instead of a synchronous full drain.
+- **FR-233**: `app.js` MUST wire terminal output eligibility to the existing terminal viewport visibility predicate so project-tab hidden/minimized/tab-hidden terminals defer output writes, and hidden-to-visible transitions MUST re-arm pending terminal output before viewport activation.
+- **FR-234**: When a scheduled flush finds a pending terminal window ineligible for writes, the batcher MUST mark that window quiesced and leave its chunks queued.
+- **FR-235**: While a window is quiesced, additional `enqueue(windowId, text)` calls for that same window MUST NOT schedule another flush solely for that hidden work.
+- **FR-236**: Quiesced hidden windows MUST NOT block scheduling or draining for other pending windows that are write-eligible.
+- **FR-237**: `schedulePending(windowId)` MUST clear the quiesced state for that window and re-enter the normal budgeted scheduled flush path when queued chunks exist.
+- **FR-238**: `clear(windowId)` and `flushNow(windowId)` MUST clear any quiesced state for the selected window so stale hidden state cannot affect later output.
+- **FR-239**: `createTerminalOutputBatcher()` MUST drain queued chunks without calling `Array.prototype.shift()` on the pending chunk array.
+- **FR-240**: The head-index queue MUST preserve per-window chunk ordering, per-window isolation, `maxCharsPerFlush`, `maxWindowsPerFlush`, and `maxTotalCharsPerFlush` behavior.
+- **FR-241**: After chunks are consumed, the batcher MUST release consumed references by deleting empty entries or compacting the pending array when the consumed prefix is large enough.
+- **FR-242**: `pendingCount(windowId)`, `pendingCount()`, and `pendingWindowCount()` MUST report only unconsumed chunks.
+- **FR-243**: `flushNow(windowId)`, `clear(windowId)`, quiesced hidden windows, and `schedulePending(windowId)` MUST continue to behave as in Phases 49-50.
+- **FR-244**: `renderWorkspace()` MUST NOT call `requestAnimationFrame()` directly for maximized viewport sync on every unchanged `workspace_state`.
+- **FR-245**: Maximized viewport sync scheduling MUST coalesce duplicate requests so at most one sync frame is pending at a time.
+- **FR-246**: Full workspace reconciliation, unchanged workspace-state fast path, and host resize fan-out MUST all preserve the existing maximized local-fill semantics and MUST NOT persist maximized geometry back to the backend from this sync path.
+- **FR-247**: The coalesced sync MUST continue to call the existing maximized sync body so terminal maximized windows still route visual fits through the shared terminal fit scheduler when their local fill actually changes.
+- **FR-248**: Removing or changing maximized state MUST leave no stale pending-frame handle that suppresses a later valid sync request.
+- **FR-249**: `renderWorkspace()` MUST compare the current viewport with the result of `viewportSyncState.applyServerViewport()` before calling `applyViewport()`, and MUST also know whether the viewport DOM has ever been applied.
+- **FR-250**: If the applied server viewport values are unchanged and the viewport DOM has already been applied, `renderWorkspace()` MUST keep the viewport state current but MUST NOT call `applyViewport()`, reset the raster timer, rewrite the grid, or emit an apply-viewport trace.
+- **FR-251**: If the applied server viewport values differ, or if this is the first viewport DOM application, `renderWorkspace()` MUST assign the new viewport before calling `applyViewport()` and MUST preserve the existing workspace window fast path ordering.
+- **FR-252**: Local pan/zoom paths MUST continue to call `applyViewport()` immediately after local viewport changes and continue to use the existing no-op guard for clamped zoom.
+- **FR-253**: Maximized window sync scheduling MUST remain available after the viewport no-op guard, so unchanged workspace renders with visible maximized windows still enter the Phase 52 coalesced scheduler when needed.
+- **FR-254**: `ensureWindow()` MUST compute `windowElementRenderKey(windowData)` at most once per invocation.
+- **FR-255**: When a mounted window changes, `ensureWindow()` MUST store the previously computed `nextWindowElementKey` after DOM/status normalization instead of recomputing the key.
+- **FR-256**: The unchanged per-window key guard MUST continue to return before title, role badge, tab strip, class/style/status, and terminal fit work.
+- **FR-257**: Changed windows MUST preserve the existing order: compute key, pass the guard, update DOM/status/fit inputs, then store the computed key.
+- **FR-258**: The key contents and maximized-fill semantics MUST remain unchanged; Phase 54 only removes duplicate key computation.
+- **FR-259**: `renderWindowList()` MUST check `windowListOpen` and return from the closed state before calling `windowListRenderKey()`.
+- **FR-260**: The closed fast path MUST still hide `windowListPanel`, set `windowListButton` `aria-expanded="false"`, and reset the cached render key to a stable closed sentinel so a later open forces a fresh render.
+- **FR-261**: When `windowListOpen` is true, `renderWindowList()` MUST continue to compute `windowListRenderKey()` and reuse the existing unchanged-key guard before rebuilding the list DOM.
+- **FR-262**: Opening the Window List after closed-state workspace updates MUST render from the latest `activeWorkspace()` and `windowListEntries`, not from a stale closed key.
+- **FR-263**: Closing the Window List because there is no active project tab MUST still clear `windowListEntries` and leave the panel hidden without performing window-list key generation.
+- **FR-264**: `renderAppState()` MUST NOT compare Board workspace id arrays with `JSON.stringify()` in the workspace-state hot path.
+- **FR-265**: Active Work projection ids MUST be derived and cached when `active_work_projection` events arrive, then reused by `deriveCurrentProjectWorkspaceIds()` during later workspace renders.
+- **FR-266**: Board workspace id sync MUST compare a stable key and call `refreshBoardCurrentWorkspaceId()` only when the effective id set changes.
+- **FR-267**: When there are no cached active Work ids, `deriveCurrentProjectWorkspaceIds()` MUST preserve the existing workspace agent fallback and active status filter.
+- **FR-268**: Board composer, render, and load paths MUST continue to receive the current workspace id array so audience selection behavior is unchanged.
+- **FR-269**: `workspaceWindowsRenderKey()` MUST NOT call `JSON.stringify()` in the workspace-state hot path.
+- **FR-270**: `workspaceWindowsRenderKey()` MUST avoid `windows.map()` / nested object construction for key generation and instead append primitive fields directly into a stable key buffer.
+- **FR-271**: The generated key MUST continue to include active tab identity, active workspace window ids, all mounted project window ids, and every window shell field currently used by the reconciliation guard.
+- **FR-272**: The generated key MUST continue to ignore viewport-only state so Phase 53's viewport no-op path and Phase 52's maximized sync fast path remain effective.
+- **FR-273**: Full workspace reconciliation, stale mounted-window cleanup, tab-group visibility, geometry persistence, focus activation, and maximized-fill semantics MUST remain unchanged; Phase 57 changes only the internal key construction method.
+- **FR-274**: `renderWorkspace()` MUST NOT build active workspace ids with `workspace.windows.map(...)` before visibility classification.
+- **FR-275**: `renderWorkspace()` MUST build active workspace window ids with a direct loop into a `Set` and reuse that same set for topmost focus checks.
+- **FR-276**: `renderWorkspace()` MUST pass active and all-project window id sets to `classifyProjectWindowVisibility()` so the classifier does not rebuild those sets on the workspace reconciliation hot path.
+- **FR-277**: `classifyProjectWindowVisibility()` MUST preserve its existing array input contract for other callers while using provided set inputs directly when present.
+- **FR-278**: Hidden-vs-removed classification, stale mounted window cleanup, inactive project terminal retention, visible window transitions, focus reset, and terminal activation semantics MUST remain unchanged.
+- **FR-279**: `projectTabsRenderKey()` MUST NOT call `JSON.stringify()` in the `workspace_state` hot path.
+- **FR-280**: `projectTabsRenderKey()` MUST avoid `tabs.map()` and nested object construction for key generation.
+- **FR-281**: The generated key MUST continue to include `active_tab_id` and each tab's `id`, `title`, and `project_root` in tab order.
+- **FR-282**: The generated key MUST continue to ignore workspace geometry, window contents, viewport, runtime status, and terminal output so non-tab updates do not redraw the Project Tabs shell.
+- **FR-283**: `renderAppState()` Project Tabs gating, `renderProjectTabs()` DOM behavior, tab switching, empty-tab rendering, and project-tab health/activity indicators MUST remain unchanged.
+- **FR-284**: `renderAppState()` MUST resolve `activeProjectTab()` once for the static project chrome / workspace render pass and pass that tab to Project Picker, action availability, Project Onboarding, and Workspace rendering.
+- **FR-285**: `projectPickerRenderKey()` and `actionAvailabilityRenderKey()` MUST accept the already-resolved active tab so the workspace-state hot path does not re-scan `appState.tabs` for those keys.
+- **FR-286**: `projectPickerRenderKey()` MUST NOT call `JSON.stringify()` and MUST preserve the existing key inputs: picker visibility, `projectError`, and the Recent Projects key only while the picker is visible.
+- **FR-287**: `projectOnboardingRenderKey()` MUST NOT call `JSON.stringify()` and MUST preserve the existing key inputs: visible state, tab `kind`, and `project_root` while visible.
+- **FR-288**: Direct non-hot-path calls such as `project_open_error` handling MUST remain compatible and still render from the current active tab when no tab argument is supplied.
+- **FR-289**: Project Picker visibility/error rendering, action disabled state, Window List closed reset, Project Onboarding copy, workspace rendering, and Board workspace id sync MUST remain unchanged.
+- **FR-365**: The Index Search tab MUST show an abnormal-first health summary near the search controls. The summary surfaces ready scope count plus warning/error scope names only; detailed per-cell metadata and Rebuild actions remain Health-tab-only.
+- **FR-366**: The Search tab MUST remain usable while project index health is `repair_required`, `repairing`, or `error`. Degraded health is represented as an inline warning with a Health tab action, not by disabling scopes, hiding results, or showing modal/alert-style interruption.
+- **FR-367**: Index empty states MUST use concise state-and-next-action copy. The Index window MUST NOT offer an Open Project call-to-action when project context is unavailable.
+- **FR-368**: The Health tab MUST show compact summary cards above the existing health table. The table remains the source of truth for scope/worktree detail and Rebuild controls.
+- **FR-369**: When Health data is unavailable for a known project root, the empty state MUST include a Refresh status action. When no project root is available, the empty state remains informational and MUST NOT send refresh or open-project actions.
+- **FR-370**: The UI refinement MUST use Operator Design System tokens and existing Index/Settings frontend surfaces; no backend protocol or Rust status serialization changes are in scope.
+- **FR-371**: Project Index の background bootstrap / auto-repair / search auto-build は、同一 repo で重い embedding/index runner を原則 1 本だけ実行しなければならない。後続要求は重複起動せず、同一 job へ合流するか queue される。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-372**: repo-shared scope (`issues`, `specs`, `memory`, `discussions`, `board`, `works`) の repair は、異なる `.intake-*` / worktree から要求されても repo 単位で single-flight 化されなければならない。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-373**: worktree-scoped scope (`files`, `files-docs`) の repair は、repo 予算内で直列化され、同一 `(scope, worktree_hash)` の重複要求は coalesce されなければならない。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-374**: `search` JSON operation / agent-facing `gwt-search` の `auto_build=true` 経路は、scope 数に比例して無制限に Python runner を fanout してはならない。必要な repair がある場合は runner 予算に従って待機し、検索結果の正確性を優先する。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-375**: runner 予算待ちの検索は、古い index で黙って成功してはならない。待機後に最新 repair 済み index で検索するか、timeout 時に明示的な retry 可能エラーを返す。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-376**: background runner は user-facing 操作性を優先し、GUI / agent input / terminal output の hot path を HOT 化させない。初回 index や repair の完了時間が伸びることは許容する。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-377**: Launch Wizard / Start Work / Workspace resume / intake cleanup の hot path は、branch / session 数に比例して `rev-parse`, `show-ref`, `status` を連打してはならない。既存の tab-level main-worktree-root cache と bulk ref lookup を優先して使う。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-378**: CPU diagnostics と project logs は、active Python runner 数、queued/coalesced runner job 数、Git spawn budget の主要カウンタを smoke verification で確認できる粒度で記録しなければならない。（原典注記・Phase 70 冒頭：「Phase 69 の FR-371〜FR-378 と T-IDX-370〜T-IDX-380 は当時の設計・未実装履歴として 残す。本 Phase はその目的を継承し、2026-07-15 の実機調査で判明した cross-process、 cross-repo、crash safety の不足を補う。両者が競合する場合は Phase 70 を優先する。」）
+- **FR-379**: model をロードする、または index へ書き込む heavy runner は repo、worktree、 GUI、CLI、Agent processを越えて host 全体で最大1 logical runner treeとする。
+- **FR-380**: `~/.gwt/runtime/index-coordinator/` 配下の kernel-mediated file lock と versioned ticketで cross-process 調整する。ticket / JSON state は診断用であり、排他の真実は kernel lockとする。
+- **FR-381**: venv launcher、native Python child、その子孫を1 logical runner treeとして 所有・計測・終了する。
+- **FR-382**: repo-shared key は `(repo_hash, scope)`、worktree key は `(repo_hash, scope, worktree_hash)` とする。fingerprintは keyに含めず最新状態へ coalesceし、caller離脱と shared job cancellationを分離する。
+- **FR-383**: priority は interactive search、manual rebuild、background bootstrap / repair の順、同一 priorityは受付順とする。PID と process start identityで stale ownerを判定する。
+- **FR-384**: runner は controlled one-shot とし、versioned batch requestで複数scopeの repair と searchを1 process / 1 model loadで実行する。既存 actionは互換 wrapperとして残す。
+- **FR-385**: ML / numeric library import 前に thread環境を設定する。backgroundは intra-op 最大2、interactiveは最大4、inter-opは1、tokenizer並列は無効とする。backgroundは Windows Below Normal または Unix nice 10 とし、対応環境では affinityも適用する。
+- **FR-386**: Rust側は child handleを保持し、stdout / stderrを実行中にdrainする。終了時は 協調停止を最大5秒待ち、その後 Windows Job Object または Unix process group単位で process treeを終了する。
+- **FR-387**: healthy / stale scopeは verified active generationから検索する。成功 payloadへ 加算的に `stale_scopes` と `refresh_queued` を追加し、refreshをsingle-flight化する。
+- **FR-388**: missing / corrupt scopeは最大30秒 repairを待つ。未完了時は終了コード75と `error_code=INDEX_NOT_READY`、`retryable=true`、`reason`、`waited_ms`、 `retry_after_ms`、`affected_scopes` を返す。
+- **FR-389**: background embeddingは最大16 documentごとにcheckpointする。interactive request待機時は batch境界で heavy slotを解放し、continuationを再queueする。
+- **FR-390**: rebuildは別 staging generationへ構築し、source / model / schema / document count / smoke検証後に `active.json` を atomic replaceする。live DBの resetは禁止し、 active、直前healthy、最新resumable stagingを保持し、放棄後24時間を超えたものだけGCする。
+- **FR-391**: stable ID と content hashで追加・変更・削除を判定し、未変更embeddingを 再利用する。full rebuildは missing、corrupt、model / schema incompatibility、明示的 manual forceに限定する。
+- **FR-392**: lock順は target job、host-wide heavy、active generationの順に固定する。 target / heavy / publish取得後に TTL、fingerprint、manifest、healthを再検証し、先行jobが 完成済みならskipする。status / probeは heavy lock取得中に実行しない。
+- **FR-393**: successful probeを runner hash、requirements hash、venv / Python identity単位で 24時間永続cacheする。key変更または失敗時だけ再probeする。all-worktree statusは1 batch actionで処理する。
+- **FR-394**: Issue remote refreshを repo単位でsingle-flight化し、lock取得後にTTLとsource fingerprintを再確認する。search hot pathからremote GitHub accessを行わない。
+- **FR-395**: Git情報を操作単位の repo snapshotとして集約し、root、common dir、worktree list、bulk refsを各最大1回とする。statusはworktree単位で10秒cacheし、同時2件以下とする。
+- **FR-396**: health pollerは coordinator登録済みPIDとancestryだけを通常refreshし、全OS process reconciliationは60秒ごとに制限する。状態変化時または15秒heartbeat時だけ broadcastし、subscriberが無い場合は送信しない。
+- **FR-397**: diagnosticsとproject logへ logical runner ID、target、state、priority、CPU / memory / thread budget、generation、Git spawn count、poll durationを記録する。
+- **FR-398**: batch protocol、success payload、status payloadはversionedかつ加算的にする。 legacy action / indexを直ちに削除せず lazy migrationし、upgrade時の一斉rebuildを禁止する。
+- **FR-399**: `search-multi` はprecomputed query embeddingをChromaへ渡す境界で各scalarを Python native finite `float`へ正規化する。document embedding pathは既存Chroma変換を維持し、 全documentへの追加Python allocationを導入しない。
+- **FR-400**: `search-multi` のscope query exceptionは再度scope healthを確認する。storeが healthyならtop-level typed `SEARCH_FAILED`としてbounded/redacted errorを返し、missingまたは corruptが確認された場合だけscope stateへ分類する。query vector全体をdiagnosticへ展開しない。
+- **FR-401**: GUI Project Index searchはsurface-local latest-only single-flightを持つ。 request IDでcurrent responseだけを適用し、in-flight中の変更は最新signature 1件へ上書きし、 completion後に一度だけ送る。legacy wire shapeは変更しない。
+- **FR-402**: discussions semantic index は同じ日付付き proposal から複数 chunk を生成する場合、各 chunk に安定かつ一意な record ID を割り当てる。単一 chunk の既存 ID 形式は維持する。
+- **FR-403**: GUI hook front-door は managed hook assets と daemon endpoint の同期準備だけを行い、server listener / browser URL の公開前に Project Index bootstrap、GitHub Issue cache refresh、embedding repair を実行してはならない。Project Index startup は既存の background ProjectIndexBootstrapService を唯一の GUI owner とする。
+- **FR-404**: Canonical semantic search with blocking automatic build disabled must enqueue host-coordinated repair for missing/corrupt targets before returning typed `INDEX_NOT_READY`. It must preserve the current single-heavy-owner and stale-while-revalidate contracts.
+- **FR-405**: Interactive search subprocesses must use the shared process lifecycle boundary with a 30-second deadline, captured output, no terminal forwarding, and process-tree termination/reaping on timeout or cancellation. Spawn, transport, timeout, and unstructured termination map to retryable `SEARCH_UNAVAILABLE`.
+- **FR-406**: Failure classification must parse structured stdout before stderr progress. `SEARCH_FAILED` is reserved for a structured, healthy-store, non-retryable query failure and must not queue repair.
+- **FR-407**: The canonical result contract must allow a consumer to preserve cache-backed/local exact results while carrying only typed availability metadata. Raw runner diagnostics remain internal. Existing legacy actions and clients remain compatible.
+- **FR-408**: Files / FilesDocs をrepo-scoped immutable Canonical Base Snapshotとworktree-scoped immutable Overlayへ分離し、Worktree Viewがexact pairをpinする。global base pointerの更新だけで既存viewを切り替えない。
+- **FR-409**: Base / Overlay / View descriptorはlayout schema、index schema、scope、source identity、model contract、document contract、manifest digest、writer protocolを持つ。互換性が一致しないartifactを同じviewまたはCAS reuseへ混在させない。
+- **FR-410**: Embedding CAS keyはembedding contractとexact final model input bytesのfull digestとする。truncated raw file hash、mtime、sizeだけをvector identityに使わない。CASはbuild専用でありsearch corpusとして直接queryしない。
+- **FR-411**: Overlayはlogical path単位のupsertとtombstoneを保持する。deleteはtombstone、renameは旧path tombstone + 新path upsert、scope移動は旧scope shadow + 新scope upsertとして扱う。
+- **FR-412**: Files / FilesDocs のbase / overlay pairとcomplete Shadow Setを1つのWorktree View descriptorに束ね、checksum検証後にheadをatomic replaceする。generation外manifest / metaは再生成可能なprojectionとする。
+- **FR-413**: Searchはoverlayをauthoritativeとし、Shadow Setでbase候補を除外した後にraw distanceでunion / dedup / stable sortする。shadowされたbase top-kはprogressive bounded backfillし、match modeとdistance roundingはunion後に適用する。
+- **FR-414**: Refresh Brokerをrefresh admissionの唯一のownerとする。base target keyはrepo / scope、overlay target keyはrepo / scope / worktreeとし、fingerprintをkeyへ含めずlatest Desired Snapshotへcoalesceする。
+- **FR-415**: background dirty intentは最後の変更から30秒quiet後にadmitする。quiet中はdeadlineとepochだけを更新し、running中はfollow-up stateを1件だけ保持する。interactive / manualは同target jobへjoin / elevateしてquietを前倒しできる。
+- **FR-416**: startup / FrontendReadyはmodel-free statusとrepo base admissionだけ、Agent launchはoverlay registrationだけを行う。status / probeはread-onlyとし、search / manual / repair / watcherを含む全entrypointはRefresh Broker経由とする。
+- **FR-417**: document build、query searchを問わずmodel loadまたはencodeを行うprocessはPhase 70 host-wide heavy leaseとpriority ticketを取得する。`search-multi` のquery encodeを例外にしない。
+- **FR-418**: background buildは最大16 document quantumでcheckpointとhigher-priority確認を行い、interactive pending時にCAS / staging progressを確定してheavy leaseを返す。search完了後はimmutable snapshotから再開する。
+- **FR-419**: Phase 71 layoutはlegacy per-worktree path外へadditiveに保存する。既存action / argvはlegacy semanticsを維持し、v2は新protocolまたは明示layout versionでのみ起動する。probe responseへのcapability追加はadditiveとする。
+- **FR-420**: migrationはlegacy serving、snapshot、base staged、overlay staged、verified、dual activeの順とし、cutover前failure / source driftではlegacyまたは既存viewを維持する。unfingerprinted legacy vectorをcanonical CASへpromotionしない。
+- **FR-421**: Reader fallbackはcompatible active view、compatible previous view、compatible healthy legacy、typed not-readyの順とする。baseだけ、overlayだけ、異なるcontractのpairを部分提供しない。corrupt artifactはhead修復後にquarantineする。
+- **FR-422**: GC mark setは全headのactive / previous closure、live reader lease、live migration / continuationから導出する。reachable artifactは削除禁止とし、mutable refcountを唯一の真実にしない。hard disk capはreachable dataを破壊せずdiagnostic pressureを返す。
+- **FR-423**: worktree削除はgraceとlease確認後にview / overlayを削除できるがshared base / CASはreachabilityで判定する。live worktreeのlegacy indexはexplicit purgeまたはmin-supported-version gateまで自動削除しない。
+- **FR-424**: immutable source snapshotをrunner inputとし、live worktreeをbuild中に読み続けない。publish時にDesired Snapshotが変わっていればheadを切り替えず、完成済みCAS entryを保持してfollow-upを1件だけscheduleする。
+- **FR-425**: diagnosticsはdirty event / target、quiet reset、admitted / coalesced / follow-up refresh、queue depth、heavy owner、yield / preemption、requested / computed / cache-hit embedding、base / overlay / tombstone count、GUI dispatch / search latencyをcross-platformで報告する。Windowsでは`ps`依存を使用しない。
+- **FR-426**: Files と FilesDocs は同じdelivery sliceでv2へ移行する。片方をlegacy eager pathに残してworktree fan-outを温存する中間releaseを作らない。
+
+- **FR-6956**: A failed background refresh must retain its pending intent and diagnostic but must not automatically claim the same immutable input again. A changed source snapshot or explicit manual/interactive request can restore admission. A newer unchanged epoch alone cannot restore it. A new input arriving while a claim fails must remain eligible.
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **FR-427**: 検索の「意味で探す」の基盤は、現行のままローカルとする。意味検索の埋め込みは現行実装のまま端末ローカルで作る（モデルは intfloat/multilingual-e5-base、ベクトルの置き場は ChromaDB のローカル保存（chroma.sqlite3）で、書き込みは Python ランナー経由）。外部の埋め込み API は使わず、プロジェクトの内容を外部へ送らない（#7007 項目184。項目15の基盤の確定）
+
+### 2026-06-17 Cross-reference: `works` semantic scope（SPEC-2359 US-80/US-81、原典の ID なしの箇条）
+
+- **FR-428**: SPEC-2359 の Start Work 重複作業検出（intake prompt + advisory）を支えるため、本検索基盤に新しい索引 scope `works` を追加する。（原典 2026-06-17 Cross-reference: `works` semantic scope の導入文、元は ID なし）
+- **FR-429**: 索引対象: 全 Work（incomplete だけでなく completed / discarded を含む）。document は Work の title + intent + summary + owner + branch + linked PR / Issue を結合したテキスト。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 1 項、元は ID なし）
+- **FR-430**: クエリ: `search` operation が `scopes:["works"]` を受け付け、既存 scope と同様に multilingual-e5 で意味検索する。Start Work の初回プロンプト、および起動後にエージェントが設定した intent をクエリとして用いる。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 2 項、元は ID なし）
+- **FR-431**: 索引寿命: Work の archival / pruning（Active→30日 Archived→60日 Deleted）で worktree が削除されても、`works` scope は検索可能な痕跡を保持する。索引寿命を worktree 寿命から切り離す。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 3 項、元は ID なし）
+- **FR-432**: バックフィル: `works` scope 初回ビルド時に既存 `work_items.json`（completed / discarded 含む）を document に畳み込む。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 4 項、元は ID なし）
+- **FR-433**: 非機能制約: advisory は非ブロック（global tool lock にしない、memory 2026-05-12）。誤検出抑制のため distance 閾値で strong match のみ提示する。（原典 2026-06-17 Cross-reference: `works` semantic scope の第 5 項、元は ID なし）
+
+## 受け入れ基準
+
+- **AC-001**: `gwt-search` ドキュメントがファイル検索コントラクトとして `search-files` / `index-files` を参照する。（原典 SC-001）
+- **AC-002**: `index-issues` のコマンド例が `--project-root "$GWT_PROJECT_ROOT"` を含む。（原典 SC-002）
+- **AC-003**: 共有ランナーまたは管理対象 venv を削除して gwt を再起動すると、ランタイムの自己修復がトリガされる。（原典 SC-003）
+- **AC-004**: Windows において動作する Python エントリポイントが Python 3.10+ を報告する場合に受け入れられる。（原典 SC-004）
+- **AC-005**: 壊れているか古すぎる Python 候補のみが存在する場合、ランタイム失敗の詳細を表面化する。（原典 SC-005）
+- **AC-006**: 適切な Python が利用できない場合、インストールガイダンスを表面化する。（原典 SC-006）
+- **AC-007**: `gwt-project-search` が正規スラッシュコマンドとして利用可能である。（原典 SC-007）
+- **AC-008**: `gwt-file-search` のアセットが配布に含まれない。（原典 SC-008）
+- **AC-009**: 実装ファイルコレクションからスキルアセット等が除外される。（原典 SC-009）
+- **AC-010**: `search-files` が実装ファイルを返し、`search-files-docs` がドキュメントを返す。（原典 SC-010）
+- **AC-011**: runner を削除して再起動すると自動再作成される。（原典 SC-011）
+- **AC-012**: venv を削除または破損させて再起動すると自動修復される。（原典 SC-012）
+- **AC-013**: Windows Store / launcher の Python が受け入れられる。（原典 SC-013）
+- **AC-014**: 古すぎる Python 候補しかない場合、ランタイム問題を正確に報告する。（原典 SC-014）
+- **AC-015**: Python 候補が存在しない場合、インストール方法を説明する。（原典 SC-015）
+- **AC-016**: レガシー `$WORKTREE/.gwt/index/` が自動削除される。（原典 SC-016）
+- **AC-017**: インデックスなしの新規シェルで `search-files` を実行すると自動ビルドが行われ成功する。（原典 SC-017）
+- **AC-018**: SPEC cache 更新後に次の `gwt-spec-search` クエリが repo-scoped SPEC index から新しい内容を返す。（原典 SC-018）
+- **AC-019**: bootstrap/reconcile で孤立 index ディレクトリが削除される。（原典 SC-019）
+- **AC-020**: Issue インデックスリフレッシュが非同期で起動をブロックしない。（原典 SC-020）
+- **AC-021**: 並行 runner プロセスが flock で直列化される。（原典 SC-021）
+- **AC-022**: repo-scoped `specs/` DB が存在しなくても issue cache から `search-specs` が SPEC を返す。（原典 SC-022）
+- **AC-023**: plain Issue と `gwt-spec` Issue が混在していても SPEC index は `gwt-spec` のみ取り込む。（原典 SC-023）
+- **AC-024**: bootstrap/reconcile で live worktree 配下に残るレガシー `specs/` と `manifest-specs.json` が削除される。（原典 SC-024）
+- **AC-025**: sqlite だけ存在し `files_code` 件数 0 の壊れた index に対して、`search-files` は silent empty success を返さず修復または明示的エラーに進む。（原典 SC-025）
+- **AC-026**: `status` が `healthy=false` と `repair_required=true` を scope ごとに返す。（原典 SC-026）
+- **AC-027**: `files` が healthy でも `files-docs` が欠落している場合、partial unhealthy として報告される。（原典 SC-027）
+- **AC-028**: owner artifact に stale TUI crate 実装ファイル参照が残らない。（原典 SC-028）
+- **AC-029**: gwt index status と gwt index rebuild --scope files-docs を実行すると、~/.gwt/projects/<repo-hash>/logs/gwt.log.YYYY-MM-DD に project_index_status / project_index_rebuild / project_index_runner_progress の JSONL event が残り、同じ実行で index.log への新規追記は発生しない。（原典 SC-029）
+- **AC-030**: SPEC manifest より Chroma record 数が少ない破損状態では `gwt index status` が `specs` を `count_mismatch` / `repair_required=true` として報告し、manifest より多い chunked record は healthy のまま扱う。（原典 SC-030）
+- **AC-031**: 不健全 scope を仕掛けたリポジトリで GUI を起動すると、上部 badge が `Index: repairing` (黄+spinner) → 完了で `Index: ready` (緑) に遷移する。（原典 SC-031）
+- **AC-032**: 自動 rebuild が失敗するケース（disk full / ChromaDB 構築エラー等）で GUI を起動すると、`Index: error` (赤) に遷移し、click で Settings.Index が開き手動リトライできる。（原典 SC-032）
+- **AC-033**: Settings の `Index` タブで `scope × worktree` テーブルが描画され、scope 単位および worktree 単位の `Rebuild` で個別修復が走る。rebuild 完了は WebSocket 経由でテーブル更新に反映される。（原典 SC-033）
+- **AC-034**: 複数 worktree の片方だけが `files` / `files-docs` 不健全のとき、worktree タブの dot indicator が当該 worktree のみ赤になる。`issues` / `specs` のみ不健全のときはどの worktree タブにも dot を出さない。Superseded by SPEC-2013 SC-008: Index health ready/repairing/error must not affect the project-tab Agent activity dot.（原典 SC-034）
+- **AC-035**: 上部 badge を click すると、状態が `repair_required` / `error` / `repairing` のどれであっても Settings.Index タブが直接開く。（原典 SC-035）
+- **AC-036**: Add Window modal と command palette から Index window を開け、Settings ウィンドウには Index tab が残らない。（原典 SC-036）（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **AC-037**: `search_project_index` request が `board` と `files-docs` scope を含めて deserialize され、result event は typed target (`issue` / `spec` / `lesson` / `board` / `file`) を serialize する。（原典 SC-037）
+- **AC-038**: `search-board` は Board coordination history から entry を index/search し、status payload は `board` scope health を返す。（原典 SC-038）
+- **AC-039**: Index Health tab は `board` row を含む repo-shared scopes と per-worktree `files` / `files-docs` を同じ table で表示し、Rebuild 操作を dispatch できる。（原典 SC-039）
+- **AC-040**: フロントエンド bundle は `search_project_index` / `project_index_search_results` / dedicated `index-search-root` を含み、`buildSettingsTab("index"` を含まない。（原典 SC-040）
+- **AC-041**: 複数repoを含む同時10要求で heavy owner、encode、generation publishの同時数が それぞれ1を超えない。（原典 SC-041）
+- **AC-042**: Windows実機で CPU 220% / 420%、thread 2 / 4、inter-op 1、RSS 2.5 GiB、 private memory 5 GiBの各hard gateを満たす。（原典 SC-042）
+- **AC-043**: 8-scope agent searchが1 runner tree、1 model load、1 query encodeで完了する。（原典 SC-043）
+- **AC-044**: background中のforegroundがp95 2秒 / 最大5秒でslotを取得し、backgroundが checkpointから再開する。ready search は cold 25 秒 / warm 8 秒を満たす（Issue #4698）。（原典 SC-044）
+- **AC-045**: stale searchは鮮度情報付き結果を返し、missing / corrupt timeoutは30〜31秒で 終了コード75のretryable errorを返してsilent empty successを発生させない。（原典 SC-045）
+- **AC-046**: build / publish境界のkill、disk full、source変更、owner crash後も直前のhealthy generationを検索できる。（原典 SC-046）
+- **AC-047**: sourceの一部変更では変更recordだけを再embeddingし、full rebuildをFR-391の 許可条件に限定する。（原典 SC-047）
+- **AC-048**: probe、all-worktree status、Issue refreshの同時要求で重複Python / remote処理を 起動しない。（原典 SC-048）
+- **AC-049**: Wizard、Start Work、Workspace resumeでFR-395のGit process上限を満たす。（原典 SC-049）
+- **AC-050**: 15分soakでterminal input / echoがp95 100 ms / p99 250 ms / 最大1秒、 `SelectProjectTab`がp95 500 ms / 最大2秒を満たし、WebSocket disconnect、lossless drop、orphan runner、破損したactive generationが0件である。（原典 SC-050）
+- **AC-051**: runtime pollがp95 50 ms / 最大100 msで、Windows diagnosticsがlauncherと native childを1 logical jobとして正しく集計する。（原典 SC-051）
+- **AC-052**: legacy indexを検索可能なままlazy migrationし、起動直後の一斉rebuildがない。（原典 SC-052）
+- **AC-053**: real NumPy scalar fixtureを使う2-scope `search-multi`が1 query encodeで成功し、 precomputed query embeddingの全scalarがnative `float`である。（原典 SC-053）
+- **AC-054**: healthy storeへinjected query failureを与えても`corrupt`/`INDEX_NOT_READY`にならず、 error reasonは固定上限内でvector値を列挙しない。（原典 SC-054）
+- **AC-055**: held first search中のA→B→C deterministic frontend testでbackend sendはAとCの2件、 visible resultはCだけになる。（原典 SC-055）
+- **AC-056**: real runner smoke、Python focused/full、frontend focused/full、SPEC #3170 combined-load Playwrightとfresh GUI確認がPASSする。（原典 SC-056）
+- **AC-057**: 長い Discussion TODO 内に同一の見出しだけを持つ chunk が複数あっても Chroma upsert に duplicate ID を渡さず、discussions index の rebuild と search が成功する。（原典 SC-057）
+- **AC-058**: cold isolated HOME で remote Issue refresh が遅延しても、browser URL と HTTP 200 はその remote latency から独立して先に利用可能になる。（原典 SC-058）
+- **AC-059**: managed hook assets と daemon endpoint の front-door 契約、frontend-ready 後の background index status / refresh、remote failure の fail-open warning は維持される。（原典 SC-059）
+- **AC-060**: Given an Issue or SPEC scope is missing or corrupt and the caller disables blocking automatic build, when canonical semantic search runs, then coordinated repair is queued before typed retryable `INDEX_NOT_READY` is returned; the call does not wait for repair and does not report silent empty success.（原典 AS-19.1 (US-12)）
+- **AC-061**: Given the interactive runner cannot spawn, its transport is unavailable, it emits no structured terminal outcome, or it exceeds 30 seconds, when the attempt completes, then the entire process tree is terminated and reaped and the consumer receives typed retryable `SEARCH_UNAVAILABLE`. A healthy-store query failure remains typed non-retryable `SEARCH_FAILED` and never starts repair.（原典 AS-19.2 (US-12)）
+- **AC-062**: Given a runner exits non-zero after emitting progress on stderr and a structured diagnostic on stdout, when the result is classified, then structured stdout is authoritative and bounded backend diagnostics remain available for logs; progress text is not promoted into a user-facing protocol field.（原典 AS-19.3 (US-12)）
+- **AS-20**: F records の同一 canonical tree と N worktree を初期化したとき、base embedding compute は1回であり、identical worktree の overlay compute は0である。各 worktree が1件だけ異なる場合の総 compute は unique base inputs と unique overlay inputs の和に比例し、N × F にならない。（原典 AS-20 — Shared base cost）
+- **AS-21**: 別 worktree、別 path、または後続 generation が同じ exact embedding input を要求したとき、compatible Embedding CAS entry を再利用する。path を含む payload が変わる rename は別 input として扱う。（原典 AS-21 — Exact payload reuse）
+- **AS-22**: base file を削除すると tombstone が旧 path を完全に隠す。rename は旧 path tombstone と新 path upsertとして atomic view に公開され、旧 path は結果へ戻らない。（原典 AS-22 — Delete and rename）
+- **AS-23**: file policy により record が Files と FilesDocs の間を移動しても、両 scope は同じ Worktree View head で切り替わり、二重結果または一時的欠落を公開しない。（原典 AS-23 — Scope movement atomicity）
+- **AS-24**: query embedding は1回だけ計算し、overlay と pinned base を同じ raw distance contract で検索する。完全な Shadow Set で base を除外し、必要件数が揃うまで base candidate を有界に backfillし、union後に match mode、dedup、ranking、limit、最終 distance rounding を適用する。（原典 AS-24 — Search merge correctness）
+- **AS-25**: canonical ref が移動して新 base が公開されても、既存 Worktree View は rebase が verified になるまで旧 base generation を pin し、base と overlay の incompatible pair を混在させない。（原典 AS-25 — Pinned base stability）
+- **AS-26**: staging、base publish、overlay publish、view head replace の各境界で crash、disk full、corrupt artifact が発生しても partial viewを公開しない。reader は compatible active view、previous view、healthy legacy index、typed `INDEX_NOT_READY` の順に選択する。（原典 AS-26 — Crash and corruption fallback）
+- **AS-27**: pre-Phase-71 binary と Phase-71 binary が同じ repo / runtime を利用しても、legacy action は legacy layout semantics を維持し、v2 は明示 protocol のみで有効になる。旧 reader は v2 headをdowngradeせず、新 reader は incompatible viewをopen/resetしない。（原典 AS-27 — Mixed-version safety）
+- **AS-28**: active / previous view、その base / overlay closure、reader lease、migration / continuation が参照する artifact は年齢や disk pressureで削除しない。unreferenced staging / quarantine だけをTTL後に削除し、Windows delete failure は後続 sweep で再試行する。（原典 AS-28 — Reachability GC）
+- **AS-29**: 同一 target へ quiet period 中または running 中に多数の変更が到着しても、target state は1件に畳まれ、running 中は follow-up dirty state 1件だけを保持する。event ごとの runner、thread、queue entryを作らない。（原典 AS-29 — Edit storm coalescing）
+- **AS-30**: build と `search-multi` が同時に要求されても model load / document encode / query encode を行う logical runner tree はhost全体で最大1本である。interactive search は最大16 document境界でbackgroundをyieldさせ、完了後backgroundは同じ staging / CAS checkpointから再開する。（原典 AS-30 — Search heavy admission）
+- **AS-31**: upgrade直後はhealthy legacy indexを提供し続け、base migrationはrepo単位で1件、overlay migrationはworktree target単位でcoalesceする。verified Worktree View のatomic publish前にlegacyを削除せず、起動時のN worktree eager rebuildを発生させない。（原典 AS-31 — Lazy additive migration）
+- **AS-32**: status / probe はread-onlyでrunnerを起動しない。startup、Agent launch、search、manual rebuild、repair、将来の watcher はrunnerを直接spawnせずRefresh Brokerへintentを送る。（原典 AS-32 — Read-only status and unified entrypoints）
+- **AS-33**: Windows / POSIX diagnostics はlogical runner treeのCPU、RSS / private memory、queue、coalesce、heavy owner、base / overlay / CAS hit、search preemption、GUI dispatch / search latencyを報告し、Phase 70 NFRのhard gateを自動判定できる。（原典 AS-33 — Observable resource gate）
+- **AC-063**: 20 worktree × 8 base records、各worktree 1 unique changeのfake-model testでcomputed embeddingsは8 + 20以下であり、160にならない。identical overlayと2回目refreshはcompute 0である。（原典 SC-060）
+- **AC-064**: delete、rename、low-score overlay shadow、shadowed top-k backfill、all-terms、Files / FilesDocs移動のdifferential search testで旧path / base text漏出と重複が0件である。（原典 SC-061）
+- **AC-065**: base / overlay / view publish各境界のkill・disk-full・corruption・model/schema mismatchでactive / previous / legacy fallbackが成立し、partial viewを0件とする。（原典 SC-062）
+- **AC-066**: pre-Phase-71 actionとv2 actionを同じruntimeで実行するmixed-version testで双方のlayoutが破壊されず、v2は明示protocolなしに有効化されない。（原典 SC-063）
+- **AC-067**: 1,000 dirty eventsのdeterministic testでquiet中startは0、running中follow-upは1以下、queue depthはdistinct target数以下、同target concurrent runnerは0である。（原典 SC-064）
+- **AC-068**: concurrent build / search testでheavy active maxは1、query encodeは1、interactiveはPhase 70 deadline内にslotを取得し、backgroundはcheckpointから再開する。（原典 SC-065）
+- **AC-069**: reachable GC、reader lease、shared base、worktree削除、quarantine TTL、Windows delete retryのtestでreachable generationの削除は0件である。（原典 SC-066）
+- **AC-070**: 4 Agent / 2 repo / large projectの15分自動soakとWindows headed 30分soakでPhase 70 CPU / memory / latency gate、WebSocket disconnect 0、lossless drop 0、orphan runner 0、corrupt view 0を満たす。（原典 SC-067）
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **AC-071**: 意味検索の埋め込みが端末ローカルで作られ（モデル intfloat/multilingual-e5-base、ベクトルは ChromaDB のローカル保存 chroma.sqlite3、書き込みは Python ランナー経由）、外部の埋め込み API への送信が発生しない。（検証方法：実装確認）（#7007 項目184）
+
+### #4840 AC-9 revised contract（PM decision d99f71c6-71ae-4f66-a201-fe4d1e3f3942）
+
+- **AC-4840-9'**: finite quantum は既存16-document cooperative checkpoint を主機構、Rust hard deadline を backstop とする。backstop 後も次回の continuation が継続可能でなければならない。（原典 AC-9'）
+- **AC-4840-9''**: 既知の budget interruption と crash を区別する。選択した方法と理由を #4840 に記録し、判別不能なら既存 repair stop を維持する。（原典 AC-9''）
+
+### 原典の ID なしの受け入れシナリオ・成功基準・Acceptance（2026-12-08 追加、原典の出現順）
+
+- **AC-072**: Given `~/.gwt/runtime/chroma_index_runner.py` が存在しないか古くなっている、When gwt が起動するかワークスペースを初期化する、Then リポジトリで追跡されているランナーが自動的に復元される。（原典 US-1 の受け入れシナリオ 1）
+- **AC-073**: Given 管理対象の検索 venv が存在しないか壊れている、When gwt が起動するかワークスペースを初期化する、Then `~/.gwt/runtime/chroma-venv` が自動的に再構築される。（原典 US-1 の受け入れシナリオ 2）
+- **AC-074**: Given ファイル検索が呼び出された、When ランナーが CLI 引数を解析する、Then `search-files` と `index-files` が正規のアクション名である。（原典 US-1 の受け入れシナリオ 3）
+- **AC-075**: Given レガシー呼び出し元が依然として `search` または `index` を使用している、When ランナーが実行される、Then それらのエイリアスは `search-files` と `index-files` に正規化される。（原典 US-1 の受け入れシナリオ 4）
+- **AC-076**: Given Issue インデックス処理が呼び出された、When ランナーが `index-issues` を実行する、Then `--db-path` に加えて `--project-root` が必須となる。（原典 US-1 の受け入れシナリオ 5）
+- **AC-077**: Given Windows の PATH がランチャーエントリポイントを最初に解決する、When gwt が管理対象検索ランタイム用のブートストラップ Python を選択する、Then それらをプローブし、Python 3.10+ を正常に報告する候補を受け入れる。（原典 US-1 の受け入れシナリオ 6）
+- **AC-078**: Given Python 候補は存在するが壊れているか古すぎる、When 管理対象検索ランタイムをブートストラップできない、Then gwt は状況を「Python が未インストール」と誤報告するのではなく、ランタイム失敗の詳細を表面化する。（原典 US-1 の受け入れシナリオ 7）
+- **AC-079**: Given 適切な Python 候補が一切存在しない、When 管理対象検索ランタイムをブートストラップできない、Then gwt が表面化する警告にインストールガイダンスが含まれる。（原典 US-1 の受け入れシナリオ 8）
+- **AC-080**: Given ユーザーがプロジェクト実装ファイルに対するスタンドアロンセマンティック検索を呼び出す、When gwt がスタンドアロンスキルおよびスラッシュコマンドサーフェスを公開する、Then `gwt-project-search` が正規名となる。（原典 US-1 の受け入れシナリオ 9）
+- **AC-081**: Given バンドルされたアセットが Worktree に配布される、When スタンドアロンプロジェクト検索アセットが具現化される、Then `gwt-file-search` スキルやスラッシュコマンドアセットは書き出されない。（原典 US-1 の受け入れシナリオ 10）
+- **AC-082**: Given `search-files` が実装ディスカバリに使用される、When ファイルインデックスが実行される、Then 埋め込みスキルアセット、ローカル SPEC ディレクトリ、アーカイブ済み SPEC ディレクトリ、ローカルタスクログ、スナップショットファイルは実装ファイルコレクションから除外される。（原典 US-1 の受け入れシナリオ 11）
+- **AC-083**: Given プロジェクトドキュメントが実装ファイルとは別にインデックス化される、When `index-files` が完了する、Then `search-files` はデフォルトでコード中心のコレクションを検索し、`search-files-docs` はドキュメント中心のコレクションを明示的に検索できる。（原典 US-1 の受け入れシナリオ 12）
+- **AC-084**: Given すべてのベクトルインデックスデータ、When `~/.gwt/index/<repo-hash>/` を確認する、Then 当該配下に集約され、レガシーな `$WORKTREE/.gwt/index/` が存在する場合には起動時に自動削除される。（原典 US-2 の受け入れシナリオ 1）
+- **AC-085**: Given `repo-hash` の計算、When `git remote get-url origin` で取得した正規化済み origin URL の SHA256[:16] を算出する、Then HTTPS / SSH の両形式で同一のハッシュとなる。（原典 US-2 の受け入れシナリオ 2）
+- **AC-086**: Given Issue インデックス、When `~/.gwt/index/<repo-hash>/issues/` の格納を確認する、Then Worktree から独立しており、desktop app 起動または通常 bootstrap 経路で固定 15 分の TTL に従った非同期バックグラウンド更新がキックされ、起動完了はブロックされない。（原典 US-2 の受け入れシナリオ 3）
+- **AC-087**: Given SPEC および File インデックス、When 格納場所を確認する、Then SPEC index は `~/.gwt/index/<repo-hash>/specs/` に格納され、File index は `~/.gwt/index/<repo-hash>/worktrees/<wt-hash>/{files,files-docs}/` に格納される。（原典 US-2 の受け入れシナリオ 4）
+- **AC-088**: Given 常駐 `notify` ウォッチャー、When ファイルシステムイベントが発生する、Then 2 秒デバウンス・最大 100 パスバッチで増分再エンベディングがトリガーされ、`.gitignore` のルールが尊重される。（原典 US-2 の受け入れシナリオ 5）
+- **AC-089**: Given 管理対象 Worktree の bootstrap helper が走る、When ウォッチャーまたは manifest が未整備である、Then `(path, mtime, size)` タプルと現状を比較する整合性チェックで差分のみ再エンベディングする。（原典 US-2 の受け入れシナリオ 6）
+- **AC-090**: Given `chroma_index_runner.py` の `search-*` アクション、When 対象インデックスが存在しない、Then 自動ビルドし、stderr に NDJSON 進捗を出力する。`--no-auto-build` フラグでフォールバックを抑制できる。（原典 US-2 の受け入れシナリオ 7）
+- **AC-091**: Given 各インデックス DB ディレクトリ、When 書き込みが行われる、Then `.lock` センチネルで保護され、書き込みは排他ロック、読み込みは共有ロックを取得する。（原典 US-2 の受け入れシナリオ 8）
+- **AC-092**: Given ChromaDB のコレクション、When 埋め込みモデルを使用する、Then `intfloat/multilingual-e5-base` を使用し、ドキュメント埋込時に `passage:`、クエリ埋込時に `query:` を透過的に付与する。再インデックス時の二重付与は回避される。（原典 US-2 の受け入れシナリオ 9）
+- **AC-093**: Given 起動時または検索前整合性チェックで `~/.gwt/index/<repo-hash>/worktrees/` を確認する、When `git worktree list` と突き合わせる、Then 孤立ディレクトリを削除する。さらに、live worktree 配下に残っているレガシーな `specs/` ディレクトリおよび `manifest-specs.json` は削除される。（原典 US-2 の受け入れシナリオ 10）
+- **AC-094**: Given エージェント起動または skill 駆動の runner 呼び出し、When 環境変数を確認する、Then `GWT_REPO_HASH` および `GWT_WORKTREE_HASH` がエクスポートされ、DB パスを再構築できる。（原典 US-2 の受け入れシナリオ 11）
+- **AC-095**: Given 自動インデックス設定、When オプトアウトを試みる、Then 常に有効であり、オプトアウト設定は提供しない。（原典 US-2 の受け入れシナリオ 12）
+- **AC-096**: Given `search-specs` または `index-specs` が実行される、When repo-scoped な `~/.gwt/index/<repo-hash>/specs/` が存在しなくても、Then runner は `~/.gwt/cache/issues/<repo-hash>/` 配下の `gwt-spec` Issue cache を唯一の入力として SPEC index を構築し、非 `gwt-spec` Issue を混在させず、`worktree-hash` を必須としない。（原典 US-2 の受け入れシナリオ 13）
+- **AC-097**: Given non-TUI セッションで SPEC cache が更新された、When 次の `search-specs` 呼び出し時、Then cache ベースの manifest diff が適用され、新しいセクション内容で検索できる。（原典 US-2 の受け入れシナリオ 14）
+- **AC-098**: Given `search-files` または `search-specs` の対象 DB ディレクトリに sqlite が存在していても、When 必須コレクションが欠落しているか件数 0 である、Then runner はその scope を unhealthy と判定し、`ok: true` の空成功を返す前に再構築する。（原典 US-3 の受け入れシナリオ 1）
+- **AC-099**: Given `files-docs` が未構築で `files` だけが存在する、When `status` または `search-files-docs` を実行する、Then `files-docs` は個別に `repair_required` として報告され、必要時に再構築される。（原典 US-3 の受け入れシナリオ 2）
+- **AC-100**: Given `manifest-files.json` もしくは `manifest-specs.json` 相当の必要 metadata が欠落している、When health check が走る、Then 当該 scope は unhealthy として full rebuild され、manifest が再作成される。（原典 US-3 の受け入れシナリオ 3）
+- **AC-101**: Given repo/worktree 配下にレガシー `specs/` や古い manifest が残っている、When bootstrap または検索前修復が走る、Then residue が cleanup され、診断にも反映される。（原典 US-3 の受け入れシナリオ 4）
+- **AC-102**: Given `--no-auto-build` が指定されている、When index が missing または unhealthy である、Then runner は rebuild を行わず、missing/unhealthy を区別した明示的エラーを返す。（原典 US-3 の受け入れシナリオ 5）
+- **AC-103**: Given `status` が呼び出される、When 各 scope の状態を評価する、Then 少なくとも `exists`、`healthy`、`repair_required`、`document_count`、`reason`、`legacy_residue_detected`、`last_repair_at` を返す。（原典 US-3 の受け入れシナリオ 6）
+- **AC-104**: Given `gwt index status` または `gwt index rebuild` が手動実行される、When runtime repair、scope status、runner progress、runner failure が発生する、Then `~/.gwt/projects/<repo-hash>/logs/gwt.log.YYYY-MM-DD` に JSONL の structured audit event として記録され、新規の `index.log` 書き込み経路は作らない。（原典 US-3 の受け入れシナリオ 7）
+- **AC-105**: Given SPEC index manifest contains more entries than the Chroma collection, When `status` evaluates `specs`, Then it reports `healthy=false`, `repair_required=true`, and `reason=count_mismatch`; Given SPEC chunking produces more Chroma records than manifest entries, Then the same scope remains `ready`.（原典 US-3 の受け入れシナリオ 8）
+- **AC-106**: Given コードファイルがインデックス化される、When runner が document payload を生成する、Then `path`、抽出された説明文、bounded な本文を含み、単純な `path + short description` より情報量が高い。（原典 US-4 の受け入れシナリオ 1）
+- **AC-107**: Given ドキュメントファイルがインデックス化される、When runner が docs payload を生成する、Then heading と本文断片が含まれ、`search-files-docs` の relevance を改善できる。（原典 US-4 の受け入れシナリオ 2）
+- **AC-108**: Given payload 方針を変更する、When regression test を実行する、Then empty collection 再発や docs/code 混線を起こさずに relevance 改善だけを加える。（原典 US-4 の受け入れシナリオ 3）
+- **AC-109**: Given GUI を起動する、When status が任意の scope を unhealthy と返す、Then ブートストラップ完了直後にバックグラウンド自動 rebuild が起動し、上部 badge が `Index: repairing` (黄 + spinner) になり、完了で `Index: ready` に戻る。（原典 US-5 の受け入れシナリオ 1）
+- **AC-110**: Given 自動 rebuild が runner エラーで失敗する、When status が継続して unhealthy を返す、Then badge は `Index: error` (赤) に遷移し、hover で原因、click で手動リトライ rebuild を起動できる。（原典 US-5 の受け入れシナリオ 2）
+- **AC-111**: Given Settings ウィンドウを開く、When `Index` タブを選択する、Then `scope (issues/specs/files/files-docs) × worktree` の health テーブル、各セルの `last_repair_at` / `document_count` / `reason`、scope 単位および worktree 単位の `Rebuild` ボタンが表示される。（原典 US-5 の受け入れシナリオ 3）
+- **AC-112**: Given 複数 worktree のうち 1 つの `files` または `files-docs` が unhealthy、When 当該 worktree タブを表示する、Then タブに赤 dot が出る。健全な worktree タブには dot が出ない。`issues` / `specs` の不健全はタブ dot に反映しない。（原典 US-5 の受け入れシナリオ 4）
+- **AC-113**: Given 上部 `Index: repair` または `Index: error` バッジを click する、When ハンドラが起動する、Then Settings ウィンドウの `Index` タブが直接開く。バッジ自体の文字情報には scope 名や worktree 名を含めない。（原典 US-5 の受け入れシナリオ 5）
+- **AC-114**: Given 同一プロジェクトを複数の GUI インスタンスで開く、When 両者が同時に bootstrap する、Then 同一 `(project_root, scope)` に対する自動 rebuild は重複起動されず、後発インスタンスは進行中状態を反映するだけになる。（原典 US-5 の受け入れシナリオ 6）
+- **AC-115**: Given バッジが `Index: repairing` 中、When ユーザーが click する、Then 進捗トースト（「scope X / Y 完了」）が表示され、Cancel ボタンは提供しない。（原典 US-5 の受け入れシナリオ 7）
+- **AC-116**: Given Settings の `Index` タブを開いたまま rebuild が完了する、When status WebSocket イベントが届く、Then テーブルがリアルタイム更新され、再読込操作なしで最新値を反映する。（原典 US-5 の受け入れシナリオ 8）
+- **AC-117**: Given GUI の Canvas/Add Window または command palette、When ユーザーが Index を開く、Then 専用の Index ウィンドウが起動し、Settings には Index タブが表示されない。（原典 US-6 の受け入れシナリオ 1）
+- **AC-118**: Given Index ウィンドウ、When ユーザーが query を入力する、Then `issues` / `specs` / `lessons` / `board` / `files` / `files-docs` を選択してセマンティック検索できる。（原典 US-6 の受け入れシナリオ 2）
+- **AC-119**: Given Board coordination history が存在する、When `search-board` または GUI Index 検索が実行される、Then repo-scoped `board` collection が自動構築され、Board entry の title/body/kind/author/topic/owner を検索できる。（原典 US-6 の受け入れシナリオ 3）
+- **AC-120**: Given Board audience が workspace/broadcast で制限されている、When GUI Index 検索が Board 結果を表示する、Then 現在の GUI Board audience scope から見える entry だけが結果に残る。（原典 US-6 の受け入れシナリオ 4）
+- **AC-121**: Given ファイル/ドキュメント検索対象、When Index ウィンドウで worktree を選択する、Then File Tree と同等の worktree hash selection により `files` / `files-docs` が対象 worktree で検索される。（原典 US-6 の受け入れシナリオ 5）
+- **AC-122**: Given Index ウィンドウの Health タブ、When `project_index_status` が届く、Then `issues` / `specs` / `lessons` / `board` / `files` / `files-docs` の health と Rebuild 操作が表示される。（原典 US-6 の受け入れシナリオ 6）
+- **AC-123**: Given a repository with many active worktrees and at least one inactive worktree has an unhealthy `files` index, When the GUI starts on worktree A and aggregated status returns `repair_required`, Then startup auto-repair does not launch `index-files` for inactive worktree B.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 1）
+- **AC-124**: Given worktree A has an unhealthy `files` or `files-docs` cell, When the GUI starts on worktree A, Then startup auto-repair may repair that cell.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 2）
+- **AC-125**: Given repo-shared `issues` or `specs` is unhealthy, When the GUI starts, Then startup auto-repair may repair those repo-shared scopes.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 3）
+- **AC-126**: Given inactive worktree B remains unhealthy after startup, When the user opens Settings.Index, Then the unhealthy cell remains visible and the per-cell Rebuild action can repair it.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 4）
+- **AC-127**: Given a repository has many active worktrees, When the GUI starts or frontend reloads, Then the background status check probes only the current worktree; When Settings.Index is opened, Then the frontend requests the full all-worktree status table on demand.（原典 2026-05-15 Performance Amendment: Startup Auto-Repair Scope の受け入れシナリオ 5）
+- **AC-128**: Given the Issue cache TTL has expired and GitHub reports an Issue state change, When the GUI starts, Then startup refreshes the Issue cache in the background and rebuilds the `issues` index only if the source fingerprint changed.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 1）
+- **AC-129**: Given Issue #2867 is cached as closed but the `issues` index metadata was built from an older open snapshot, When `search-issues` runs, Then `source_cache_changed` is detected and search returns the closed state after auto-rebuild.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 2）
+- **AC-130**: Given `gwtd issue view 2867 --refresh` updates the cache, When the command completes, Then a subsequent `search-issues` query reads the updated state without requiring a manual `gwt index rebuild --scope issues`.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 3）
+- **AC-131**: Given only comments or linked PR cache files changed, When Issue index health is evaluated, Then the source fingerprint is unchanged and the `issues` index is not rebuilt for those non-indexed fields.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 4）
+- **AC-132**: Given GitHub is unavailable during startup refresh, When the GUI starts, Then startup continues with the existing local cache/index and records a warning instead of blocking the app.（原典 2026-05-23 Issue Cache Freshness Coupling Amendment の受け入れシナリオ 5）
+- **AC-133**: Given a nested `.gitignore` under `packages/app/`, when watcher events or runner scans see files matching that nested rule, then those files are excluded from watcher batches and file/doc indexing.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 1）
+- **AC-134**: Given `$GIT_DIR/info/exclude` denies a path, when file tree/content filtering, watcher filtering, or file/doc indexing evaluates that path, then it is excluded.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 2）
+- **AC-135**: Given a user-level global ignore file denies a path, when the project itself does not deny that path, then the semantic index policy does not exclude it solely because of the global ignore.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 3）
+- **AC-136**: Given `tasks/lessons.md` or `tasks/memory.md` changes, when the watcher filters the event, then the file remains allowed; given `tasks/todo.md` changes, then it remains denied.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 4）
+- **AC-137**: Given representative built-in deny directories such as `node_modules`, `target`, `.venv`, `.pytest_cache`, `.gradle`, `.terraform`, `coverage`, `dist`, or `build`, when watcher/path-filter/runner evaluate paths under them, then all three surfaces make the same exclude decision.（原典 2026-05-21 Index Path Policy Amendment の受け入れシナリオ 5）
+- **AC-138**: Given the Index window query is `Workspace 置き換え`, When the user selects `All terms`, Then strict results include only entries containing both required terms and semantic suggestions are shown separately if available.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 1）
+- **AC-139**: Given the Index window query is `"Project State" 移行`, When `All terms` is selected, Then strict results must contain the exact phrase and the additional term.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 2）
+- **AC-140**: Given the query is `Workspace置き換え`, When `All terms` is selected, Then v1 treats it as one required term instead of attempting Japanese tokenization.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 3）
+- **AC-141**: Given an agent uses the generated `gwt-search` guidance for a multi-term precision lookup, When `all_terms` is requested, Then the runner and GUI contract expose the same match metadata.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 4）
+- **AC-142**: Given no strict `all_terms` result exists, When semantic candidates exist, Then the response keeps strict results empty and returns semantic suggestions in a separate field/list.（原典 2026-05-23 Index Search AND Precision Mode Amendment の受け入れシナリオ 5）
+- **AC-143**: Given a repository with 191 active worktrees, when the browser connects or reconnects and sends `FrontendReady`, then gwt performs at most one current-worktree status probe and never starts the all-worktree status path.（原典 2026-06-04 Browser Performance Amendment: Bounded Project Index Status の受け入れシナリオ 1）
+- **AC-144**: Given the active project root is a workspace home or main worktree where current worktree resolution is ambiguous, when startup status is requested, then gwt returns skipped/error coverage for current-worktree status instead of probing every worktree.（原典 2026-06-04 Browser Performance Amendment: Bounded Project Index Status の受け入れシナリオ 2）
+- **AC-145**: Given Index Health requests full status repeatedly while one full refresh is running or while the TTL cache is fresh, when those requests arrive, then gwt does not spawn duplicate all-worktree runner loops and does not broadcast unchanged status payloads.（原典 2026-06-04 Browser Performance Amendment: Bounded Project Index Status の受け入れシナリオ 3）
+- **AC-146**: Given a full status request must inspect more worktrees than the configured batch budget, when the budget is reached, then gwt returns a partial status with coverage metadata and keeps tab switching / terminal input responsive.（原典 2026-06-04 Browser Performance Amendment: Bounded Project Index Status の受け入れシナリオ 4）
+- **AC-147**: Given 500 `terminal_output` events followed by `workspace_state`, when the receive dispatcher coalesces the queue, then `workspace_state` appears after a bounded streamed chunk, not after all 500 streamed events.（原典 2026-06-04 Browser Performance Amendment: WebSocket Dispatcher Fairness の受け入れシナリオ 1）
+- **AC-148**: Given a short streamed burst followed by `workspace_state`, when the dispatcher coalesces the queue, then all streamed events still flush before the idempotent state event.（原典 2026-06-04 Browser Performance Amendment: WebSocket Dispatcher Fairness の受け入れシナリオ 2）
+- **AC-149**: Given streamed events before and after the inserted idempotent state position, when the dispatcher coalesces the queue, then every streamed event is still delivered exactly once and in its original relative order.（原典 2026-06-04 Browser Performance Amendment: WebSocket Dispatcher Fairness の受け入れシナリオ 3）
+- **AC-150**: Given the dispatcher exceeds the per-frame budget while a bounded fairness split is active, when scheduled flushes continue, then deferred events drain without losing the inserted latest state event.（原典 2026-06-04 Browser Performance Amendment: WebSocket Dispatcher Fairness の受け入れシナリオ 4）
+- **AC-151**: Given an authorized `POST /internal/hook-live` returns `204`, when the access log middleware completes, then no in-memory access record is appended for that request and no INFO-level embedded access line is produced.（原典 2026-06-04 Browser Performance Amendment: Internal Hook Access Log Budget の受け入れシナリオ 1）
+- **AC-152**: Given an unauthorized `POST /internal/hook-live` returns `401`, when the access log middleware completes, then the access record is retained with method, path, status, peer, and user agent.（原典 2026-06-04 Browser Performance Amendment: Internal Hook Access Log Budget の受け入れシナリオ 2）
+- **AC-153**: Given a normal browser asset request such as `GET /app.js`, when the middleware completes, then the access record is retained unchanged.（原典 2026-06-04 Browser Performance Amendment: Internal Hook Access Log Budget の受け入れシナリオ 3）
+- **AC-154**: Given a log sample with thousands of successful hook-live records, when the new policy is applied, then successful hook-live log volume is reduced by at least 10x while failed hook-live and normal browser access remain observable.（原典 2026-06-04 Browser Performance Amendment: Internal Hook Access Log Budget の受け入れシナリオ 4）
+- **AC-155**: Given an active Agent window receives a `RuntimeState` hook with status `Waiting`, when the backend handles the hook, then no browser `runtime_hook_event` is emitted and the window still receives `WindowState` / `TerminalStatus` updates.（原典 2026-06-04 Browser Performance Amendment: Runtime Hook Browser Fan-out Budget の受け入れシナリオ 1）
+- **AC-156**: Given an active Agent window receives a `RuntimeState` hook with status `Stopped`, when auto-close conditions match, then the window still closes through workspace projection events without emitting a browser `runtime_hook_event`.（原典 2026-06-04 Browser Performance Amendment: Runtime Hook Browser Fan-out Budget の受け入れシナリオ 2）
+- **AC-157**: Given a `RuntimeState` hook cannot be mapped to an active Agent window, when the backend handles the hook, then no no-op browser event is emitted.（原典 2026-06-04 Browser Performance Amendment: Runtime Hook Browser Fan-out Budget の受け入れシナリオ 3）
+- **AC-158**: Given a `CoordinationEvent` hook arrives for the active project, when the backend handles the hook, then the browser still receives `runtime_hook_event` so Board windows can refresh.（原典 2026-06-04 Browser Performance Amendment: Runtime Hook Browser Fan-out Budget の受け入れシナリオ 4）
+- **AC-159**: Given 1,000 `RuntimeState` hooks arrive, when the backend converts them to outbound browser events, then the count of browser `runtime_hook_event` messages is 0 while daemon publish behavior remains unchanged.（原典 2026-06-04 Browser Performance Amendment: Runtime Hook Browser Fan-out Budget の受け入れシナリオ 5）
+- **AC-160**: Given an active Agent window receives 1,000 identical `RuntimeState(status=Waiting)` hooks, when the backend handles them, then only the first state transition emits `WindowState` and `TerminalStatus`; the remaining 999 hooks emit no browser events.（原典 2026-06-04 Browser Performance Amendment: Duplicate RuntimeState Status Budget の受け入れシナリオ 1）
+- **AC-161**: Given the same window later receives a different `RuntimeState(status=Running)`, when the backend handles it, then the new state transition emits `WindowState` and `TerminalStatus` once.（原典 2026-06-04 Browser Performance Amendment: Duplicate RuntimeState Status Budget の受け入れシナリオ 2）
+- **AC-162**: Given an unchanged `RuntimeState` hook is received, when the backend handles it, then workspace persistence is not invoked for that no-op state.（原典 2026-06-04 Browser Performance Amendment: Duplicate RuntimeState Status Budget の受け入れシナリオ 3）
+- **AC-163**: Given `RuntimeState(status=Stopped)` is received after a non-stopped state, when auto-close conditions match, then the window still closes and workspace projection events are emitted.（原典 2026-06-04 Browser Performance Amendment: Duplicate RuntimeState Status Budget の受け入れシナリオ 4）
+- **AC-164**: Given 500 ready `terminal_output` chunks for the same window arrive before the next animation frame, when the terminal output batcher flushes, then xterm receives one ordered write payload instead of 500 separate `write()` calls.（原典 2026-06-04 Browser Performance Amendment: Terminal Output xterm Write Budget の受け入れシナリオ 1）
+- **AC-165**: Given output chunks for two different Agent windows, when the batcher flushes, then each window receives only its own ordered payload.（原典 2026-06-04 Browser Performance Amendment: Terminal Output xterm Write Budget の受け入れシナリオ 2）
+- **AC-166**: Given a terminal is not yet ready, when output arrives before the initial fit handshake, then chunks remain in the existing deferred buffers and enter the batcher only after `runtime.isReady` becomes true.（原典 2026-06-04 Browser Performance Amendment: Terminal Output xterm Write Budget の受け入れシナリオ 3）
+- **AC-167**: Given a `terminal_snapshot` arrives while streaming output is queued for that window, when the snapshot reset/write executes, then the older queued stream cannot be written after the snapshot.（原典 2026-06-04 Browser Performance Amendment: Terminal Output xterm Write Budget の受け入れシナリオ 4）
+- **AC-168**: Given a window is removed while streaming output is queued, when the scheduled batch frame runs later, then no write is attempted against the disposed runtime.（原典 2026-06-04 Browser Performance Amendment: Terminal Output xterm Write Budget の受け入れシナリオ 5）
+- **AC-169**: Given a burst of `workspace_state` events with unchanged `active_work_projection`, when the frontend renders the active project workspace, then Active Work overview DOM is not rebuilt by those workspace events.（原典 2026-06-04 Browser Performance Amendment: Workspace State Active Work Redraw Budget の受け入れシナリオ 1）
+- **AC-170**: Given an `active_work_projection` event arrives, when the frontend receives it, then Active Work overview redraws immediately and Workspace Overview windows refresh as before.（原典 2026-06-04 Browser Performance Amendment: Workspace State Active Work Redraw Budget の受け入れシナリオ 2）
+- **AC-171**: Given `workspace_state` changes the active workspace/tab, when board audience derivation runs, then current workspace IDs still update without requiring an Active Work overview rebuild.（原典 2026-06-04 Browser Performance Amendment: Workspace State Active Work Redraw Budget の受け入れシナリオ 3）
+- **AC-172**: Given 500 `workspace_state` events whose tab shell key is unchanged and only active workspace viewport/window geometry changes, when the frontend receives them, then `renderProjectTabs()` is not called for those unchanged events.（原典 2026-06-05 Browser Performance Amendment: Project Tabs Redraw Budget の受け入れシナリオ 1）
+- **AC-173**: Given a `workspace_state` event adds, removes, reorders, renames, or re-roots a project tab, when the frontend receives it, then `renderProjectTabs()` runs and the tab bar updates.（原典 2026-06-05 Browser Performance Amendment: Project Tabs Redraw Budget の受け入れシナリオ 2）
+- **AC-174**: Given a runtime status event changes an Agent window from idle to running, when `applyStatus()` runs, then the project tab dot updates through `refreshProjectTabDots()` without depending on a full `workspace_state` tab render.（原典 2026-06-05 Browser Performance Amendment: Project Tabs Redraw Budget の受け入れシナリオ 3）
+- **AC-175**: Given 500 `workspace_state` events arrive while a project tab is active, when `renderProjectPicker()` runs, then hidden Recent Projects DOM is not rebuilt by those events.（原典 2026-06-05 Browser Performance Amendment: Recent Projects Redraw Budget の受け入れシナリオ 1）
+- **AC-176**: Given there is no active project tab, when the picker is visible, then Recent Projects renders as before.（原典 2026-06-05 Browser Performance Amendment: Recent Projects Redraw Budget の受け入れシナリオ 2）
+- **AC-177**: Given the split Open Project menu is opened after hidden picker renders were skipped, when the menu opens, then it renders the current Recent Projects list.（原典 2026-06-05 Browser Performance Amendment: Recent Projects Redraw Budget の受け入れシナリオ 3）
+- **AC-178**: Given Recent Projects entries are unchanged, when visible picker/menu rendering is requested repeatedly, then the list DOM is not rebuilt after the first render.（原典 2026-06-05 Browser Performance Amendment: Recent Projects Redraw Budget の受け入れシナリオ 4）
+- **AC-179**: Given 500 `workspace_state` events with unchanged active window shell data and only viewport changes, when the frontend receives them, then the canvas viewport updates but `ensureWindow()` / visibility reconciliation / topmost focus activation do not rerun for those unchanged events.（原典 2026-06-05 Browser Performance Amendment: Viewport-only Workspace Window Budget の受け入れシナリオ 1）
+- **AC-180**: Given a `workspace_state` event changes a window's geometry, z-index, status, title, preset, minimized/maximized state, tab-group active state, or active tab, when `renderWorkspace()` runs, then window reconciliation still runs and updates the DOM.（原典 2026-06-05 Browser Performance Amendment: Viewport-only Workspace Window Budget の受け入れシナリオ 2）
+- **AC-181**: Given a `workspace_state` event removes a window from any project tab, when the all-project window identity key changes, then stale mounted window DOM is reconciled and removed.（原典 2026-06-05 Browser Performance Amendment: Viewport-only Workspace Window Budget の受け入れシナリオ 3）
+- **AC-182**: Given a visible maximized window and a viewport-only update, when the window key is unchanged, then maximized local sync can still run without forcing full window reconciliation.（原典 2026-06-05 Browser Performance Amendment: Viewport-only Workspace Window Budget の受け入れシナリオ 4）
+- **AC-183**: Given the Window List panel is open and 500 `workspace_state` events arrive with unchanged active window shell data and only viewport changes, when the frontend renders app state, then the panel row DOM is not rebuilt after the first unchanged-key render.（原典 2026-06-05 Browser Performance Amendment: Window List Redraw Budget の受け入れシナリオ 1）
+- **AC-184**: Given a window title, role, runtime status, geometry, z-index, order, minimized/maximized state, preset, tab group state, or active tab changes, when `renderWindowList()` runs, then the key changes and the rows update.（原典 2026-06-05 Browser Performance Amendment: Window List Redraw Budget の受け入れシナリオ 2）
+- **AC-185**: Given the user closes the Window List panel after an unchanged-key render, when `renderWindowList()` runs, then the panel hides and `aria-expanded` becomes `false` without requiring a row rebuild.（原典 2026-06-05 Browser Performance Amendment: Window List Redraw Budget の受け入れシナリオ 3）
+- **AC-186**: Given the user opens the Window List panel, when `toggleWindowList()` runs, then current rows render and `list_windows` is requested as before.（原典 2026-06-05 Browser Performance Amendment: Window List Redraw Budget の受け入れシナリオ 4）
+- **AC-187**: Given a `window_list` event changes the server entry list, when the frontend receives it, then the open panel rows update even if the active workspace windows did not change.（原典 2026-06-05 Browser Performance Amendment: Window List Redraw Budget の受け入れシナリオ 5）
+- **AC-188**: Given 500 `workspace_state` events with unchanged app version, active tab, project picker state, onboarding state, and action availability, when `renderAppState()` runs, then those static chrome DOM writes do not repeat after the initial render.（原典 2026-06-05 Browser Performance Amendment: Static Project Chrome DOM Write Budget の受け入れシナリオ 1）
+- **AC-189**: Given the app version label changes, when `setVersionState()` runs, then the label text/title/hidden state update immediately.（原典 2026-06-05 Browser Performance Amendment: Static Project Chrome DOM Write Budget の受け入れシナリオ 2）
+- **AC-190**: Given the picker becomes visible or its error/recent project list changes, when `renderProjectPicker()` runs, then picker visibility/error and visible Recent Projects update.（原典 2026-06-05 Browser Performance Amendment: Static Project Chrome DOM Write Budget の受け入れシナリオ 3）
+- **AC-191**: Given the active tab changes between git/bare/non-git setup states, when `renderProjectOnboarding()` runs, then onboarding visibility and copy update.（原典 2026-06-05 Browser Performance Amendment: Static Project Chrome DOM Write Budget の受け入れシナリオ 4）
+- **AC-192**: Given the last active tab is removed, when `updateActionAvailability()` runs, then project actions disable and the Window List is closed as before.（原典 2026-06-05 Browser Performance Amendment: Static Project Chrome DOM Write Budget の受け入れシナリオ 5）
+- **AC-193**: Given a workspace has 50 mounted windows and one window status/title/geometry changes, when `renderWorkspace()` runs, then only the changed window performs the expensive per-window DOM writes while unchanged siblings return after the per-window key check.（原典 2026-06-05 Browser Performance Amendment: Per-window DOM Write Budget の受け入れシナリオ 1）
+- **AC-194**: Given a visible maximized window and the viewport changes, when maximized fill changes, then that window still updates its viewport-relative geometry even if the server window shell is otherwise unchanged.（原典 2026-06-05 Browser Performance Amendment: Per-window DOM Write Budget の受け入れシナリオ 2）
+- **AC-195**: Given a window preset changes, when `ensureWindow()` runs, then the body is remounted and the per-window key is refreshed instead of skipping.（原典 2026-06-05 Browser Performance Amendment: Per-window DOM Write Budget の受け入れシナリオ 3）
+- **AC-196**: Given a window is removed, when reconciliation deletes its element, then the per-window key entry is removed with the other per-window runtime state.（原典 2026-06-05 Browser Performance Amendment: Per-window DOM Write Budget の受け入れシナリオ 4）
+- **AC-197**: Given tab grouping or tab active state changes, when `renderWorkspace()` runs, then affected tab strips update while unaffected windows skip their DOM writes.（原典 2026-06-05 Browser Performance Amendment: Per-window DOM Write Budget の受け入れシナリオ 5）
+- **AC-198**: Given 500 workspace reconciliations with the same topmost window, when `focusWindowLocally()` is called repeatedly, then it performs no repeated class writes after the first focused state is applied.（原典 2026-06-05 Browser Performance Amendment: Focus Class Fan-out Budget の受け入れシナリオ 1）
+- **AC-199**: Given focus changes from window A to window B, when `focusWindowLocally(B)` runs, then only A and B class states are touched.（原典 2026-06-05 Browser Performance Amendment: Focus Class Fan-out Budget の受け入れシナリオ 2）
+- **AC-200**: Given focused window B is remounted and `focusedId` is still B, when `focusWindowLocally(B)` runs, then the new B element receives `focused`.（原典 2026-06-05 Browser Performance Amendment: Focus Class Fan-out Budget の受け入れシナリオ 3）
+- **AC-201**: Given the previously focused element was removed, when focus moves to another window, then the update succeeds without scanning all windows.（原典 2026-06-05 Browser Performance Amendment: Focus Class Fan-out Budget の受け入れシナリオ 4）
+- **AC-202**: Given no topmost active window exists, when `renderWorkspace()` runs, then `focusedId` is still reset to `null`.（原典 2026-06-05 Browser Performance Amendment: Focus Class Fan-out Budget の受け入れシナリオ 5）
+- **AC-203**: Given 500 repeated `window_status` events with the same normalized runtime state and detail for a mounted window, when `applyStatus()` runs, then it performs no repeated status chip, overlay, telemetry, Window List, or project tab dot writes after the first applied state.（原典 2026-06-06 Browser Performance Amendment: Runtime Status DOM Write Budget の受け入れシナリオ 1）
+- **AC-204**: Given a window status changes from running to waiting or detail text changes, when `applyStatus()` runs, then the status chip/title/overlay and dependent telemetry/list/dot surfaces update.（原典 2026-06-06 Browser Performance Amendment: Runtime Status DOM Write Budget の受け入れシナリオ 2）
+- **AC-205**: Given a status event arrives before the window is mounted, when the runtime key is unchanged, then dependent list/dot refreshes are skipped; when the key changes, they still refresh.（原典 2026-06-06 Browser Performance Amendment: Runtime Status DOM Write Budget の受け入れシナリオ 3）
+- **AC-206**: Given a window preset changes between a terminal and a non-runtime surface, when `applyStatus()` runs during remount, then runtime status visibility is updated instead of reusing a stale key.（原典 2026-06-06 Browser Performance Amendment: Runtime Status DOM Write Budget の受け入れシナリオ 4）
+- **AC-207**: Given a window is removed, when reconciliation cleans it up, then its runtime status key is deleted with the other per-window maps.（原典 2026-06-06 Browser Performance Amendment: Runtime Status DOM Write Budget の受け入れシナリオ 5）
+- **AC-208**: Given 500 repeated telemetry recomputes with identical active/idle/blocked/agent counts, when the frontend updates telemetry, then `applyTelemetryCounts()` is called once and skipped for unchanged follow-up counts.（原典 2026-06-06 Browser Performance Amendment: Operator Telemetry DOM Write Budget の受け入れシナリオ 1）
+- **AC-209**: Given an agent runtime state changes and the counts change, when telemetry recomputes, then `applyTelemetryCounts()` is called with the new counts.（原典 2026-06-06 Browser Performance Amendment: Operator Telemetry DOM Write Budget の受け入れシナリオ 2）
+- **AC-210**: Given repeated `branch_entries` events with the same number of branches, when branch telemetry updates, then the Git layer count is not rewritten after the first matching count.（原典 2026-06-06 Browser Performance Amendment: Operator Telemetry DOM Write Budget の受け入れシナリオ 3）
+- **AC-211**: Given branch count changes, when branch telemetry updates, then the Git layer and Status Strip work count update immediately.（原典 2026-06-06 Browser Performance Amendment: Operator Telemetry DOM Write Budget の受け入れシナリオ 4）
+- **AC-212**: Given 500 `terminal_output` WebSocket message events are queued through the fixture WebSocket, when the user clicks another project tab before the next animation frame, then the clicked tab becomes active through a `workspace_state` event within the responsiveness ceiling.（原典 Phase 36: Browser Responsiveness E2E Measurement の受け入れシナリオ 1）
+- **AC-213**: Given the same burst, when the test computes `burst_size / bounded_stream_chunk`, then the value is at least 10, proving the state event is not starved behind the full stream backlog.（原典 Phase 36: Browser Responsiveness E2E Measurement の受け入れシナリオ 2）
+- **AC-214**: Given the measurement runs under the embedded frontend route fixture, when it dispatches burst traffic, then it uses `MessageEvent("message")` on the stub WebSocket rather than `__gwt_test_inject`.（原典 Phase 36: Browser Responsiveness E2E Measurement の受け入れシナリオ 3）
+- **AC-215**: Given the UI trace is started through the Command Palette before a 500-event `terminal_output` burst, when the user clicks another Project Tab and stops the trace, then the saved trace contains dispatcher timing entries for the measured burst window and contains no over-budget `long_task` / `raf_gap` entries.（原典 Phase 37: Production-like Browser Budget Gate の受け入れシナリオ 1）
+- **AC-216**: Given Chromium exposes heap metrics, when heap is sampled before and after the burst window, then post-burst heap drift stays under the configured budget and the measured bytes are recorded in the test output.（原典 Phase 37: Production-like Browser Budget Gate の受け入れシナリオ 2）
+- **AC-217**: Given the heap metrics API is unavailable, when the test runs, then the result records `memory=unsupported` while still enforcing the latency and long-task/rAF budgets.（原典 Phase 37: Production-like Browser Budget Gate の受け入れシナリオ 3）
+- **AC-218**: Given the burst size remains 500 and the streamed-state boundary remains 32, when the gate computes the starvation margin, then it remains at least 10x.（原典 Phase 37: Production-like Browser Budget Gate の受け入れシナリオ 4）
+- **AC-219**: Given a snapshot has already persisted successfully, when the same session/workspace snapshot is enqueued repeatedly, then the dispatcher performs zero additional disk writes and remains idle.（原典 Phase 38: Persist Snapshot No-op I/O Budget の受け入れシナリオ 1）
+- **AC-220**: Given an identical snapshot is already pending inside the coalesce window, when the same snapshot is enqueued again, then the worker keeps the original pending write without extending the deadline or adding another enqueue.（原典 Phase 38: Persist Snapshot No-op I/O Budget の受け入れシナリオ 2）
+- **AC-221**: Given a later snapshot changes the active tab or workspace state, when it is enqueued after a successful write, then it persists to disk.（原典 Phase 38: Persist Snapshot No-op I/O Budget の受け入れシナリオ 3）
+- **AC-222**: Given a write fails, when the same snapshot is enqueued again after the failure, then the dispatcher retries instead of suppressing it as a duplicate.（原典 Phase 38: Persist Snapshot No-op I/O Budget の受け入れシナリオ 4）
+- **AC-223**: Given the dispatcher is dropped with a genuine pending snapshot, when shutdown starts, then the pending snapshot still drains before `Drop` returns or the bounded timeout is reached.（原典 Phase 38: Persist Snapshot No-op I/O Budget の受け入れシナリオ 5）
+- **AC-224**: Given the active workspace already stores viewport `(x=12, y=34, zoom=1.25)`, when the backend receives the same `update_viewport` payload again, then it emits no `workspace_state` event and does not enqueue another persist snapshot.（原典 Phase 39: Viewport No-op Broadcast/Persist Budget の受け入れシナリオ 1）
+- **AC-225**: Given the viewport changes in any of `x`, `y`, or `zoom`, when the backend receives `update_viewport`, then it persists and broadcasts the changed viewport.（原典 Phase 39: Viewport No-op Broadcast/Persist Budget の受け入れシナリオ 2）
+- **AC-226**: Given no active tab exists, when `update_viewport` arrives, then the handler still returns no events.（原典 Phase 39: Viewport No-op Broadcast/Persist Budget の受け入れシナリオ 3）
+- **AC-227**: Given a stale `update_window_geometry` event arrives, when its base revision mismatches, then the current workspace-state resync behavior remains unchanged.（原典 Phase 39: Viewport No-op Broadcast/Persist Budget の受け入れシナリオ 4）
+- **AC-228**: Given a viewport payload is already pending, when the same `x`, `y`, and `zoom` values are scheduled repeatedly before the timer fires, then the throttle keeps one timer and sends the payload at most once.（原典 Phase 40: Viewport Frontend Duplicate Send Budget の受け入れシナリオ 1）
+- **AC-229**: Given a viewport payload has just been flushed, when the same values are scheduled again, then no timer is scheduled and no WebSocket send is produced.（原典 Phase 40: Viewport Frontend Duplicate Send Budget の受け入れシナリオ 2）
+- **AC-230**: Given any of `x`, `y`, or `zoom` changes after a previous send, when the new payload is scheduled or flushed, then the throttle sends the changed viewport normally.（原典 Phase 40: Viewport Frontend Duplicate Send Budget の受け入れシナリオ 3）
+- **AC-231**: Given two different object instances contain the same viewport values, when they are scheduled, then duplicate suppression still applies.（原典 Phase 40: Viewport Frontend Duplicate Send Budget の受け入れシナリオ 4）
+- **AC-232**: Given the canvas is already at the maximum zoom and a wheel/pinch gesture requests more zoom at the same anchor, when `zoomCanvasAt()` clamps to the current zoom and computes unchanged `x/y`, then it returns without applying transform/grid writes or scheduling persistence.（原典 Phase 41: Zoom Clamp No-op Local Viewport Budget の受け入れシナリオ 1）
+- **AC-233**: Given the canvas is already at the minimum zoom and a gesture requests less zoom at the same anchor, when the computed viewport is unchanged, then the same no-op behavior applies.（原典 Phase 41: Zoom Clamp No-op Local Viewport Budget の受け入れシナリオ 2）
+- **AC-234**: Given a gesture changes zoom within the allowed range, when `zoomCanvasAt()` runs, then it updates `viewport`, applies the local viewport transform, and schedules persistence.（原典 Phase 41: Zoom Clamp No-op Local Viewport Budget の受け入れシナリオ 3）
+- **AC-235**: Given only pan changes occur outside `zoomCanvasAt()`, when the viewport changes, then existing pan behavior remains unchanged.（原典 Phase 41: Zoom Clamp No-op Local Viewport Budget の受け入れシナリオ 4）
+- **AC-236**: Given 500 string WebSocket `terminal_output` messages arrive before the next animation frame, when `handle()` is called for each message, then no full JSON parse occurs on the synchronous receive path and one flush is scheduled.（原典 Phase 42: WebSocket Message Parse Budget の受け入れシナリオ 1）
+- **AC-237**: Given repeated string `workspace_state` messages arrive in one frame, when the dispatcher flushes, then only the latest coalesced `workspace_state` string is parsed and delivered.（原典 Phase 42: WebSocket Message Parse Budget の受け入れシナリオ 2）
+- **AC-238**: Given string and parsed object messages are mixed, when the dispatcher flushes, then delivery order and streamed-before-idempotent ordering remain the same as before.（原典 Phase 42: WebSocket Message Parse Budget の受け入れシナリオ 3）
+- **AC-239**: Given a flush exceeds the time budget, when remaining raw or parsed events are deferred, then the next frame continues with the same event order and parses each string only when it is about to be delivered.（原典 Phase 42: WebSocket Message Parse Budget の受け入れシナリオ 4）
+- **AC-240**: Given `onTrace` is configured but the trace-active predicate returns false, when 500 WebSocket string messages are handled and flushed, then no trace callbacks run and no trace field factories are evaluated.（原典 Phase 43: Trace-Inactive WebSocket Budget の受け入れシナリオ 1）
+- **AC-241**: Given the trace-active predicate later returns true, when a message is handled and flushed, then `ws_message`, `ws_flush_start`, `ws_receive`, and `ws_flush_end` are emitted as before.（原典 Phase 43: Trace-Inactive WebSocket Budget の受け入れシナリオ 2）
+- **AC-242**: Given the app wires the dispatcher, when UI trace is stopped, then WebSocket bursts avoid trace metadata allocation; when UI trace is started via Command Palette, then the Phase 37 budget gate still observes WebSocket trace entries.（原典 Phase 43: Trace-Inactive WebSocket Budget の受け入れシナリオ 3）
+- **AC-243**: Given 50 windows each receive one terminal output chunk before the next animation frame, when the chunks are enqueued, then the batcher schedules one callback, not 50.（原典 Phase 44: Terminal Output Global Flush Scheduler Budget の受け入れシナリオ 1）
+- **AC-244**: Given multiple windows are pending, when the global flush runs, then each window writes its own merged text in insertion order and no window's chunks leak into another window.（原典 Phase 44: Terminal Output Global Flush Scheduler Budget の受け入れシナリオ 2）
+- **AC-245**: Given one window exceeds `maxCharsPerFlush`, when the first global flush runs, then the remaining chunks are preserved and exactly one follow-up flush is scheduled.（原典 Phase 44: Terminal Output Global Flush Scheduler Budget の受け入れシナリオ 3）
+- **AC-246**: Given `flushNow(windowId)` drains a pending window before the scheduled frame fires, when the stale frame later runs, then it does not write that window again.（原典 Phase 44: Terminal Output Global Flush Scheduler Budget の受け入れシナリオ 4）
+- **AC-247**: Given 50 terminal windows receive output before the next animation frame, when the first flush runs, then it writes no more than the configured per-frame window budget and schedules one follow-up frame for the rest.（原典 Phase 45: Terminal Output Frame Window Budget の受け入れシナリオ 1）
+- **AC-248**: Given the follow-up frames run to completion, then every window eventually writes its own merged output in insertion order.（原典 Phase 45: Terminal Output Frame Window Budget の受け入れシナリオ 2）
+- **AC-249**: Given one window exceeds `maxCharsPerFlush`, when the window is written in a frame, then its remaining chunks persist and a follow-up global flush is scheduled without starving other pending windows beyond the frame budget.（原典 Phase 45: Terminal Output Frame Window Budget の受け入れシナリオ 3）
+- **AC-250**: Given `flushNow(windowId)` drains a window before a scheduled frame, when the scheduled frame later runs, then it skips the already-drained window and continues the remaining budgeted windows.（原典 Phase 45: Terminal Output Frame Window Budget の受け入れシナリオ 4）
+- **AC-251**: Given multiple terminal windows each have small chunks and `maxTotalCharsPerFlush` is lower than the combined output, when one flush runs, then only the budget-fitting windows write and one follow-up flush is scheduled.（原典 Phase 46: Terminal Output Aggregate Frame Char Budget の受け入れシナリオ 1）
+- **AC-252**: Given follow-up frames run, then every window eventually writes its own merged output in insertion order.（原典 Phase 46: Terminal Output Aggregate Frame Char Budget の受け入れシナリオ 2）
+- **AC-253**: Given a single window has one chunk larger than the aggregate budget, when the flush runs, then that one chunk writes without splitting and other windows wait for a follow-up frame.（原典 Phase 46: Terminal Output Aggregate Frame Char Budget の受け入れシナリオ 3）
+- **AC-254**: Given `flushNow(windowId)` drains a selected window, then it ignores the scheduled-frame aggregate budget and preserves synchronous drain semantics.（原典 Phase 46: Terminal Output Aggregate Frame Char Budget の受け入れシナリオ 4）
+- **AC-255**: Given 12 terminal windows request visual fits before the next animation frame, when the scheduler flushes with a 4-fit frame budget, then the first frame runs only 4 fits and leaves one shared follow-up frame for the remaining fits.（原典 Phase 47: Terminal Fit Frame Budget の受け入れシナリオ 1）
+- **AC-256**: Given the same window receives both `persist=false` and `persist=true` requests before the flush, when the scheduler runs, then it executes one fit for that window with `persist=true`.（原典 Phase 47: Terminal Fit Frame Budget の受け入れシナリオ 2）
+- **AC-257**: Given follow-up frames run to completion, then every distinct pending terminal window eventually receives exactly one fit in insertion order.（原典 Phase 47: Terminal Fit Frame Budget の受け入れシナリオ 3）
+- **AC-258**: Given render/maximized or host-resize paths request terminal fitting, then app wiring uses the shared scheduler rather than raw per-window `requestAnimationFrame(() => fitTerminal(...))` fan-out.（原典 Phase 47: Terminal Fit Frame Budget の受け入れシナリオ 4）
+- **AC-259**: Given 12 terminal windows request viewport refresh before the next animation frame, when the scheduler flushes with a 4-refresh frame budget, then the first frame refreshes only 4 windows and leaves one shared follow-up frame for the remaining refreshable windows.（原典 Phase 48: Terminal Viewport Refresh Frame Budget の受け入れシナリオ 1）
+- **AC-260**: Given the same terminal window requests refresh multiple times before the shared frame, when the scheduler runs, then it calls `terminal.refresh()` once for that window.（原典 Phase 48: Terminal Viewport Refresh Frame Budget の受け入れシナリオ 2）
+- **AC-261**: Given a pending window becomes hidden before the scheduler flushes, when the flush runs, then it marks that window as pending and does not call `terminal.refresh()` for it.（原典 Phase 48: Terminal Viewport Refresh Frame Budget の受け入れシナリオ 3）
+- **AC-262**: Given terminal output batcher `onFlush`, terminal scroll, and document visibility rearm paths request viewport refresh, then app wiring uses the shared scheduler rather than per-runtime `viewportRefreshFrame` scheduling.（原典 Phase 48: Terminal Viewport Refresh Frame Budget の受け入れシナリオ 4）
+- **AC-263**: Given one hidden terminal window and one visible terminal window have pending output, when the scheduled flush runs, then only the visible window decodes/writes and the hidden window remains pending without a follow-up spin.（原典 Phase 49: Hidden Terminal Output Write Budget の受け入れシナリオ 1）
+- **AC-264**: Given a hidden terminal accumulates multiple chunks while inactive, when more output arrives, then scheduled frames may check eligibility but do not decode or call `xterm.write()` until the window is visible.（原典 Phase 49: Hidden Terminal Output Write Budget の受け入れシナリオ 2）
+- **AC-265**: Given the hidden terminal becomes visible, when the reveal path re-arms pending output, then the queued chunks drain through the normal scheduled frame budgets and preserve per-window ordering.（原典 Phase 49: Hidden Terminal Output Write Budget の受け入れシナリオ 3）
+- **AC-266**: Given output is removed or `clear(windowId)` is called, then hidden pending chunks are dropped exactly like visible pending chunks.（原典 Phase 49: Hidden Terminal Output Write Budget の受け入れシナリオ 4）
+- **AC-267**: Given a hidden terminal has pending output and a scheduled flush marks it quiesced, when more output arrives for that same hidden terminal, then no new scheduler callback is created and the chunks remain queued.（原典 Phase 50: Hidden Terminal Output Scheduler Quiesce の受け入れシナリオ 1）
+- **AC-268**: Given a quiesced hidden terminal and a visible terminal both have pending output, when the visible terminal receives output, then the batcher schedules a frame and drains the visible terminal while the hidden terminal stays queued.（原典 Phase 50: Hidden Terminal Output Scheduler Quiesce の受け入れシナリオ 2）
+- **AC-269**: Given a quiesced hidden terminal becomes visible, when the reveal path calls `schedulePending(windowId)`, then the queued output drains through the existing frame/window/character budgets.（原典 Phase 50: Hidden Terminal Output Scheduler Quiesce の受け入れシナリオ 3）
+- **AC-270**: Given a quiesced hidden terminal is cleared or synchronously flushed, when later output arrives for that window, then stale quiesced state no longer suppresses valid scheduling.（原典 Phase 50: Hidden Terminal Output Scheduler Quiesce の受け入れシナリオ 4）
+- **AC-271**: Given one terminal window has thousands of pending chunks, when the scheduled flush drains them, then the output is written in order without invoking `Array.prototype.shift()`.（原典 Phase 51: Terminal Output Queue Head Index Budget の受け入れシナリオ 1）
+- **AC-272**: Given a frame budget drains only part of a large queue, when follow-up frames run, then `pendingCount(windowId)` reports only the unconsumed tail and every chunk is eventually written in order.（原典 Phase 51: Terminal Output Queue Head Index Budget の受け入れシナリオ 2）
+- **AC-273**: Given hidden/quiesced pending output later becomes visible, when `schedulePending(windowId)` runs, then the head-index queue drains through the existing budgets and clears consumed references.（原典 Phase 51: Terminal Output Queue Head Index Budget の受け入れシナリオ 3）
+- **AC-274**: Given `clear(windowId)` or `flushNow(windowId)` is used, then no consumed-prefix state leaks into later output for that window.（原典 Phase 51: Terminal Output Queue Head Index Budget の受け入れシナリオ 4）
+- **AC-275**: Given a visible maximized window and repeated unchanged `workspace_state` events before the next frame, when the render fast path runs, then only one maximized viewport sync callback is scheduled.（原典 Phase 52: Maximized Viewport Sync Scheduler Budget の受け入れシナリオ 1）
+- **AC-276**: Given full workspace reconciliation completes for a workspace with a visible maximized window, when sync is needed, then it enters the same coalesced scheduler instead of adding an independent raw animation-frame callback.（原典 Phase 52: Maximized Viewport Sync Scheduler Budget の受け入れシナリオ 2）
+- **AC-277**: Given the host window resize fan-out runs, then the existing immediate `syncMaximizedWindowsToViewport()` behavior is preserved so resize-owned reflow remains correct.（原典 Phase 52: Maximized Viewport Sync Scheduler Budget の受け入れシナリオ 3）
+- **AC-278**: Given a maximized terminal's local fill changes, when the coalesced sync runs, then the terminal still receives a visual fit request through the shared terminal fit scheduler without geometry persistence.（原典 Phase 52: Maximized Viewport Sync Scheduler Budget の受け入れシナリオ 4）
+- **AC-279**: Given repeated `workspace_state` events whose server viewport matches the already applied viewport, when `renderWorkspace()` runs after the first viewport DOM application, then no canvas transform/grid/will-change/timer writes are performed for those events.（原典 Phase 53: Server Viewport No-op DOM Write Budget の受け入れシナリオ 1）
+- **AC-280**: Given a `workspace_state` event carries a changed server viewport and no local edit is pending, when `renderWorkspace()` runs, then the viewport is assigned and `applyViewport()` updates the canvas before the workspace window key guard.（原典 Phase 53: Server Viewport No-op DOM Write Budget の受け入れシナリオ 2）
+- **AC-281**: Given a stale server viewport is ignored because a local viewport edit is pending, when `renderWorkspace()` receives that stale state, then it does not apply the stale values or perform redundant viewport DOM writes.（原典 Phase 53: Server Viewport No-op DOM Write Budget の受け入れシナリオ 3）
+- **AC-282**: Given unchanged workspace windows include a visible maximized window, when the viewport is unchanged, then the fast path still schedules maximized sync through the Phase 52 coalesced helper and returns before full reconciliation.（原典 Phase 53: Server Viewport No-op DOM Write Budget の受け入れシナリオ 4）
+- **AC-283**: Given a mounted window's render key is unchanged, when `ensureWindow()` runs, then it computes one key and returns before DOM/status/fit writes.（原典 Phase 54: Per-window Render Key Reuse Budget の受け入れシナリオ 1）
+- **AC-284**: Given a mounted window's render key changed, when `ensureWindow()` runs, then it computes one key, updates the window shell, and stores that same key without calling `windowElementRenderKey()` again.（原典 Phase 54: Per-window Render Key Reuse Budget の受け入れシナリオ 2）
+- **AC-285**: Given a newly mounted window is rendered, when `ensureWindow()` creates and initializes the element, then it still computes and stores one key for the initial rendered state.（原典 Phase 54: Per-window Render Key Reuse Budget の受け入れシナリオ 3）
+- **AC-286**: Given a maximized window is rendered, when `windowElementRenderKey()` computes maximized fill, then the reused key still captures the same viewport-relative fill values as before.（原典 Phase 54: Per-window Render Key Reuse Budget の受け入れシナリオ 4）
+- **AC-287**: Given the Window List is closed and `workspace_state` events stream in, when `renderWindowList()` runs, then it updates hidden/expanded chrome and returns before `windowListRenderKey()` walks windows or serializes a key.（原典 Phase 55: Window List Closed-state Key Budget の受け入れシナリオ 1）
+- **AC-288**: Given the Window List is later opened, when `renderWindowList()` runs, then it computes the latest window-list key and renders rows from the current workspace.（原典 Phase 55: Window List Closed-state Key Budget の受け入れシナリオ 2）
+- **AC-289**: Given the Window List is open and repeated unchanged workspace updates arrive, when `renderWindowList()` runs, then the existing key guard still skips DOM rebuilds.（原典 Phase 55: Window List Closed-state Key Budget の受け入れシナリオ 3）
+- **AC-290**: Given the active project tab disappears, when `updateActionAvailability()` closes the Window List, then the closed fast path hides the list and avoids key generation.（原典 Phase 55: Window List Closed-state Key Budget の受け入れシナリオ 4）
+- **AC-291**: Given repeated `workspace_state` events and unchanged active Work projection ids, when `renderAppState()` runs, then it syncs Board workspace ids through a stable-key helper without serializing either array.（原典 Phase 56: Board Workspace ID Sync Key Budget の受け入れシナリオ 1）
+- **AC-292**: Given an `active_work_projection` event arrives with active Work ids, when later workspace renders derive current project workspace ids, then they reuse the cached projection id array instead of mapping `active_works` again.（原典 Phase 56: Board Workspace ID Sync Key Budget の受け入れシナリオ 2）
+- **AC-293**: Given there are no active Work projection ids, when workspace renders run, then current workspace ids are still derived from active workspace agents as before.（原典 Phase 56: Board Workspace ID Sync Key Budget の受け入れシナリオ 3）
+- **AC-294**: Given active Work ids change, when the projection event is processed, then Board state refreshes once and downstream Board composer/render/load consumers see the new id array.（原典 Phase 56: Board Workspace ID Sync Key Budget の受け入れシナリオ 4）
+- **AC-295**: Given repeated `workspace_state` events whose window shell fields are unchanged, when `renderWorkspace()` computes the reconciliation guard key, then it builds the key without `JSON.stringify()` or per-window object allocation before returning through the unchanged-key fast path.（原典 Phase 57: Workspace Windows Render Key Allocation Budget の受け入れシナリオ 1）
+- **AC-296**: Given a window shell field such as title, status, geometry, minimized, maximized, z-index, tab group, or mounted project-window membership changes, when `workspaceWindowsRenderKey()` runs, then the key changes and full reconciliation still proceeds.（原典 Phase 57: Workspace Windows Render Key Allocation Budget の受け入れシナリオ 2）
+- **AC-297**: Given only the server viewport changes, when `workspaceWindowsRenderKey()` runs, then the key remains unchanged because viewport is intentionally excluded.（原典 Phase 57: Workspace Windows Render Key Allocation Budget の受け入れシナリオ 3）
+- **AC-298**: Given stale mounted windows exist outside the active workspace ids, when the mounted project-window id set changes, then the key changes so cleanup still runs.（原典 Phase 57: Workspace Windows Render Key Allocation Budget の受け入れシナリオ 4）
+- **AC-299**: Given a changed `workspace_state` with many windows, when `renderWorkspace()` classifies mounted windows, then it derives active ids by direct loop into a set and does not allocate an intermediate active id array.（原典 Phase 58: Workspace Visibility ID Set Budget の受け入れシナリオ 1）
+- **AC-300**: Given `classifyProjectWindowVisibility()` receives active/all-project id sets, when it classifies mounted ids, then it reuses those sets and returns the same visible/hidden/removed groups as the legacy array input path.（原典 Phase 58: Workspace Visibility ID Set Budget の受け入れシナリオ 2）
+- **AC-301**: Given existing callers pass active/all-project id arrays, when the classifier runs, then it keeps the old behavior and returns the same result.（原典 Phase 58: Workspace Visibility ID Set Budget の受け入れシナリオ 3）
+- **AC-302**: Given a topmost id is no longer active, when `renderWorkspace()` completes, then focus is still cleared because the direct active id set is the focus membership source.（原典 Phase 58: Workspace Visibility ID Set Budget の受け入れシナリオ 4）
+- **AC-303**: Given repeated `workspace_state` events whose project tab shell fields are unchanged, when `renderAppState()` computes the Project Tabs redraw guard, then the key is built without `JSON.stringify()` or per-tab object/array allocation before skipping `renderProjectTabs()`.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 1）
+- **AC-304**: Given `active_tab_id`, tab order, tab `id`, tab `title`, or tab `project_root` changes, when `projectTabsRenderKey()` runs, then the key changes and `renderProjectTabs()` still redraws.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 2）
+- **AC-305**: Given only workspace geometry, windows, viewport, runtime status, or terminal output changes, when `projectTabsRenderKey()` runs, then the key remains unchanged.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 3）
+- **AC-306**: Given no project tabs exist, when `projectTabsRenderKey()` runs, then it still produces a stable key and the empty-tab Project Tabs behavior remains unchanged.（原典 Phase 59: Project Tabs Render Key Allocation Budget の受け入れシナリオ 4）
+- **AC-307**: Given repeated `workspace_state` events with the same active project tab, when `renderAppState()` runs, then it resolves the active tab once and passes that value through the static chrome renderers instead of each helper calling `activeProjectTab()` again.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 1）
+- **AC-308**: Given the active-tab presence or picker error changes, when Project Picker key generation runs, then the key changes without JSON serialization and the same visible/error/recent-project behavior is rendered.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 2）
+- **AC-309**: Given a non-Git tab becomes active or changes `kind` / `project_root`, when Project Onboarding key generation runs, then the key changes without JSON serialization and the same onboarding copy is rendered.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 3）
+- **AC-310**: Given only workspace windows, geometry, viewport, runtime status, or terminal output changes, when static project chrome keys run, then their keys remain unchanged and DOM writes are still skipped by the existing guards.（原典 Phase 60: Static Project Chrome Active Tab and Key Allocation Budget の受け入れシナリオ 4）
+- **AC-311**: `ensureWindow()` continues to guard unchanged per-window DOM writes, the key still includes id, preset/title/status/runtime/detail/geometry/minimized/maximized/z-index/tab-group/maximized-fill and tab-shell fields, and focused source-contract tests prove the helper appends primitive fields directly without changing reconciliation behavior.（原典 Phase 61: Per-window Element Render Key Allocation Budget の Acceptance）
+- **AC-312**: `applyStatus()` continues to update runtime state/detail before computing the key, unchanged statuses still return before DOM writes, Window List refresh, Project Tab dot refresh, and telemetry recompute, and source-contract tests prove the helper appends primitive fields directly while preserving id, mounted, runtime state, detail, preset, runtime visibility, and mapped agent state inputs.（原典 Phase 62: Runtime Status Render Key Allocation Budget の Acceptance）
+- **AC-313**: Open Window List unchanged-row gating remains unchanged, the key still includes open state, active tab id, server-provided window list entries, active workspace window order, resolved row shell fields, runtime labels, role/display/title/geometry labels, and tab-group fields, while viewport-only state remains excluded.（原典 Phase 63: Window List Open Render Key Allocation Budget の Acceptance）
+- **AC-314**: `applyOperatorTelemetryCounts()` continues to guard unchanged telemetry before `applyTelemetryCounts()` DOM writes, the key still includes active, idle, blocked, done, agents, branches, git, hooks, and layers fields, branch telemetry continues to use the guarded helper, and source-contract tests prove the helper appends primitive fields directly without changing telemetry aggregation behavior.（原典 Phase 64: Operator Telemetry Render Key Allocation Budget の Acceptance）
+- **AC-315**: `renderWindowList()` keeps the same closed/open guard order, unchanged-key return, empty-state behavior, row DOM output, server-entry filtering, and workspace fallback order while source-contract tests prove the row rebuild path no longer allocates mapped intermediate arrays.（原典 Phase 65: Window List Row Source Allocation Budget の Acceptance）
+- **AC-316**: Given a ready Index status with repo and worktree scopes, when the user opens the Search tab, then the health summary shows the ready count and does not render any Rebuild control in the Search tab.（原典 2026-07-04 Index Window Unified Workbench UI Follow-up の受け入れシナリオ 1）
+- **AC-317**: Given one or more scopes are `repair_required` or `error`, when the user opens the Search tab, then search controls remain enabled, an inline degraded-health message names the affected scopes, and the Health action switches to the Health tab.（原典 2026-07-04 Index Window Unified Workbench UI Follow-up の受け入れシナリオ 2）
+- **AC-318**: Given a known project root has no loaded Index status yet, when the user opens the Health tab, then a concise unavailable state with a Refresh status action is shown and the action requests a full status refresh for that project root.（原典 2026-07-04 Index Window Unified Workbench UI Follow-up の受け入れシナリオ 3）
+- **AC-319**: Given no project root is available in the Index window, when empty Search or Health states render, then no Open Project action is shown inside the Index window.（原典 2026-07-04 Index Window Unified Workbench UI Follow-up の受け入れシナリオ 4）
+- **AC-320**: Given the Health tab renders a status payload, when summary cards appear above the table, then existing table rows and per-cell Rebuild controls remain available and unchanged in behavior.（原典 2026-07-04 Index Window Unified Workbench UI Follow-up の受け入れシナリオ 5）
+- **AC-321**: Given two `.intake-*` sessions for the same repository start within the same minute and both find Project Index `repair_required`, when auto-repair begins, then at most one heavy Python embedding/index runner is active for that repo and the second session observes queued or joined progress instead of spawning another runner.（原典 Phase 69: Project Index Runner CPU Budget and Git Spawn Guard の受け入れシナリオ 1）
+- **AC-322**: Given `issues` or `specs` repair is already in flight for a repo, when another worktree requests the same repo-shared repair, then the second request is coalesced and no duplicate repo-shared Python runner starts.（原典 Phase 69: Project Index Runner CPU Budget and Git Spawn Guard の受け入れシナリオ 2）
+- **AC-323**: Given `files` repair is running for one worktree, when `files-docs` or another worktree repair is requested, then it waits behind the repo runner budget unless explicitly manual high-priority execution is introduced by a later SPEC.（原典 Phase 69: Project Index Runner CPU Budget and Git Spawn Guard の受け入れシナリオ 3）
+- **AC-324**: Given `search` runs with multiple scopes and `auto_build=true`, when one or more scopes need repair, then search does not spawn one Python process per scope; it waits for the bounded repair/search sequence and returns results from repaired indexes or an explicit timeout error.（原典 Phase 69: Project Index Runner CPU Budget and Git Spawn Guard の受け入れシナリオ 4）
+- **AC-325**: Given Launch Wizard or Workspace resume renders with many historical Work sessions and `work/*` branches, when it checks materializable branches, then Git process starts are bounded by bulk lookups/caches rather than increasing linearly with every session or branch.（原典 Phase 69: Project Index Runner CPU Budget and Git Spawn Guard の受け入れシナリオ 5）
+- **AC-326**: Given a live smoke launches multiple intake sessions, when `gwtd diagnostics cpu --json` and project logs are inspected, then runner concurrency, queued/coalesced jobs, and Git spawn counts demonstrate the HOT regression is removed.（原典 Phase 69: Project Index Runner CPU Budget and Git Spawn Guard の受け入れシナリオ 6）
+- **AC-327**: 同一 repo の2 intake と別 repo が同時に repair を要求しても、 model-loaded heavy runner tree は host 全体で最大1本である。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 1 — Host-wide exclusion）
+- **AC-328**: 8 scope の `auto_build=true` search で repair が必要でも、runner tree、model load、query encode は各1回であり、scope 数に比例した fan-outがない。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 2 — One batch search）
+- **AC-329**: background repair の5秒平均 CPU は220%以下、embedding thread は最大2である。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 3 — Background budget）
+- **AC-330**: interactive search の5秒平均 CPU は420%以下、embedding thread は最大4である。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 4 — Interactive budget）
+- **AC-331**: background build 中に interactive request が到着すると、最大16 document の batch 境界で checkpointして heavy slotを譲り、foreground は p95 2秒、 最大5秒以内に取得し、background は staging generationから再開する。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 5 — Cooperative yield）
+- **AC-332**: healthy / stale scope は直前の verified generation から結果を 返し、`stale_scopes` と `refresh_queued=true` を返して refreshを1件だけqueueする。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 6 — Stale-while-revalidate）
+- **AC-333**: missing / corrupt scope が30秒以内に修復できなければ、空の成功では なく終了コード75、`INDEX_NOT_READY`、retry情報、affected scopesを返す。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 7 — Explicit retry）
+- **AC-334**: 同一 job の caller が1つ離脱しても、他 waiter が残る限り shared build は継続する。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 8 — Shared waiter cancellation）
+- **AC-335**: staging build 中の kill、crash、disk full 後も active generation は healthyなままで、不完全 generationを検索へ露出しない。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 9 — Crash-safe publish）
+- **AC-336**: queue 待機中に source fingerprint が変化した場合、heavy slot と publish lock 取得後に再検証し、古い generation を publish しない。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 10 — Late revalidation）
+- **AC-337**: 複数 intake の同時 refresh は repo 単位で coalesce し、 lock 待機後の TTL 再確認により `source_changed=false` の重複処理を skip する。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 11 — Issue refresh single-flight）
+- **AC-338**: runner hash、requirements hash、Python identity が同じ成功 probe は 24時間再利用し、status / search ごとに probe Python を起動しない。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 12 — Probe reuse）
+- **AC-339**: 最大32 worktree の explicit health は1 batch runnerで処理し、coverage metadata付き bounded partial resultを維持する。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 13 — Batch status）
+- **AC-340**: Launch Wizard、Start Work、Workspace resume の各操作で repo root、 common dir、worktree list、bulk refs は各最大1回、status は実 worktreeごとに最大1回、 同時2件以下である。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 14 — Git budget）
+- **AC-341**: venv launcher と native Python child を1 logical job として 集計し、active、queued、coalesced、priority、CPU、memoryを報告する。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 15 — Windows process accounting）
+- **AC-342**: 4 Agent、2 repo、大規模 project の15分 soak で WebSocket disconnect、lossless drop、orphan runner、破損 active generation は0件である。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 16 — Concurrency soak）
+- **AC-343**: legacy index は upgrade 後も検索可能で、次回更新時に lazy migrateし、起動直後の一斉 full rebuildを発生させない。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 17 — Compatible migration）
+- **AC-344**: source の一部だけを変更すると、stable ID と content hash が 同じ record は既存 embedding を再利用し、変更 record だけを encode する。（原典 Phase 70: Host-wide Project Index Resource Governance and Atomic Generations (2026-07-15) の受け入れシナリオ 18 — Incremental generation）
+- **AC-345**: Given real E5 が NumPy floating scalar の vector を返す、 When `search-multi` が query embedding を複数scopeへ再利用する、Then runnerは共有query vectorの各scalarだけを Chroma境界でPython native finite `float`へ正規化し、healthy scopeを`fresh|stale`のまま検索する。（原典 2026-07-24 Phase 70a: Real E5 batch compatibility and interactive single-flight の受け入れシナリオ 19 — Real E5 numeric compatibility）
+- **AC-346**: Given health check後のquery/runtime contract error、When scope queryが失敗する、Then healthy storeを`corrupt`へ書き換えず、boundedなtyped search errorを 即時返す。再health checkが実際のmissing/corruptを証明した場合だけrepair待機へ入る。（原典 2026-07-24 Phase 70a: Real E5 batch compatibility and interactive single-flight の受け入れシナリオ 20 — Failure classification）
+- **AC-347**: Given Index windowで検索Aの実行中にA→B→Cとqueryが変わる、 When response順が遅延する、Then surfaceごとのin-flight semantic searchは最大1件で、 intermediate Bを起動せずlatest Cだけを次に実行し、A/Bの結果をCの画面へ適用しない。（原典 2026-07-24 Phase 70a: Real E5 batch compatibility and interactive single-flight の受け入れシナリオ 21 — Interactive latest-only）
+- **AC-348**: Given terminal outputとnavigation負荷中のsemantic search、 When userが入力・選択を続ける、Then検索request数は入力event数に比例せず、terminal echoと switchingのSPEC #3170 SLAを悪化させない。（原典 2026-07-24 Phase 70a: Real E5 batch compatibility and interactive single-flight の受け入れシナリオ 22 — Combined responsiveness）
+- **AC-349**: Given requested scopes に `issues` が含まれ、Issue cache fingerprint が indexed metadata から変化した、When canonical batch search を実行する、Then `issues` を stale verified success として返さず、既存の coordinated repair admission へ渡す。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の受け入れシナリオ 1）
+- **AC-350**: Given agent / CLI search が automatic repair を許可する、When repair が期限内に完了する、Then fresh generation を再検索して結果を返す。期限内に完了しない場合は affected scope、positive retry delay、waited duration を持つ retryable `INDEX_NOT_READY` を返す。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の受け入れシナリオ 2）
+- **AC-351**: Given interactive search が blocking repair を許可しない、When unhealthy `issues` を検出する、Then repair を一度だけ queue し、古い結果を返さず typed not-ready を即時に返す。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の受け入れシナリオ 3）
+- **AC-352**: Given current Issue cache の source document count が indexed Issue document count を上回る、When health を評価する、Then scope を unhealthy / repair-required として検出し、現在値と indexed 値を診断できる。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の受け入れシナリオ 4）
+- **AC-353**: Given Issue index は healthy かつ `repair_required=false` で TTL だけが期限切れ、When search を実行する、Then既存 stale-while-revalidate 契約を維持し、verified result と freshness metadata を返してよい。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の受け入れシナリオ 5）
+- **AC-354**: unhealthy / repair-required な `issues` scope が通常の `ok:true` result に混入しない。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の成功基準）
+- **AC-355**: repair は既存の host-wide coordinator と search repair tracker を再利用し、同一 target の多重起動を増やさない。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の成功基準）
+- **AC-356**: source count drift の fixture、source-cache change の batch-search fixture、既存 missing/corrupt repair 回帰がすべて通る。（原典 2026-08-31 Issue #3815 Addendum: Unhealthy Issue search fail-closed の成功基準）
+- **AC-357**: native target-descendant exclusion regression, existing watcher/path-policy tests, diagnostic sustained/transient classification, actual diagnostics invocation, matching README guidance. PM decision 862eae47-896f-468d-8438-82e831b09a7a transfers the old timing-test AC-4 to #3882 and requires three consecutive post-change `cargo test -p gwt-core --all-features` passes as the new AC-4. The close criteria are AC-1 through AC-4; PM decision 95f494c9 runs acceptance repetition through raw Cargo and reserves canonical verification for the PR gate. PM decision 92522c8e authorizes Ready promotion of PR #4312 after verification and checklist completion because this slice has no UI surface (User Verification Result: n/a). Settle execution after that handoff; PM owns merge and Issue close. Host-pressure investigation and remediation belong to #4305.（原典 Issue #4298: macOS watcher exclusion and host CPU diagnostics (2026-09-14) の Acceptance）
+- **AC-358**: focused regression、cargo test -p gwt-core -p gwt --all-features、cargo clippy --workspace --all-targets --all-features -- -D warnings、isolated checkout + fresh HOME の headed dark/light status E2E が PASS。索引内容/model/skill文面は変更しない。（原典 Issue #4840: background refresh 自己再投入と有限資源契約 の 成功基準）
+- **AC-359**: unchanged failed input remains unclaimable after 24 hours and broker reopen; changed input or urgent request admits again; a newer input submitted during failure is preserved; cooperative continuation remains pending and resumable; Windows lock contention is classified correctly.（原典 Issue #6956: Stop unchanged failed background refresh loops の Acceptance scenarios）
+- **AC-360**: after changing file A and then only B in the canonical ref, the second refresh inserts only B; old pinned views still return old records; deletions/scope moves remain correct; missing/corrupt members fail closed; a live pin prevents collection. Whole-owner AC-1 stays unchecked until Issue cumulative-delta recopy is also resolved; AC-2/3 require their stated real measurements.（原典 Issue #6979: Content-addressed file records の Acceptance for this slice）
+- **AC-361**: full build, change A, then only B must insert only B on the last refresh; unchanged refresh writes zero records; deletion/revert and Issue/SPEC membership remain exact; old snapshots retain their members; missing member and unknown contract fail closed; cross-process reopen observes additions. AC-1 is checked only after both file and Issue reuse reach origin/develop. AC-2/3 remain unchecked until the specified one-hour and real deadline measurements exist.（原典 Issue #6979: Immutable Issue record membership の Slice acceptance）
+
+## 非機能要件
+
+- **NF-001**: heavy runner treeはhost全体で常時1本以下とする。（原典 NFR-001 — Resource isolation）
+- **NF-002**: Windowsの1 logical coreを100%とした5秒平均で backgroundは 220%以下、interactiveは420%以下とする。（原典 NFR-002 — CPU budget）
+- **NF-003**: logical heavy runner treeはRSS 2.5 GiB以下、private memory 5 GiB以下とする。（原典 NFR-003 — Memory budget）
+- **NF-004**: foreground slot取得はp95 2秒以下 / 最大5秒とする。ready な index 検索は、model 初期化（依存 import と weight load）を含む cold を 1 回 25 秒以下、 それを除く warm を 1 回 8 秒以下とする（Issue #4698。定義と根拠は後段の Issue #4698 節）。（原典 NFR-004 — Search latency）
+- **NF-005**: terminal input / echoはp95 100 ms以下、p99 250 ms以下、 最大1秒、`SelectProjectTab`はp95 500 ms以下、最大2秒とする。（原典 NFR-005 — Interaction latency）
+- **NF-006**: runtime health pollはp95 50 ms以下、最大100 msとする。（原典 NFR-006 — Poll budget）
+- **NF-007**: 15分 soakでWebSocket disconnect、lossless drop、orphan runner、 破損active generationを0件とする。（原典 NFR-007 — Reliability）
+- **NF-008**: 8-scope検索でもrunner tree、model load、query encodeを 各1回とし、scope数に比例したprocess / thread / memory fan-outを禁止する。（原典 NFR-008 — Search scalability）
+- **NF-009**: Git subprocessはbranch、session、intake数に比例して増加せず、 FR-395の固定上限を満たす。（原典 NFR-009 — Git scalability）
+- **NF-010**: 既存CLI action、GUI client、legacy indexを維持し、追加fieldを 理解しないclientも従来の成功payloadを処理できる。（原典 NFR-010 — Compatibility）
+- **NF-011**: healthy indexに対するquery/runtime contract failureは30秒repair deadlineへ入らず、runner終了後ただちにtyped errorとなる。（原典 NFR-011 — Failure latency）
+- **NF-012**: 1 surfaceから同時に起動するsemantic search processは1以下、 queued intentは最新1件以下とする。（原典 NFR-012 — Request boundedness）
+- **NF-013**: 同じbaseとD件以下の固有差分を持つN worktreeのembedding computeはunique base inputs + unique overlay inputsに比例し、N × base record countに比例しない。（原典 NFR-011 — Worktree scalability）
+- **NF-014**: queue stateとrunner start数はdirty event数ではなくdistinct target数に比例し、同一targetのrunning ownerは常時1以下である。（原典 NFR-012 — Refresh boundedness）
+- **NF-015**: publish / migration / recoveryの全境界でdeleted、shadowed、旧scope recordの漏出、同一logical pathの重複、partial base/overlay viewを0件とする。（原典 NFR-013 — Search consistency）
+- **NF-016**: Phase 70のCPU、memory、thread、foreground acquisition、warm search、interaction latency hard gateをquery encodeを含む全model workへ適用する。（原典 NFR-014 — Resource governance）
+- **NF-017**: pre-Phase-71 reader / actionのlegacy availabilityを維持し、upgrade直後のeager rebuild、shared head downgrade、incompatible collection resetを禁止する。（原典 NFR-015 — Compatibility）
+
+## 設計
+
+末尾の Issue 別 Addendum の契約要約（受け入れ基準は各 owner Issue が正本）：
+
+- **#3815（2026-08-31、normative）**：`issues` scope の公開 health が `healthy=false` または `repair_required=true` で、理由が `source_cache_changed` または indexed document shortage の場合、その generation は canonical duplicate preflight の検索結果として信頼しない。automatic repair が許可されれば coordinated repair admission を経て fresh generation を再検索し、期限内に完了しなければ affected scope・positive retry delay・waited duration を持つ retryable `INDEX_NOT_READY` を返す。interactive search は repair を一度だけ queue し、古い結果を返さず typed not-ready を即時に返す。TTL 期限切れのみの healthy scope は既存 stale-while-revalidate 契約を維持する。埋め込みモデル、ranking、files/files-docs v2 layout、Phase 71 Refresh Broker、host-wide heavy lease、GUI surface は変更しない。
+- **#4205**：キャッシュ未同期の空 build を成功として公開せず、同じ読み取り snapshot から投入件数と fingerprint を生成する。再構築の実件数と期待件数を比較し、残る count_mismatch は失敗とする。同一状態での自動試行は1回を上限とし、手動 repair まで停止状態と理由を保持する。issues runner に実行時間の上限を設け、失敗や取消後も lease を返す。健全な manifest がある場合は incremental を選び embedding 再利用 helper へ接続する。受け入れは #4205 本文 AC-1〜6 とコメント 5611663823 の AC-7〜10。
+- **#4298（2026-09-14）**：core index watcher には production caller が無い（前提の明記）。macOS では worktree index watcher は native FSEvents stream に worktree-root target directory の除外を登録してから開始し、除外の install 失敗時は watcher 起動を失敗させる。diagnostics.cpu は host_cpu（fseventsd snapshot、sample_count、sample_interval_ms、任意 warning）を追加し、同一 PID が3回すべて有限 CPU 100 超の場合だけ warn する。Spotlight 除外は owner 管理の設定であり、README 英日両言語に案内を置く。受け入れは AC-1〜AC-4（AC-4 は #3882 へ移管された timing-test を除く新条件）。
+- **#4681**：watcher テストの OS 配送期限除去。target 除外は実 FSEvents API への root/target 除外登録成功と Start 前の順序を直接検証する。製品動作や timeout 延長は対象外。
+- **#4698（normative）**：one-shot search の所要時間目標。Cold（公開 search attempt 全体）は1回25秒以下（`route:search`）、Warm（model 初期化時間を差し引いた残り）は1回8秒以下（`route:search.warm`）。runner の `search-multi` 成功 payload は加算 field `model_load_ms` を返し、旧 runner では warm sample を記録せず値を捏造しない。NFR-004 の foreground slot 取得 p95 2秒 / 最大5秒は別指標として維持する。受け入れは #4698 AC-1〜AC-5。
+- **#4861（normative）**：sentence-transformers を 5.6.0 に固定し、検索 runtime の最低 Python を 3.10 とする。bootstrap 候補から 3.9 を除外する。pin、bootstrap 判定、診断、境界テスト、README は同一配送とする。chromadb/portalocker pin、モデル ID/revision、既存 index 形式、検索意味論は変更しない。
+- **#4840（normative）**：background refresh の自己再投入禁止と有限資源契約。refresh 完了通知は read-only status projection のみを行い、startup bootstrap / new desired epoch / automatic repair を再投入しない。host refresh claim は同時1件、background claim は60秒 quantum を上限とし、background settle 後に claim 実行時間と同長の休止を設ける（長期占有率50%以下）。AC-9' として finite quantum は既存16-document cooperative checkpoint を主機構、Rust hard deadline を backstop とする。受け入れは #4840 AC-1〜6 / 8〜10（AC-7 / AC-11 は PM decision で取り下げ）。
+- **#5611**：FR-390 の実装補足。Windows の staging→generation rename は os5/os32 のみ最大1.03秒待って再試行し、上限超過は旧 active pointer と元 error 本文を保持する。
+- **#6728**：FR-390 / FR-422 retention の精緻化。publication 時に scope は新しい active と直前 generation のみを保持し、未参照の完了 artifact は zero budget で回収する。live reader / pin は保護し、到達可能なデータはサイズによらず保持する。10GB whole-host 目標は観測基準であり live data の eviction 権限ではない。
+- **#6956**：failed background refresh の不変入力への自動再 claim 禁止（要件本体は FR-6956）。cooperative budget yield は continuation であり failed rebuild ではない。Runtime namespace GC は共有の cross-platform lock-contention classifier を使う。
+- **#6979**：Incremental refresh performance and background I/O、content-addressed file records、immutable Issue record membership、resident refresh contract、Windows background resource contract 等の slice 群。owner の受け入れ基準（changed-only writes、matched one-hour trace で writes 1/10 以下かつ refresh p95 5秒以下、refresh 中の Monitor/GUI deadlines）が正本であり、File / Issue の record reuse slice は配送済みだが AC-2 / AC-3 は未測定のまま保持される（2026-11-12 記録）。Windows background mode では FR-385 を保つため background mode 進入後に Below Normal を適用し、CPU class 0x4000 と I/O priority 0 を同時に満たす。
+
+## 依存仕様
+
+- 検索ランタイムの前身：#1927（Search runtime）+ #1928（Phase 8 index lifecycle）を本仕様へ統合済み。
+- Knowledge Bridge / Index Window（#3170）：consumer UX と project open responsiveness の owner。
+- Workspace / Start Work（#2359）：`works` semantic scope の cross-reference（US-80/US-81）。
+- GWT CLI（gwt-cli）：`gwtd search` family が流用する検索実装の公開面。
+- スキルシステムとフック（skill-system-and-hooks）：gwt-search 等の検索系 skill の配布面。
+- 計測・診断の残件：#4527（T-IDX-398 / T-IDX-399 の分離先）。
+- 実行 owner Issue 群：#3772（Phase 71）、#3815、#3882、#4205、#4298、#4305（host-pressure）、#4527、#4681、#4698、#4840、#4861、#5611、#6728、#6956、#6979。
+
+## 変更履歴
+
+- v1（2026-12-04、#8148）：Issue #1939 から転記。原典はコメント格納型（2026-11-12 再投稿）。SC/AS→AC の通し対応づけと NFR の重複番号の出現順対応づけを行い、対応は転記注記に記録した。2026-07-28 amendment request の取り込み済みを照合して転記注記に記録した。末尾 Addendum 群は契約要約として設計節へ転記した。
+- 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ）の US-8（検索ランタイムコントラクトの回復、SEARCH ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1939 が明示されており、本仕様の目的節にも「#1927 の Search runtime 部分と #1928 の Phase 8 index lifecycle を統合した SEARCH ドメイン SPEC」と明記されている。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-3〜US-7 は skill-system-and-hooks へ束ね）。
+- 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の Phase 8（index lifecycle、FR-017〜FR-029。ChromaDB、watcher、e5、index lifecycle）を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1939 が明示されている。#1928 の US-1〜US-5（ワークスペース初期化の CORE-TUI ドメイン）は workspace-initialization（#1934）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目184 を統合し、FR-427・AC-071 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の現行版に ID つきで定義されていながら v1 に無かった 164 件を原文のまま追加した（Phase 35〜60 の FR-156〜FR-289 が 134 件、2026-07-04 Index Window Follow-up の FR-365〜FR-370 が 6 件、Phase 69 の FR-371〜FR-378 が 8 件〔原典の Phase 70 優先の注記つき〕、Phase 71 の AS-20〜AS-33 が 14 件、Issue #4840 の AC-9 revised contract が 2 件〔AC-4840-9' / AC-4840-9''〕）。原典の行の折り返し位置で切り詰められていた 46 件（FR-379〜FR-401 のうち 23 件、AC-041〜AC-056 のうち 13 件、NF-002〜NF-012 のうち 10 件）の本文を原典の全文へ差し替えた。転記注記の「欠番あり」を事実（原典の欠番は FR-290〜FR-364）に直した。既存 ID の付け替えはない。
+- v3 r1（2026-12-08、#8149）：原典（Issue #1939 のコメント 6812990179 / 6812990435 / 6812990618 / 6812990868）の ID なしの規範的な箇条を照合し、仕様に無かった 290 件を AC-072〜AC-361 として原文のまま追加した（受け入れシナリオ 277 件〔US-1〜US-6、2026-05-15〜06-06 の Amendment 20 節、Phase 36〜60、2026-07-04 Index Window Follow-up、Phase 69、Phase 70、Phase 70a、Issue #3815 Addendum〕、Issue #3815 Addendum の成功基準 3 件、Phase 61〜65 と Issue #4298 / #4840 / #6956 / #6979 の Acceptance・成功基準の文 10 件）。2026-06-17 Cross-reference（`works` semantic scope）の導入文と 5 項を FR-428〜FR-433 として、Phase 71 の Out of Scope 5 項と Issue #4205 / #4698 / #4840 / #6979 の節の範囲外の文 4 件を対象外へ、原文のまま追加した。既存の行の文面と ID は変えていない（FR-156〜FR-289 の移動もしていない）。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-057、AC-036、FR-110、FR-111、FR-112、FR-113、FR-147。文面は変えていない。

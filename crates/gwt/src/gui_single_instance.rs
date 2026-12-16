@@ -305,7 +305,7 @@ fn detect_other_kind_active(
 /// tray-resident lock can honour the same escape hatch as the GUI lock,
 /// keeping the override's semantics uniform across both front-door locks.
 pub fn force_new_instance_requested() -> bool {
-    match std::env::var(FORCE_NEW_INSTANCE_ENV) {
+    match gwt_core::env::var(FORCE_NEW_INSTANCE_ENV) {
         Ok(value) => {
             let normalized = value.trim().to_ascii_lowercase();
             matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
@@ -355,27 +355,14 @@ fn process_lock_registry() -> &'static Mutex<HashSet<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use gwt_core::test_support::ScopedEnvOverride;
 
-    /// Serializes tests that mutate the `GWT_FORCE_NEW_INSTANCE` env var so
-    /// they do not race when run with `cargo test --test-threads > 1`.
-    static FORCE_ENV_GUARD: Mutex<()> = Mutex::new(());
-
-    fn with_force_env<T, F: FnOnce() -> T>(value: Option<&str>, body: F) -> T {
-        let _guard = FORCE_ENV_GUARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var(FORCE_NEW_INSTANCE_ENV).ok();
-        match value {
-            Some(value) => std::env::set_var(FORCE_NEW_INSTANCE_ENV, value),
-            None => std::env::remove_var(FORCE_NEW_INSTANCE_ENV),
-        }
-        let result = body();
-        match previous {
-            Some(value) => std::env::set_var(FORCE_NEW_INSTANCE_ENV, value),
-            None => std::env::remove_var(FORCE_NEW_INSTANCE_ENV),
-        }
-        result
+    fn with_force_env<T>(value: Option<&str>, body: impl FnOnce() -> T) -> T {
+        let _override = match value {
+            Some(value) => ScopedEnvOverride::set(FORCE_NEW_INSTANCE_ENV, value),
+            None => ScopedEnvOverride::unset(FORCE_NEW_INSTANCE_ENV),
+        };
+        body()
     }
 
     #[test]

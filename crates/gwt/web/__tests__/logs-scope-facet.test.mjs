@@ -41,7 +41,7 @@ function createNode(document, tag, className, text) {
   return node;
 }
 
-function createFixture(createBoardLogsSurface) {
+function createFixture(createBoardLogsSurface, options = {}) {
   const { document, window } = parseHTML(`
     <html>
       <body>
@@ -88,6 +88,7 @@ function createFixture(createBoardLogsSurface) {
     activeProjectTab: () => ({ project_scope: activeProjectScope }),
     projectWindowContextById: () => ({ tab: { project_scope: windowProjectScope } }),
     getActiveWorkProjection: () => null,
+    ...options,
   });
   return {
     body,
@@ -369,4 +370,30 @@ test("Logs snapshots and live appends retain the latest 1000 entries without ext
   assert.equal(state.entries.at(-1).id, 1002);
   assert.equal(entries.length, 1002, "receiving live output must not extend the snapshot payload");
   assert.equal(entries.at(-1).id, 1001);
+});
+
+// Issue #8121: a startup burst of live log events rebuilt the whole 1,000-row
+// timeline once per event and blocked the page for seconds.
+test("a burst of live log entries renders the timeline once per frame", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const frames = [];
+  const { body, surface } = createFixture(createBoardLogsSurface, {
+    scheduleFrame: callback => { frames.push(callback); return () => {}; },
+  });
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  for (let id = 1; id <= 50; id += 1) {
+    surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
+      id, project_scope: "project-alpha", severity: "info", source: "gwt", message: `event ${id}`,
+    } });
+  }
+  assert.equal(surface.ensureLogState("logs-1").entries.length, 50, "state is current before the frame");
+  assert.equal(frames.length, 1, "one frame covers the whole burst");
+  assert.equal(body.querySelectorAll(".logs-entry").length, 0);
+  frames.shift()();
+  assert.equal(body.querySelectorAll(".logs-entry").length, 50);
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
+    id: 51, project_scope: "project-alpha", severity: "info", source: "gwt", message: "event 51",
+  } });
+  assert.equal(frames.length, 1, "a later entry schedules the next frame");
 });

@@ -93,7 +93,7 @@ To act on this review:
 
 1. Select the top 1-3 improvement proposals based on current priorities
 2. Create improvement SPECs for selected proposals using `gwt-discussion`
-3. Implement through the standard `gwt-plan-spec` → `gwt-build-spec` pipeline
+3. Implement through the standard `gwt-plan-spec` → `gwt-execute` pipeline
 4. Run `gwt-arch-review` again after implementation to verify improvement
 5. Repeat weekly or bi-weekly to maintain architectural health
 

@@ -1286,7 +1286,6 @@ def action_index_specs(project_root: str, db_path: str) -> dict:
         spec_id = meta.get("id", "")
         title = meta.get("title", "")
         status = meta.get("status", "")
-        phase = meta.get("phase", "")
         dir_name = spec_path.name
 
         spec_content = ""
@@ -1303,7 +1302,6 @@ def action_index_specs(project_root: str, db_path: str) -> dict:
             "spec_id": str(spec_id),
             "title": title,
             "status": status,
-            "phase": phase,
             "dir_name": dir_name,
         })
 
@@ -1361,7 +1359,6 @@ def action_search_specs(db_path: str, query: str, n_results: int = 10) -> dict:
                 "spec_id": meta.get("spec_id", spec_id),
                 "title": meta.get("title", ""),
                 "status": meta.get("status", ""),
-                "phase": meta.get("phase", ""),
                 "dir_name": meta.get("dir_name", ""),
                 "distance": round(distance, 4) if distance is not None else None,
             })
@@ -1917,6 +1914,18 @@ _SEARCH_WORKER_QOS: Optional[str] = None
 _MODEL_LOAD_MS = 0
 _model_load_clock = time.monotonic
 _SEARCH_WORKER_ENDPOINT: Optional[Path] = None
+# Issue #7493: set when an interactive caller left while this worker's first
+# model load was still running. The load finishes so the retry finds a warm
+# worker, but no embedding may follow on the abandoned request.
+_SEARCH_WORKER_ABANDONED: Optional[threading.Event] = None
+_MODEL_LOADING = False
+# A load that still has not settled this long after its caller left is stuck
+# rather than warming.
+_COLD_START_GRACE_SECONDS = 120.0
+
+
+class _SearchCallerGone(RuntimeError):
+    """The caller dropped its heavy lease before the model was ready."""
 
 
 def _publish_search_model_state(state: str) -> None:
@@ -1958,12 +1967,20 @@ def _background_default_model_revision() -> Optional[str]:
 
 
 def _get_embedding_model(revision: Optional[str] = None) -> Any:
+    """Return the retained model unless this request's caller already left."""
+    model = _load_embedding_model(revision)
+    if _SEARCH_WORKER_ABANDONED is not None and _SEARCH_WORKER_ABANDONED.is_set():
+        raise _SearchCallerGone("search caller disconnected during model load")
+    return model
+
+
+def _load_embedding_model(revision: Optional[str] = None) -> Any:
     """Lazily load and retain each model revision for this process.
 
     Honors GWT_INDEX_FAKE_EMBEDDING=1 to substitute a deterministic
     hash-based fake. Otherwise loads ``intfloat/multilingual-e5-base``.
     """
-    global _MODEL_CACHE, _MODEL_LOAD_MS
+    global _MODEL_CACHE, _MODEL_LOAD_MS, _MODEL_LOADING
     if _MODEL_CACHE is None:
         _MODEL_CACHE = {}
     if revision in _MODEL_CACHE:
@@ -1971,6 +1988,7 @@ def _get_embedding_model(revision: Optional[str] = None) -> Any:
         return _MODEL_CACHE[revision]
 
     _publish_search_model_state("warming")
+    _MODEL_LOADING = True
     try:
         model_revision = revision
         if (_SEARCH_WORKER_QOS == "background" and revision is None
@@ -1994,10 +2012,19 @@ def _get_embedding_model(revision: Optional[str] = None) -> Any:
             started = _model_load_clock()
             from sentence_transformers import SentenceTransformer  # type: ignore
 
-            if model_revision is None:
-                model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID)
+            options = {} if model_revision is None else {"revision": model_revision}
+            if _SEARCH_WORKER_QOS == "background":
+                model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID, **options)
             else:
-                model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID, revision=model_revision)
+                # A ready local index already has its model cached. Hub metadata
+                # probes must not consume a cold search's bounded heavy lease.
+                try:
+                    model = SentenceTransformer(
+                        FILE_INDEX_V2_MODEL_ID, local_files_only=True, **options
+                    )
+                except OSError:
+                    # Preserve first-use provisioning for an incomplete cache.
+                    model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID, **options)
             _MODEL_LOAD_MS += int(round((_model_load_clock() - started) * 1000))
         _MODEL_CACHE[revision] = model
         if revision is None and model_revision is not None:
@@ -2005,6 +2032,8 @@ def _get_embedding_model(revision: Optional[str] = None) -> Any:
     except Exception:
         _publish_search_model_state("cold")
         raise
+    finally:
+        _MODEL_LOADING = False
     _publish_search_model_state("warm")
     return model
 
@@ -2733,12 +2762,24 @@ def _git_command(root: Path, args: Sequence[str], input_bytes: Optional[bytes] =
 def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
     """Pin the first available canonical local ref without fetching."""
     boundary_fields = []
+    head_tree_oid = None
     try:
         boundary_probe = _git_command(
-            root, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix"]
+            root, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix",
+                   "--verify", "--quiet", "HEAD^{tree}"]
         )
-        if boundary_probe.returncode == 0 and isinstance(boundary_probe.stdout, bytes):
+        if boundary_probe.returncode in (0, 1) and isinstance(boundary_probe.stdout, bytes):
             boundary_fields = boundary_probe.stdout.split(b"\n")
+            if boundary_probe.returncode == 0:
+                if len(boundary_fields) == 5 and boundary_fields[-1] == b"":
+                    candidate = boundary_fields[3].lower()
+                    if len(candidate) in (40, 64) and all(char in b"0123456789abcdef" for char in candidate):
+                        head_tree_oid = candidate.decode("ascii")
+                        del boundary_fields[3]
+                    else:
+                        boundary_fields = []
+                else:
+                    boundary_fields = []
     except RuntimeError:
         # Keep the original boundary/error classification on probe failure.
         pass
@@ -2746,6 +2787,7 @@ def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
             and boundary_fields[0] in (b"true", b"false")):
         root_output, prefix_bytes = boundary_fields[1:3]
     else:
+        head_tree_oid = None
         repository_probe = _git_command(root, ["rev-parse", "--is-inside-work-tree"])
         if repository_probe.returncode != 0:
             if (root / ".git").exists():
@@ -2799,6 +2841,9 @@ def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
     for reference, exists in candidate_presence:
         if not exists:
             continue
+        if reference == "HEAD" and head_tree_oid is not None:
+            return {"reference": reference, "root_tree_oid": head_tree_oid,
+                    "tree_prefix": tree_prefix}
         expression = f"{reference}^{{tree}}"
         completed = _git_command(root, ["rev-parse", "--verify", "--quiet", expression])
         if completed.returncode != 0:
@@ -3667,16 +3712,19 @@ def _prune_file_record_pool(v2_root: Path) -> int:
             for pool in pools_root.iterdir():
                 if not pool.is_dir() or pool.is_symlink() or not _is_sha256(pool.name):
                     continue
-                for scope, collection_name in (
-                    ("files", V2_FILES_CODE_COLLECTION), ("files-docs", V2_FILES_DOCS_COLLECTION)
-                ):
-                    client, collection = _open_file_index_v2_collection(pool / "store", collection_name)
-                    try:
+                opened = []
+                try:
+                    for scope, collection_name in (
+                        ("files", V2_FILES_CODE_COLLECTION), ("files-docs", V2_FILES_DOCS_COLLECTION)
+                    ):
+                        client, collection = _open_file_index_v2_collection(pool / "store", collection_name)
+                        opened.append(client)
                         retained = marks.get(pool.name, {}).get(scope, set())
                         removed = _prune_unreferenced_record_block(collection, retained)
                         if removed:
                             return removed
-                    finally:
+                finally:
+                    for client in opened:
                         _close_chroma_client(client)
     except Exception:
         # Cleanup cannot invalidate a completed refresh. Contention, malformed
@@ -3812,11 +3860,6 @@ def _staged_artifact_vectors_are_verified(
     )
     opened: Dict[str, tuple[Any, Any]] = {}
     try:
-        for bucket, collection_name in (
-            ("code", V2_FILES_CODE_COLLECTION),
-            ("docs", V2_FILES_DOCS_COLLECTION),
-        ):
-            opened[bucket] = _open_file_index_v2_collection(store, collection_name)
         for start in range(0, len(records), FILE_INDEX_V2_VECTOR_BATCH):
             stop = start + FILE_INDEX_V2_VECTOR_BATCH
             indexes = range(start, min(stop, len(records)))
@@ -3839,6 +3882,9 @@ def _staged_artifact_vectors_are_verified(
                     if vector is None:
                         return False
                     expected_vectors.append(vector)
+                if bucket not in opened:
+                    collection_name = V2_FILES_CODE_COLLECTION if bucket == "code" else V2_FILES_DOCS_COLLECTION
+                    opened[bucket] = _open_file_index_v2_collection(store, collection_name)
                 collection = opened[bucket][1]
                 stored = collection.get(
                     ids=[_file_record_id(manifest_entries[index]) if pooled else records[index]["path"] for index in selected],
@@ -5088,19 +5134,30 @@ def _active_issue_members(db_path: Path) -> Optional[Dict[str, str]]:
     return members
 
 
+# Issue #8112 AC-1: time this process spent re-reading Issue members. A
+# search reports the difference across its own request, like _MODEL_LOAD_MS.
+_VERIFY_MEMBERS_MS = 0.0
+_verify_members_clock = time.monotonic
+
+
 def _verified_issue_members(collection, members: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
     """Only reuse records whose persisted payload still matches their address."""
-    logical_ids = {value: key for key, value in members.items()}
-    ids = list(logical_ids)
-    verified: Dict[str, Dict[str, Any]] = {}
-    for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
-        got = collection.get(ids=ids[start:start + INDEX_RECORD_READ_BATCH],
-                             include=["documents", "metadatas"])
-        for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
-            record = {"id": logical_ids[record_id], "document": document, "metadata": metadata}
-            if _record_source_fingerprint([record]) == record_id:
-                verified[record_id] = record
-    return verified
+    global _VERIFY_MEMBERS_MS
+    started = _verify_members_clock()
+    try:
+        logical_ids = {value: key for key, value in members.items()}
+        ids = list(logical_ids)
+        verified: Dict[str, Dict[str, Any]] = {}
+        for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
+            got = collection.get(ids=ids[start:start + INDEX_RECORD_READ_BATCH],
+                                 include=["documents", "metadatas"])
+            for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
+                record = {"id": logical_ids[record_id], "document": document, "metadata": metadata}
+                if _record_source_fingerprint([record]) == record_id:
+                    verified[record_id] = record
+        return verified
+    finally:
+        _VERIFY_MEMBERS_MS += (_verify_members_clock() - started) * 1000
 
 
 def _open_issue_pool_for_build(db_path: Path, repair: bool):
@@ -6346,23 +6403,11 @@ def _issue_cache_is_populated(repo_hash: str) -> bool:
     return False
 
 
-def _normalize_labels(labels: Any) -> List[str]:
-    if isinstance(labels, str):
-        return [labels]
-    if isinstance(labels, list):
-        return [label for label in labels if isinstance(label, str)]
-    return []
-
-
-def _is_spec_issue(labels: Any) -> bool:
-    return any(label.casefold() == "gwt-spec" for label in _normalize_labels(labels))
-
-
-def _phase_label(labels: Sequence[str]) -> str:
-    for label in labels:
-        if label.startswith("phase/"):
-            return label
-    return ""
+def _is_spec_issue(body: str) -> bool:
+    return bool(re.match(
+        r"\s*<!--(?:\s*gwt-spec\s+id=\S+\s+version=\d+\s*| GWT_SPEC_ID:(?:#|SPEC-)\d+ )-->",
+        body,
+    ))
 
 
 def _build_cache_manifest_entry(name: str, paths: Sequence[Path]) -> Optional[Dict[str, Any]]:
@@ -6553,7 +6598,7 @@ def _load_issue_records(repo_hash: str) -> List[Dict[str, Any]]:
     def load() -> List[Dict[str, Any]]:
         records = []
         for issue in _load_cached_issue_documents(repo_hash):
-            if _is_spec_issue(issue["labels"]):
+            if _is_spec_issue(issue["body"]):
                 continue
             records.append({
                 "id": str(issue["number"]),
@@ -6583,26 +6628,25 @@ def _read_cached_spec_documents(
     specs: List[Dict[str, Any]] = []
     manifest_entries: List[Dict[str, Any]] = []
     for entry, number, meta in _load_cached_issue_metadata(repo_hash):
-        labels = _normalize_labels(meta.get("labels", []))
-        if not _is_spec_issue(labels):
-            continue
-
         meta_path = entry / "meta.json"
         spec_path = entry / "sections" / "spec.md"
         body_path = entry / "body.md"
-        source_path = spec_path if spec_path.is_file() else body_path
         try:
-            content = (
-                source_path.read_text(encoding="utf-8")
-                if source_path.is_file()
-                else ""
-            )
+            body = body_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
-            content = ""
+            continue
+        if not _is_spec_issue(body):
+            continue
+        content = body
+        if spec_path.is_file():
+            try:
+                content = spec_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                content = ""
 
         manifest_entry = _build_cache_manifest_entry(
             str(number),
-            [meta_path, source_path],
+            [meta_path, body_path, spec_path],
         )
         if manifest_entry is not None:
             manifest_entries.append(manifest_entry)
@@ -6612,7 +6656,6 @@ def _read_cached_spec_documents(
                 "spec_id": str(meta.get("number", number)),
                 "title": meta.get("title", ""),
                 "status": meta.get("state", ""),
-                "phase": _phase_label(labels),
                 "dir_name": f"#{number}",
                 "content": content,
             }
@@ -6875,7 +6918,7 @@ def _validate_report_summary(summary: Any) -> None:
     decision = summary.get("decision")
     if decision is not None:
         _report_fields(decision, {"question", "recommendation", "reason", "options"})
-        if not isinstance(decision["options"], list) or not 2 <= len(decision["options"]) <= 3:
+        if not isinstance(decision["options"], list) or not 2 <= len(decision["options"]) <= 4:
             raise ValueError("invalid PM report decision options")
         values.extend([decision["question"], decision["recommendation"], decision["reason"], *decision["options"]])
     if any(not isinstance(value, str) or not value.strip() or len(value) > 240
@@ -6924,14 +6967,19 @@ def _report_submission_size(submission: dict) -> int:
     return len(json.dumps(wire, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
 
 
+class _ReportDigestMismatch(ValueError):
+    """A version 2 journal line whose payload no longer matches its digest."""
+
+
 def _versioned_report_cards(envelope: Any, requests: set[str]) -> list[dict]:
     """Check the journal wire and project saved cards, without rerunning posting policy."""
     _report_fields(envelope, {"journal_schema", "payload", "payload_sha256"})
     payload = envelope["payload"]
     if (type(envelope["journal_schema"]) is not int or envelope["journal_schema"] != 2
-            or not isinstance(payload, str) or not isinstance(envelope["payload_sha256"], str)
-            or hashlib.sha256(payload.encode("utf-8")).hexdigest() != envelope["payload_sha256"]):
+            or not isinstance(payload, str) or not isinstance(envelope["payload_sha256"], str)):
         raise ValueError("invalid or unsupported PM report journal envelope")
+    if hashlib.sha256(payload.encode("utf-8")).hexdigest() != envelope["payload_sha256"]:
+        raise _ReportDigestMismatch("PM report journal payload does not match its digest")
     transaction = json.loads(payload, parse_constant=_reject_non_json_constant, object_pairs_hook=_report_json_object)
     _report_fields(transaction, {"submission", "receipt"})
     submission, receipt = transaction["submission"], transaction["receipt"]
@@ -7015,17 +7063,43 @@ def _versioned_report_cards(envelope: Any, requests: set[str]) -> list[dict]:
     return cards
 
 
+def _report_event_keys(payload: str) -> Optional[List[tuple]]:
+    """Event identities of a skipped payload, or None when it cannot be decoded."""
+    try:
+        events = json.loads(payload)["submission"]["events"]
+        keys = [(event["episode_id"], event["event_id"]) for event in events]
+    except (ValueError, TypeError, KeyError):
+        return None
+    if not all(isinstance(value, str) for key in keys for value in key):
+        return None
+    return keys
+
+
 def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Read posted Reports and instruction-backed Q&A for this project only."""
+    records, entries, _ = _read_report_records(repo_hash)
+    return records, entries
+
+
+def _read_report_records(
+    repo_hash: str,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Read posted Reports and instruction-backed Q&A for this project only.
 
     Peer-message projections are not PM report posts and are outside this
     corpus. Reject incomplete/corrupt ledgers before changing the active index.
+
+    Issue #8612 (ruling 54 (a), as the Rust reader does for #8602): a version 2
+    line whose payload no longer matches its digest is skipped, and so is a
+    later line that cannot replay without it. Both are returned with their line
+    numbers as the third value and warned on stderr; their bytes stay in place.
     """
     if not repo_hash:
-        return [], []
+        return [], [], []
     source = _gwt_home() / "projects" / repo_hash / "project-state" / "pm-reports.jsonl"
     reports = []
     entries = []
+    unreadable: List[Dict[str, Any]] = []
     try:
         content = source.read_bytes()
     except FileNotFoundError:
@@ -7039,11 +7113,49 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
                 raise ValueError("incomplete PM report record (missing newline)")
             seen = set()
             requests = set()
-            for line in text.split("\n"):
+            # The revision each event reached through replayed lines, and the
+            # skipped line an event traces back to (the Rust reader's replay).
+            revisions: Dict[tuple, int] = {}
+            tainted: Dict[tuple, int] = {}
+            undecoded_skip: Optional[int] = None
+            for number, line in enumerate(text.split("\n"), 1):
                 if not line.strip():
                     continue
                 row = json.loads(line, parse_constant=_reject_non_json_constant, object_pairs_hook=_report_json_object)
-                cards = _versioned_report_cards(row, requests) if isinstance(row, dict) and "journal_schema" in row else [row]
+                if isinstance(row, dict) and "journal_schema" in row:
+                    try:
+                        cards = _versioned_report_cards(row, requests)
+                    except _ReportDigestMismatch:
+                        keys = _report_event_keys(row["payload"])
+                        if keys is None:
+                            undecoded_skip = undecoded_skip or number
+                        else:
+                            for key in keys:
+                                tainted.setdefault(key, number)
+                        unreadable.append({"line": number, "reason": "digest_mismatch"})
+                        continue
+                    transaction = json.loads(row["payload"])
+                    pairs = list(zip(transaction["submission"]["events"], transaction["receipt"]["decisions"]))
+                    keys = [(event["episode_id"], event["event_id"]) for event, _ in pairs]
+                    if any(event["expected_revision"] != revisions.get(key, 0)
+                           for (event, _), key in zip(pairs, keys)):
+                        origins = [tainted[key] for key in keys if key in tainted]
+                        origin = min(origins) if origins else undecoded_skip
+                        # A stale line that builds on no skipped line keeps the
+                        # reader's existing behaviour.
+                        if origin is not None:
+                            requests.discard(transaction["submission"]["request_id"])
+                            for key in keys:
+                                tainted.setdefault(key, origin)
+                            unreadable.append({
+                                "line": number, "reason": "depends_on_unreadable", "depends_on": origin,
+                            })
+                            continue
+                    for (_, decision), key in zip(pairs, keys):
+                        if decision["reason"] != "unchanged":
+                            revisions[key] = decision["revision"]
+                else:
+                    cards = [row]
                 for report in cards:
                     if (
                         not isinstance(report, dict)
@@ -7080,6 +7192,12 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
             })
         except (OSError, UnicodeDecodeError, ValueError) as error:
             raise ValueError(f"invalid PM report corpus: {source}: {error}") from error
+        if unreadable:
+            print(
+                "Warning: PM report journal lines were skipped as unreadable: "
+                f"{[entry['line'] for entry in unreadable]} ({source}); their bytes are preserved",
+                file=sys.stderr,
+            )
 
     instructions, instruction_entries = _load_user_instruction_records(repo_hash)
     entries.extend(instruction_entries)
@@ -7110,7 +7228,7 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
             },
         })
     entries.sort(key=lambda entry: entry["path"])
-    return records, entries
+    return records, entries, unreadable
 
 
 def action_index_reports_v2(
@@ -7121,10 +7239,13 @@ def action_index_reports_v2(
     qos: str = "interactive",
 ) -> dict:
     """Index one document per posted report using the shared document diff."""
-    records, entries = _load_report_records(repo_hash)
-    return _index_repo_records_v2(
+    records, entries, unreadable = _read_report_records(repo_hash)
+    result = _index_repo_records_v2(
         repo_hash, "reports", records, entries, mode, db_root, project_root, qos,
     )
+    if isinstance(result, dict):
+        result["unreadable_lines"] = unreadable
+    return result
 
 
 def _extract_discussion_field(body: str, field: str) -> str:
@@ -7893,6 +8014,50 @@ def _fold_work_events_into_items(
             item.setdefault("related_work_item_ids", []).append(related)
 
 
+def _apply_work_items_overlay(
+    projection_path: Path, overlay_path: Path, works: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Fold the Work updates a host appended beside ``works.json`` (Issue #8121).
+
+    A record names the SHA-256 of the projection bytes it extends; any other
+    record belongs to a projection that has been replaced since.
+    """
+    try:
+        overlay = overlay_path.read_bytes()
+    except OSError:
+        return works
+    end = overlay.rfind(b"\n")
+    if end < 0:
+        return works
+    try:
+        base = hashlib.sha256(projection_path.read_bytes()).hexdigest()
+    except OSError:
+        return works
+    for line in overlay[: end + 1].splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return works
+        if not isinstance(record, dict) or record.get("base") != base:
+            continue
+        upserts = [
+            item
+            for item in record.get("upserts", [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ]
+        positions = record.get("positions", [])
+        replaced = {item["id"] for item in upserts}
+        works = [item for item in works if item.get("id") not in replaced]
+        for index, item in enumerate(upserts):
+            position = positions[index] if index < len(positions) else len(works)
+            if not isinstance(position, int):
+                position = len(works)
+            works.insert(min(position, len(works)), item)
+    return works
+
+
 def _load_work_documents(
     repo_hash: str,
     project_root: Optional[str],
@@ -7933,17 +8098,20 @@ def _load_work_documents(
                 for item in payload.get("work_items", [])
                 if isinstance(item, dict) and str(item.get("id") or "").strip()
             ]
-            try:
-                projection_stat = projection_path.stat()
-                manifest_entries.append(
-                    {
-                        "path": f"project-state/{projection_path.name}",
-                        "mtime": int(projection_stat.st_mtime),
-                        "size": int(projection_stat.st_size),
-                    }
-                )
-            except OSError:
-                pass
+            overlay_path = projection_path.with_suffix(".overlay.jsonl")
+            works = _apply_work_items_overlay(projection_path, overlay_path, works)
+            for path in (projection_path, overlay_path):
+                try:
+                    path_stat = path.stat()
+                    manifest_entries.append(
+                        {
+                            "path": f"project-state/{path.name}",
+                            "mtime": int(path_stat.st_mtime),
+                            "size": int(path_stat.st_size),
+                        }
+                    )
+                except OSError:
+                    pass
             return works, manifest_entries
 
     # Fallback: validate/discover every event source, then fold one globally
@@ -8209,7 +8377,6 @@ def _build_spec_records(specs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
                         "spec_id": spec.get("spec_id", ""),
                         "title": spec.get("title", ""),
                         "status": spec.get("status", ""),
-                        "phase": spec.get("phase", ""),
                         "dir_name": spec.get("dir_name", ""),
                         "chunk_idx": idx,
                         "total_chunks": total_chunks,
@@ -8409,7 +8576,17 @@ def _layered_document_count(
     for store, hidden in _active_store_layers(db_path):
         client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
         try:
-            total += int(collection.count())
+            count = int(collection.count())
+            if count:
+                # count() only reads metadata: a broken HNSW segment can still
+                # report the expected size. Exercise the query reader with a
+                # stored vector so health matches search without loading E5.
+                sample = collection.get(limit=1, include=["embeddings"])
+                vectors = E5EmbeddingFunction._native_finite_query_vectors(sample["embeddings"])
+                if len(vectors) != 1:
+                    raise ValueError("missing scope health probe vector")
+                collection.query(query_embeddings=vectors, n_results=1, include=[])
+            total += count
             if hidden:
                 total -= len(collection.get(ids=sorted(hidden), include=[])["ids"])
         finally:
@@ -8482,9 +8659,12 @@ def _query_active_layers(
             if len(eligible) <= fetch_n:
                 items = _search_complete_issue_members(collection, eligible, query, query_embedding)
             else:
+                # Issue #8112: the verified metadata already selected the
+                # kind. Chroma answers `ids` alone in milliseconds; adding
+                # `where` to the same ids took seconds per scope.
                 items = _search_collection_v2(
                     collection, query, fetch_n, query_embedding=query_embedding,
-                    ids=list(members.values()), **_scope_record_filter(scope),
+                    ids=list(eligible),
                 )
             logical_ids = {value: key for key, value in members.items()}
             for item in items:
@@ -9312,7 +9492,6 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "spec_id": spec_id,
                     "title": meta.get("title", ""),
                     "status": meta.get("status", ""),
-                    "phase": meta.get("phase", ""),
                     "dir_name": meta.get("dir_name", ""),
                     "distance": _wire_distance(it.get("distance")),
                     "matched_section": meta.get("chunk_heading", ""),
@@ -10428,14 +10607,18 @@ def _action_search_multi_v2_pinned(
     scope search and batch payload assembly. Scope search includes store open,
     match filtering and per-scope formatting inside the existing search helpers;
     assembly measures combining those results, not their JSON serialization.
+    ``verify_members`` is the Issue member re-read this request paid; it is
+    already contained in ``index_read`` and ``query``, not added to them.
     """
     model_load_started = _MODEL_LOAD_MS
+    verify_members_started = _VERIFY_MEMBERS_MS
     timings_ms = {
         "index_read": 0.0,
         "model_load": 0,
         "query_encode": 0.0,
         "query": 0.0,
         "assemble": 0.0,
+        "verify_members": 0.0,
     }
 
     def timed(phase: str, action: Callable[[], Any]) -> Any:
@@ -10453,6 +10636,7 @@ def _action_search_multi_v2_pinned(
         started = time.monotonic()
         result["model_load_ms"] = _MODEL_LOAD_MS - model_load_started
         timings_ms["model_load"] = result["model_load_ms"]
+        timings_ms["verify_members"] = _VERIFY_MEMBERS_MS - verify_members_started
         result["timings_ms"] = timings_ms
         timings_ms["assemble"] += (time.monotonic() - started) * 1000
         return result
@@ -10963,6 +11147,34 @@ def _clear_search_worker_read_clients() -> None:
             _close_chroma_client(client)
 
 
+def _spawn_search_worker(worker_dir: Path, qos: str) -> subprocess.Popen:
+    """Start a resident worker; an interactive one outlives its first caller.
+
+    Issue #7493: the caller's deadline kills its whole process tree. A cold
+    interactive worker inside that tree lost its model load on every attempt
+    and never became warm, so it leaves the tree. Background workers stay
+    inside it: their index work must end with the caller's lease.
+    """
+    command = [sys.executable, str(Path(__file__).resolve()),
+               "--action", "serve-search-worker", "--worker-dir", str(worker_dir),
+               "--qos", qos]
+    options: Dict[str, Any] = dict(
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+    detached = qos == "interactive"
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=detached, **options)
+    hidden = subprocess.CREATE_NO_WINDOW
+    if detached:
+        try:
+            return subprocess.Popen(
+                command, creationflags=hidden | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+        except OSError:
+            pass  # The enclosing Job forbids breakaway; stay inside it.
+    return subprocess.Popen(command, creationflags=hidden, **options)
+
+
 def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
     """Reuse one model process while Rust retains the request's heavy lease."""
     qos = args.qos or default_qos_for_action(args.action)
@@ -10994,16 +11206,7 @@ def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
         try:
             connection, token = connect()
         except (OSError, ValueError, KeyError, TypeError):
-            process = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()),
-                 "--action", "serve-search-worker", "--worker-dir", str(worker_dir),
-                 "--qos", qos],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            process = _spawn_search_worker(worker_dir, qos)
             deadline = time.monotonic() + 10
             while True:
                 try:
@@ -11046,6 +11249,7 @@ def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
 def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300, qos: str = "interactive") -> int:
     """Serve searches or background index requests; release models after idle expiry."""
     global _SEARCH_WORKER_ENDPOINT, _SEARCH_WORKER_QOS, emit_progress, _FILE_INDEX_V2_YIELDED
+    global _SEARCH_WORKER_ABANDONED
     _SEARCH_WORKER_QOS = qos
     worker_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     worker_dir.chmod(0o700)
@@ -11095,15 +11299,28 @@ def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300, qos: str =
                             raise ValueError("invalid search worker request")
                         connection.settimeout(None)
 
-                        def cancel_on_disconnect(connection=connection, completed=completed):
+                        abandoned = threading.Event()
+                        _SEARCH_WORKER_ABANDONED = None if index_request else abandoned
+
+                        def cancel_on_disconnect(connection=connection, completed=completed,
+                                                 abandoned=abandoned, cold_search=not index_request):
                             try:
                                 connection.recv(1)
                             except OSError:
                                 pass
-                            if not completed.is_set():
-                                # A killed/timed-out Rust caller has dropped its
-                                # heavy lease. No embedding may outlive it.
-                                os._exit(1)
+                            if completed.is_set():
+                                return
+                            # A killed/timed-out Rust caller has dropped its
+                            # heavy lease. No embedding may outlive it.
+                            abandoned.set()
+                            if cold_search and _MODEL_LOADING:
+                                # Issue #7493: only a model load in progress
+                                # may finish; `_get_embedding_model` then
+                                # refuses the abandoned request before it can
+                                # embed.
+                                if completed.wait(_COLD_START_GRACE_SECONDS):
+                                    return
+                            os._exit(1)
 
                         disconnect_watcher = threading.Thread(target=cancel_on_disconnect, daemon=True)
                         disconnect_watcher.start()
@@ -11135,6 +11352,7 @@ def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300, qos: str =
                     except Exception as error:
                         payload = {"ok": False, "error_code": "RUNTIME_ERROR", "error": str(error)}
                     finally:
+                        _SEARCH_WORKER_ABANDONED = None
                         emit_progress = previous_progress
                         if index_request:
                             _clear_search_worker_read_clients()

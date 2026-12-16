@@ -1204,7 +1204,7 @@ mod tests {
         });
         state.apply(LaunchWizardAction::SetHermesOption {
             field: "skills".to_string(),
-            value: "gwt-build-spec".to_string(),
+            value: "gwt-execute".to_string(),
         });
         state.apply(LaunchWizardAction::SetHermesOption {
             field: "max_turns".to_string(),
@@ -1220,7 +1220,7 @@ mod tests {
         assert!(has_pair("--model", "anthropic/claude-sonnet-4"));
         assert!(has_pair("--profile", "work"));
         assert!(has_pair("--toolsets", "fs,web"));
-        assert!(has_pair("--skills", "gwt-build-spec"));
+        assert!(has_pair("--skills", "gwt-execute"));
         assert!(has_pair("--max-turns", "40"));
         assert!(config.args.contains(&"--safe-mode".to_string()));
     }

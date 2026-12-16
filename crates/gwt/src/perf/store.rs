@@ -6,9 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{NaiveDate, Utc};
 use fs2::FileExt;
 use gwt_core::{logging::housekeep::housekeep_at, paths::gwt_logs_dir};
+use time::{Date, OffsetDateTime};
 
 use super::{
     record::{PerfRecord, PerfViolationDetails},
@@ -19,26 +19,31 @@ const PERF_FILE_NAME_PREFIX: &str = "perf-";
 const PERF_DATE_SUFFIX_FORMAT: &str = "%Y-%m-%d.jsonl";
 
 /// Longest a sample waits for another collector's detector update before it
-/// is written unmarked.
-const DETECTOR_LOCK_WAIT: Duration = Duration::from_millis(25);
+/// is written unmarked. A named budget so a test about the outcome, not the
+/// wait, pins it instead of racing the default (SPEC #4740).
+pub(crate) const DETECTOR_LOCK_WAIT: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "PERF_DETECTOR_LOCK_WAIT",
+        Duration::from_millis(25),
+    );
 
 pub(crate) trait UtcDateClock {
-    fn today_utc(&self) -> NaiveDate;
+    fn today_utc(&self) -> Date;
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SystemUtcDateClock;
 
 impl UtcDateClock for SystemUtcDateClock {
-    fn today_utc(&self) -> NaiveDate {
-        Utc::now().date_naive()
+    fn today_utc(&self) -> Date {
+        OffsetDateTime::now_utc().date()
     }
 }
 
 pub(crate) struct PerfStore<C = SystemUtcDateClock> {
     log_dir: PathBuf,
     clock: C,
-    open_date: Option<NaiveDate>,
+    open_date: Option<Date>,
     file: Option<File>,
 }
 
@@ -126,7 +131,7 @@ impl<C: UtcDateClock> PerfStore<C> {
             .read(true)
             .write(true)
             .open(self.log_dir.join("detector.lock"))?;
-        let deadline = Instant::now() + DETECTOR_LOCK_WAIT;
+        let deadline = Instant::now() + DETECTOR_LOCK_WAIT.resolve();
         loop {
             match FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(file),
@@ -163,12 +168,9 @@ impl<C: UtcDateClock> PerfStore<C> {
         Ok(details)
     }
 
-    fn file_for_date(&mut self, date: NaiveDate) -> io::Result<&mut File> {
+    fn file_for_date(&mut self, date: Date) -> io::Result<&mut File> {
         if self.open_date != Some(date) {
-            let file_name = format!(
-                "{PERF_FILE_NAME_PREFIX}{}",
-                date.format(PERF_DATE_SUFFIX_FORMAT)
-            );
+            let file_name = format!("{PERF_FILE_NAME_PREFIX}{date}.jsonl");
             let file = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -187,46 +189,53 @@ impl<C: UtcDateClock> PerfStore<C> {
 mod tests {
     use std::{cell::Cell, fs, path::Path, rc::Rc};
 
-    use chrono::{DateTime, NaiveDate, Utc};
+    use gwt_core::timestamp::UtcTimestamp;
     use gwt_core::{paths::gwt_logs_dir, test_support::ScopedGwtHome};
+    use time::Date;
 
     use super::{PerfStore, UtcDateClock};
     use crate::perf::record::{PerfRecord, PerfStream, PerfUnit};
 
     #[derive(Clone)]
     struct FixedUtcDateClock {
-        today: Rc<Cell<NaiveDate>>,
+        today: Rc<Cell<Date>>,
     }
 
     impl FixedUtcDateClock {
-        fn new(today: NaiveDate) -> Self {
+        fn new(today: Date) -> Self {
             Self {
                 today: Rc::new(Cell::new(today)),
             }
         }
 
-        fn set(&self, today: NaiveDate) {
+        fn set(&self, today: Date) {
             self.today.set(today);
         }
     }
 
     impl UtcDateClock for FixedUtcDateClock {
-        fn today_utc(&self) -> NaiveDate {
+        fn today_utc(&self) -> Date {
             self.today.get()
         }
     }
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
+    fn date(year: i32, month: u32, day: u32) -> Date {
+        Date::from_calendar_date(year, time::Month::try_from(month as u8).unwrap(), day as u8)
+            .expect("valid test date")
     }
 
-    fn timestamp(day: NaiveDate) -> DateTime<Utc> {
-        day.and_hms_opt(12, 0, 0)
-            .expect("valid test timestamp")
-            .and_utc()
+    fn timestamp(day: Date) -> UtcTimestamp {
+        UtcTimestamp::from_timestamp(
+            day.with_hms(12, 0, 0)
+                .unwrap()
+                .assume_utc()
+                .unix_timestamp(),
+            0,
+        )
+        .unwrap()
     }
 
-    fn sample(day: NaiveDate, target: &str, value: f64) -> PerfRecord {
+    fn sample(day: Date, target: &str, value: f64) -> PerfRecord {
         PerfRecord::sample(
             timestamp(day),
             PerfStream::Op,
@@ -274,10 +283,16 @@ mod tests {
         let _gwt_home = ScopedGwtHome::set(home.path());
         let day = date(2026, 9, 15);
         let mut store = PerfStore::with_clock(30, FixedUtcDateClock::new(day)).expect("store");
+        // The verdict is "a released detector is used", not "it was released
+        // within 25 ms": the wait only guards a detector that never clears.
+        let _wait =
+            gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(&super::DETECTOR_LOCK_WAIT);
         let lock = fs::File::create(gwt_logs_dir().join("perf/detector.lock")).expect("lock file");
         fs2::FileExt::lock_exclusive(&lock).expect("hold detector");
         let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            // Long enough that the append below is already contending; a
+            // late append only skips the contention, never fails the test.
+            std::thread::sleep(std::time::Duration::from_millis(200));
             drop(lock);
         });
 
@@ -290,7 +305,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(
             records[0]["detector_version"], 1,
-            "a detector released within the wait bound must still evaluate the sample"
+            "a detector released while the sample waits must still evaluate it"
         );
     }
 

@@ -13,9 +13,10 @@ use std::{
     time::SystemTime,
 };
 
-use chrono::{DateTime, Duration, Utc};
 use fs2::FileExt;
+use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
+use time::Duration;
 
 /// One Codex picker row with the reasoning stops the model accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,15 +31,22 @@ pub struct CodexModelRow {
 
 const FULL_LADDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-// Bundled fallback: the `visibility: "list"` rows of the 2026-11-09
-// codex-cli 0.167.0 models cache, in priority order.
+// Codex 0.167.0 listed rows plus 6.3 Astra from 0.177.3. Keep Sol first
+// for the offline default. Live caches retain their own priority order.
 // (slug, display_name, description, default effort, highest effort)
-const SNAPSHOT: [(&str, &str, &str, &str, &str); 8] = [
+const SNAPSHOT: [(&str, &str, &str, &str, &str); 9] = [
     (
         "gpt-6.1-sol",
         "GPT-6.1-Sol",
         "Latest workhorse model for coding and everyday work.",
         "low",
+        "ultra",
+    ),
+    (
+        "gpt-6.3-astra",
+        "GPT-6.3-Astra",
+        "Our most capable and intuitive model.",
+        "medium",
         "ultra",
     ),
     (
@@ -329,7 +337,7 @@ const CHECK_INTERVAL_DAYS: i64 = 7;
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CheckState {
     #[serde(default)]
-    last_checked_at: Option<DateTime<Utc>>,
+    last_checked_at: Option<UtcTimestamp>,
 }
 
 fn check_state_path(repo_path: &Path) -> PathBuf {
@@ -357,7 +365,7 @@ pub enum WeeklyCheckOutcome {
 pub fn run_weekly_check(
     repo_path: &Path,
     saved_models: &[String],
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> gwt_core::Result<WeeklyCheckOutcome> {
     let state_path = check_state_path(repo_path);
     std::fs::create_dir_all(state_path.parent().expect("project state directory"))?;
@@ -499,6 +507,35 @@ mod tests {
     }
 
     #[test]
+    fn codex_0177_cache_lists_astra_63_with_its_native_efforts() {
+        let rows = parse_models_cache(
+            r#"{"models":[{
+            "slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra",
+            "visibility":"list","priority":1,"default_reasoning_level":"medium",
+            "supported_reasoning_levels":[
+                {"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},
+                {"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}
+            ]
+        }]}"#,
+        )
+        .unwrap();
+        assert_eq!(slugs(&rows), ["gpt-6.3-astra"]);
+        assert_eq!(rows[0].default_effort, "medium");
+        assert_eq!(
+            rows[0].efforts,
+            [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
+        );
+    }
+
+    #[test]
     fn unusable_cache_bodies_yield_none() {
         assert!(parse_models_cache("not json").is_none());
         assert!(parse_models_cache(r#"{"models": "nope"}"#).is_none());
@@ -520,6 +557,7 @@ mod tests {
             slugs(&rows),
             [
                 "gpt-6.1-sol",
+                "gpt-6.3-astra",
                 "gpt-6-astra",
                 "gpt-6.1-terra",
                 "gpt-6-sol",
@@ -605,7 +643,7 @@ mod tests {
         let cache = temp.path().join("models_cache.json");
         let _guard = test_override::set(cache.clone());
         let reports = || gwt_core::pm_report::load_reports(&repo).unwrap().len();
-        let t0 = Utc::now();
+        let t0 = gwt_core::timestamp::UtcTimestamp::now();
 
         // Missing cache + no stale profile: snapshot vs snapshot, nothing to say.
         assert_eq!(
@@ -674,7 +712,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let cache = temp.path().join("models_cache.json");
         let _guard = test_override::set(cache.clone());
-        let now = Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let saved = ["retired-model".to_string()];
         assert_eq!(
             run_weekly_check(&repo, &saved, now).unwrap(),

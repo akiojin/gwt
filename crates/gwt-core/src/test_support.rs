@@ -32,6 +32,19 @@ use std::{
     sync::{LockResult, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
+/// Construct a Git fixture subprocess with global and system config disabled.
+pub fn fixture_git_command(repo: &Path) -> std::process::Command {
+    let mut command = crate::process::hidden_command("git");
+    command
+        .current_dir(repo)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 /// A short root for socket fixtures, independent of verification's nested TMPDIR.
 /// Windows fixtures retain the normal temporary directory for named pipes.
 pub fn socket_tempdir() -> std::io::Result<tempfile::TempDir> {
@@ -156,6 +169,12 @@ impl EnvLock {
     pub fn is_poisoned(&self) -> bool {
         self.inner.is_poisoned()
     }
+
+    /// Whether the current thread holds this lock. Fixtures that write the
+    /// process environment assert it instead of trusting a caller convention.
+    pub fn held_by_current_thread(&self) -> bool {
+        ENV_LOCK_DEPTH.with(Cell::get) > 0
+    }
 }
 
 /// Guard returned by [`EnvLock::lock`]. Releasing the outermost one releases
@@ -180,6 +199,9 @@ impl Drop for EnvLockGuard {
 
 // One lower-layer override must drive both core paths and global settings.
 pub use gwt_config::home::{gwt_home_override, ScopedGwtHome};
+// SPEC #4072 FR-001: pin any variable for the current thread only. Production
+// code reads it through `gwt_core::env::var` / `var_os`.
+pub use gwt_config::env::ScopedEnvOverride;
 
 /// RAII guard that sets or removes one environment variable and restores the
 /// previous value on drop. Hold the [`env_lock`] mutex for the guard's whole
@@ -192,6 +214,7 @@ pub struct ScopedEnvVar {
 impl ScopedEnvVar {
     /// Sets `key` to `value`, remembering the previous value for restore.
     pub fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        // home-seam: allow this guard saves and restores the process env itself
         let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
@@ -199,6 +222,7 @@ impl ScopedEnvVar {
 
     /// Removes `key`, remembering the previous value for restore.
     pub fn unset(key: &'static str) -> Self {
+        // home-seam: allow this guard saves and restores the process env itself
         let previous = std::env::var_os(key);
         std::env::remove_var(key);
         Self { key, previous }
@@ -1356,6 +1380,7 @@ mod tests {
                         // forked child only sleeps before it execs.
                         unsafe {
                             command.pre_exec(|| {
+                                // test-hygiene: allow-short-duration Widens the child's fork-to-exec window; no assertion reads it.
                                 std::thread::sleep(std::time::Duration::from_millis(2));
                                 Ok(())
                             });

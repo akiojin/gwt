@@ -35,6 +35,13 @@ struct SettingsWriteGuard {
 
 fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
     assert_test_path(path);
+    #[cfg(test)]
+    if matches!(
+        UPDATE_LOCK.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    ) {
+        notify_update_lock_contention();
+    }
     let process = UPDATE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -57,6 +64,22 @@ fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
         _process: process,
         _file: file,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once when this thread first finds the settings update lock held,
+    /// so a test can wait for the contention itself instead of for elapsed time.
+    static TEST_UPDATE_LOCK_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn notify_update_lock_contention() {
+    let observer = TEST_UPDATE_LOCK_CONTENTION.with(|observer| observer.borrow_mut().take());
+    if let Some(observer) = observer {
+        observer();
+    }
 }
 
 /// Fixed workflows supported by the bounded policy writer.
@@ -236,6 +259,9 @@ pub struct Settings {
     /// App-wide automatic gwt update preference. None is an unmigrated
     /// installation; an explicit false must never import legacy project ON.
     pub auto_apply_updates: Option<bool>,
+    /// Release channel the update check follows: `rc` or `stable`. None
+    /// follows the channel of the running build (Issue #8213).
+    pub update_channel: Option<String>,
     /// Number of parsed terminal lines shown in Works. None uses three.
     pub works_preview_lines: Option<u32>,
     /// Branches that cannot be deleted.
@@ -286,6 +312,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_apply_updates: None,
+            update_channel: None,
             works_preview_lines: None,
             protected_branches: vec![
                 "main".to_string(),
@@ -456,6 +483,14 @@ impl Settings {
     where
         F: FnOnce(&mut Self) -> Result<T>,
     {
+        Self::try_update_at_path(path, mutate)
+    }
+
+    pub fn try_update_at_path<F, T, E>(path: &Path, mutate: F) -> std::result::Result<T, E>
+    where
+        F: FnOnce(&mut Self) -> std::result::Result<T, E>,
+        E: From<ConfigError>,
+    {
         let guard = settings_write_guard(path)?;
         let path = &guard.target;
 
@@ -467,6 +502,56 @@ impl Settings {
         let result = mutate(&mut settings)?;
         settings.save_unlocked(path)?;
         Ok(result)
+    }
+
+    /// Change only the project assignments. Startup migration must preserve
+    /// unrelated settings, comments and unknown keys.
+    pub fn update_project_environment_assignments<F>(path: &Path, update: F) -> Result<()>
+    where
+        F: FnOnce(&mut ProfilesConfig) -> Result<()>,
+    {
+        let guard = settings_write_guard(path)?;
+        let target = &guard.target;
+        let content = match std::fs::read_to_string(target) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let mut settings: Self =
+            toml::from_str(&content).map_err(|error| ConfigError::ParseError {
+                reason: error.to_string(),
+            })?;
+        let before = settings.profiles.project_environments.clone();
+        settings.profiles.normalize_active_profile();
+        update(&mut settings.profiles)?;
+        let assignments = settings.profiles.project_environments;
+        if assignments == before {
+            return Ok(());
+        }
+        let mut document =
+            content
+                .parse::<DocumentMut>()
+                .map_err(|error| ConfigError::ParseError {
+                    reason: error.to_string(),
+                })?;
+        let profiles = document
+            .as_table_mut()
+            .entry("profiles")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| ConfigError::ParseError {
+                reason: "profiles must be a table".into(),
+            })?;
+        if let Some(assignments) = assignments {
+            let mut table = Table::new();
+            for (key, name) in assignments {
+                table.insert(&key, value(name));
+            }
+            profiles.insert("project_environments", Item::Table(table));
+        } else {
+            profiles.remove("project_environments");
+        }
+        write_atomic(target, &document.to_string())
     }
 
     /// Merge only the app-wide update preference, retaining comments and
@@ -797,6 +882,33 @@ gwtd_mutation_p95_ms = 350.0
     }
 
     #[test]
+    fn migrated_project_environment_assignments_preserve_unrelated_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original =
+            "# keep this comment\nfuture_key = true\n\n[server]\nembedded_port = 47001\n";
+        std::fs::write(&path, original).unwrap();
+
+        let migrate = || {
+            Settings::update_project_environment_assignments(&path, |profiles| {
+                profiles.migrate_environment_assignments(["registered"]);
+                Ok(())
+            })
+            .unwrap();
+        };
+        migrate();
+        let migrated = std::fs::read_to_string(&path).unwrap();
+        assert!(migrated.starts_with(original));
+        let settings = Settings::load_from_path(&path).unwrap();
+        assert_eq!(
+            settings.profiles.project_environments.unwrap()["registered"],
+            "default"
+        );
+        migrate();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
+    }
+
+    #[test]
     fn save_and_load_from_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -869,9 +981,8 @@ gwtd_mutation_p95_ms = 350.0
     #[test]
     fn persist_embedded_port_is_serialized_with_global_updates() {
         use std::{
-            sync::mpsc::{self, RecvTimeoutError},
+            sync::mpsc::{self, TryRecvError},
             thread,
-            time::Duration,
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -892,13 +1003,17 @@ gwtd_mutation_p95_ms = 350.0
         });
         loaded_rx.recv().expect("wait for old snapshot load");
 
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (start_tx, start_rx) = mpsc::channel();
+        let (contended_tx, contended_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let persistence_path = path.clone();
         let worker = thread::spawn(move || {
-            ready_tx.send(()).expect("signal worker ready");
-            start_rx.recv().expect("receive worker start");
+            TEST_UPDATE_LOCK_CONTENTION.with(|observer| {
+                observer.replace(Some(Box::new(move || {
+                    contended_tx
+                        .send(())
+                        .expect("report update lock contention");
+                })));
+            });
             let result = Settings::persist_embedded_port(
                 &persistence_path,
                 NonZeroU16::new(45000).expect("non-zero fixture port"),
@@ -906,29 +1021,21 @@ gwtd_mutation_p95_ms = 350.0
             done_tx.send(result).expect("send persistence result");
         });
 
-        ready_rx.recv().expect("wait for worker readiness");
-        start_tx.send(()).expect("start persistence worker");
-        let before_release = done_rx.recv_timeout(Duration::from_millis(250));
+        contended_rx
+            .recv()
+            .expect("port persistence must find the shared settings update lock held");
+        assert!(
+            matches!(done_rx.try_recv(), Err(TryRecvError::Empty)),
+            "port persistence must wait for the shared settings update lock"
+        );
         release_tx.send(()).expect("release global updater");
         updater.join().expect("join global updater");
 
-        let (completed_while_update_locked, result) = match before_release {
-            Err(RecvTimeoutError::Timeout) => done_rx
-                .recv_timeout(Duration::from_secs(2))
-                .map(|result| (false, result))
-                .expect("persistence must finish after releasing the update lock"),
-            Ok(result) => (true, result),
-            Err(RecvTimeoutError::Disconnected) => {
-                panic!("persistence worker disconnected before returning a result")
-            }
-        };
-
-        result.expect("persist embedded port after lock release");
+        done_rx
+            .recv()
+            .expect("persistence must finish after releasing the update lock")
+            .expect("persist embedded port after lock release");
         worker.join().expect("join persistence worker");
-        assert!(
-            !completed_while_update_locked,
-            "port persistence must wait for the shared settings update lock"
-        );
 
         let settings = Settings::load_from_path(&path).expect("load merged settings");
         assert!(settings.debug, "the concurrent global update must survive");

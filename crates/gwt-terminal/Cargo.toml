@@ -20,9 +20,10 @@ vt100 = "0.16"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-nix = { version = "0.31", features = ["signal"] }
+nix = { version = "0.32", features = ["signal"] }
 
 [dev-dependencies]
+gwt-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 

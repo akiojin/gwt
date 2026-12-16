@@ -56,7 +56,7 @@ fn load_knowledge_bridge_returns_unified_work_items_and_counts_linked_branches()
         .write_snapshot(&sample_issue(
             2017,
             "SPEC bridge",
-            &["gwt-spec", "phase/draft"],
+            &[],
             concat!(
                 "<!-- gwt-spec id=2017 version=1 -->\n",
                 "<!-- sections:\n",
@@ -89,7 +89,7 @@ fn load_knowledge_bridge_returns_unified_work_items_and_counts_linked_branches()
             .entries
             .iter()
             .any(|entry| entry.number == 2017 && entry.is_spec),
-        "Issue view must include gwt-spec tagged entries in the unified Work Item list"
+        "Issue view must include section-managed SPEC entries in the unified Work Item list"
     );
     assert_eq!(loaded.selected_number, Some(42));
     assert!(loaded.detail.is_none());
@@ -116,7 +116,7 @@ fn load_knowledge_bridge_filters_specs_and_exposes_cached_sections() {
         .write_snapshot(&sample_issue(
             2017,
             "SPEC-2017: Knowledge Bridge",
-            &["gwt-spec", "phase/draft"],
+            &[],
             concat!(
                 "<!-- gwt-spec id=2017 version=1 -->\n",
                 "<!-- sections:\n",
@@ -143,14 +143,7 @@ fn load_knowledge_bridge_filters_specs_and_exposes_cached_sections() {
     assert_eq!(loaded.kind, KnowledgeKind::Spec);
     assert_eq!(loaded.entries.len(), 1);
     assert_eq!(loaded.entries[0].number, 2017);
-    assert!(
-        loaded.entries[0].meta.contains("Draft"),
-        "expected user-facing lifecycle label in list metadata"
-    );
-    assert!(
-        !loaded.entries[0].meta.contains("phase/draft"),
-        "raw phase label should not be primary list metadata"
-    );
+    assert!(loaded.entries[0].meta.contains("Backlog"));
     assert!(loaded.detail.is_none());
     let detail =
         load_knowledge_bridge_detail(&repo_path, KnowledgeKind::Spec, 2017).expect("spec detail");

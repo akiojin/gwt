@@ -10,7 +10,7 @@ pub(super) fn spawn(
     deadline: std::time::Instant,
     test_hooks: super::IssueMonitorWorkerTestHooks,
 ) -> tokio::task::JoinHandle<Result<IssueMonitorState, IssueMonitorScanFailure>> {
-    tokio::task::spawn_blocking(move || {
+    super::spawn_blocking_with_caller_env(move || {
         #[cfg(any(test, feature = "test-gh-guard"))]
         if let Some(admission) = &test_hooks.admission_override {
             return admission(monitor);
@@ -63,7 +63,7 @@ pub(super) fn spawn(
             monitor,
             &prefs,
             gui_connected,
-            &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             |issue| {
                 crate::issue_monitor_worker::try_refresh_issue_monitor_candidate(
                     &scope.project_root,
@@ -303,7 +303,7 @@ mod tests {
         if change_capacity {
             monitor.set_max_active_agents_override(None);
         }
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         monitor.record_autonomous_heartbeat(42, &now);
         let mut prefs = monitor.prefs();
         prefs.launch_profile = None;
@@ -321,7 +321,9 @@ mod tests {
                     .send((
                         index,
                         monitor
-                            .fresh_window_snapshot(&chrono::Utc::now().to_rfc3339())
+                            .fresh_window_snapshot(
+                                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                            )
                             .cloned(),
                     ))
                     .unwrap();
@@ -375,7 +377,7 @@ mod tests {
             assert_eq!(started.0, expected);
             // The first snapshot legitimately fences scan 1. Scan 2 already
             // owns it: only its observation time and a fresh heartbeat advance.
-            snapshot.observed_at = chrono::Utc::now().to_rfc3339();
+            snapshot.observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
             snapshot.windows[0].last_output_at = Some(snapshot.observed_at.clone());
             // An independent GUI writer refreshes the same physical census.
             // The next control imports that timestamp through its disk rebase.
@@ -443,9 +445,6 @@ mod tests {
         let _prefs_budget = super::super::pin_prefs_hang_guard();
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let _process_home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _process_profile =
-            gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
         let scope = fixture_scope(temp.path().join("repo"));
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
         let monitor = queued_monitor();
@@ -502,10 +501,11 @@ mod tests {
                             issue_number: *issue_number,
                             status: gwt_github::issue_auto_claim::ClaimStatus::Active,
                             heartbeat_at: execution_now.to_string(),
-                            expires_at: (chrono::DateTime::parse_from_rfc3339(execution_now)
-                                .unwrap()
-                                + chrono::Duration::minutes(30))
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                            expires_at: gwt_core::timestamp::shift_rfc3339_seconds(
+                                execution_now,
+                                time::Duration::minutes(30),
+                            )
+                            .unwrap(),
                             launched_work_id: launched_work_id.clone(),
                         },
                     ),
@@ -635,7 +635,6 @@ mod tests {
     fn admission_defers_changed_readiness_at_the_same_issue_revision() {
         let mut monitor = queued_monitor();
         let mut issue = monitor.inbox_item(42).unwrap().issue.clone();
-        issue.labels.push("gwt-spec".into());
         issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
         issue.body = Some(String::new());
         monitor.record_candidate(issue);

@@ -80,6 +80,7 @@ pub(crate) fn capture_restored_launch(
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
         source: Some(captured),
     }))
@@ -191,8 +192,9 @@ pub(crate) fn reject_preflight_launch(
                 );
             }
         }
-        let (environment, _) = gwt_agent::LaunchEnvironment::from_active_profile(
+        let (environment, _) = gwt_agent::LaunchEnvironment::for_project(
             &gwt_core::paths::gwt_config_path(),
+            root,
             gwt_agent::LaunchRuntimeTarget::Host,
         )?
         .into_parts();
@@ -331,7 +333,8 @@ pub(crate) fn reject_preflight_launch(
                             claim.snapshot_tabs.clone(),
                         );
                     }
-                    let status = observed.agent_status_at(&chrono::Utc::now().to_rfc3339());
+                    let status = observed
+                        .agent_status_at(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
                     let unissued = prefs
                         .pending_launch_deliveries
                         .iter()
@@ -406,6 +409,7 @@ pub(crate) fn reject_preflight_launch(
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
             },
         };
         launch.check_current()?;
@@ -456,7 +460,7 @@ pub(crate) fn reject_preflight_launch(
                     );
                     let prepared = monitor.prepare_autonomous_handoff_delivery(
                         issue,
-                        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
                     );
                     *prefs = monitor.prefs();
                     Ok(prepared)
@@ -575,9 +579,10 @@ impl MonitorLaunch {
             "window_publish"
         });
         let before = self.read_monitor()?;
+        let before_prefs = before.prefs();
         // OFF revokes existing reservations, not the materialized owner. Auto
         // may already be OFF while a valid manual reservation awaits its ACK.
-        if !before.prefs().enabled && !before.launch_identity(issue).active {
+        if !before_prefs.enabled && !before.launch_identity(issue).active {
             self.check_current()?;
             return Ok(None);
         }
@@ -614,25 +619,11 @@ impl MonitorLaunch {
         }
         let expected_claim = before.live_claim_id(issue);
         if let Some(delivery) = self.feedback.issue_monitor_delivery_id.as_deref() {
-            for durable in [false, true] {
+            let committed = self.launch_markers_still_committed(&before_prefs, issue, delivery)?;
+            let stages: &[bool] = if committed { &[] } else { &[false, true] };
+            for &durable in stages {
                 if durable {
-                    let registry = crate::persistence::load_workspace_state(
-                        &crate::persistence::workspace_state_path(&self.root),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    let raw = self
-                        .id
-                        .split_once("::")
-                        .map(|(_, raw)| raw)
-                        .ok_or("invalid owner pane ID")?;
-                    if !registry.windows.iter().any(|row| {
-                        row.id == raw && row.session_id.as_deref() == Some(&self.session_id)
-                    }) {
-                        return Err(
-                            "owner launch registry commit does not contain its exact Session"
-                                .into(),
-                        );
-                    }
+                    self.verify_launch_registry()?;
                 }
                 self.check_current()?;
                 let key = if durable {
@@ -789,7 +780,7 @@ impl MonitorLaunch {
     pub fn heartbeat(&self, at: Option<&str>, source_event: Option<&str>) -> Result<(), String> {
         self.check_current()?;
         publish(&self.root,json!({"heartbeat":{
-            "issue_number":self.issue()?, "at":at.map(str::to_string).unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+            "issue_number":self.issue()?, "at":at.map(str::to_string).unwrap_or_else(|| gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
             "agent_id":self.agent_id, "source_event":source_event,
         }})).map_err(|error| error.to_string())
     }
@@ -872,7 +863,7 @@ impl MonitorLaunch {
                     .err()
                     .unwrap_or_else(|| "restored Monitor failure is unconfirmed".into()));
             }
-            self.closed(None)?;
+            self.closed(None, false)?;
             return Ok(after
                 .conflicting_launch_window_owner(self.issue()?, &self.id)
                 .is_none());
@@ -884,7 +875,7 @@ impl MonitorLaunch {
         if let Some(attempt) = self.feedback.issue_monitor_autonomous_handoff.as_ref() {
             let issue = self.issue()?;
             let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&self.root);
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             let (_, committed) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
                 // Zero identifies the no-pane preflight rejection. Captured
                 // failed runtimes may compensate after their writer is revoked.
@@ -1045,6 +1036,56 @@ impl MonitorLaunch {
             .is_none())
     }
 
+    fn launch_markers_still_committed(
+        &self,
+        before: &crate::IssueMonitorPrefs,
+        issue: u64,
+        delivery: &str,
+    ) -> Result<bool, String> {
+        let matches = |prefs: &crate::IssueMonitorPrefs| {
+            super::installation::issue_monitor_delivery_marker_matches(
+                prefs,
+                issue,
+                delivery,
+                &self.materializer_id,
+                &self.id,
+                true,
+            )
+        };
+        if !matches(before) {
+            return Ok(false);
+        }
+        // A replay of both durable stages is already complete. Recheck the
+        // exact Session barrier and current ownership before reusing it.
+        self.verify_launch_registry()?;
+        self.check_current()?;
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&self.root);
+        let committed =
+            crate::load_issue_monitor_prefs(&prefs_path).is_ok_and(|prefs| matches(&prefs));
+        self.check_current()?;
+        Ok(committed)
+    }
+
+    fn verify_launch_registry(&self) -> Result<(), String> {
+        let registry = crate::persistence::load_workspace_state(
+            &crate::persistence::workspace_state_path(&self.root),
+        )
+        .map_err(|error| error.to_string())?;
+        let raw = self
+            .id
+            .split_once("::")
+            .map(|(_, raw)| raw)
+            .ok_or("invalid owner pane ID")?;
+        if !registry
+            .windows
+            .iter()
+            .any(|row| row.id == raw && row.session_id.as_deref() == Some(&self.session_id))
+        {
+            return Err("owner launch registry commit does not contain its exact Session".into());
+        }
+        Ok(())
+    }
+
     fn read_monitor(&self) -> Result<crate::IssueMonitorState, String> {
         let prefs = crate::load_issue_monitor_prefs(
             &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
@@ -1098,6 +1139,7 @@ impl MonitorLaunch {
     pub fn closed(
         &self,
         terminal_failure: Option<&(String, Option<crate::IssueMonitorFailure>)>,
+        restart_account_dialog: bool,
     ) -> Result<(), String> {
         let mut monitor = self.read_monitor()?;
         let mut source = self
@@ -1129,6 +1171,15 @@ impl MonitorLaunch {
         let Some(source @ IssueMonitorAgentFailureSource::Bound { .. }) = source else {
             return Ok(());
         };
+        if restart_account_dialog && monitor.prefs().enabled {
+            if requeue_account_dialog(&self.root, &self.id, &source)? {
+                // The queue is durable. A missed wake can wait for the regular scan.
+                if let Err(error) = publish(&self.root, json!({"scan_now": {}})) {
+                    tracing::warn!(%error, "Claude recovery queued, Monitor wake failed");
+                }
+            }
+            return Ok(());
+        }
         if let Some((detail, failure)) = terminal_failure {
             if source.matches(&monitor, &self.id) {
                 let publication = publish(
@@ -1231,6 +1282,92 @@ mod retry_tests {
     use super::*;
 
     #[test]
+    fn replay_reuses_only_current_registry_and_both_exact_delivery_markers() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let launch = MonitorLaunch {
+            root,
+            id: "tab::pane".into(),
+            incarnation: 1,
+            session_id: "session".into(),
+            agent_id: "codex".into(),
+            materializer_id: "owner".into(),
+            feedback: LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issue 42".into(),
+                issue_monitor_issue_number: Some(42),
+                issue_monitor_delivery_id: Some("delivery".into()),
+                issue_monitor_project_root: None,
+                issue_monitor_session_mode: None,
+                issue_monitor_autonomous_handoff: None,
+                issue_monitor_autonomous_submit_started: false,
+                issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
+            },
+            current: Arc::new(AtomicBool::new(true)),
+            source: None,
+        };
+        let mut prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        prefs.pending_launch_deliveries.push(
+            serde_json::from_value(json!({
+                "issue_number": 42,
+                "delivery_id": "delivery",
+                "branch_name": "work/issue-42",
+                "linked_issue_kind": "issue",
+                "claim_id": "claim",
+                "materializer_id": "owner",
+                "materializer_pid": std::process::id(),
+                "materializer_window_id": "tab::pane",
+                "materialized_window_id": "tab::pane",
+                "workspace_durable_window_id": "tab::pane",
+                "created_at": "2026-12-03T12:00:00Z"
+            }))
+            .unwrap(),
+        );
+        let workspace_path = crate::persistence::workspace_state_path(&launch.root);
+        let mut workspace: crate::persistence::PersistedWindowRegistry =
+            serde_json::from_value(json!({"next_z_index": 1, "windows": [{
+                "id": "pane", "title": "Issue 42", "preset": "agent",
+                "z_index": 0, "status": "stopped", "session_id": "session",
+            }]}))
+            .unwrap();
+        crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&launch.root);
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let before = prefs.clone();
+
+        assert!(launch
+            .launch_markers_still_committed(&before, 42, "delivery")
+            .unwrap());
+
+        // The ready=false replay uses the existing receipts without sending
+        // the owner any new stage controls.
+        assert!(launch.commit_launch(false).unwrap().is_none());
+
+        // No fresh marker under this owner: the normal two-stage path must run.
+        prefs.pending_launch_deliveries[0].workspace_durable_window_id = None;
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        assert!(!launch
+            .launch_markers_still_committed(&before, 42, "delivery")
+            .unwrap());
+        assert!(!launch
+            .launch_markers_still_committed(&before, 42, "replacement")
+            .unwrap());
+
+        crate::save_issue_monitor_prefs(&prefs_path, &before).unwrap();
+        workspace.windows[0].session_id = Some("different-session".into());
+        crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
+        assert!(launch
+            .launch_markers_still_committed(&before, 42, "delivery")
+            .is_err());
+    }
+
+    #[test]
     fn terminal_retry_close_requires_a_new_matching_automatic_audit() {
         let mut monitor = crate::IssueMonitorState::with_prefs(
             crate::IssueMonitorConfig::default(),
@@ -1285,6 +1422,27 @@ mod startup_diagnosis_tests {
         assert!(rejected.contains("project policy denied this prompt"));
     }
 
+    /// Issue #7465: a failed managed hook means gwt can never observe the
+    /// initial prompt, so the diagnosis names the hook failure and is
+    /// reported without waiting for the 180s timeout.
+    #[test]
+    fn issue_7465_grok_managed_hook_failure_is_an_immediate_startup_failure() {
+        let screen = "Grok Build\n♦ pre_tool_use hook (project/settings.local) failed, ignored: exit code 1: ParserError: ;\n│ ❯ │";
+        assert!(super::startup_hook_failure_line(screen).is_some());
+        let detail = monitor_startup_failure_detail(7465, Some(screen));
+        assert!(
+            detail.starts_with("Issues startup failed: managed hook failed"),
+            "{detail}"
+        );
+        assert!(detail.contains("ParserError"), "{detail}");
+        assert!(gwt_agent::is_transient_launch_failure(&detail), "{detail}");
+        // A policy denial is the hook working, not failing.
+        assert!(super::startup_hook_failure_line(
+            "PreToolUse:Bash hook error: Agent Workspace identity is required"
+        )
+        .is_none());
+    }
+
     #[test]
     fn grok_startup_reports_authentication_and_confirmation_evidence() {
         let auth =
@@ -1325,8 +1483,31 @@ mod startup_diagnosis_tests {
     }
 }
 
+/// A provider line reporting that a configured hook itself failed to run, as
+/// Grok prints it (`pre_tool_use hook (project/settings.local) failed,
+/// ignored: exit code 1: ...`). Policy denials are the hook working and do
+/// not match.
+pub(crate) fn startup_hook_failure_line(screen: &str) -> Option<&str> {
+    screen.lines().rev().find(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains(" hook (") && lower.contains(") failed")
+    })
+}
+
 pub fn monitor_startup_failure_detail(issue: u64, screen: Option<&str>) -> String {
     let screen = screen.unwrap_or_default();
+    if let Some(detail) = super::runtime_events::codex_windows_sandbox_startup_error(screen) {
+        return detail;
+    }
+    // Issue #7465: gwt observes the initial prompt only through its managed
+    // hooks, so a failing hook would otherwise end in the 180s timeout.
+    if let Some(line) = startup_hook_failure_line(screen) {
+        return format!(
+            "Issues startup failed: managed hook failed before the initial prompt; last output: {}; {}",
+            line.trim().chars().take(800).collect::<String>(),
+            gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
+        );
+    }
     let owner = format!("#{issue}");
     let mut in_prompt_box = false;
     let unsubmitted = screen.lines().any(|line| {
@@ -1409,7 +1590,7 @@ pub fn prepare_issue_monitor_handoff_delivery(
     materializer_id: &str,
     bind_existing_session: bool,
 ) -> Result<Option<crate::AutonomousHandoffDeliveryPreparation>, String> {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let preparation =
         crate::prepare_autonomous_handoff_delivery_from_prefs(prefs_path, issue_number, &now)
             .map_err(|error| format!("failed to prepare the autonomous answer: {error}"))?;
@@ -1594,7 +1775,7 @@ pub(crate) fn deliver_existing_answer(
         }
     };
     if let Err(error) = write() {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         let marker = crate::mark_autonomous_handoff_delivery_ambiguous_from_prefs(
             &prefs_path,
             &attempt.handoff_id,
@@ -1641,9 +1822,101 @@ pub(crate) fn deliver_existing_answer(
     })
 }
 
+fn requeue_account_dialog(
+    root: &Path,
+    id: &str,
+    source: &IssueMonitorAgentFailureSource,
+) -> Result<bool, String> {
+    let IssueMonitorAgentFailureSource::Bound {
+        issue_number,
+        identity,
+    } = source
+    else {
+        return Ok(false);
+    };
+    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let (_, released) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let mut monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        if !source.matches(&monitor, id) || !prefs.enabled {
+            return Ok(false);
+        }
+        let target = crate::IssueMonitorStopTarget {
+            issue_number: *issue_number,
+            claim_id: identity.claim_id.clone(),
+            delivery_id: identity.delivery_id.clone(),
+            window_id: identity.window_id.clone(),
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+        if !matches!(
+            monitor.failover_restart(
+                &target,
+                "Claude account confirmation required. Starting a fresh conversation.",
+                &now
+            ),
+            crate::IssueMonitorFailoverOutcome::Restarting { .. }
+        ) {
+            return Err(std::io::Error::other(
+                "Unable to release the blocked Claude launch",
+            ));
+        }
+        *prefs = monitor.prefs();
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(released)
+}
+
 #[cfg(test)]
 mod restore_tests {
     use super::*;
+
+    #[test]
+    fn account_dialog_requeues_only_the_observed_launch_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let root = dir.path().join("repo");
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let id = "project::agent";
+        let mut prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        prefs
+            .launched_issues
+            .push(crate::IssueMonitorLaunchedIssue {
+                issue_number: 42,
+                window_id: id.into(),
+            });
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        let source = IssueMonitorAgentFailureSource::Bound {
+            issue_number: 42,
+            identity: monitor.launch_identity(42),
+        };
+        requeue_account_dialog(&root, id, &source).unwrap();
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert!(saved.launched_issues.is_empty());
+        assert_eq!(
+            saved.queued_launch_session_strategies.get(&42),
+            Some(&crate::IssueMonitorLaunchSessionStrategy::FreshRequired)
+        );
+        prefs.launched_issues[0].window_id = "project::replacement".into();
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        requeue_account_dialog(&root, id, &source).unwrap();
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&path)
+                .unwrap()
+                .launched_issues[0]
+                .window_id,
+            "project::replacement"
+        );
+    }
 
     #[test]
     fn restored_launch_resolves_current_window_owner_instead_of_saved_issue() {

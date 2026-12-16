@@ -96,18 +96,16 @@ mod tests {
             proceed.recv().unwrap();
         })
         .unwrap();
-        events
-            .recv_timeout(Duration::from_secs(30))
-            .expect("startup collection");
+        gwt_core::test_support::recv_event(&events, "startup collection");
         release.send(()).unwrap();
-        events
-            .recv_timeout(Duration::from_secs(30))
-            .expect("periodic collection");
+        gwt_core::test_support::recv_event(&events, "periodic collection");
         drop(task);
         release.send(()).unwrap();
-        assert!(matches!(
-            events.recv_timeout(Duration::from_secs(30)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
+        // A worker that outlives its owner reports another collection here;
+        // a stopped one drops the sender.
+        assert!(
+            events.recv().is_err(),
+            "the worker must stop with its owner instead of collecting again"
+        );
     }
 }

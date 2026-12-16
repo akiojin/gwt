@@ -182,6 +182,7 @@ fn run_envelope(command: &mut Command, envelope: &str) -> (String, String) {
                 let _ = child.wait();
                 panic!("gwtd envelope {envelope} did not finish within {COMMAND_TIMEOUT:?}");
             }
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(err) => panic!("wait for gwtd failed: {err}"),
         }

@@ -80,7 +80,7 @@ fn authenticated_active_resume_binding_rejects_foreign_owner_without_mutation() 
 
 use gwt::agent_capability::AgentCapabilityIssuer;
 use gwt::project_runtime::launch_finalization::FinalizedAgentCapabilityLaunch;
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::ScopedGwtHome;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -150,8 +150,7 @@ fn producing_launch_persists_exact_binding_before_issuing_bound_capability() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("home tempdir");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+    let _home = ScopedGwtHome::set(home.path());
     let mut launch = persisted_execution_launch(home.path());
 
     let issuer = AgentCapabilityIssuer::for_test(
@@ -209,8 +208,7 @@ fn prepared_continuation_issues_observation_only_capability_without_activating_s
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("home tempdir");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+    let _home = ScopedGwtHome::set(home.path());
     let mut predecessor = persisted_execution_launch(home.path());
     let issuer = AgentCapabilityIssuer::for_test(
         "http://127.0.0.1:45123/internal/hook-live",
@@ -259,7 +257,7 @@ fn prepared_continuation_issues_observation_only_capability_without_activating_s
         session_binding_id: uuid::Uuid::new_v4().to_string(),
         initial_session_id: continuation_session_id.clone(),
         entrypoint: "resume".to_string(),
-        requested_at: chrono::Utc::now(),
+        requested_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     gwt::cli::execution_state::prepare_successor(&predecessor.project, predecessor.owner, &request)
         .expect("prepare successor");
@@ -358,8 +356,7 @@ fn prepared_successor_concurrent_launch_recovers_and_rolls_back_its_exact_candid
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("home tempdir");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+    let _home = ScopedGwtHome::set(home.path());
     let mut launch = persisted_execution_launch(home.path());
     let issuer = AgentCapabilityIssuer::for_test(
         "http://127.0.0.1:45123/internal/hook-live",
@@ -572,7 +569,7 @@ fn terminalized_genesis_compensation_does_not_synthesize_state_for_unrelated_wor
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::tempdir().expect("tempdir");
-    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo-genesis-no-target");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_execution_repo(&repo, "work/issue-2359");
@@ -613,7 +610,7 @@ fn terminalized_genesis_compensation_does_not_synthesize_state_for_unrelated_wor
     let mut unrelated = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
         "unrelated-work",
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     );
     unrelated.agent_session_id = Some("unrelated-session".to_string());
     gwt_core::workspace_projection::record_workspace_work_event(&repo, unrelated)
@@ -687,8 +684,7 @@ fn start_work_projection_prefers_canonical_execution_owner_over_resume_context()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let project_root = temp.path().join("repo");
     std::fs::create_dir_all(&project_root).expect("create repo");
     init_execution_repo(&project_root, "develop");

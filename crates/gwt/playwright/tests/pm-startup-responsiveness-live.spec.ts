@@ -1,5 +1,6 @@
 /* Issue #4975 / SPEC #3431: real PM launch and snapshot-only prompt hooks.
  * POSIX Chromium evidence does not verify native Windows startup latency. */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -16,6 +17,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
 
   test("broken project Git configuration shows one diagnosis and recovers after repair", async ({ page }, info) => {
     const fixture = await startExactRelaunchFixture(info, {
+      page,
       async prepare({ home, bin, project, env }) {
         env.LANG = "en_US.UTF-8";
         env.LC_ALL = "en_US.UTF-8";
@@ -30,9 +32,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
         chmodSync(gh, 0o755);
       },
       async beforeStart({ preferences }) {
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: {
-          auto_start: false, launch_profile: { agent_id: "codex" },
-        } }));
+        seedFixturePm(preferences, { launch_profile: { agent_id: "codex" } });
       },
     });
     const errors: string[] = [];
@@ -78,6 +78,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       env: childEnv, encoding: "utf8", timeout: 30_000,
     }).trim();
     const fixture = await startExactRelaunchFixture(info, {
+      page,
       async prepare({ home, bin, project, env }) {
         env.LANG = "en_US.UTF-8";
         env.LC_ALL = "en_US.UTF-8";
@@ -130,9 +131,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       },
       async beforeStart(context) {
         preferences = context.preferences;
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: {
-          auto_start: false, paused: true, launch_profile: { agent_id: "codex" },
-        } }));
+        seedFixturePm(preferences, { paused: true, launch_profile: { agent_id: "codex" } });
       },
     });
     const errors: string[] = [];
@@ -149,9 +148,9 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       await expect(pane).toBeVisible();
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
-      const prefs = async () => JSON.parse(await readFile(join(preferences, "pm.json"), "utf8"));
+      const prefs = async () => JSON.parse(await readFile(join(preferences, "agents.json"), "utf8"));
       await expect.poll(async () => (await prefs()).registration?.session_id).toBe(launch.gwt_session_id);
-      expect((await prefs()).settings.auto_start).toBe(false);
+      expect(JSON.parse(await readFile(join(fixture.home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       expect(JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8")).enabled).toBe(false);
       const registration = (await prefs()).registration;
       const worktree = join(dirname(preferences), "pm", "worktree");

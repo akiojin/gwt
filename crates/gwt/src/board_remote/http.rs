@@ -265,7 +265,11 @@ mod tests {
             }
         }
 
-        fn start_delayed(response: String, delay: Duration) -> Self {
+        /// Accept one request and hold the reply until `release` fires. The
+        /// reply is only written after [`STALLED_PEER_GUARD`] when nobody
+        /// releases it, so a client that ignores its deadline receives it and
+        /// the test fails on the outcome instead of hanging.
+        fn start_held(response: String, release: std::sync::mpsc::Receiver<()>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let handle = thread::spawn(move || {
@@ -274,7 +278,10 @@ mod tests {
                 };
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf);
-                thread::sleep(delay);
+                // test-hygiene: allow-wall-clock-deadline Hang guard; the test releases the peer as soon as the client has returned.
+                if release.recv_timeout(STALLED_PEER_GUARD).is_ok() {
+                    return;
+                }
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             });
@@ -344,16 +351,28 @@ mod tests {
         assert!(FormPoster::post_form(&client, &dead, &[("k", "v")]).is_err());
     }
 
+    /// How long a stalled test peer stays stalled when nobody releases it.
+    /// Shorter than `DEFAULT_REQUEST_TIMEOUT`, so a caller that ignores the
+    /// scoped deadline observes the peer's late answer rather than its own
+    /// default timeout, and the tests below tell the two apart by outcome.
+    const STALLED_PEER_GUARD: Duration = Duration::from_secs(10);
+
     #[test]
     fn scoped_operation_deadline_bounds_remote_board_requests() {
-        let server =
-            TestServer::start_delayed(http_response(&[], "TOO_LATE"), Duration::from_millis(400));
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let server = TestServer::start_held(http_response(&[], "TOO_LATE"), release_rx);
         let client = ReqwestHttpClient::new();
-        let started = std::time::Instant::now();
+        // test-hygiene: allow-short-duration Scoped deadline the request waits out against a peer held until release; a late start only shortens the wait.
+        let hook_budget = Duration::from_millis(40);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            started + Duration::from_millis(40),
+            // test-hygiene: allow-wall-clock-deadline The scoped deadline is the contract under test.
+            std::time::Instant::now() + hook_budget,
         );
 
+        // The peer answers only once released below, so an error here means
+        // the request stopped at the scoped deadline while the peer was still
+        // silent. Without the clamp the peer's guard elapses first and the
+        // late 200 arrives as `Ok`.
         let error = match HttpClient::get(&client, &server.base, "tok", &[]) {
             Ok(_) => panic!("remote Board request must honor the scoped deadline"),
             Err(error) => error,
@@ -363,24 +382,31 @@ mod tests {
             error.contains("timed out") || error.contains("deadline"),
             "{error}"
         );
-        assert!(started.elapsed() < Duration::from_millis(250));
+        release_tx.send(()).expect("release the held peer");
         server.join();
     }
 
     #[test]
     fn scoped_operation_deadline_bounds_cold_remote_client_construction() {
-        let started = std::time::Instant::now();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        // test-hygiene: allow-short-duration Scoped deadline the build waits out against a builder held until release; a late start only shortens the wait.
+        let hook_budget = Duration::from_millis(30);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            started + Duration::from_millis(30),
+            // test-hygiene: allow-wall-clock-deadline The scoped deadline is the contract under test.
+            std::time::Instant::now() + hook_budget,
         );
 
-        let error = build_client_with_operation_deadline(|| {
-            std::thread::sleep(Duration::from_millis(300));
+        // The builder returns only once released below. A deadline error
+        // therefore proves the call came back while the builder was still
+        // running; an inline build would surface "late builder" instead.
+        let error = build_client_with_operation_deadline(move || {
+            // test-hygiene: allow-wall-clock-deadline Hang guard; the test releases the builder as soon as the call has returned.
+            let _ = release_rx.recv_timeout(STALLED_PEER_GUARD);
             Err("late builder".to_string())
         })
         .expect_err("cold client construction must stop at the hook deadline");
 
         assert!(error.contains("deadline"), "{error}");
-        assert!(started.elapsed() < Duration::from_millis(250));
+        drop(release_tx);
     }
 }

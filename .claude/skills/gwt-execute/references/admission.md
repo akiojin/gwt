@@ -48,10 +48,3 @@ serialize against the entire pool. Disk reservations and isolated child temp
 directories protect concurrent runs. Read `verify.lease.status` for capacity,
 running/available slots, every holder's ETA, and the shared FIFO queue; do not
 infer the whole host state from one representative holder.
-
-## Legacy aliases
-
-During the transition, `$gwt-build-spec SPEC-N` and `$gwt-fix-issue #N` are
-accepted only as aliases. Continue as `$gwt-execute #N` and use the mode rules
-above. Do not split behavior by SPEC versus Issue once the owner number is
-known.

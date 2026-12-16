@@ -1,7 +1,7 @@
 //! PM agent singleton registration and settings (SPEC-3431).
 //!
-//! `<gwt_project_dir>/project-state/pm.json` is the source of truth for
-//! FR-001 (per-project PM singleton), FR-002 (auto-start opt-out), and the
+//! `<gwt_project_dir>/project-state/agents.json` is the source of truth for
+//! FR-001 (per-project PM singleton), pause state, and the
 //! FR-003 restart-backoff bookkeeping. The writer mirrors Issues
 //! prefs transaction: a stable sibling `.lock` inode serializes cross-process
 //! read-modify-write (GUI and gwtd both write this file), and the
@@ -12,6 +12,12 @@
 //! session is still alive is decided by the caller (GUI pane registry or
 //! gwt-agent session store), not by this module, so the singleton invariant
 //! stays testable without a running pane.
+
+mod machine_settings;
+
+pub(crate) use machine_settings::{
+    has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
+};
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -192,7 +198,37 @@ pub fn pm_agent_is_supported(agent_id: &str) -> bool {
     PM_SUPPORTED_AGENTS.contains(&agent_id)
 }
 
-/// Project-scoped PM settings that survive deregistration.
+/// A Restart changes the reservation and launch profile. Only the provider
+/// conversation from this PM worktree can cross that boundary. Both the GUI
+/// draft and the owner validate the saved identity before a NEW reservation.
+pub fn pm_restart_handle(
+    agent_id: &gwt_agent::AgentId,
+    worktree: &Path,
+    sessions: &Path,
+    source_id: &str,
+) -> Result<String, String> {
+    gwt_agent::validate_session_id_path_component(source_id)?;
+    let source = gwt_agent::Session::load(&sessions.join(format!("{source_id}.toml")))
+        .map_err(|_| "The previous PM session could not be read.")?;
+    if source.id != source_id
+        || gwt_core::paths::normalize_windows_child_process_path(&source.worktree_path)
+            != gwt_core::paths::normalize_windows_child_process_path(worktree)
+    {
+        return Err("The saved session does not match this PM worktree.".into());
+    }
+    if &source.agent_id != agent_id {
+        return Err("The configured agent has changed.".into());
+    }
+    if *agent_id == gwt_agent::AgentId::ClaudeCode {
+        crate::account_switch::claude_conversation_resumable(&source)?;
+    }
+    source
+        .exact_resume_session_id()
+        .map(str::to_owned)
+        .ok_or_else(|| "The previous PM session has no conversation ID.".into())
+}
+
+/// Effective settings combine machine policy and project-local pause and policy files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PmSettings {
     /// Issue #3812: pause only autonomous PM cycles; keep the conversation registered.
@@ -230,6 +266,25 @@ impl PmSettings {
 }
 
 impl PmSettings {
+    /// Resolve NEW tuning identically for the GUI draft and its owner fence.
+    /// The saved PM profile and its CAS revision remain project-specific.
+    pub fn launch_profile_with_agent_defaults(&self, project_root: &Path) -> PmLaunchProfile {
+        let mut profile = self.launch_profile_or_default();
+        if let Some(defaults) = crate::load_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+        )
+        .ok()
+        .and_then(|prefs| {
+            prefs.launch_profile_pool().into_iter().find(|candidate| {
+                gwt_agent::resolve_agent_id(&candidate.agent_id)
+                    == gwt_agent::resolve_agent_id(&profile.agent_id)
+            })
+        }) {
+            profile = profile.with_agent_defaults(&defaults);
+        }
+        profile.normalized()
+    }
+
     /// The profile to launch with: the configured one when it names an agent
     /// that can resolve `$gwt-pm`, the built-in default otherwise. Falling back
     /// rather than refusing keeps FR-002's "opening a project starts the PM"
@@ -263,6 +318,30 @@ impl PmLaunchProfile {
         self.reasoning = self.reasoning.or_else(|| defaults.reasoning.clone());
         self.codex_speed = self.codex_speed.or(Some(defaults.codex_speed));
         self.fast_mode = self.fast_mode.or(Some(defaults.fast_mode));
+        self
+    }
+
+    /// Issue #7647 (SPEC #7007 item 26): the reasoning level and speed of the
+    /// agent serving as Project Manager, mapped to this profile's tool the way
+    /// an implementation session maps them. The dedicated PM's reasoning
+    /// comes exclusively from Traits, including a deliberate reset to Auto.
+    pub fn with_traits(mut self, traits: &crate::agent_names::AgentTraits) -> Self {
+        if traits.dedicated_pm {
+            self.reasoning = None;
+        }
+        let mut candidate = crate::IssueMonitorLaunchProfile {
+            model: self.model.clone(),
+            reasoning: self.reasoning.clone(),
+            codex_speed: self.codex_speed.unwrap_or_default(),
+            fast_mode: self.fast_mode.unwrap_or(false),
+            ..crate::IssueMonitorLaunchProfile::for_tool(&self.agent_id)
+        };
+        crate::launch_wizard::apply_agent_traits(&mut candidate, traits);
+        self.reasoning = candidate.reasoning;
+        if traits.speed.is_some() {
+            self.codex_speed = Some(candidate.codex_speed);
+            self.fast_mode = Some(candidate.fast_mode);
+        }
         self
     }
 
@@ -362,22 +441,33 @@ pub struct PmWorktreeFreshness {
 /// The gate has several early returns. Most are transient or intentional — an
 /// `auto_start` opt-out, a pane close still finalizing, the crash-loop backoff
 /// floor — and the explicit Restart path deliberately bypasses them. These
-/// three are different: the condition lives outside the gate, so pressing
+/// permanent blocks are different: the condition lives outside the gate, so pressing
 /// Restart runs the same refusal again and nothing changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PmStartBlockKind {
     /// The tab is not a migration-clear Git project.
     MigrationPending,
-    /// `pm.json` could not be read, so the gate cannot know what to start.
+    /// Registration ownership could not be verified at storage cutover.
+    RegistrationReview,
+    /// `agents.json` could not be read, so the gate cannot know what to start.
     PrefsUnreadable,
     /// Issue #3607: another project store in this repository already owns the
-    /// PM. The singleton is per repository, and the other store's `pm.json`
+    /// PM. The singleton is per repository, and the other store's `agents.json`
     /// is invisible from here.
     AnotherStoreOwnsThePm,
+    /// Issue #7542: the PM launch itself failed. Unlike the others this one
+    /// is not permanent — a Restart starts a new launch, which also discards
+    /// a reservation left by a dead PM.
+    LaunchFailed,
 }
 
 impl PmStartBlockKind {
+    /// Whether pressing Restart can get past this block.
+    pub const fn restart_clears_it(self) -> bool {
+        matches!(self, Self::LaunchFailed)
+    }
+
     /// What the operator has to do. A block is only useful if it names the
     /// next action; "the PM did not start" alone sends people back to the
     /// Restart button that cannot help them.
@@ -386,12 +476,19 @@ impl PmStartBlockKind {
             Self::MigrationPending => {
                 "Finish the project migration for this tab, then reopen the project."
             }
+            Self::RegistrationReview => {
+                "Repair the registration in Agents or choose Restart with New Conversation. The original Session is kept."
+            }
             Self::PrefsUnreadable => {
-                "Repair or remove the project store's pm.json, then reopen the project."
+                "Repair the project store's agents.json, then reopen the project."
             }
             Self::AnotherStoreOwnsThePm => {
                 "Stop the PM held by the other project store with `pm.stop`, \
                  passing the session id listed in `repository_registrations`."
+            }
+            Self::LaunchFailed => {
+                "Use Restart Project Manager in Agents to retry. If the saved conversation \
+                 cannot be resumed, choose Restart with New Conversation in Agents."
             }
         }
     }
@@ -418,8 +515,8 @@ impl PmStartBlock {
     pub fn new(kind: PmStartBlockKind, reason: impl Into<String>) -> Self {
         Self {
             kind,
-            permanent: true,
-            restart_clears_it: false,
+            permanent: !kind.restart_clears_it(),
+            restart_clears_it: kind.restart_clears_it(),
             reason: reason.into(),
             required_operation: kind.required_operation().to_string(),
             observed_at: pm_refresh_checked_at(),
@@ -431,6 +528,8 @@ impl PmStartBlock {
 pub struct PmPrefs {
     #[serde(default)]
     pub registration: Option<PmRegistration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_activity: Option<crate::pm_activity::PmActivityRecord>,
     #[serde(default)]
     pub settings: PmSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -455,14 +554,14 @@ pub enum PmRegisterOutcome {
 }
 
 pub fn pm_prefs_path_for_repo_path(repo_path: &Path) -> PathBuf {
-    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("project-state/pm.json")
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("project-state/agents.json")
 }
 
 /// Fresh and restored PM conversations stay available while paused, without
 /// an automatic bootstrap prompt. Unreadable settings fail closed.
 pub fn pm_autonomous_bootstrap_allowed(worktree: &Path) -> bool {
     pm_worktree_store_dir(worktree).is_none_or(|store| {
-        load_pm_prefs(&store.join("project-state/pm.json"))
+        load_pm_prefs(&store.join("project-state/agents.json"))
             .is_ok_and(|prefs| !prefs.settings.paused)
     })
 }
@@ -532,11 +631,10 @@ pub fn protected_pm_delivery_prompt(operation_id: &str, body: &str) -> io::Resul
         .ok()
         .is_none_or(|parsed| parsed.hyphenated().to_string() != operation_id)
         || body.is_empty()
-        || body.contains(['\r', '\n'])
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "PM delivery prompt identity must be one non-empty line",
+            "PM delivery requires a canonical operation ID and non-empty body",
         ));
     }
     let body_sha256 = pm_delivery_prompt_sha256(body);
@@ -545,7 +643,27 @@ pub fn protected_pm_delivery_prompt(operation_id: &str, body: &str) -> io::Resul
     ))
 }
 
+/// Claude Code 2.1.328 hands pasted input to its hooks and native transcript
+/// inside `<pasted_content id="…">`, and gwt delivers every PM notification by
+/// paste (Issue #7785). Returns the pasted text and whatever follows it.
+pub fn split_provider_paste_envelope(text: &str) -> Option<(&str, &str)> {
+    let (id, rest) = text
+        .trim_start()
+        .strip_prefix("<pasted_content id=\"")?
+        .split_once("\">")?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let (pasted, rest) = rest.split_once(&format!("</pasted_content id=\"{id}\">"))?;
+    Some((pasted.trim_matches(['\r', '\n']), rest))
+}
+
 pub fn parse_protected_pm_delivery_prompt(prompt: &str) -> Option<(String, String)> {
+    // Only a paste that is the whole prompt is the delivery itself.
+    let prompt = match split_provider_paste_envelope(prompt) {
+        Some((pasted, rest)) if rest.trim().is_empty() => pasted,
+        _ => prompt,
+    };
     let prompt = prompt.strip_suffix('\r').unwrap_or(prompt);
     let marker_start = prompt.rfind(" [gwt-delivery:")?;
     let body = &prompt[..marker_start];
@@ -616,6 +734,95 @@ fn load_pm_delivery_receipts_unlocked(path: &Path) -> io::Result<Vec<PmDeliveryR
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// The answer of the last operation lookup and the log state it was read at.
+/// Rows are only appended and a torn tail is only truncated, so a log with
+/// the same length and modification time holds the same rows. A held PM wake
+/// repeats one lookup every few seconds (#8121).
+struct PmDeliveryLookupAnswer {
+    path: PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+    operation_id: String,
+    receipts: Vec<PmDeliveryReceipt>,
+}
+
+static PM_DELIVERY_LOOKUP_ANSWER: std::sync::Mutex<Option<PmDeliveryLookupAnswer>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read the delivery log to answer a lookup.
+    static PM_DELIVERY_LOG_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows of one operation. Only rows naming `operation_id` are decoded: the
+/// log grows without bound and a PM wake looks its operation up every few
+/// seconds (#8121). Every other row must still be a complete object, so a
+/// torn row stays a hard error; writers keep decoding every row.
+fn load_pm_delivery_operation_receipts_unlocked(
+    path: &Path,
+    operation_id: &str,
+) -> io::Result<Vec<PmDeliveryReceipt>> {
+    repair_pm_delivery_receipt_tail(path)?;
+    let (len, modified) = match fs::metadata(path) {
+        Ok(metadata) => (metadata.len(), metadata.modified()?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut answer = PM_DELIVERY_LOOKUP_ANSWER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(answer) = answer.as_ref().filter(|answer| {
+        answer.len == len
+            && answer.modified == modified
+            && answer.operation_id == operation_id
+            && answer.path == path
+    }) {
+        return Ok(answer.receipts.clone());
+    }
+    *answer = None;
+    #[cfg(test)]
+    PM_DELIVERY_LOG_SCANS.with(|scans| scans.set(scans.get() + 1));
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    // One search over the whole log: a search per row set its searcher up
+    // again for each of the tens of thousands of rows (#8121).
+    let mut matches = raw.match_indices(operation_id).map(|(at, _)| at).peekable();
+    let mut receipts = Vec::new();
+    let mut row_start = 0;
+    for row in raw.split('\n') {
+        let row_end = row_start + row.len();
+        let mut names_operation = false;
+        while let Some(at) = matches.next_if(|at| *at < row_end) {
+            names_operation |= at + operation_id.len() <= row_end;
+        }
+        row_start = row_end + 1;
+        let line = row.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if names_operation {
+            receipts.push(serde_json::from_str(line).map_err(io::Error::other)?);
+        } else if !(line.starts_with('{') && line.ends_with('}')) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "PM delivery receipt row is not a complete object",
+            ));
+        }
+    }
+    *answer = Some(PmDeliveryLookupAnswer {
+        path: path.to_path_buf(),
+        len,
+        modified,
+        operation_id: operation_id.to_string(),
+        receipts: receipts.clone(),
+    });
+    Ok(receipts)
 }
 
 fn append_pm_delivery_receipt_unlocked(path: &Path, receipt: &PmDeliveryReceipt) -> io::Result<()> {
@@ -726,7 +933,7 @@ pub fn pm_delivery_receipt_for_operation(
     operation_id: &str,
 ) -> io::Result<Option<PmDeliveryReceipt>> {
     with_pm_prefs_lock(path, || {
-        let receipts = load_pm_delivery_receipts_unlocked(path)?;
+        let receipts = load_pm_delivery_operation_receipts_unlocked(path, operation_id)?;
         Ok(validated_pm_delivery_operation(&receipts, operation_id)?
             .last()
             .copied()
@@ -868,7 +1075,7 @@ fn finish_pm_delivery_receipt_unlocked(
     }
     let terminal = PmDeliveryReceipt {
         operation_id: operation_id.to_string(),
-        recorded_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
         status,
         principal_session_id: prepared.principal_session_id.clone(),
         target_window_id: prepared.target_window_id.clone(),
@@ -928,8 +1135,7 @@ pub fn observe_grok_pm_delivery_prompt(
             {
                 let mut cleared = (*latest).clone();
                 cleared.grok_prompt = None;
-                cleared.recorded_at =
-                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                cleared.recorded_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                 append_pm_delivery_receipt_unlocked(path, &cleared)?;
                 receipts.push(cleared);
             }
@@ -959,8 +1165,7 @@ pub fn observe_grok_pm_delivery_prompt(
         }
         let mut observed = (*latest).clone();
         observed.grok_prompt = Some(identity.clone());
-        observed.recorded_at =
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        observed.recorded_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         append_pm_delivery_receipt_unlocked(path, &observed)
     })
 }
@@ -1036,7 +1241,7 @@ where
 
 /// [`pm_session_from_env`] against the process environment.
 pub fn pm_session_active() -> bool {
-    pm_session_from_env(|name| std::env::var(name).ok())
+    pm_session_from_env(|name| gwt_core::env::var(name).ok())
 }
 
 /// Issue #4442: does this session get the PM's exemption from the Agent
@@ -2817,7 +3022,7 @@ impl PmWorktreeRefreshOutcome {
 }
 
 fn pm_refresh_checked_at() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()
 }
 
 fn git_sha(repo: &Path, revision: &str) -> io::Result<Option<String>> {
@@ -2909,17 +3114,19 @@ fn resolve_pm_worktree_base(git_root: &Path) -> io::Result<String> {
             }
         }
     }
-    let remote = gwt_core::process::run_git_logged(
+    let remote = run_pm_network_git(
+        git_root,
         &["ls-remote", "--symref", "origin", "HEAD"],
-        Some(git_root),
-    )?;
-    if !remote.status.success() {
+        PM_NETWORK_GIT_TIMEOUT,
+    )
+    .map_err(|error| io::Error::other(format!("resolve PM remote default branch: {error}")))?;
+    if !remote.success() {
         return Err(io::Error::other(format!(
             "resolve PM remote default branch: {}",
-            String::from_utf8_lossy(&remote.stderr).trim()
+            remote.stderr.trim()
         )));
     }
-    for line in String::from_utf8_lossy(&remote.stdout).lines() {
+    for line in remote.stdout.lines() {
         if let Some(branch) = line
             .strip_prefix("ref: refs/heads/")
             .and_then(|line| line.strip_suffix("\tHEAD"))
@@ -2933,21 +3140,57 @@ fn resolve_pm_worktree_base(git_root: &Path) -> io::Result<String> {
     ))
 }
 
+/// Issue #7664 AC-3: the longest one network Git command may run while the
+/// PM worktree refresh holds `pm-refresh.lock`. Every other PM start in this
+/// project waits on that lock, so an unanswered remote (a stalled network or
+/// a credential helper waiting for input after an update) must degrade the
+/// refresh to its cached base instead of holding the lock for minutes.
+const PM_NETWORK_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Run one network Git command for the PM refresh under
+/// [`PM_NETWORK_GIT_TIMEOUT`] (or the caller's earlier operation deadline),
+/// with interactive credential prompts disabled.
+fn run_pm_network_git(
+    git_root: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> io::Result<gwt_core::process_console::SpawnOutput> {
+    let bound = std::time::Instant::now() + timeout;
+    let deadline =
+        gwt_core::operation_deadline::current().map_or(bound, |caller| caller.min(bound));
+    gwt_core::process_console::spawn_logged_blocking_with_deadline(
+        &gwt_core::process_console::global(),
+        gwt_core::process_console::ProcessKind::Git,
+        "git",
+        args,
+        gwt_core::process_console::SpawnOptions::new(format!("git {}", args.join(" ")))
+            .current_dir(git_root)
+            .env("GIT_TERMINAL_PROMPT", "0"),
+        deadline,
+    )
+}
+
 fn fetch_pm_worktree_base(git_root: &Path, base_ref: &str) -> io::Result<()> {
+    fetch_pm_worktree_base_within(git_root, base_ref, PM_NETWORK_GIT_TIMEOUT)
+}
+
+fn fetch_pm_worktree_base_within(
+    git_root: &Path,
+    base_ref: &str,
+    timeout: std::time::Duration,
+) -> io::Result<()> {
     let branch = base_ref
         .strip_prefix("origin/")
         .ok_or_else(|| io::Error::other(format!("PM base {base_ref} is not a remote branch")))?;
     let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let output = gwt_core::process::run_git_logged(
-        &["fetch", "origin", "--prune", &refspec],
-        Some(git_root),
-    )?;
-    if output.status.success() {
+    let output = run_pm_network_git(git_root, &["fetch", "origin", "--prune", &refspec], timeout)
+        .map_err(|error| io::Error::other(format!("fetch PM base {base_ref}: {error}")))?;
+    if output.success() {
         Ok(())
     } else {
         Err(io::Error::other(format!(
             "fetch PM base {base_ref}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            output.stderr.trim()
         )))
     }
 }
@@ -2997,7 +3240,7 @@ fn persist_pm_worktree_freshness(
     project_dir: &Path,
     freshness: &PmWorktreeFreshness,
 ) -> io::Result<()> {
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     mutate_pm_prefs(&prefs_path, |prefs| {
         prefs.worktree_freshness = Some(freshness.clone());
     })?;
@@ -3005,7 +3248,7 @@ fn persist_pm_worktree_freshness(
 }
 
 fn last_pm_worktree_base_ref(project_dir: &Path) -> String {
-    load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .ok()
         .and_then(|prefs| prefs.worktree_freshness)
         .map(|freshness| freshness.base_ref)
@@ -3066,7 +3309,7 @@ fn append_pm_worktree_refresh_failure_reason(
     project_dir: &Path,
     additional_reason: &str,
 ) -> io::Result<()> {
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     mutate_pm_prefs(&prefs_path, |prefs| {
         let freshness = prefs
             .worktree_freshness
@@ -4687,7 +4930,7 @@ pub fn refresh_pm_worktree_at_safe_boundary(
 }
 
 /// SPEC-3431 FR-012: durable state for the resident-loop driver. Lives beside
-/// `pm.json` so it survives context compaction, crash resume, and session
+/// `agents.json` so it survives context compaction, crash resume, and session
 /// succession — the PM's own notes do not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PmLoopState {
@@ -4758,6 +5001,151 @@ pub fn save_pm_loop_state(path: &Path, state: &PmLoopState) -> io::Result<()> {
     let scratch = unique_pm_scratch_path(path);
     fs::write(&scratch, serde_json::to_string_pretty(state)?)?;
     fs::rename(&scratch, path)
+}
+
+/// Issue #7694: how many loop intervals a live, unpaused PM may go without a
+/// periodic wake before the stall is recorded.
+pub const PM_WAKE_STALL_REPORT_INTERVALS: u64 = 5;
+
+/// Issue #7694: a resident PM that is alive but has not received a wake for
+/// several loop intervals. `issue.monitor.status` derives it on every read
+/// from the last delivery and the PM's own activity ([`observed_pm_wake_stall`]),
+/// so it shows even when the GUI that owns the wake never evaluates a tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmWakeStall {
+    /// The last wake delivery or PM activity; nothing reached the PM since.
+    /// In the wake owner's own record: its first undelivered tick.
+    pub since: String,
+    /// Why the latest tick was skipped or its delivery not committed, or
+    /// `not_evaluated` when the wake owner recorded no reason for this stall.
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub interval_secs: u64,
+    pub recorded_at: String,
+}
+
+pub fn pm_wake_stall_path_for_repo_path(repo_path: &Path) -> PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path)
+        .join("project-state/pm-wake-stall.json")
+}
+
+/// A missing or unreadable record reads as "no stall": this is a diagnostic,
+/// never a gate.
+pub fn load_pm_wake_stall(path: &Path) -> Option<PmWakeStall> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+pub fn save_pm_wake_stall(path: &Path, stall: &PmWakeStall) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let scratch = unique_pm_scratch_path(path);
+    fs::write(&scratch, serde_json::to_string_pretty(stall)?)?;
+    fs::rename(&scratch, path)
+}
+
+pub fn clear_pm_wake_stall(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+/// Whether a stall that began at `since` has lasted long enough to record.
+pub fn pm_wake_stall_is_reportable(since: &str, now: &str, interval_secs: u64) -> bool {
+    match (
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(since),
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(now),
+    ) {
+        (Ok(since), Ok(now)) => {
+            (now - since).whole_seconds()
+                >= i64::try_from(interval_secs.saturating_mul(PM_WAKE_STALL_REPORT_INTERVALS))
+                    .unwrap_or(i64::MAX)
+        }
+        _ => false,
+    }
+}
+
+/// Issue #7694 AC-4: the reason shown when the wake owner recorded none — its
+/// tick never reached the decision, or the decision could not read the project.
+pub const PM_WAKE_STALL_NOT_EVALUATED: &str = "not_evaluated";
+
+#[derive(Serialize, Deserialize)]
+struct PmWakeDelivered {
+    delivered_at: String,
+}
+
+pub fn pm_wake_delivered_path_for_repo_path(repo_path: &Path) -> PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path)
+        .join("project-state/pm-wake-delivered.json")
+}
+
+/// Stamp the moment a wake of any flavour was committed to the PM pane.
+pub fn record_pm_wake_delivered(repo_path: &Path, now: &str) -> io::Result<()> {
+    let path = pm_wake_delivered_path_for_repo_path(repo_path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let scratch = unique_pm_scratch_path(&path);
+    fs::write(
+        &scratch,
+        serde_json::to_string(&PmWakeDelivered {
+            delivered_at: now.to_string(),
+        })?,
+    )?;
+    fs::rename(&scratch, path)
+}
+
+pub fn load_pm_wake_delivered_at(repo_path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(pm_wake_delivered_path_for_repo_path(repo_path)).ok()?;
+    Some(
+        serde_json::from_str::<PmWakeDelivered>(&raw)
+            .ok()?
+            .delivered_at,
+    )
+}
+
+/// Issue #7694 AC-4: whether the live, unpaused PM of `repo_path` has gone
+/// [`PM_WAKE_STALL_REPORT_INTERVALS`] loop intervals without a wake.
+///
+/// The clock starts at the newest of the last delivery, the PM's own activity
+/// and its registration, all of which are written outside the periodic wake
+/// decision. The wake owner's record only contributes the reason, and only
+/// when it belongs to this stall: one left by an earlier process or an earlier
+/// stall is older than the clock and is ignored.
+pub fn observed_pm_wake_stall(repo_path: &Path, pm_alive: bool, now: &str) -> Option<PmWakeStall> {
+    if !pm_alive {
+        return None;
+    }
+    let prefs = load_pm_prefs(&pm_prefs_path_for_repo_path(repo_path)).ok()?;
+    let registration = prefs.registration.filter(|_| !prefs.settings.paused)?;
+    let loop_state =
+        load_pm_loop_state(&pm_loop_state_path_for_repo_path(repo_path)).unwrap_or_default();
+    let parse = |instant: &str| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(instant).ok();
+    let since = [
+        load_pm_wake_delivered_at(repo_path),
+        loop_state.last_continued_at,
+        loop_state.last_user_prompt_at,
+        registration.created_at,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|instant| Some((parse(&instant)?, instant)))
+    .max_by_key(|(at, _)| *at)?;
+    let interval_secs = prefs.settings.loop_interval_secs_clamped();
+    if !pm_wake_stall_is_reportable(&since.1, now, interval_secs) {
+        return None;
+    }
+    let recorded = load_pm_wake_stall(&pm_wake_stall_path_for_repo_path(repo_path))
+        .filter(|stall| parse(&stall.since).is_some_and(|at| at >= since.0));
+    Some(PmWakeStall {
+        since: since.1,
+        reason: recorded
+            .as_ref()
+            .map_or(PM_WAKE_STALL_NOT_EVALUATED, |stall| stall.reason.as_str())
+            .to_string(),
+        detail: recorded.and_then(|stall| stall.detail),
+        interval_secs,
+        recorded_at: now.to_string(),
+    })
 }
 
 /// Whether `path` is some project's canonical PM worktree.
@@ -4858,7 +5246,7 @@ fn paths_are_same_store(left: &Path, right: &Path) -> bool {
 pub struct PmStoreRegistration {
     /// `<gwt projects dir>/<repo hash>`.
     pub project_dir: PathBuf,
-    /// `<project_dir>/project-state/pm.json`.
+    /// `<project_dir>/project-state/agents.json`.
     pub prefs_path: PathBuf,
     pub registration: PmRegistration,
 }
@@ -4867,7 +5255,7 @@ pub struct PmStoreRegistration {
 ///
 /// `~/.gwt/projects/<hash>` is a *store* scope. One repository can own two
 /// stores once scope resolution splits (#3466), and each store then keeps its
-/// own `pm.json` with its own `auto_start` — neither can see the other, so
+/// own `agents.json` registration — neither can see the other, so
 /// "one PM per project" silently became "one PM per store". The git common dir
 /// is the scope that does not split.
 pub fn pm_repository_key(path: &Path) -> Option<PathBuf> {
@@ -4894,8 +5282,8 @@ pub fn pm_registrations_for_repository(repository_key: &Path) -> Vec<PmStoreRegi
     project_dirs
         .into_iter()
         .filter_map(|project_dir| {
-            let prefs_path = project_dir.join("project-state/pm.json");
-            let registration = load_pm_prefs(&prefs_path).ok()?.registration?;
+            let prefs_path = project_dir.join("project-state/agents.json");
+            let registration = read_project_prefs(&prefs_path).ok()?.registration?;
             let worktree = PathBuf::from(&registration.worktree_path);
             (pm_repository_key(&worktree).as_deref() == Some(repository_key)).then_some(
                 PmStoreRegistration {
@@ -4949,7 +5337,7 @@ fn unique_pm_scratch_path(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("pm.json");
+        .unwrap_or("agents.json");
     parent.join(format!(
         ".{}.tmp-{}-{}",
         file_name,
@@ -5045,10 +5433,14 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
     // failures that leaves the PM without Board or runtime state. The named lock
     // records the holder's pid, operation, and acquisition time, which is what
     // distinguishes a busy peer from a lock file nobody released.
-    let lock = gwt_core::operation_deadline::NamedFileLock::acquire(
-        &path.with_extension("lock"),
-        "pm_prefs",
-    )?;
+    // PM authorization spans whole operations. The agents.lock shared with
+    // registry writers is acquired only for the final read/merge/rename.
+    let lock_path = if path.ends_with("agents.json") {
+        path.with_file_name("pm.lock")
+    } else {
+        path.with_extension("lock")
+    };
+    let lock = gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "pm_prefs")?;
     let result = operation();
     let unlock_result = lock.unlock();
     match (result, unlock_result) {
@@ -5059,6 +5451,25 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
 }
 
 fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
+    let mut prefs = read_project_prefs(path)?;
+    // Older launch failures carry instructions pointing to the retired Settings panel.
+    if let Some(block) = prefs
+        .start_block
+        .as_mut()
+        .filter(|block| block.kind == PmStartBlockKind::LaunchFailed)
+    {
+        block.required_operation = block.kind.required_operation().into();
+    }
+    machine_settings::overlay(path, &mut prefs.settings)?;
+    Ok(prefs)
+}
+
+pub fn take_pm_settings_migration_notice(root: &Path) -> io::Result<Option<String>> {
+    machine_settings::notice(&pm_prefs_path_for_repo_path(root))
+}
+
+fn read_project_prefs(path: &Path) -> io::Result<PmPrefs> {
+    crate::agent_registry::require_pm_storage_ready(path)?;
     if !path.exists() {
         return Ok(PmPrefs::default());
     }
@@ -5076,16 +5487,170 @@ fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
 }
 
 fn save_pm_prefs_unlocked(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
-    let content = serde_json::to_string_pretty(prefs).map_err(io::Error::other)?;
-    durable_atomic_write(path, content.as_bytes())
+    let mut document = serde_json::to_value(prefs).map_err(io::Error::other)?;
+    if machine_settings::is_managed(path) {
+        if let Some(settings) = document
+            .get_mut("settings")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            settings.remove("auto_start");
+            settings.remove("loop_interval_secs");
+            settings.remove("launch_profile");
+        }
+    }
+    // The caller owns pm.lock. An Agent record can still have changed since
+    // the initial read. Merge only the PM fields while holding agents.lock,
+    // including removal of optional fields cleared by this mutation.
+    crate::agent_registry::with_agents_file_lock(path, || {
+        let mut current: serde_json::Map<String, serde_json::Value> = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+            Err(error) => return Err(error),
+        };
+        for key in ["title_activity", "worktree_freshness", "start_block"] {
+            current.remove(key);
+        }
+        current.append(document.as_object_mut().expect("PM preferences object"));
+        durable_atomic_write(
+            path,
+            &serde_json::to_vec_pretty(&current).map_err(io::Error::other)?,
+        )
+    })
 }
 
 pub fn load_pm_prefs(path: &Path) -> io::Result<PmPrefs> {
     load_pm_prefs_unlocked(path)
 }
 
+/// Hold the existing PM writer lock while inspecting an exact profile/identity.
+/// Callers that also need the registry always acquire it inside this callback.
+pub fn with_pm_prefs_snapshot<T>(
+    path: &Path,
+    operation: impl FnOnce(&PmPrefs) -> io::Result<T>,
+) -> io::Result<T> {
+    with_pm_prefs_lock(path, || {
+        machine_settings::with_lock(path, || operation(&load_pm_prefs_unlocked(path)?))
+    })
+}
+
+/// Content identity of the persisted input, including None and version selectors.
+pub fn pm_profile_revision(prefs: &PmPrefs) -> String {
+    let raw = serde_json::to_vec(&prefs.settings.launch_profile).expect("serializable PM profile");
+    format!("pm-profile-v1:{}", hex::encode(Sha256::digest(raw)))
+}
+
+/// One exact machine profile CAS; selection remains fenced until durable save returns.
+pub fn set_selected_pm_profile(
+    root: &Path,
+    member_id: &str,
+    expected_revision: &str,
+    profile: PmLaunchProfile,
+) -> io::Result<PmPrefs> {
+    let path = pm_prefs_path_for_repo_path(root);
+    with_pm_prefs_lock(&path, || {
+        machine_settings::with_lock(&path, || {
+            let mut prefs = load_pm_prefs_unlocked(&path)?;
+            crate::agent_registry::with_configured_pm_guard(
+                &gwt_core::paths::project_scope_hash(root),
+                member_id,
+                |member| {
+                    if pm_profile_revision(&prefs) != expected_revision {
+                        return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "This PM profile changed elsewhere. Reload, review your draft and retry.",
+                    ));
+                    }
+                    if !pm_agent_is_supported(&profile.agent_id) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Choose a tool that supports the managed PM skill",
+                        ));
+                    }
+                    let mut profile = profile.normalized();
+                    if member.traits.dedicated_pm {
+                        profile.reasoning = None;
+                    }
+                    let previous = prefs.settings.launch_profile_or_default();
+                    if previous.agent_id == profile.agent_id {
+                        profile.version = previous.version;
+                    }
+                    gwt_agent::validate_native_tuning(
+                        &profile.agent_id,
+                        profile.model.as_deref(),
+                        profile.reasoning.as_deref(),
+                    )
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+                    prefs.settings.launch_profile = Some(profile);
+                    // A retry of an uncertain prior rename still confirms durability.
+                    if !machine_settings::store(&path, &prefs.settings)? {
+                        save_pm_prefs_unlocked(&path, &prefs)?;
+                    }
+                    Ok(prefs.clone())
+                },
+            )
+        })
+    })
+}
+
+/// Reliable canonical readback, with the same PM prefs -> registry lock order.
+pub fn selected_pm_profile_snapshot(root: &Path, member_id: &str) -> io::Result<PmPrefs> {
+    with_pm_prefs_snapshot(&pm_prefs_path_for_repo_path(root), |prefs| {
+        crate::agent_registry::with_configured_pm_guard(
+            &gwt_core::paths::project_scope_hash(root),
+            member_id,
+            |_| Ok(prefs.clone()),
+        )
+    })
+}
+
+/// Save project state. Only the first seed of an empty installation
+/// supplies machine defaults. Shared edits must read the current policy
+/// under its writer lock through mutate_pm_prefs or set_selected_pm_profile.
 pub fn save_pm_prefs(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
-    with_pm_prefs_lock(path, || save_pm_prefs_unlocked(path, prefs))
+    with_pm_prefs_lock(path, || {
+        machine_settings::ensure_migrated(path, Some(&prefs.settings))?;
+        save_pm_prefs_unlocked(path, prefs)
+    })
+}
+
+/// Preserve legacy settings before replacing project state. Do not acquire
+/// the machine writer lock again inside an existing policy transaction.
+fn with_pm_state_writer<T>(
+    path: &Path,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    with_pm_prefs_lock(path, || {
+        machine_settings::ensure_migrated(path, None)?;
+        operation()
+    })
+}
+
+/// Keep worker operations and retired PM sessions out of PM window chrome.
+pub(crate) fn record_pm_title_activity(
+    path: &Path,
+    session_id: &str,
+    activity: crate::pm_activity::PmActivity,
+    updated_at_ms: u64,
+) -> io::Result<bool> {
+    with_pm_state_writer(path, || {
+        let mut prefs = load_pm_prefs_unlocked(path)?;
+        if session_id.is_empty()
+            || !prefs
+                .registration
+                .as_ref()
+                .is_some_and(|registration| registration.session_id == session_id)
+        {
+            return Ok(false);
+        }
+        prefs.title_activity = Some(crate::pm_activity::PmActivityRecord {
+            session_id: session_id.to_string(),
+            activity,
+            updated_at_ms,
+        });
+        save_pm_prefs_unlocked(path, &prefs)?;
+        Ok(true)
+    })
 }
 
 /// One cross-process read-modify-write transaction under the stable sibling
@@ -5095,18 +5660,42 @@ pub fn mutate_pm_prefs<T>(
     mutation: impl FnOnce(&mut PmPrefs) -> T,
 ) -> io::Result<(PmPrefs, T)> {
     with_pm_prefs_lock(path, || {
-        let mut prefs = load_pm_prefs_unlocked(path)?;
-        let result = mutation(&mut prefs);
-        save_pm_prefs_unlocked(path, &prefs)?;
-        Ok((prefs, result))
+        machine_settings::with_lock(path, || {
+            let mut prefs = load_pm_prefs_unlocked(path)?;
+            let before = prefs.clone();
+            let result = mutation(&mut prefs);
+            if machine_settings::store(path, &prefs.settings)? {
+                let mut local = before;
+                local.settings.auto_start = prefs.settings.auto_start;
+                local.settings.loop_interval_secs = prefs.settings.loop_interval_secs;
+                local
+                    .settings
+                    .launch_profile
+                    .clone_from(&prefs.settings.launch_profile);
+                if local == prefs {
+                    return Ok((prefs, result));
+                }
+            }
+            save_pm_prefs_unlocked(path, &prefs)?;
+            Ok((prefs, result))
+        })
     })
+}
+
+/// Set the next project open's auto-start preference while preserving the
+/// current PM registration and loop settings.
+pub fn set_pm_auto_start(repo_path: &Path, enabled: bool) -> io::Result<PmPrefs> {
+    mutate_pm_prefs(&pm_prefs_path_for_repo_path(repo_path), |prefs| {
+        prefs.settings.auto_start = enabled;
+    })
+    .map(|(prefs, ())| prefs)
 }
 
 /// Pause only autonomous PM work. Resume re-arms the existing loop once;
 /// registration, auto-start and Issues state remain intact.
 pub fn set_pm_paused(repo_path: &Path, paused: bool) -> io::Result<PmPrefs> {
     let path = pm_prefs_path_for_repo_path(repo_path);
-    with_pm_prefs_lock(&path, || {
+    with_pm_state_writer(&path, || {
         let mut prefs = load_pm_prefs_unlocked(&path)?;
         if prefs.settings.paused == paused {
             return Ok(prefs);
@@ -5143,6 +5732,72 @@ pub fn with_active_pm_loop<T>(
     })
 }
 
+/// A quarantined registration must never be replaced by an automatic launch.
+pub fn pending_pm_review(path: &Path) -> io::Result<Option<crate::agents_migration::PmReview>> {
+    #[derive(Deserialize)]
+    struct Review {
+        pm_review: Option<crate::agents_migration::PmReview>,
+    }
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Review>(&bytes)
+            .map(|v| v.pm_review)
+            .map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// An explicit new conversation can set aside an unverified registration.
+/// The Session, migration backup and current assignment remain untouched.
+pub fn set_aside_pm_review(
+    path: &Path,
+    expected: &crate::agents_migration::PmReview,
+) -> io::Result<()> {
+    with_pm_prefs_lock(path, || {
+        write_repaired_pm_registration(path, None, Some(expected), None)
+    })
+}
+
+/// The caller holds pm.lock and has verified the exact registration and review.
+/// Merge against the latest Agents generation without replacing unrelated fields.
+pub(super) fn write_repaired_pm_registration(
+    path: &Path,
+    expected_registration: Option<&PmRegistration>,
+    expected_review: Option<&crate::agents_migration::PmReview>,
+    registration: Option<PmRegistration>,
+) -> io::Result<()> {
+    crate::agent_registry::with_agents_file_lock(path, || {
+        if read_project_prefs(path)?.registration.as_ref() != expected_registration
+            || pending_pm_review(path)?.as_ref() != expected_review
+        {
+            return Err(io::Error::other(
+                "PM registration changed. Refresh Agents before retrying.",
+            ));
+        }
+        let mut fields: serde_json::Map<String, serde_json::Value> = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+            Err(error) => return Err(error),
+        };
+        fields.remove("pm_review");
+        fields.remove("title_activity");
+        fields.insert(
+            "registration".into(),
+            serde_json::to_value(registration).map_err(io::Error::other)?,
+        );
+        if fields
+            .get("start_block")
+            .is_some_and(|b| b["kind"] == "registration_review")
+        {
+            fields.remove("start_block");
+        }
+        durable_atomic_write(
+            path,
+            &serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?,
+        )
+    })
+}
+
 /// FR-001 singleton gate: register `candidate` unless a live PM already
 /// exists. `is_live` judges the stored registration; a dead one is replaced
 /// (stale regeneration), a live one rejects the candidate without touching
@@ -5152,8 +5807,14 @@ pub fn try_register_pm(
     candidate: PmRegistration,
     is_live: impl Fn(&PmRegistration) -> bool,
 ) -> io::Result<(PmPrefs, PmRegisterOutcome)> {
-    with_pm_prefs_lock(path, || {
+    with_pm_state_writer(path, || {
         let mut prefs = load_pm_prefs_unlocked(path)?;
+        if let Some(review) = pending_pm_review(path)? {
+            return Err(io::Error::other(format!(
+                "Review the PM registration in Agents: {}",
+                review.reason
+            )));
+        }
         let outcome = match prefs.registration.take() {
             Some(existing) if is_live(&existing) => {
                 // Rejected attempts must leave the canonical bytes untouched:
@@ -5165,6 +5826,7 @@ pub fn try_register_pm(
             None => PmRegisterOutcome::Registered,
         };
         prefs.registration = Some(candidate);
+        prefs.title_activity = None;
         save_pm_prefs_unlocked(path, &prefs)?;
         Ok((prefs, outcome))
     })
@@ -5174,7 +5836,7 @@ pub fn try_register_pm(
 /// `session_id`. Returns whether a matching registration was removed.
 /// Settings (auto_start) survive deregistration.
 pub fn deregister_pm(path: &Path, session_id: &str) -> io::Result<(PmPrefs, bool)> {
-    with_pm_prefs_lock(path, || {
+    with_pm_state_writer(path, || {
         let mut prefs = load_pm_prefs_unlocked(path)?;
         let matches = prefs
             .registration
@@ -5184,6 +5846,7 @@ pub fn deregister_pm(path: &Path, session_id: &str) -> io::Result<(PmPrefs, bool
             return Ok((prefs, false));
         }
         prefs.registration = None;
+        prefs.title_activity = None;
         save_pm_prefs_unlocked(path, &prefs)?;
         Ok((prefs, true))
     })
@@ -5310,17 +5973,13 @@ pub fn pm_respawn_allowed(registration: &PmRegistration, now: &str) -> bool {
 }
 
 fn rfc3339_delta_secs(earlier: &str, later: &str) -> Option<i64> {
-    let earlier = chrono::DateTime::parse_from_rfc3339(earlier).ok()?;
-    let later = chrono::DateTime::parse_from_rfc3339(later).ok()?;
-    Some((later - earlier).num_seconds())
+    let earlier = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(earlier).ok()?;
+    let later = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(later).ok()?;
+    Some((later - earlier).whole_seconds())
 }
 
 fn rfc3339_plus_secs(now: &str, secs: i64) -> Option<String> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(now).ok()?;
-    Some(
-        (parsed + chrono::Duration::seconds(secs))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    )
+    gwt_core::timestamp::shift_rfc3339_seconds(now, time::Duration::seconds(secs))
 }
 
 /// Diagnostic snapshot for the `pm.status` JSON operation (FR-001 diagnostic
@@ -5379,7 +6038,7 @@ pub struct PmRepositoryRegistrationView {
     pub agent_id: String,
     pub worktree_path: String,
     /// Whether this row is the store the report was asked about. A `false` row
-    /// is a PM this store cannot see through its own `pm.json`.
+    /// is a PM this store cannot see through its own `agents.json`.
     pub is_current_store: bool,
     /// Issue #4394 AC-4: `false` for a Session that is live, or still
     /// restorable, in one of this repository's PM worktrees without holding a
@@ -5537,6 +6196,85 @@ pub fn clear_pm_start_block(prefs_path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #8623: a saved Claude Code conversation resumes only under the
+    /// account it was started with. A PM Session that never recorded that
+    /// account cannot be resumed, so Restart must not offer its handle — the
+    /// owner would refuse the launch and leave the PM down.
+    #[test]
+    fn claude_restart_handle_needs_the_conversation_account() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let worktree = temp.path().join("pm");
+        fs::create_dir_all(&worktree).expect("worktree");
+        let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+        session.id = "pm-old".into();
+        session.agent_session_id = Some("conversation".into());
+        session.save(temp.path()).expect("save session");
+
+        let error = pm_restart_handle(
+            &gwt_agent::AgentId::ClaudeCode,
+            &worktree,
+            temp.path(),
+            "pm-old",
+        )
+        .expect_err("no recorded account");
+        assert!(error.contains("original conversation account"), "{error}");
+
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude-1".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: Some(temp.path().join("claude-1").display().to_string()),
+            owner_identity: None,
+        });
+        session.save(temp.path()).expect("save session");
+        assert_eq!(
+            pm_restart_handle(
+                &gwt_agent::AgentId::ClaudeCode,
+                &worktree,
+                temp.path(),
+                "pm-old",
+            )
+            .as_deref(),
+            Ok("conversation")
+        );
+    }
+
+    /// Issue #7664 AC-3: a remote that never answers must not keep the PM
+    /// refresh (and `pm-refresh.lock`) waiting; the fetch fails within its
+    /// bound so the refresh degrades to the cached base.
+    #[cfg(unix)]
+    #[test]
+    fn pm_base_fetch_gives_up_on_an_unanswered_remote() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let remote = temp.path().join("remote.git");
+        let repo = temp.path().join("repo");
+        let git = |dir: &Path, args: &[&str]| {
+            let output = gwt_core::process::run_git_logged(args, Some(dir)).expect("git");
+            assert!(output.status.success(), "git {args:?}");
+        };
+        git(
+            temp.path(),
+            &["init", "-q", "--bare", remote.to_str().unwrap()],
+        );
+        git(temp.path(), &["init", "-q", repo.to_str().unwrap()]);
+        git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        // The remote side never advertises its refs.
+        git(
+            &repo,
+            &["config", "remote.origin.uploadpack", "sh -c 'sleep 600' --"],
+        );
+
+        let error =
+            fetch_pm_worktree_base_within(&repo, "origin/main", std::time::Duration::from_secs(1))
+                .expect_err("an unanswered fetch fails");
+        assert_eq!(
+            error.to_string(),
+            "fetch PM base origin/main: process deadline expired"
+        );
+    }
 
     /// Issue #3767 AC-2 / AC-3: the terse wake clause and the full Stop-gate
     /// clause name the same ruling channels and the same Monitor boundary, so
@@ -5705,6 +6443,41 @@ mod tests {
         assert!(error.to_string().contains(&recovery.display().to_string()));
     }
 
+    /// Issue #7542: a failed PM launch is the one block a Restart clears, so
+    /// it must say so and name Restart as the recovery.
+    #[test]
+    fn a_failed_pm_launch_block_is_cleared_by_restart() {
+        let block = PmStartBlock::new(PmStartBlockKind::LaunchFailed, "launch refused");
+        assert!(block.restart_clears_it);
+        assert!(!block.permanent);
+        assert!(block.required_operation.contains("Restart Project Manager"));
+        assert!(block
+            .required_operation
+            .contains("Restart with New Conversation"));
+        let wire = serde_json::to_value(&block).expect("serialize");
+        assert_eq!(wire["kind"], "launch_failed");
+        assert_eq!(wire["restart_clears_it"], true);
+    }
+
+    #[test]
+    fn load_pm_prefs_refreshes_saved_launch_failure_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project/project-state/agents.json");
+        let mut block = PmStartBlock::new(
+            PmStartBlockKind::LaunchFailed,
+            "The saved Session has no native conversation handle",
+        );
+        block.required_operation = "Close any Project Manager window and retry Restart.".into();
+        record_pm_start_block(&path, block.clone()).unwrap();
+
+        let loaded = load_pm_prefs(&path).unwrap().start_block.unwrap();
+        assert_eq!(loaded.reason, block.reason);
+        assert_eq!(loaded.observed_at, block.observed_at);
+        assert!(loaded
+            .required_operation
+            .contains("Restart with New Conversation"));
+    }
+
     /// #4486 AC-7: every block must name a distinct, non-empty next action.
     /// A block whose `required_operation` is missing or shared with another
     /// kind sends the operator back to the Restart button it exists to warn
@@ -5713,6 +6486,7 @@ mod tests {
     fn every_start_block_kind_names_its_own_required_operation() {
         let kinds = [
             PmStartBlockKind::MigrationPending,
+            PmStartBlockKind::RegistrationReview,
             PmStartBlockKind::PrefsUnreadable,
             PmStartBlockKind::AnotherStoreOwnsThePm,
         ];
@@ -5746,7 +6520,7 @@ mod tests {
     #[test]
     fn a_recorded_start_block_reaches_the_status_report() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let prefs_path = dir.path().join("project/project-state/pm.json");
+        let prefs_path = dir.path().join("project/project-state/agents.json");
         record_pm_start_block(
             &prefs_path,
             PmStartBlock::new(
@@ -5781,17 +6555,17 @@ mod tests {
     #[test]
     fn re_recording_the_same_block_keeps_when_the_condition_began() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let prefs_path = dir.path().join("project/project-state/pm.json");
+        let prefs_path = dir.path().join("project/project-state/agents.json");
         let first = PmStartBlock {
             observed_at: "2026-01-01T00:00:00Z".to_string(),
-            ..PmStartBlock::new(PmStartBlockKind::PrefsUnreadable, "pm.json unreadable")
+            ..PmStartBlock::new(PmStartBlockKind::PrefsUnreadable, "agents.json unreadable")
         };
         record_pm_start_block(&prefs_path, first).expect("record once");
         let later = PmStartBlock {
             observed_at: "2026-06-01T00:00:00Z".to_string(),
             ..PmStartBlock::new(
                 PmStartBlockKind::PrefsUnreadable,
-                "pm.json still unreadable",
+                "agents.json still unreadable",
             )
         };
         record_pm_start_block(&prefs_path, later).expect("record again");
@@ -5821,7 +6595,7 @@ mod tests {
     #[test]
     fn clearing_a_start_block_removes_it_from_the_status_report() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let prefs_path = dir.path().join("project/project-state/pm.json");
+        let prefs_path = dir.path().join("project/project-state/agents.json");
         record_pm_start_block(
             &prefs_path,
             PmStartBlock::new(PmStartBlockKind::MigrationPending, "migration pending"),
@@ -5843,11 +6617,11 @@ mod tests {
         );
     }
 
-    /// Legacy `pm.json` written before this field existed must still load.
+    /// Migrated preferences can omit the optional start block.
     #[test]
     fn prefs_without_a_start_block_field_load_as_none() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let prefs_path = dir.path().join("project/project-state/pm.json");
+        let prefs_path = dir.path().join("project/project-state/agents.json");
         std::fs::create_dir_all(prefs_path.parent().expect("parent")).expect("mkdir");
         std::fs::write(&prefs_path, br#"{"settings":{}}"#).expect("seed legacy prefs");
         let prefs = load_pm_prefs(&prefs_path).expect("load legacy prefs");
@@ -5858,7 +6632,7 @@ mod tests {
     fn generated_hook_rollback_failure_is_durable_in_the_typed_status_snapshot() {
         let dir = tempfile::tempdir().expect("tempdir");
         let project_dir = dir.path().join("project");
-        let prefs_path = project_dir.join("project-state/pm.json");
+        let prefs_path = project_dir.join("project-state/agents.json");
         let checked_at = "2026-08-29T00:00:00Z".to_string();
         mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.worktree_freshness = Some(PmWorktreeFreshness {
@@ -5900,7 +6674,7 @@ mod tests {
 
     fn temp_prefs_path() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("project-state").join("pm.json");
+        let path = dir.path().join("project-state").join("agents.json");
         (dir, path)
     }
 
@@ -6160,7 +6934,7 @@ mod tests {
 
         fn register(&self, store_index: usize, session_id: &str) -> PathBuf {
             let project_dir = &self.stores[store_index];
-            let prefs_path = project_dir.join("project-state/pm.json");
+            let prefs_path = project_dir.join("project-state/agents.json");
             let mut candidate = registration(session_id);
             candidate.worktree_path = project_dir.join("pm/worktree").display().to_string();
             save_pm_prefs(
@@ -6322,6 +7096,78 @@ mod tests {
     }
 
     #[test]
+    fn machine_pm_settings_migrate_last_active_project_and_keep_pause_local() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let older = home.path().join("older");
+        let current = home.path().join("current");
+        let first = pm_prefs_path_for_repo_path(&older);
+        let last = pm_prefs_path_for_repo_path(&current);
+        // File write order must not override actual PM activity.
+        for (path, agent, paused, day, interval) in [
+            (&last, "codex", false, "09", 90),
+            (&first, "claude", true, "05", 40),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut prefs = PmPrefs::default();
+            prefs.settings.paused = paused;
+            prefs.settings.auto_start = paused;
+            prefs.settings.loop_interval_secs = interval;
+            prefs.settings.launch_profile = Some(PmLaunchProfile {
+                agent_id: agent.into(),
+                ..PmLaunchProfile::default_profile()
+            });
+            fs::write(
+                path.with_file_name("pm.json"),
+                serde_json::to_vec(&prefs).unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                path,
+                serde_json::json!({"settings": {"paused": paused}}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                path.with_file_name("pm-loop.json"),
+                serde_json::json!({
+                    "last_user_prompt_at": format!("2026-12-{day}T00:00:00Z")
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        migrate_legacy_pm_settings(&gwt_core::paths::gwt_home()).unwrap();
+        let settings = load_pm_prefs(&first).unwrap().settings;
+        assert!(settings.paused);
+        assert!(!settings.auto_start);
+        assert_eq!(settings.loop_interval_secs, 90);
+        assert_eq!(settings.launch_profile_or_default().agent_id, "codex");
+        assert!(!load_pm_prefs(&last).unwrap().settings.paused);
+        let notice = take_pm_settings_migration_notice(&older).unwrap().unwrap();
+        assert!(notice.contains("claude") && notice.contains("40"));
+        assert!(take_pm_settings_migration_notice(&current)
+            .unwrap()
+            .is_none());
+        let stale_project_snapshot = load_pm_prefs(&first).unwrap();
+        let legacy = fs::read(&first).unwrap();
+        set_pm_auto_start(&older, true).unwrap();
+        mutate_pm_prefs(&last, |prefs| prefs.settings.loop_interval_secs = 120).unwrap();
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            legacy,
+            "machine edits leave old project files alone"
+        );
+        save_pm_prefs(&first, &stale_project_snapshot).unwrap();
+        assert!(load_pm_prefs(&last).unwrap().settings.auto_start);
+        assert_eq!(
+            load_pm_prefs(&first).unwrap().settings.loop_interval_secs,
+            120
+        );
+        assert!(load_pm_prefs(&first).unwrap().settings.paused);
+        assert!(take_pm_settings_migration_notice(&older).unwrap().is_none());
+    }
+
+    #[test]
     fn paused_settings_survive_reload_and_preserve_registration_and_auto_start() {
         let (_dir, path) = temp_prefs_path();
         let mut value = serde_json::to_value(PmPrefs {
@@ -6376,7 +7222,7 @@ mod tests {
         assert!(
             names
                 .iter()
-                .all(|name| name == "pm.json" || name == "pm.lock"),
+                .all(|name| matches!(name.as_str(), "agents.json" | "pm.lock" | "agents.lock")),
             "unexpected files after atomic save: {names:?}"
         );
     }
@@ -8291,10 +9137,62 @@ mod tests {
     }
 
     #[test]
+    fn pm_pause_before_cutover_cannot_seed_or_shadow_legacy_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        let project = pm_prefs_path_for_repo_path(&repo);
+        let legacy = project.with_file_name("pm.json");
+        let machine = gwt_core::paths::gwt_home().join("machine-state/pm-settings.json");
+        fs::create_dir_all(project.parent().unwrap()).unwrap();
+        fs::write(
+            &legacy,
+            br#"{"settings":{"auto_start":false,"loop_interval_secs":97}}"#,
+        )
+        .unwrap();
+        assert!(set_pm_paused(&repo, true).is_err());
+        assert!(!machine.exists());
+        assert!(set_pm_paused(&temp.path().join("other"), true).is_err());
+        assert!(!machine.exists());
+        assert!(!project.exists());
+    }
+
+    #[test]
+    fn pm_writes_keep_agent_records_and_ignore_retired_registration() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let path = pm_prefs_path_for_repo_path(temp.path());
+        let legacy = path.with_file_name("pm.json");
+        let agents = path.with_file_name("agents.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let existing = serde_json::json!({
+            "source_key": "project",
+            "record": { "transaction_id": "before" },
+            "pending": { "transaction_id": "after" },
+            "pm_review": { "reason": "held for review" }
+        });
+        fs::write(&agents, existing.to_string()).unwrap();
+        let mut first = PmPrefs::default();
+        first.settings.auto_start = false;
+        save_pm_prefs(&path, &first).unwrap();
+        assert!(!load_pm_prefs(&path).unwrap().settings.auto_start);
+        let old = serde_json::json!({"registration":registration("old-pm")}).to_string();
+        fs::write(&legacy, &old).unwrap();
+        assert!(load_pm_prefs(&path).unwrap().registration.is_none());
+        mutate_pm_prefs(&path, |prefs| prefs.settings.paused = true).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&agents).unwrap()).unwrap();
+        assert_eq!(saved["settings"]["paused"], true);
+        for key in ["source_key", "record", "pending", "pm_review"] {
+            assert_eq!(saved[key], existing[key]);
+        }
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), old);
+    }
+
+    #[test]
     fn prefs_path_lives_under_project_state() {
         let path = pm_prefs_path_for_repo_path(Path::new("/tmp/some-repo"));
         assert!(
-            path.ends_with("project-state/pm.json"),
+            path.ends_with("project-state/agents.json"),
             "unexpected prefs path: {}",
             path.display()
         );
@@ -8681,7 +9579,7 @@ mod tests {
     #[test]
     fn pm_delivery_prompt_identifies_its_source_and_preserves_body_hash() {
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
-        let body = "report exact status";
+        let body = "report exact status\n\ninclude the next step\n";
         let hash = pm_delivery_prompt_sha256(body);
         let prompt = protected_pm_delivery_prompt(operation_id, body).unwrap();
         assert!(prompt.contains("PM delivery"), "{prompt}");
@@ -8694,8 +9592,29 @@ mod tests {
         let legacy = format!("{body} [gwt-delivery:{operation_id}:{hash}]\r");
         assert_eq!(
             parse_protected_pm_delivery_prompt(&legacy),
+            Some((operation_id.to_string(), hash.clone()))
+        );
+        // Issue #7785: Claude Code 2.1.328 reports pasted input in this envelope.
+        let marked = legacy.trim_end_matches('\r');
+        let pasted =
+            format!("\n\n<pasted_content id=\"c676\">\n{marked}\n</pasted_content id=\"c676\">\n");
+        assert_eq!(
+            parse_protected_pm_delivery_prompt(&pasted),
             Some((operation_id.to_string(), hash))
         );
+        for not_only_the_delivery in [
+            format!("{pasted}これは何？"),
+            format!("これは何？{pasted}"),
+            pasted.replace(
+                "</pasted_content id=\"c676\">",
+                "</pasted_content id=\"other\">",
+            ),
+        ] {
+            assert!(
+                parse_protected_pm_delivery_prompt(&not_only_the_delivery).is_none(),
+                "{not_only_the_delivery}"
+            );
+        }
     }
 
     #[test]
@@ -8809,6 +9728,110 @@ mod tests {
                 .unwrap()
                 .status,
             PmDeliveryReceiptStatus::Verified
+        );
+    }
+
+    #[test]
+    fn delivery_receipt_lookup_decodes_only_rows_of_its_own_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipts.jsonl");
+        let prepared = PmDeliveryReceipt {
+            grok_prompt: None,
+            operation_id: "5b0a4a0e-6f0c-4f0e-9d6e-0f6f3a1f8c11".into(),
+            recorded_at: "2026-12-12T00:00:00Z".into(),
+            status: PmDeliveryReceiptStatus::Prepared,
+            principal_session_id: "pm-session".into(),
+            target_window_id: "window".into(),
+            target_session_id: "agent-session".into(),
+            body_sha256: pm_delivery_prompt_sha256("body"),
+            reason: None,
+        };
+        // A row of another operation is not decoded as a receipt by the
+        // lookup; the log grows without bound and wakes look it up every few
+        // seconds (#8121).
+        fs::write(
+            &path,
+            format!(
+                "{{\"operation_id\":\"another-operation\"}}\n{}\n",
+                serde_json::to_string(&prepared).unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
+                .unwrap()
+                .unwrap(),
+            prepared
+        );
+        assert!(pm_delivery_receipt_for_operation(&path, "absent-operation")
+            .unwrap()
+            .is_none());
+        // Writers still decode every row, and a row that is not a complete
+        // object stays a hard error for the lookup too.
+        assert!(load_pm_delivery_receipts(&path).is_err());
+        fs::write(
+            &path,
+            format!("torn-row\n{}\n", serde_json::to_string(&prepared).unwrap()),
+        )
+        .unwrap();
+        assert!(pm_delivery_receipt_for_operation(&path, &prepared.operation_id).is_err());
+    }
+
+    #[test]
+    fn delivery_receipt_lookup_reuses_its_answer_while_the_log_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipts.jsonl");
+        let prepared = PmDeliveryReceipt {
+            grok_prompt: None,
+            operation_id: "0d0e1a52-0f3c-4b6e-8a53-6c1f6f0a7b21".into(),
+            recorded_at: "2026-12-12T00:00:00Z".into(),
+            status: PmDeliveryReceiptStatus::Prepared,
+            principal_session_id: "pm-session".into(),
+            target_window_id: "window".into(),
+            target_session_id: "agent-session".into(),
+            body_sha256: pm_delivery_prompt_sha256("body"),
+            reason: None,
+        };
+        let prepared_row = serde_json::to_string(&prepared).unwrap();
+        fs::write(&path, format!("{prepared_row}\n")).unwrap();
+        let scans_before = PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get);
+        // A held PM wake repeats this lookup every few seconds against a log
+        // nobody appended to (#8121): only the first one scans it.
+        for _ in 0..3 {
+            assert_eq!(
+                pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
+                    .unwrap()
+                    .unwrap(),
+                prepared
+            );
+        }
+        assert_eq!(
+            PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
+            1
+        );
+        // An appended row is seen by the next lookup.
+        let verified = PmDeliveryReceipt {
+            status: PmDeliveryReceiptStatus::Verified,
+            recorded_at: "2026-12-12T00:00:01Z".into(),
+            ..prepared.clone()
+        };
+        fs::write(
+            &path,
+            format!(
+                "{prepared_row}\n{}\n",
+                serde_json::to_string(&verified).unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
+                .unwrap()
+                .unwrap(),
+            verified
+        );
+        assert_eq!(
+            PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
+            2
         );
     }
 

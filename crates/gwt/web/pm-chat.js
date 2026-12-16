@@ -3,7 +3,6 @@ import { renderUiContent } from './ui-content.js';
 import { createTaskHome } from './task-home.js';
 import { createTaskDecisions } from './task-decisions.js';
 import { createTaskProgress } from './task-progress.js';
-import { createTaskLog } from './task-log.js';
 
 function reportDetailsMarkdown(structured) {
   return [structured.details, (structured.refs || []).map(ref => `- ${ref}`).join('\n')]
@@ -26,10 +25,36 @@ function reportDisplayText(report) {
   return lines.join('\n');
 }
 
-function canCompleteTask(task) {
-  return ['pending', 'in_progress', 'waiting'].includes(task?.status) && task.review_required === false
-    && Number.isSafeInteger(task.condition_revision) && task.condition_revision > 0
-    && Number.isSafeInteger(task.review_generation) && task.review_generation > 0;
+// One decision of the gwtd decision queue (Issue #7742), in the one shape
+// every surface that draws it reads: the Decide queue, this conversation and
+// the Home conversation. Options become numbered choices; a decision without
+// options keeps the free-form reply and carries its text.
+export function decisionItemFromQueue(item) {
+  return {
+    id: String(item.id),
+    question: item.question || 'Decision needed',
+    result: item.materials || null,
+    impact: item.impact ?? null,
+    owner: item.owner || (item.issue != null ? `Issue #${item.issue}` : null),
+    recommendation: item.recommendation ?? null,
+    reason: item.reason ?? null,
+    options: item.options?.length ? [...item.options] : null,
+    detailText: item.detail_text ?? null,
+    createdAt: item.created_at ?? null,
+    deferred: item.deferred_seq != null,
+  };
+}
+
+// A decision reads as a PM message: what happened, the question, the
+// recommendation with its reason, and the impact, as prose (design item 226).
+export function decisionMessageLines(item) {
+  if (item.detailText) return [item.detailText];
+  return [
+    item.result && item.result !== item.question ? item.result : null,
+    item.question,
+    item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : null,
+    item.impact,
+  ].filter(Boolean);
 }
 
 // Explicit PM reports and raw terminal packets share one immutable window version.
@@ -39,6 +64,8 @@ export function createPmWindowModel() {
   let requestSequence = 0;
   let paneResultSequence = 0;
   const requests = new Map();
+  const validDecisions = decisions => Boolean(decisions) && Array.isArray(decisions.items)
+    && Number.isSafeInteger(decisions.waiting_count);
   const validVersion = version => version && typeof version.epoch === 'string' && version.epoch.length > 0
     && Number.isSafeInteger(version.revision) && version.revision > 0;
   function requestPmReports(windowId, resync = false) {
@@ -62,7 +89,8 @@ export function createPmWindowModel() {
   function emptyWindow(windowId, sessionId = null) {
     return { windowId, sessionId, revision: 0, terminal: null,
       reportsVersion: null, reports: [], current: null, error: null, loaded: false,
-      requestTasks: null, requestTasksError: null, taskDetail: null, taskMutation: null, conversation: null, chatSend: null, paneResult: null };
+      requestTasks: null, requestTasksError: null, taskDetail: null, taskMutation: null, conversation: null, chatSend: null, paneResult: null,
+      decisions: null, decisionRequest: null };
   }
   function bindPmWindowState(windowId, sessionId) {
     model.update(state => {
@@ -85,8 +113,12 @@ export function createPmWindowModel() {
         if (!request || !Number.isSafeInteger(event.request_id) || event.request_id <= request.applied
           || event.request_id > request.issued || !validVersion(event.version)) return state;
         const version = previous.reportsVersion;
+        // Issue #8121: a delta leaves `reports` out while the list this window
+        // holds is current, so only a snapshot must carry it.
+        const reportsSent = Array.isArray(event.reports);
         if (request.force !== null) {
           if (event.request_id !== request.force || event.snapshot !== true) return state;
+          if (!reportsSent && !event.error) return state;
           if (version?.epoch === event.version.epoch && event.version.revision < version.revision) return state;
         } else {
           if (event.snapshot !== false) return state;
@@ -111,7 +143,10 @@ export function createPmWindowModel() {
           requestTasks: taskError ? previous.requestTasks : (taskOverview || null),
           requestTasksError: taskError,
           current: currentFailed ? previous.current : (event.current || null),
-          reports: event.error ? previous.reports : (event.reports || []).map(report => ({ ...report,
+          // The gwtd decision queue (Issue #7742). An unreadable queue sends
+          // none: the last applied queue stays.
+          decisions: validDecisions(event.decisions) ? event.decisions : previous.decisions,
+          reports: event.error || !reportsSent ? previous.reports : event.reports.map(report => ({ ...report,
             content: report.structured ? { type: 'text', body: reportDisplayText(report) }
               : { type: 'markdown', body: report.body || '', body_html: report.body_html || '' },
             detailsContent: report.structured ? { type: 'markdown', body: reportDetailsMarkdown(report.structured),
@@ -119,6 +154,17 @@ export function createPmWindowModel() {
         if (next.taskDetail?.data && (taskError || (taskOverview?.revision > next.taskDetail.revision))) {
           next.taskDetail = { ...next.taskDetail, stale: true };
         }
+      } else if (event.kind === 'decision_result') {
+        // The result carries the queue as it is after the operation, so the
+        // removal or the new order shows without waiting for the next poll.
+        const request = previous?.decisionRequest;
+        if (request?.status !== 'pending' || event.request_id !== request.requestId) return state;
+        // A refusal carries the current queue too (a decision answered
+        // elsewhere first is no longer in it), so it applies either way.
+        next = { ...next,
+          decisions: validDecisions(event.decisions) ? event.decisions : previous.decisions,
+          decisionRequest: { ...request, status: event.ok ? 'ok' : 'failed',
+            error: event.ok ? null : event.error || 'The decision queue refused the request.' } };
       } else if (event.kind === 'pm_request_task') {
         const mutation = previous?.taskMutation;
         const selected = previous?.taskDetail;
@@ -228,6 +274,34 @@ export function createPmWindowModel() {
     'The PM connection is not connected. Reconnect, then send again.');
   const expirePmChatSend = (windowId, sequence = null) => failPendingChatSend(windowId,
     'Delivery was not confirmed. Check the execution log before sending again.', sequence);
+  // Answers and deferrals go to the gwtd decision queue, never through the
+  // PM pane. One decision request is in flight per window.
+  function requestPmDecision(windowId, decisionId, action, answer) {
+    const previous = model.read().windows[windowId];
+    if (!previous?.sessionId || !decisionId || previous.decisionRequest?.status === 'pending') return null;
+    if (action === 'answer' && !String(answer ?? '').trim()) return null;
+    const requestId = ++requestSequence;
+    model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
+      decisionRequest: { requestId, decisionId, action, status: 'pending', error: null },
+      revision: previous.revision + 1 } }, changedWindowId: windowId }));
+    return action === 'answer'
+      ? { kind: 'answer_decision', id: windowId, request_id: requestId, decision_id: decisionId, answer: String(answer).trim() }
+      : { kind: 'defer_decision', id: windowId, request_id: requestId, decision_id: decisionId };
+  }
+  const requestPmDecisionAnswer = (windowId, decisionId, answer) => requestPmDecision(windowId, decisionId, 'answer', answer);
+  const requestPmDecisionDefer = (windowId, decisionId) => requestPmDecision(windowId, decisionId, 'defer');
+  function failPendingDecisionRequest(windowId, error, requestId = null) {
+    const previous = model.read().windows[windowId], request = previous?.decisionRequest;
+    if (request?.status !== 'pending' || (requestId !== null && requestId !== request.requestId)) return false;
+    model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
+      decisionRequest: { ...request, status: 'failed', error },
+      revision: previous.revision + 1 } }, changedWindowId: windowId }));
+    return true;
+  }
+  const markPmDecisionUnavailable = windowId => failPendingDecisionRequest(windowId,
+    'The connection is not available. Reconnect, then try again.');
+  const expirePmDecision = (windowId, requestId = null) => failPendingDecisionRequest(windowId,
+    'The decision queue did not confirm the request. Reload, then check the decision before trying again.', requestId);
   function requestPmConversation(windowId) {
     return model.read().windows[windowId]?.sessionId ? { kind: 'load_pm_conversation', id: windowId } : null;
   }
@@ -252,25 +326,21 @@ export function createPmWindowModel() {
         error: 'The read was not confirmed. Reconnect, then reload details.' },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }
-  function requestPmTaskMutation(windowId, reason, action, evidence = null) {
+  function requestPmTaskMutation(windowId, reason, action) {
     const previous = model.read().windows[windowId], selected = previous?.taskDetail;
     const statuses = action === 'reopen' ? ['completed'] : ['pending', 'in_progress', 'waiting', 'completed'];
     if (!previous?.sessionId || previous.taskMutation?.status === 'pending' || selected?.status !== 'ready'
       || selected.stale || !statuses.includes(selected.data?.status)
       || selected.revision < (previous.requestTasks?.revision || 0) || !String(reason ?? '').trim()) return null;
-    if (action === 'complete' && (!canCompleteTask(selected.data) || !String(evidence ?? '').trim())) return null;
     const requestId = ++requestSequence, operationId = `task-${action}-${globalThis.crypto.randomUUID()}`;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
       taskMutation: { action, key: selected.key, requestId, operationId, revision: selected.revision, status: 'pending', error: null },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
-    return { kind: `${action}_pm_request_task`, id: windowId, request_id: requestId, task_key: selected.key,
-      request: { operation_id: operationId, expected_revision: selected.revision, reason, task_id: '',
-        ...(action === 'complete' ? { condition_revision: selected.data.condition_revision,
-          review_generation: selected.data.review_generation, evidence: [evidence] } : {}) } };
+    return { kind: action === 'reopen' ? 'reopen_pm_request_task' : 'cancel_pm_request_task', id: windowId, request_id: requestId, task_key: selected.key,
+      request: { operation_id: operationId, expected_revision: selected.revision, reason, task_id: '' } };
   }
   function requestPmTaskCancel(windowId, reason) { return requestPmTaskMutation(windowId, reason, 'cancel'); }
   function requestPmTaskReopen(windowId, reason) { return requestPmTaskMutation(windowId, reason, 'reopen'); }
-  function requestPmTaskComplete(windowId, reason, evidence) { return requestPmTaskMutation(windowId, reason, 'complete', evidence); }
   function markPmTaskMutationUnavailable(windowId, requestId) {
     const previous = model.read().windows[windowId], mutation = previous?.taskMutation;
     if (mutation?.status !== 'pending' || mutation.requestId !== requestId) return;
@@ -288,12 +358,12 @@ export function createPmWindowModel() {
   }
   function readPmWindowState() { return model.read(); }
   function subscribePmWindowState(select, render) { return model.subscribe(select, render); }
-  return { requestPmReports, requestPmConversation, requestPmTaskDetail, markPmTaskDetailUnavailable, requestPmTaskCancel, requestPmTaskReopen, requestPmTaskComplete, markPmTaskMutationUnavailable, requestPmChatSend, markPmChatSendUnavailable, expirePmChatSend, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, readPmWindowState, subscribePmWindowState };
+  return { requestPmReports, requestPmConversation, requestPmTaskDetail, markPmTaskDetailUnavailable, requestPmTaskCancel, requestPmTaskReopen, markPmTaskMutationUnavailable, requestPmChatSend, markPmChatSendUnavailable, expirePmChatSend, requestPmDecisionAnswer, requestPmDecisionDefer, markPmDecisionUnavailable, expirePmDecision, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, readPmWindowState, subscribePmWindowState };
 }
 
 // Read-only report view. The caller owns polling and the unchanged terminal.
-export function createPmChat({ document, root, sessionId, onLogVisibility, onChatVisible = () => {}, onTaskDetail = () => {}, onTaskCancel = () => {}, onTaskReopen = () => {}, onTaskComplete = () => {}, onSend = () => {}, onOpenTerminal = () => false,
-  onViewNotification = () => {}, onDecisionsWaiting = () => {}, onReviewAttention = () => {},
+export function createPmChat({ document, root, sessionId, onLogVisibility, onChatVisible = () => {}, onTaskDetail = () => {}, onTaskCancel = () => {}, onTaskReopen = () => {}, onSend = () => {}, onAnswerDecision = () => {}, onDeferDecision = () => {}, onOpenTerminal = () => false,
+  onDecisionsWaiting = () => {}, onReviewAttention = () => {},
   copyText = text => document.defaultView.navigator.clipboard.writeText(text) }) {
   let session = sessionId;
   let disposed = false;
@@ -331,12 +401,11 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   const progressButton = element('button', '', 'Progress');
   const chatButton = element('button', '', 'Chat');
   const tasksButton = element('button', '', 'Tasks');
-  const taskLogButton = element('button', '', 'Log');
   const reportsButton = element('button', '', 'Reports');
   const logButton = element('button', '', 'Execution log');
   homeButton.type = decideButton.type = progressButton.type = chatButton.type = tasksButton.type
-    = taskLogButton.type = reportsButton.type = logButton.type = 'button';
-  toolbar.append(homeButton, decideButton, progressButton, chatButton, tasksButton, taskLogButton, reportsButton, logButton);
+    = reportsButton.type = logButton.type = 'button';
+  toolbar.append(homeButton, decideButton, progressButton, chatButton, tasksButton, reportsButton, logButton);
   // SPEC #7007: the task-centered Home island is the entry view. Its actions
   // reuse the existing surfaces: creating a task goes through the PM chat
   // composer (the request-task intake path), reviewing decisions opens the
@@ -346,14 +415,16 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     onReviewDecisions: () => showView('decide'),
     onViewProgress: () => showView('progress'),
   });
-  // SPEC #7007 T-010: the Decide island aggregates only decision reports.
-  // Answers travel the existing PM reply path (the chat send); the view
-  // tracks the in-flight answer and the answers this pane confirmed during
-  // the session, but never marks a decision resolved — only a later reports
-  // snapshot can retire it.
+  // SPEC #7007 T-010 / T-023, Issue #7742: waiting decisions are read from
+  // the gwtd decision queue and drawn in exactly two places — the Decide
+  // island (the queue) and the PM conversation, where each one reads as a PM
+  // message. Answers and deferrals are queue operations: gwtd delivers an
+  // answer straight to the waiting session, and the queue it returns is the
+  // only thing that retires or reorders a decision here.
   const taskDecisions = createTaskDecisions({ document,
     onAnswerDecision: (item, optionIndex) => answerDecision(item, optionIndex),
-    onReplyInChat: () => { showView('chat'); draft.focus(); },
+    onReplyInChat: item => replyToDecision(item),
+    onDeferDecision: item => deferDecision(item),
   });
   // SPEC #7007 T-012: the Progress island reads the same window snapshot
   // as Home and Decide. Its detail action reuses the existing task detail
@@ -363,12 +434,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     onReviewDecision: () => showView('decide'),
     onViewTaskDetails: key => { onTaskDetail(key); showView('tasks'); },
     onViewAllTasks: () => showView('tasks'),
-  });
-  // SPEC #7007 T-013: the Log island lists the notification history groups
-  // the caller feeds through receiveLog; opening the original record stays
-  // with the caller, which owns the notification center.
-  const taskLog = createTaskLog({ document,
-    onViewNotification: entry => { if (!disposed) onViewNotification(entry); },
   });
   const chatBody = element('section', 'pm-chat__chat');
   chatBody.setAttribute('aria-label', 'PM conversation');
@@ -384,11 +449,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   const chatLog = element('div', 'pm-chat__conversation');
   chatLog.setAttribute('role', 'log');
   chatLog.setAttribute('aria-label', 'PM conversation messages');
-  const chatDecisionReports = element('section', 'pm-chat__decision-reports');
-  chatDecisionReports.setAttribute('aria-label', 'Decision reports');
-  const chatDecisionList = element('div', 'pm-chat__decision-list');
-  chatDecisionReports.append(element('h2', '', 'Decision reports'),
-    element('p', '', 'Saved PM reports, separate from the native conversation.'), chatDecisionList);
   const composer = element('form', 'pm-chat__composer');
   composer.setAttribute('aria-label', 'Message PM');
   const draft = element('textarea', 'pm-chat__draft');
@@ -399,8 +459,21 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   sendButton.type = 'submit';
   const composerStatus = element('p', 'pm-chat__composer-status');
   composerStatus.setAttribute('aria-live', 'polite');
-  composer.append(draft, sendButton, composerStatus);
-  chatBody.append(chatActions, chatNotice, chatLog, composer);
+  // A free-form answer to one decision: while a reply target is set, the
+  // composer's next message is recorded as the answer to that decision.
+  const replyChip = element('div', 'pm-chat__reply-target');
+  replyChip.hidden = true;
+  const replyLabel = element('span', 'pm-chat__reply-target-label');
+  const cancelReply = element('button', '', 'Cancel reply');
+  cancelReply.type = 'button';
+  replyChip.append(replyLabel, cancelReply);
+  composer.append(replyChip, draft, sendButton, composerStatus);
+  // Issue #7644: says when the message a theme came from is not shown here.
+  const targetNotice = element('p', 'pm-chat__notice');
+  targetNotice.setAttribute('role', 'status');
+  targetNotice.dataset.pmMessageTargetNotice = '';
+  targetNotice.hidden = true;
+  chatBody.append(chatActions, chatNotice, targetNotice, chatLog, composer);
   const tasksBody = element('section', 'pm-chat__tasks');
   tasksBody.setAttribute('aria-label', 'Request tasks');
   const tasksHeader = element('div', 'pm-chat__history-header');
@@ -433,23 +506,12 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   mutationLabel.append(mutationReason);
   const cancelTask = element('button', '', 'Cancel task');
   const reopenTask = element('button', '', 'Reopen task');
-  const completeTask = element('button', '', 'Mark complete');
-  cancelTask.type = reopenTask.type = completeTask.type = 'button';
-  const evidenceLabel = element('label', 'pm-chat__task-cancel-label', 'New evidence for completion');
-  const completionEvidence = element('textarea', 'pm-chat__task-cancel-reason');
-  completionEvidence.setAttribute('aria-label', 'Evidence for completing this task');
-  completionEvidence.maxLength = 1000;
-  completionEvidence.rows = 2;
-  evidenceLabel.append(completionEvidence);
+  cancelTask.type = reopenTask.type = 'button';
   const mutationStatus = element('p', 'pm-chat__task-cancel-status');
   mutationStatus.setAttribute('aria-live', 'polite');
-  mutationControls.append(element('p', 'pm-chat__task-meta', 'Changes tracking only. Complete requires new evidence of the original outcome. Reopen requests a fresh PM review. These actions do not stop agents or change Issues or pull requests.'), mutationLabel, evidenceLabel, completeTask, cancelTask, reopenTask);
+  mutationControls.append(element('p', 'pm-chat__task-meta', 'Changes tracking only. Reopen requests a fresh PM review. These actions do not stop agents or change Issues or pull requests.'), mutationLabel, cancelTask, reopenTask);
   taskDetail.append(detailHeading, detailActions, detailNotice, mutationStatus, mutationControls, detailContent);
   mutationReason.addEventListener('input', () => renderTaskMutation(latestState));
-  completionEvidence.addEventListener('input', () => renderTaskMutation(latestState));
-  completeTask.addEventListener('click', () => {
-    if (!disposed && !completeTask.hidden && completeTask.getAttribute('aria-disabled') === 'false') onTaskComplete(mutationReason.value, completionEvidence.value);
-  });
   cancelTask.addEventListener('click', () => {
     if (!disposed && cancelTask.getAttribute('aria-disabled') === 'false') onTaskCancel(mutationReason.value);
   });
@@ -481,7 +543,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   const filter = element('label', 'pm-chat__filter', 'Report kind');
   const kindSelect = element('select', '');
   kindSelect.setAttribute('aria-label', 'Report kind');
-  const kindLabels = { all: 'All reports', qa: 'Q&A', progress: 'Progress', decision: 'Decision', blocker: 'Blocker' };
+  const kindLabels = { all: 'All reports', qa: 'Q&A', progress: 'Progress', blocker: 'Blocker' };
   for (const [kind, label] of Object.entries(kindLabels)) {
     const option = element('option', '', label);
     option.value = kind;
@@ -498,7 +560,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   body.append(currentCard, historyHeader, notice, transcript);
   const taskWorkspace = element('div', 'pm-chat__workspace');
   taskWorkspace.append(chatBody, tasksBody);
-  root.append(toolbar, terminalStatus, taskHome.element, taskDecisions.element, taskProgress.element, taskLog.element, body, taskWorkspace);
+  root.append(toolbar, terminalStatus, taskHome.element, taskDecisions.element, taskProgress.element, body, taskWorkspace);
 
   function rememberScroll() {
     // Hidden tabs/windows have no layout; their zero offsets are not user intent.
@@ -526,7 +588,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     taskHome.element.hidden = value !== 'home';
     taskDecisions.element.hidden = value !== 'decide';
     taskProgress.element.hidden = value !== 'progress';
-    taskLog.element.hidden = value !== 'tasklog';
     root.classList.toggle('pm-chat--logs', logs);
     root.classList.toggle('pm-chat--chat', value === 'chat');
     homeButton.setAttribute('aria-pressed', String(value === 'home'));
@@ -534,7 +595,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     progressButton.setAttribute('aria-pressed', String(value === 'progress'));
     chatButton.setAttribute('aria-pressed', String(value === 'chat'));
     tasksButton.setAttribute('aria-pressed', String(value === 'tasks'));
-    taskLogButton.setAttribute('aria-pressed', String(value === 'tasklog'));
     reportsButton.setAttribute('aria-pressed', String(value === 'reports'));
     logButton.setAttribute('aria-pressed', String(logs));
     onLogVisibility(logs);
@@ -549,8 +609,28 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   const showProgress = () => showView('progress');
   const showChat = () => showView('chat');
   const showTasks = () => showView('tasks');
-  const showTaskLog = () => showView('tasklog');
   const showReports = () => showView('reports');
+  // Issue #7644: open the human message a recorded theme came from. A
+  // conversation that has not arrived yet is answered once it does.
+  let messageTarget = null;
+  function revealMessageTarget() {
+    if (messageTarget == null || latestState?.conversation?.availability !== 'ready') return;
+    const id = messageTarget;
+    messageTarget = null;
+    const bubble = [...chatLog.querySelectorAll('.pm-chat__bubble--user')]
+      .find(node => node.dataset.messageId === id);
+    targetNotice.textContent = bubble ? ''
+      : 'The message this theme came from is no longer in the conversation shown here. The theme\'s GitHub Issue keeps what was recorded.';
+    targetNotice.hidden = !targetNotice.textContent;
+    bubble?.scrollIntoView({ block: 'center' });
+    bubble?.focus({ preventScroll: true });
+  }
+  const showMessage = messageId => {
+    if (disposed) return;
+    messageTarget = String(messageId);
+    showChat();
+    revealMessageTarget();
+  };
   const showLog = () => showView('log');
   const openTerminal = () => {
     terminalStatus.hidden = onOpenTerminal(session) !== false;
@@ -566,10 +646,11 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   // Derive the Home island state from the same window snapshot the other
   // views read, so every surface reports the same numbers (SPEC #7007 AC-6).
   // Unknown stays unknown: decisions are counted only once reports have
-  // loaded, and no completed-today source exists yet, so it stays null.
+  // loaded. What was completed today is shown on the Themes screen, never
+  // on this entry screen (Issue 7643).
   function renderHome(state, decisions) {
     const overview = state?.requestTasks ?? null;
-    taskHome.receive({ overview, decisionsWaiting: decisions.waiting, completedToday: null,
+    taskHome.receive({ overview, decisionsWaiting: decisions.waiting,
       stale: Boolean(state?.requestTasksError) && overview !== null });
   }
   // Progress reads the same snapshot: the request-task overview plus the
@@ -593,96 +674,92 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     humanAttention = Number.isFinite(count) ? count : null;
     renderCurrent(latestState?.current);
   }
-  function receiveLog(groups) {
-    if (disposed) return;
-    taskLog.receive(groups || []);
-  }
-  // Decide aggregates the same decision reports Home counts (AC-6), newest
-  // first. Typed packets expose their options; untyped decision reports keep
-  // the plain reply path and carry their display text instead.
-  const answeredDecisions = new Map();
+  // Decide lists the gwtd decision queue in the order the backend returns
+  // it (newest first, deferred decisions at the tail). Typed options become
+  // numbered choices; a decision without options keeps the free-form reply.
   let pendingDecision = null;
   let decisionSendError = null;
-  let observedPaneReceipt = 0;
+  let settledDecisionRequest = 0;
+  // The composer draft that is travelling as a free-form answer.
+  let draftAnswer = null;
+  let deferFromChat = false;
+  let deferNotice = null;
+  let deferCount = 0;
+  let replyTarget = null;
+  let latestDecisions = { items: [], answered: {}, waiting: null };
   const chatDecisionRows = new Map();
   const decisionControls = new WeakMap();
   function decisionItems(state) {
-    return (state?.reports || []).filter(report => report.kind === 'decision').map(report => {
-      const summary = report.structured?.summary ?? null;
-      const packet = summary?.decision ?? null;
-      const displayText = reportDisplayText(report);
-      return {
-        id: String(report.id),
-        question: packet?.question || summary?.result || displayText.split('\n')[0] || 'Decision needed',
-        result: summary?.result ?? null,
-        impact: summary?.impact ?? null,
-        owner: summary?.owner ?? null,
-        recommendation: packet?.recommendation ?? null,
-        reason: packet?.reason ?? null,
-        options: packet ? [...packet.options] : null,
-        detailText: packet ? null : displayText,
-        createdAt: report.created_at ?? null,
-      };
-    }).reverse();
+    return (state?.decisions?.items || []).map(decisionItemFromQueue);
   }
-  function observeDecisionSend(send) {
-    if (!pendingDecision || !send || send.sequence <= pendingDecision.afterSequence) return;
-    if (send.status === 'sent') {
-      answeredDecisions.set(pendingDecision.id, pendingDecision.optionText);
-      pendingDecision = null;
-      decisionSendError = null;
-    } else if (send.status === 'failed') {
-      decisionSendError = { id: pendingDecision.id,
-        message: send.error || 'The answer could not be sent.' };
-      pendingDecision = null;
+  // The queue's own result settles an answer or a deferral exactly once.
+  function observeDecisionRequest(request, items) {
+    pendingDecision = request?.status === 'pending' ? { id: request.decisionId, action: request.action } : null;
+    if (!request || request.status === 'pending' || request.requestId === settledDecisionRequest) return null;
+    settledDecisionRequest = request.requestId;
+    const fromDraft = draftAnswer === request.decisionId;
+    draftAnswer = null;
+    // SPEC #7007 T-014 / T-016: the queue's error is internal wording that
+    // can name the decision's identifier; the surfaces say what happened and
+    // the next step instead.
+    if (request.status !== 'ok') {
+      if (!items.some(item => item.id === request.decisionId)) {
+        decisionSendError = null;
+        deferNotice = { id: null, message: request.action === 'defer'
+          ? 'This decision was already settled elsewhere. Nothing was deferred.'
+          : 'This decision was already settled elsewhere. Your answer was not recorded.' };
+        return null;
+      }
+      decisionSendError = { id: request.decisionId, message: request.action === 'defer'
+        ? 'The decision was not deferred. Reload this window, then try again.'
+        : 'The answer was not recorded. Reload this window, then try again.' };
+      return null;
     }
-  }
-  // A result without a correlation ID never settles the composer send, but
-  // its window receipt still settles a Decide answer waiting on it: the pane
-  // serializes sends, so the first result receipted after the answer was
-  // sent is that answer's outcome.
-  function observePaneResult(result) {
-    if (!result || result.receipt <= observedPaneReceipt) return;
-    observedPaneReceipt = result.receipt;
-    if (!pendingDecision || result.receipt <= pendingDecision.afterReceipt) return;
-    if (result.ok) {
-      answeredDecisions.set(pendingDecision.id, pendingDecision.optionText);
-      pendingDecision = null;
-      decisionSendError = null;
-    } else {
-      decisionSendError = { id: pendingDecision.id,
-        message: result.error || 'The answer could not be sent.' };
-      pendingDecision = null;
+    decisionSendError = null;
+    if (request.action === 'defer') {
+      const others = items.some(item => item.id !== request.decisionId);
+      deferCount += 1;
+      deferNotice = { id: request.decisionId, message: others
+        ? 'Kept waiting and moved to the end of the queue.'
+        : 'Kept waiting. No other decision is waiting.' };
+      return others && deferFromChat ? 'focus-next' : null;
     }
+    deferNotice = { id: null, message: 'Answer sent. The waiting session continues with it.' };
+    if (fromDraft) draft.value = '';
+    if (replyTarget === request.decisionId) replyTarget = null;
+    return null;
   }
-  // SPEC #5016 AC-HS1: the one derivation of the waiting-decision count.
-  // A decision answered in this session no longer waits: Home reads this
-  // count, and Decide lists the same items with the same answered map.
+  // Issue #7742 AC-4: the waiting count is the queue's own `waiting_count`,
+  // taken as-is. Home, Decide and the shared attention model all read this
+  // one value; nothing here recounts the items.
   function deriveDecisions(state) {
-    observeDecisionSend(state?.chatSend ?? null);
-    observePaneResult(state?.paneResult ?? null);
     const items = decisionItems(state);
-    const answered = {};
-    for (const [id, optionText] of answeredDecisions) answered[id] = optionText;
-    const waiting = state?.loaded ? items.filter(item => !answered[item.id]).length : null;
-    return { items, answered, waiting };
+    const effect = observeDecisionRequest(state?.decisionRequest ?? null, items);
+    const waiting = state?.loaded && state.decisions ? state.decisions.waiting_count : null;
+    if (!items.some(item => item.id === replyTarget)) replyTarget = null;
+    latestDecisions = { items, answered: {}, waiting, effect };
+    return latestDecisions;
   }
   function renderDecisionSurfaces(state) {
     const decisions = deriveDecisions(state);
     renderHome(state, decisions);
     renderDecisions(state, decisions);
-    renderReportDecisions(decisions);
+    renderChatDecisions(decisions);
+    renderReplyTarget(decisions);
     publishWaitingDecisions(decisions);
+    if (decisions.effect === 'focus-next') {
+      chatDecisionRows.get(decisions.items[0]?.id)?.querySelector('button:not([disabled])')?.focus();
+    }
     return decisions;
   }
-  // SPEC #5016 HSK: the shared attention model gets the same waiting set
-  // that Home counts; `null` while reports are not loaded.
-  function publishWaitingDecisions({ items, answered, waiting }) {
-    const ids = waiting == null ? null : items.filter(item => !answered[item.id]).map(item => item.id);
-    const key = JSON.stringify(ids);
+  // SPEC #5016 HSK: the shared attention model gets the same waiting count
+  // that Home shows; `null` while the queue is not loaded.
+  function publishWaitingDecisions({ items, waiting }) {
+    const ids = waiting == null ? null : items.map(item => item.id);
+    const key = JSON.stringify([waiting, ids]);
     if (key === publishedWaiting) return;
     publishedWaiting = key;
-    onDecisionsWaiting(ids && { waiting: ids.length, ids });
+    onDecisionsWaiting(ids && { waiting, ids });
   }
   // SPEC #5016 HSV: unresolved reviews from the PM current facts join the
   // shared attention model; `null` when this window has not observed them.
@@ -693,52 +770,81 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     publishedReviews = key;
     onReviewAttention(items);
   }
-  function renderDecisions(state, { items, answered }) {
+  function renderDecisions(state, { items, answered, waiting }) {
     taskDecisions.receive({
       loaded: Boolean(state?.loaded),
       error: state?.error ?? null,
       decisions: items,
-      // The island's in-flight flag follows the answer's own lifecycle; the
-      // shared composer send slot is guarded separately in answerDecision.
+      waiting,
       sending: pendingDecision != null,
-      pendingId: pendingDecision?.id ?? null,
+      pendingId: pendingDecision?.action === 'answer' ? pendingDecision.id : null,
       sendError: decisionSendError,
       answered,
+      deferNotice: deferNotice?.message ?? null,
+      deferCount,
     });
   }
-  function answerDecision(item, optionIndex) {
-    if (disposed || answeredDecisions.has(item.id) || chatSend?.status === 'pending' || pendingDecision) return;
-    const optionText = item.options?.[optionIndex];
-    if (optionText == null) return;
-    pendingDecision = { id: item.id, optionText, afterSequence: chatSend?.sequence ?? 0,
-      afterReceipt: latestState?.paneResult?.receipt ?? 0 };
+  // Every answer — a numbered option or a free-form reply — is one queue
+  // operation, so both surfaces settle the same decision the same way.
+  function sendDecisionAnswer(item, answerText, fromDraft = false) {
     decisionSendError = null;
-    onSend(`Answer to "${item.question}": ${optionIndex + 1}. ${optionText}`);
-    const send = latestState?.chatSend ?? null;
-    if (pendingDecision && (!send || send.sequence <= pendingDecision.afterSequence
-      || send.status !== 'pending')) {
-      // The reply path refused the send (no session, or another send already
-      // in flight): keep the decision actionable and say why on its card.
+    deferNotice = null;
+    draftAnswer = fromDraft ? item.id : null;
+    if (onAnswerDecision(item.id, answerText) === false) {
+      // The request was not issued (no session, or another one in flight):
+      // keep the decision actionable and say why on its card.
+      draftAnswer = null;
       decisionSendError = { id: item.id,
         message: 'The answer could not be sent. Reconnect, then try again.' };
-      pendingDecision = null;
     }
     renderDecisionSurfaces(latestState);
+    syncComposer();
   }
-  function replyInChat() {
+  function answerDecision(item, optionIndex) {
+    if (disposed || pendingDecision) return;
+    const optionText = item.options?.[optionIndex];
+    if (optionText == null) return;
+    sendDecisionAnswer(item, `${optionIndex + 1}. ${optionText}`);
+  }
+  function replyToDecision(item) {
     if (disposed || latestState?.chatSend?.status === 'pending' || pendingDecision) return;
+    replyTarget = item.id;
+    renderReplyTarget(latestDecisions);
     showChat();
     draft.focus();
   }
+  function clearReplyTarget() {
+    if (disposed) return;
+    replyTarget = null;
+    renderReplyTarget(latestDecisions);
+    draft.focus();
+  }
+  function renderReplyTarget({ items }) {
+    const target = items.find(item => item.id === replyTarget);
+    const text = target ? `Replying to: ${target.question}` : '';
+    if (replyLabel.textContent !== text) replyLabel.textContent = text;
+    replyChip.hidden = !target;
+  }
+  // Deferring is not an answer: the queue keeps the decision waiting and
+  // moves it to its tail, so the next one comes first on both surfaces.
+  function deferDecision(item, fromChat = false) {
+    if (disposed || pendingDecision) return;
+    decisionSendError = null;
+    deferNotice = null;
+    deferFromChat = fromChat;
+    if (onDeferDecision(item.id) === false) {
+      decisionSendError = { id: item.id,
+        message: 'The decision could not be deferred. Reconnect, then try again.' };
+    }
+    renderDecisionSurfaces(latestState);
+  }
   function renderDecisionControls(controls, item, answered) {
-    const busy = pendingDecision != null || latestState?.chatSend?.status === 'pending';
+    const busy = pendingDecision != null;
     const error = decisionSendError?.id === item.id ? decisionSendError.message : null;
-    const itemDigest = JSON.stringify(item);
+    // Deferral only reorders the queue; it must not rebuild a focused choice.
+    const itemDigest = JSON.stringify({ ...item, deferred: null });
     let view = decisionControls.get(controls);
     if (!view || view.itemDigest !== itemDigest) {
-      const nodes = [];
-      if (item.recommendation) nodes.push(element('p', '',
-        `Recommended: ${item.recommendation}${item.reason ? ` — ${item.reason}` : ''}`));
       const status = element('p', '');
       status.setAttribute('role', 'status');
       status.setAttribute('tabindex', '-1');
@@ -752,11 +858,14 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
         button.addEventListener('click', () => answerDecision(item, index));
         options.append(button);
       }
-      const reply = element('button', '', 'Other: reply in chat');
+      const reply = element('button', '', 'Other: write a reply');
       reply.type = 'button';
-      reply.addEventListener('click', replyInChat);
-      options.append(reply);
-      controls.replaceChildren(...nodes, status, alert, retry, options);
+      reply.addEventListener('click', () => replyToDecision(item));
+      const later = element('button', '', 'Decide later');
+      later.type = 'button';
+      later.addEventListener('click', () => deferDecision(item, true));
+      options.append(reply, later);
+      controls.replaceChildren(status, alert, retry, options);
       view = { itemDigest, status, alert, retry, options, busy: false, focusedControl: null };
       decisionControls.set(controls, view);
     }
@@ -767,7 +876,8 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     // started here, while leaving a deliberate move to another control alone.
     const focusStayed = ownsFocus || (view.focusedControl && (!active || active === document.body));
     const statusText = answered ? `Answer sent: ${answered}`
-      : pendingDecision?.id === item.id ? 'Sending answer…' : '';
+      : pendingDecision?.id === item.id && pendingDecision.action === 'answer' ? 'Sending answer…'
+        : deferNotice?.id === item.id ? deferNotice.message : '';
     if (view.status.textContent !== statusText) view.status.textContent = statusText;
     if (view.alert.textContent !== (error || '')) view.alert.textContent = error || '';
     view.alert.hidden = view.retry.hidden = !error;
@@ -787,35 +897,47 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     }
     view.busy = busy;
   }
-  function renderReportDecisions({ items, answered }) {
-    chatDecisionReports.hidden = !items.length;
-    if (items.length && chatDecisionReports.parentNode !== chatLog) chatLog.append(chatDecisionReports);
-    else if (!items.length) chatDecisionReports.remove();
+  // The conversation shows each decision as a PM message: what happened,
+  // the question, the recommendation with its reason and the impact read as
+  // prose, and the choices are quick replies inside that message.
+  // Home shows the same decisions of every open project as one conversation
+  // (SPEC #7007 T-021, Issue #7639); Decide stays the queue side.
+  function decisionMessage(item) {
+    const row = element('article', 'pm-chat__bubble pm-chat__bubble--assistant pm-chat__decision');
+    row.dataset.decisionId = item.id;
+    row.setAttribute('aria-label', 'PM decision');
+    row.append(element('p', 'pm-chat__decision-meta'), element('div', 'pm-chat__decision-text'),
+      element('div', 'pm-chat__decision-controls'));
+    return row;
+  }
+  function renderChatDecisions({ items, answered }) {
     const nodes = items.map(item => {
       let row = chatDecisionRows.get(item.id);
       if (!row) {
-        row = element('div', 'pm-chat__decision-report');
-        row.dataset.decisionId = item.id;
-        row.append(element('h3', ''), element('p', ''), element('div', 'pm-chat__decision-controls'));
+        row = decisionMessage(item);
         chatDecisionRows.set(item.id, row);
       }
-      if (row.firstChild.textContent !== item.question) row.firstChild.textContent = item.question;
-      const summary = row.children[1];
-      if (summary.textContent !== (item.result || '')) summary.textContent = item.result || '';
-      summary.hidden = !item.result;
+      const meta = answered[item.id] ? 'Decision answered' : item.deferred ? 'Decision waiting · Deferred' : 'Decision waiting';
+      if (row.firstChild.textContent !== meta) row.firstChild.textContent = meta;
+      const lines = decisionMessageLines(item);
+      const text = row.children[1];
+      if (text.dataset.digest !== JSON.stringify(lines)) {
+        text.dataset.digest = JSON.stringify(lines);
+        text.replaceChildren(...lines.map(line => element('p', '', line)));
+      }
       renderDecisionControls(row.lastChild, item, answered[item.id]);
       return row;
     });
-    if (nodes.length !== chatDecisionList.children.length
-      || nodes.some((node, index) => chatDecisionList.children[index] !== node)) chatDecisionList.replaceChildren(...nodes);
-    const ids = new Set(items.map(item => item.id));
-    for (const id of chatDecisionRows.keys()) if (!ids.has(id)) chatDecisionRows.delete(id);
-    // Answer-only updates do not change report content. Refresh its controls
-    // independently so Copy, disclosure and reading position stay intact.
-    for (const row of transcript.children) {
-      const item = items.find(item => item.id === row.dataset.reportId);
-      const controls = row.querySelector('.pm-chat__decision-controls');
-      if (item && controls) renderDecisionControls(controls, item, answered[item.id]);
+    for (const [id, row] of chatDecisionRows) {
+      if (nodes.includes(row)) continue;
+      row.remove();
+      chatDecisionRows.delete(id);
+    }
+    // Move only the rows that are out of place, so a focused choice stays put.
+    let cursor = [...chatLog.children].find(node => node.classList.contains('pm-chat__decision')) || null;
+    for (const node of nodes) {
+      if (node === cursor) cursor = cursor.nextSibling;
+      else chatLog.insertBefore(node, cursor);
     }
   }
   function renderTasks(state) {
@@ -921,9 +1043,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   }
   function renderTaskDetail(selected) {
     taskDetail.hidden = !selected;
-    if (!selected) { selectedDetailKey = null; detailData = null; mutationReason.value = ''; completionEvidence.value = ''; detailContent.replaceChildren(); return; }
+    if (!selected) { selectedDetailKey = null; detailData = null; mutationReason.value = ''; detailContent.replaceChildren(); return; }
     const changedKey = selected.key !== selectedDetailKey;
-    if (changedKey) { mutationReason.value = ''; completionEvidence.value = ''; }
+    if (changedKey) mutationReason.value = '';
     selectedDetailKey = selected.key;
     detailHeading.textContent = selected.title || 'Selected task details';
     // Retain keyboard focus while the read is pending.
@@ -932,8 +1054,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       selected.stale ? 'Showing the last confirmed detail (stale). Reload details after recovering the task store.' : '',
       selected.error || '', selected.data ? `Selected snapshot revision ${selected.revision}. Text below is a bounded preview.` : ''].filter(Boolean).join(' ');
     if (detailData !== selected.data) {
-      if (detailData && (detailData.condition_revision !== selected.data?.condition_revision
-        || detailData.review_generation !== selected.data?.review_generation)) completionEvidence.value = '';
       detailData = selected.data;
       const nodes = [];
       const text = value => value ? value.text + ([...value.text].length < value.total_chars
@@ -966,27 +1086,20 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     const current = mutation?.key === selected?.key ? mutation : null;
     const actionable = ['pending', 'in_progress', 'waiting', 'completed'].includes(selected?.data?.status);
     const reopenable = selected?.data?.status === 'completed';
-    const unfinished = ['pending', 'in_progress', 'waiting'].includes(selected?.data?.status);
     if ((!actionable && mutationControls.contains(document.activeElement))
-      || (!reopenable && document.activeElement === reopenTask)
-      || (!unfinished && (document.activeElement === completeTask || document.activeElement === completionEvidence))) reloadDetail.focus();
+      || (!reopenable && document.activeElement === reopenTask)) reloadDetail.focus();
     mutationControls.hidden = !actionable;
     reopenTask.hidden = !reopenable;
-    completeTask.hidden = evidenceLabel.hidden = !unfinished;
     const disabled = selected?.status !== 'ready' || selected.stale || mutation?.status === 'pending' || !mutationReason.value.trim();
     cancelTask.setAttribute('aria-disabled', String(!actionable || disabled));
     reopenTask.setAttribute('aria-disabled', String(!reopenable || disabled));
-    completeTask.setAttribute('aria-disabled', String(disabled || !canCompleteTask(selected?.data) || !completionEvidence.value.trim()));
     mutationReason.readOnly = mutation?.status === 'pending';
-    completionEvidence.readOnly = mutation?.status === 'pending';
     mutationStatus.textContent = mutation?.status === 'pending'
-      ? (current ? (mutation.action === 'complete' ? 'Saving completion…' : mutation.action === 'reopen' ? 'Reopening task…' : 'Saving cancellation…')
+      ? (current ? (mutation.action === 'reopen' ? 'Reopening task…' : 'Saving cancellation…')
         : 'Another task change is awaiting confirmation. Reconnect and reload its details if confirmation does not arrive.')
-      : current?.status === 'recorded' ? (current.action === 'complete' ? 'Completion recorded. Reload details to see the current state.'
-        : current.action === 'reopen' ? 'Reopen recorded. This action requests a fresh PM review.'
+      : current?.status === 'recorded' ? (current.action === 'reopen' ? 'Reopen recorded. This action requests a fresh PM review.'
         : `Cancellation recorded.${selected?.data?.status === 'cancelled' && !selected.stale ? ' This task is cancelled.' : ' Reload details to see the current state.'}`)
       : current?.error || (selected?.data?.status === 'cancelled' ? 'This task is cancelled.' : '');
-    if (unfinished && selected.data.review_required) mutationStatus.textContent += ' PM reassessment required before completion.';
   }
   function renderChat(conversation) {
     const nextDigest = JSON.stringify(conversation);
@@ -1027,22 +1140,28 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       nodes.push(bubbleFor(messages[end - 1]));
       start = end;
     }
-    // Keep the report-derived section attached while replacing native messages;
-    // native order stays intact and a focused report control keeps its focus.
-    for (const node of [...chatLog.children]) if (node !== chatDecisionReports) node.remove();
-    for (const node of nodes) chatLog.insertBefore(node, chatDecisionReports.parentNode === chatLog ? chatDecisionReports : null);
+    // Keep the decision messages attached while replacing native messages;
+    // native order stays intact and a focused choice keeps its focus.
+    const decisionRows = new Set(chatDecisionRows.values());
+    for (const node of [...chatLog.children]) if (!decisionRows.has(node)) node.remove();
+    const firstDecision = chatLog.firstChild;
+    for (const node of nodes) chatLog.insertBefore(node, firstDecision);
     chatNotice.textContent = !conversation ? 'Loading PM conversation…'
       : conversation.availability !== 'ready' ? conversation.detail || 'The PM conversation is unavailable.'
         : messages.length ? '' : 'No conversation yet. Send a message to PM below.';
     chatNotice.hidden = !chatNotice.textContent;
     if (following) chatLog.scrollTop = chatLog.scrollHeight;
+    revealMessageTarget();
   }
   function syncComposer() {
-    const pending = chatSend?.status === 'pending';
+    // A free-form decision answer freezes the draft the same way a chat send does.
+    const pending = chatSend?.status === 'pending' || (pendingDecision != null && draftAnswer === pendingDecision.id);
     // The sent text stays visible but frozen, so a confirmation clears only what was sent.
     draft.readOnly = pending;
     sendButton.disabled = pending || !draft.value.trim();
+    const replyError = decisionSendError && decisionSendError.id === replyTarget ? decisionSendError.message : null;
     const text = pending ? 'Sending…'
+      : replyError ? `Not sent: ${String(replyError).replace(/[.\s]+$/, '')}. Your message is kept.`
       : chatSend?.status === 'failed' ? `Not sent: ${String(chatSend.error).replace(/[.\s]+$/, '')}. Your message is kept.` : '';
     if (composerStatus.textContent !== text) composerStatus.textContent = text;
   }
@@ -1059,6 +1178,14 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function submitDraft(event) {
     event?.preventDefault();
     if (disposed || chatSend?.status === 'pending' || !draft.value.trim()) return;
+    // Issue #8510: a send moves the conversation to the bottom; renderChat then
+    // keeps following because the reader is at the tail.
+    chatLog.scrollTop = chatLog.scrollHeight;
+    const target = latestDecisions.items.find(item => item.id === replyTarget);
+    if (target) {
+      if (!pendingDecision) sendDecisionAnswer(target, draft.value.trim(), true);
+      return;
+    }
     draftSend = { sequence: null };
     onSend(draft.value);
     if (draftSend?.sequence === null) draftSend = null;
@@ -1147,7 +1274,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     setSession(state.sessionId);
     latestState = state;
     root.dataset.stateVersion = String(state.revision);
-    const decisions = renderDecisionSurfaces(state);
+    renderDecisionSurfaces(state);
     renderTasks(state);
     renderProgress(state);
     renderChat(state.conversation);
@@ -1155,7 +1282,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     if (transcript.childElementCount) rememberScroll();
     renderCurrent(state.current);
     publishReviewAttention(state.current?.facts);
-    const reports = state.reports;
+    // Decisions are drawn only by Decide and the conversation (T-023); the
+    // gwtd decision queue is their source, not these reports (Issue #7742).
+    const reports = state.reports.filter(report => report.kind !== 'decision');
     const visibleReports = kindSelect.value === 'all' ? reports : reports.filter(report => report.kind === kindSelect.value);
     const nextDigest = JSON.stringify([kindSelect.value, visibleReports]);
     if (digest !== nextDigest) {
@@ -1207,12 +1336,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
             row.append(details);
           }
         }
-        const decision = decisions.items.find(item => item.id === String(report.id));
-        if (decision) {
-          const controls = element('div', 'pm-chat__decision-controls');
-          renderDecisionControls(controls, decision, decisions.answered[decision.id]);
-          row.append(controls);
-        }
         return row;
       });
       transcript.replaceChildren(...nodes);
@@ -1230,13 +1353,14 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     terminalStatus.hidden = true;
     terminalStatus.textContent = '';
     expandedReports.clear();
-    answeredDecisions.clear();
     pendingDecision = null;
     decisionSendError = null;
-    observedPaneReceipt = 0;
+    draftAnswer = null;
+    deferNotice = null;
+    replyTarget = null;
+    replyChip.hidden = true;
+    latestDecisions = { items: [], answered: {}, waiting: null };
     chatDecisionRows.clear();
-    chatDecisionList.replaceChildren();
-    chatDecisionReports.hidden = true;
     taskRows.clear();
     taskList.replaceChildren();
     tasksDigest = '';
@@ -1264,12 +1388,10 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     taskHome.dispose();
     taskDecisions.dispose();
     taskProgress.dispose();
-    taskLog.dispose();
     homeButton.removeEventListener('click', showHome);
     decideButton.removeEventListener('click', showDecisions);
     progressButton.removeEventListener('click', showProgress);
     chatButton.removeEventListener('click', showChat);
-    taskLogButton.removeEventListener('click', showTaskLog);
     composer.removeEventListener('submit', submitDraft);
     draft.removeEventListener('keydown', draftKeydown);
     draft.removeEventListener('input', syncComposer);
@@ -1278,6 +1400,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     reportsButton.removeEventListener('click', showReports);
     logButton.removeEventListener('click', showLog);
     terminalButton.removeEventListener('click', openTerminal);
+    cancelReply.removeEventListener('click', clearReplyTarget);
     kindSelect.removeEventListener('change', filterReports);
     root.replaceChildren();
     root.classList.remove('pm-chat', 'pm-chat--logs', 'pm-chat--chat');
@@ -1286,7 +1409,6 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   decideButton.addEventListener('click', showDecisions);
   progressButton.addEventListener('click', showProgress);
   chatButton.addEventListener('click', showChat);
-  taskLogButton.addEventListener('click', showTaskLog);
   composer.addEventListener('submit', submitDraft);
   draft.addEventListener('keydown', draftKeydown);
   draft.addEventListener('input', syncComposer);
@@ -1295,9 +1417,10 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   completedButton.addEventListener('click', filterTasks);
   logButton.addEventListener('click', showLog);
   terminalButton.addEventListener('click', openTerminal);
+  cancelReply.addEventListener('click', clearReplyTarget);
   kindSelect.addEventListener('change', filterReports);
   update({ sessionId, revision: 0, reports: [], loaded: false });
   showHome();
-  return { update, setSession, showHome, showDecisions, showProgress, showChat, showTasks, showTaskLog, showReports, receiveLog, receiveHumanAttention, dispose,
+  return { update, setSession, showHome, showDecisions, showProgress, showChat, showMessage, showTasks, showReports, receiveHumanAttention, dispose,
     isChatVisible: () => !disposed && activeView === 'chat' };
 }

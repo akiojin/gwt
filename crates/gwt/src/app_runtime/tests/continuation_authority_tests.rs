@@ -1,4 +1,5 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 
 #[test]
 fn continue_work_operation_binding_cannot_be_poisoned_by_another_work() {
@@ -129,10 +130,11 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
     let temp = tempdir().expect("tempdir");
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
-    let claude_home = temp.path().join("claude-home");
+    let _home = ScopedGwtHome::set(temp.path());
+    let claude_home = temp.path().join(".claude");
     let project_store = claude_home.join("projects").join("encoded-project");
     fs::create_dir_all(&project_store).expect("create Claude project store");
-    let _claude_home = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+    let _ambient = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", temp.path().join("other-account"));
 
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-2359", gwt_agent::AgentId::ClaudeCode);
@@ -145,6 +147,26 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
         ),
     )
     .expect("write present transcript");
+    let mut unknown = super::super::launch_config_from_persisted_session(&session);
+    assert_eq!(
+        super::super::continuation::configure_provider_continuation(&mut unknown, &session),
+        gwt::ContinueWorkOutcomeKind::StartedWithHandoff
+    );
+    assert!(!unknown
+        .args
+        .iter()
+        .any(|arg| arg == "--resume" || arg == "conversation-present"));
+    fs::write(
+        temp.path().join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"fixture-account"}}"#,
+    )
+    .expect("write Claude profile");
+    session.execution_account = Some(gwt_agent::ExecutionAccount {
+        account_id: "claude".into(),
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: None,
+        owner_identity: gwt_core::usage::claude::read_profile_account_identity(&claude_home),
+    });
     assert_eq!(
         super::super::continuation::provider_conversation_availability(&session),
         super::super::continuation::ProviderConversationAvailability::Present
@@ -243,7 +265,7 @@ fn continue_work_provider_preflight_recognizes_grok_session_storage() {
         .to_string(),
     )
     .expect("write Grok summary");
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", &grok_home);
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", &grok_home);
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-3716", gwt_agent::AgentId::GrokBuild);
     session.agent_session_id = Some(conversation_id.to_string());
@@ -294,9 +316,10 @@ fn continue_work_grok_preflight_uses_the_active_profile_environment() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _wrong_process_home = ScopedEnvVar::set("GROK_HOME", temp.path().join("wrong-store"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let ambient_grok_home = temp.path().join("wrong-store");
+    let _ambient_grok_home = ScopedEnvOverride::set("GROK_HOME", &ambient_grok_home);
+    assert_eq!(gwt_core::usage::grok::grok_home(), Some(ambient_grok_home));
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
     let tab = sample_project_tab("tab-1", "Repo", worktree.clone(), ProjectKind::Git, &[]);
@@ -432,6 +455,9 @@ fn continue_work_without_durable_session_starts_projection_only_handoff() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
+    let codex_home = temp.path().join(".codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let fake_codex = write_fake_codex(temp.path());
     let _path = prepend_tool_parent_to_path(&fake_codex);
     let (mut runtime, repo, owner, work_id) = projection_only_continue_runtime(
@@ -462,6 +488,36 @@ fn continue_work_without_durable_session_starts_projection_only_handoff() {
             .join("historical-session.toml")
             .exists(),
         "fixture must not provide durable Session metadata"
+    );
+
+    let child_environment = gwt_agent::LaunchEnvironment::from_active_profile(
+        runtime.profile_config_path.as_deref().unwrap(),
+        gwt_agent::LaunchRuntimeTarget::Host,
+    )
+    .unwrap()
+    .with_project_root(&repo)
+    .into_parts()
+    .0;
+    let semantics = if cfg!(windows) {
+        gwt::project_runtime::launch::HostEnvKeySemantics::WindowsCaseInsensitive
+    } else {
+        gwt::project_runtime::launch::HostEnvKeySemantics::CaseSensitive
+    };
+    let codex_path = gwt::project_runtime::launch::effective_host_codex_config_path(
+        &repo,
+        &child_environment,
+        semantics,
+        dirs::home_dir().as_deref(),
+    );
+    assert!(
+        codex_path.is_ok(),
+        "fixture Codex path must resolve before checking isolation"
+    );
+    assert!(
+        codex_path
+            .as_ref()
+            .is_ok_and(|path| path.starts_with(dunce::canonicalize(temp.path()).unwrap())),
+        "fixture child Codex config must be confined to this case's private home"
     );
 
     let actual = owner_continue_launch_fixture(&runtime, "projection-only-operation", &work_id);
@@ -613,7 +669,7 @@ fn projection_only_continue_matches_canonical_branch_for_durable_session() {
     let mut branch_alias = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Update,
         &work_id,
-        chrono::Utc::now() + chrono::Duration::seconds(1),
+        gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(1),
     );
     branch_alias.execution_container = Some(
         gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
@@ -856,7 +912,7 @@ fn continue_work_durable_session_requires_same_work_ref_agent() {
     let mut latest = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Update,
         &work_id,
-        chrono::Utc::now() + chrono::Duration::seconds(2),
+        gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(2),
     );
     latest.agent_session_id = Some("latest-codex-session".to_string());
     latest.agent_id = Some("Codex".to_string());
@@ -1125,7 +1181,7 @@ fn projection_only_continue_ignores_noncanonical_projected_session_path() {
     let mut injected_agent = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Update,
         &work_id,
-        chrono::Utc::now() + chrono::Duration::seconds(1),
+        gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(1),
     );
     injected_agent.agent_session_id = Some("../outside".to_string());
     injected_agent.agent_id = Some("Codex".to_string());
@@ -1224,7 +1280,7 @@ fn durable_continue_recovery_rejects_foreign_worktree_with_matching_project_root
         session_binding_id: "foreign-candidate-binding".to_string(),
         initial_session_id: candidate_session_id.to_string(),
         entrypoint: "gwt-execute".to_string(),
-        requested_at: chrono::Utc::now(),
+        requested_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     gwt::cli::execution_state::prepare_successor(&foreign, owner, &request)
         .expect("prepare foreign continuation");
@@ -1237,7 +1293,7 @@ fn durable_continue_recovery_rejects_foreign_worktree_with_matching_project_root
         })
         .collect::<Vec<_>>();
 
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut start = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
         work_id,
@@ -1262,7 +1318,7 @@ fn durable_continue_recovery_rejects_foreign_worktree_with_matching_project_root
         gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Done,
             work_id,
-            now + chrono::Duration::seconds(1),
+            now + time::Duration::seconds(1),
         ),
     )
     .expect("settle active Work");
@@ -1433,8 +1489,41 @@ fn projection_only_continue_spawn_failure_aborts_without_committing_candidate_st
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
+    let codex_home = temp.path().join(".codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let (_runtime, repo, authority, work_id) =
         owner_continuation_seed(temp.path(), "projection-only-spawn-failure");
+    let child_environment = gwt_agent::LaunchEnvironment::from_active_profile(
+        &gwt_core::paths::gwt_config_path(),
+        gwt_agent::LaunchRuntimeTarget::Host,
+    )
+    .unwrap()
+    .with_project_root(&repo)
+    .into_parts()
+    .0;
+    let semantics = if cfg!(windows) {
+        gwt::project_runtime::launch::HostEnvKeySemantics::WindowsCaseInsensitive
+    } else {
+        gwt::project_runtime::launch::HostEnvKeySemantics::CaseSensitive
+    };
+    let codex_path = gwt::project_runtime::launch::effective_host_codex_config_path(
+        &repo,
+        &child_environment,
+        semantics,
+        dirs::home_dir().as_deref(),
+    );
+    assert!(
+        codex_path.is_ok(),
+        "fixture Codex path must resolve before checking isolation"
+    );
+    assert!(
+        codex_path
+            .as_ref()
+            .is_ok_and(|path| path.starts_with(dunce::canonicalize(temp.path()).unwrap())),
+        "fixture child Codex config must be confined to this case's private home"
+    );
+
     let work_path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&repo);
     let before_work = fs::read(&work_path).unwrap();
     let before_events = tracked_work_event_store_snapshot(&repo);
@@ -1575,7 +1664,7 @@ fn projection_only_continue_owner_change_before_activation_aborts_without_commit
         let mut owner_change = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Update,
             &work_id,
-            chrono::Utc::now() + chrono::Duration::seconds(1),
+            gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(1),
         );
         owner_change.owner = Some("SPEC #3248".into());
         gwt_core::workspace_projection::record_workspace_work_event(&repo, owner_change)
@@ -2087,7 +2176,7 @@ fn assert_actual_legacy_inspection_repair(close_during_publication: bool) {
         let mut start = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Start,
             work_id,
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         start.title = Some("Legacy live Work".into());
         start.owner = Some("Issue #2359".into());
@@ -2458,7 +2547,7 @@ fn continue_work_retry_after_host_crash_aborts_stale_prepared_candidate() {
         session_binding_id: "crash-candidate-binding".to_string(),
         initial_session_id: candidate_session_id.to_string(),
         entrypoint: "gwt-execute".to_string(),
-        requested_at: chrono::Utc::now(),
+        requested_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     gwt::cli::execution_state::prepare_successor(&repo, owner, &request)
         .expect("prepare crash candidate");
@@ -2466,7 +2555,7 @@ fn continue_work_retry_after_host_crash_aborts_stale_prepared_candidate() {
         gwt::cli::execution_state::prepared_successor_execution_binding(&repo, owner, &request)
             .expect("derive crash candidate binding");
 
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut start = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
         work_id,
@@ -2492,7 +2581,7 @@ fn continue_work_retry_after_host_crash_aborts_stale_prepared_candidate() {
         gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Done,
             work_id,
-            now + chrono::Duration::seconds(1),
+            now + time::Duration::seconds(1),
         ),
     )
     .expect("settle Work");
@@ -2656,14 +2745,14 @@ fn continue_work_retry_rejects_lingering_work_transaction_for_aborted_attempt() 
         session_binding_id: "aborted-candidate-binding".to_string(),
         initial_session_id: candidate_session_id.to_string(),
         entrypoint: "gwt-execute".to_string(),
-        requested_at: chrono::Utc::now(),
+        requested_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     gwt::cli::execution_state::prepare_successor(&repo, owner, &request)
         .expect("prepare candidate");
     gwt::cli::execution_state::abort_successor(&repo, owner, &request, "simulated Host failure")
         .expect("abort candidate before Work cleanup");
 
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut current =
         gwt_core::workspace_projection::WorkspaceProjection::default_for_project(repo.clone());
     current.id = work_id.to_string();
@@ -2695,7 +2784,7 @@ fn continue_work_retry_rejects_lingering_work_transaction_for_aborted_attempt() 
         gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Done,
             work_id,
-            now + chrono::Duration::seconds(1),
+            now + time::Duration::seconds(1),
         ),
     )
     .expect("settle Work");
@@ -2709,7 +2798,7 @@ fn continue_work_retry_rejects_lingering_work_transaction_for_aborted_attempt() 
             let mut event = gwt_core::workspace_projection::WorkEvent::new(
                 gwt_core::workspace_projection::WorkEventKind::Update,
                 work_id,
-                now + chrono::Duration::seconds(2),
+                now + time::Duration::seconds(2),
             );
             event.summary = Some("staged aborted continuation".to_string());
             Ok(((), vec![event]))
@@ -2729,7 +2818,7 @@ fn continue_work_retry_rejects_lingering_work_transaction_for_aborted_attempt() 
         gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Update,
             work_id,
-            now + chrono::Duration::milliseconds(2500),
+            now + time::Duration::milliseconds(2500),
         ),
     );
     assert!(
@@ -2830,7 +2919,7 @@ fn continue_work_retry_rejects_lingering_work_transaction_for_aborted_attempt() 
         gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Blocked,
             work_id,
-            now + chrono::Duration::seconds(3),
+            now + time::Duration::seconds(3),
         ),
     );
     assert!(
@@ -2945,7 +3034,7 @@ fn continue_work_prepared_and_aborted_cleanup_reject_agent_substitution_without_
             },
         )
         .expect("import cleanup predecessor");
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let planned = if same_generation_takeover {
             let request = gwt::cli::execution_state::GenerationTakeoverRequest {
                 operation_id: operation_id.clone(),
@@ -3025,7 +3114,7 @@ fn continue_work_prepared_and_aborted_cleanup_reject_agent_substitution_without_
                 gwt_core::workspace_projection::WorkEvent::new(
                     gwt_core::workspace_projection::WorkEventKind::Done,
                     &work_id,
-                    now + chrono::Duration::seconds(1),
+                    now + time::Duration::seconds(1),
                 ),
             )
             .expect("settle cleanup Work");
@@ -3146,7 +3235,7 @@ fn continue_work_authenticated_session_start_commits_successor_and_work_exactly_
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let (_runtime, repo, owner_key, work_id) =
         owner_continuation_seed(temp.path(), "continue-owner-exactly-once");
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);
@@ -3546,7 +3635,7 @@ fn assert_fresh_execution_preserves_terminal_work(
                 let mut other_host = gwt_core::workspace_projection::WorkEvent::new(
                     gwt_core::workspace_projection::WorkEventKind::Update,
                     projection.id.clone(),
-                    Utc::now(),
+                    gwt_core::timestamp::UtcTimestamp::now(),
                 );
                 other_host.execution_container = Some(
                     gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
@@ -3560,7 +3649,7 @@ fn assert_fresh_execution_preserves_terminal_work(
                 let event = gwt_core::workspace_projection::WorkEvent::new(
                     terminal_kind,
                     projection.id.clone(),
-                    Utc::now(),
+                    gwt_core::timestamp::UtcTimestamp::now(),
                 );
                 // The foreign container is historical input, not a new local
                 // shard. Seed its original bytes before transaction replay.

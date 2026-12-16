@@ -11,7 +11,7 @@ pub(crate) struct GwtSessionId(String);
 
 impl GwtSessionId {
     pub(crate) fn from_env() -> Option<Self> {
-        let value = std::env::var_os(GWT_SESSION_ID_ENV)?;
+        let value = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
         Self::parse(value.to_string_lossy().as_ref())
     }
 
@@ -226,53 +226,16 @@ fn is_codex_session(session: &Session) -> bool {
 }
 
 fn codex_thread_id_from_env() -> Option<HookSessionId> {
-    let value = std::env::var_os(CODEX_THREAD_ID_ENV)?;
+    let value = gwt_core::env::var_os(CODEX_THREAD_ID_ENV)?;
     HookSessionId::parse(Some(value.to_string_lossy().as_ref()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use gwt_agent::{AgentId, Session};
+    use gwt_core::test_support::ScopedEnvOverride;
 
     use super::*;
-
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn new() -> Self {
-            Self { saved: Vec::new() }
-        }
-
-        fn set(&mut self, key: &'static str, value: impl Into<OsString>) {
-            if !self.saved.iter().any(|(saved_key, _)| *saved_key == key) {
-                self.saved.push((key, std::env::var_os(key)));
-            }
-            std::env::set_var(key, value.into());
-        }
-
-        fn remove(&mut self, key: &'static str) {
-            if !self.saved.iter().any(|(saved_key, _)| *saved_key == key) {
-                self.saved.push((key, std::env::var_os(key)));
-            }
-            std::env::remove_var(key);
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in self.saved.iter().rev() {
-                if let Some(value) = value {
-                    std::env::set_var(key, value);
-                } else {
-                    std::env::remove_var(key);
-                }
-            }
-        }
-    }
 
     fn codex_session() -> Session {
         Session::new("/tmp/worktree", "work/recover", AgentId::Codex)
@@ -331,11 +294,8 @@ mod tests {
 
     #[test]
     fn codex_hook_identity_prefers_thread_id_env_over_placeholder_payload() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut env = EnvGuard::new();
-        env.set(CODEX_THREAD_ID_ENV, "019e4646-9d79-79f0-b74a-df9f74f9f0fd");
+        let _thread_id =
+            ScopedEnvOverride::set(CODEX_THREAD_ID_ENV, "019e4646-9d79-79f0-b74a-df9f74f9f0fd");
         let session = codex_session();
 
         let resolved = resolve_hook_agent_session_id(
@@ -352,11 +312,7 @@ mod tests {
 
     #[test]
     fn codex_hook_identity_rejects_placeholder_without_thread_id_env() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut env = EnvGuard::new();
-        env.remove(CODEX_THREAD_ID_ENV);
+        let _thread_id = ScopedEnvOverride::unset(CODEX_THREAD_ID_ENV);
         let session = codex_session();
 
         let resolved = resolve_hook_agent_session_id(
@@ -369,11 +325,7 @@ mod tests {
 
     #[test]
     fn codex_hook_identity_uses_raw_payload_when_thread_id_env_is_missing() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut env = EnvGuard::new();
-        env.remove(CODEX_THREAD_ID_ENV);
+        let _thread_id = ScopedEnvOverride::unset(CODEX_THREAD_ID_ENV);
         let session = codex_session();
 
         let resolved = resolve_hook_agent_session_id(

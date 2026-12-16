@@ -471,8 +471,9 @@ mod tests {
     async fn connect_to_an_unbound_address_fails() {
         let temp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let bind = bind_for(&temp, "does-not-exist");
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the connect error decides the verdict.
         let result = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            gwt_core::deadline_budget::HANG_GUARD,
             IpcStream::connect(&bind.to_string_lossy()),
         )
         .await

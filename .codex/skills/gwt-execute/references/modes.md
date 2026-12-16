@@ -2,13 +2,13 @@
 
 1. If the invocation includes `#N` or an Issue URL, read the Issue with JSON
    operations `issue.view`, `issue.comments`, and `issue.linked_prs`.
-2. If the Issue has a case-insensitive `gwt-spec` label, use design-gated mode.
-3. If the Issue has no `gwt-spec` label, use direct mode.
+2. If the Issue has a SPEC body header, use design-gated mode.
+3. If the Issue has no SPEC body header, use direct mode.
 4. If no owner Issue exists, use standalone mode.
 
 ## design-gated mode
 
-Use this for gwt-spec tagged Issues.
+Use this for section-managed SPEC Issues.
 
 1. Read SPEC sections with JSON operations `issue.spec.read` or
    `issue.spec.section`.
@@ -24,7 +24,7 @@ Use this for gwt-spec tagged Issues.
 
 ## direct mode
 
-Use this for non-gwt-spec Issues.
+Use this for plain Issues.
 
 1. Establish the issue facts from JSON operations `issue.view`,
    `issue.comments`, and `issue.linked_prs`.

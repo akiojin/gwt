@@ -3,6 +3,7 @@
  * frames are injected. Only the captured disposable Session runtime sidecar is
  * temporarily changed to reproduce an exact retirement failure (AC-6).
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
@@ -122,7 +123,7 @@ async function prepareProject(page: Page, directory: string, label: string, memb
   expect(key, "canonical project_store.hash").toMatch(/^[a-f0-9]{16}$/);
   const prefs = join(HOME, ".gwt/projects", key, "project-state");
   await mkdir(prefs, { recursive: true });
-  await writeFile(join(prefs, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(prefs);
   await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
     terminal_queue_auto_refill: false, max_active_agents: 1, priority_order: [],
     // Stable fixture members still pass through the real owner's reservation.
@@ -537,7 +538,10 @@ test("Hub observes and retries A exact failed retirement while B stays usable", 
         retirementHealth.push({ observed_at_ms: Date.now(), ...health });
         return { draining: health.draining, failed: health.reconciliation_required, presence: health.gui_presence_count };
       }, { timeout: 45_000, intervals: [250] }).toEqual({ draining: true, failed: true, presence: 0 });
-      await hub.locator('[data-hub-action="refresh-orphans"]').click();
+      // Issue #8079: the shutdown section exists only once a project is
+      // observed still shutting down; opening the page observes again.
+      await hub.reload();
+      await expect(hub.locator("[data-hub]")).toBeVisible();
       const row = hub.locator(".gwt-hub__orphan").filter({ hasText: "alpha" });
       await expect(row).toHaveCount(1);
       const retry = row.locator("[data-orphan-retry]");

@@ -6,9 +6,8 @@ use std::{
 
 use crate::{app_runtime::ProjectContext, AppEventProxy, OutboundEvent, UserEvent};
 use gwt::{
-    hydrate_branch_entries_with_active_sessions, list_branch_entries_with_active_sessions,
-    list_branch_inventory, BackendEvent, BranchEntriesPhase, BranchListEntry, BranchResumeInfo,
-    BranchScope,
+    hydrate_branch_entries_with_active_sessions, list_branch_inventory, BackendEvent,
+    BranchEntriesPhase, BranchListEntry, BranchResumeInfo, BranchScope,
 };
 
 pub(crate) fn spawn_branch_load_async(
@@ -62,16 +61,18 @@ pub(crate) fn spawn_remote_start_work_branches_async(
         }
         let issue_by_branch =
             crate::app_runtime::load_issue_branch_links(&project_root, &issue_link_cache_dir);
-        let branches =
-            list_branch_entries_with_active_sessions(&project_root, &active_session_branches)
-                .map(|mut entries| {
-                    retain_unlinked_branches(&mut entries, &issue_by_branch);
-                    gwt::branch_list::eligible_remote_start_work_branch_names(
-                        &entries,
-                        &active_session_branches,
-                    )
-                })
-                .unwrap_or_default();
+        // Issue #8121: eligibility reads only each ref's name, scope and commit
+        // date. The hydrated listing also resolves a cleanup target for every
+        // local branch, several git processes each, which these rows never show.
+        let branches = list_branch_inventory(&project_root)
+            .map(|mut entries| {
+                retain_unlinked_branches(&mut entries, &issue_by_branch);
+                gwt::branch_list::eligible_remote_start_work_branch_names(
+                    &entries,
+                    &active_session_branches,
+                )
+            })
+            .unwrap_or_default();
         dispatch_async_events(
             &proxy,
             &context,

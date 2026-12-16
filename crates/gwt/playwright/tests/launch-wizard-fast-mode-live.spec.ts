@@ -2,7 +2,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
   acquireLiveGwtBackendLock, clearLiveLaunchWizard, gotoLiveGwt,
-  openLiveGwtProject, sendLiveGwtEvent,
+  openLiveDedicatedPm, openLiveGwtProject, sendLiveGwtEvent,
 } from "./_helpers/live-gwt";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -12,12 +12,20 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
   test.setTimeout(180_000);
   let release: (() => Promise<void>) | undefined;
   let errors: string[];
+  let pmEditorRequests: any[] = [];
 
   test.beforeEach(async ({ page }, testInfo) => {
     errors = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     release = await acquireLiveGwtBackendLock(BASE, testInfo);
+    pmEditorRequests = [];
+    page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
+      try {
+        const request = JSON.parse(String(payload));
+        if (["agent_roster", "set_pm_launch_profile", "open_pm_agent", "restart_pm_agent"].includes(request.kind)) pmEditorRequests.push(request);
+      } catch { /* Unrelated frames are not retained. */ }
+    }));
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     const theme = testInfo.project.use.colorScheme === "light" ? "light" : "dark";
     await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
@@ -115,44 +123,87 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
   });
 
   test("PM settings save and restore explicit Codex speed without starting PM", async ({ page }) => {
-    await sendLiveGwtEvent(page, {
-      kind: "set_pm_launch_profile", agent_id: "codex", model: "gpt-6-astra",
-      reasoning: "high", codex_speed: "off",
-    });
-    await expect.poll(() => latestPmStatus(page)).toMatchObject({
-      configured_agent_id: "codex", configured_codex_speed: "off", is_running: false,
-    });
+    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+    const detail = surface.locator(".roster-detail");
+    const projectKey = new URL(page.url()).pathname.slice(3);
+    expect(projectKey).toMatch(/^[a-f0-9]+$/);
+    await expect.poll(() => latestPmStatus(page)).toMatchObject({ project_key: projectKey, auto_start: false, is_running: false });
+    const memberId = await openLiveDedicatedPm(page, "Desktop PM");
+    await expect.poll(() => latestPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId, is_running: false });
+    let profileRevision = (await latestPmStatus(page)).profile_revision;
+    expect(profileRevision).toBeTruthy();
+    await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
+    const saveProfile = async (field: string, value: string) => {
+      const start = pmEditorRequests.length;
+      const after = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
+      const input = detail.locator(`[data-member-tuning-field="${field}"]`);
+      const wireField = field === "speed" ? "codex_speed" : field;
+      const expected = value || null;
+      const before = await latestPmStatus(page);
+      expect(before).toMatchObject({ project_key: projectKey, configured_member_id: memberId, profile_revision: profileRevision, is_running: false });
+      if ((before[`configured_${wireField}`] ?? null) === expected) {
+        await expect(input).toHaveValue(value);
+        await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
+        await expect(detail.locator('[data-member-tuning-revision]')).toHaveText(`Revision: ${profileRevision}`);
+        expect(pmEditorRequests.slice(start).filter(request => request.kind === "set_pm_launch_profile"), "an unchanged saved field needs no write").toEqual([]);
+        return;
+      }
+      if (field === "speed") await input.selectOption(value); else await input.fill(value);
+      await expect.poll(() => pmEditorRequests.slice(start).find(request => request.kind === "set_pm_launch_profile")?.request_id).toBeTruthy();
+      const request = pmEditorRequests.slice(start).find(request => request.kind === "set_pm_launch_profile");
+      expect(request).toMatchObject({ project_key: projectKey, member_id: memberId, expected_profile_revision: profileRevision });
+      expect(request[wireField] ?? null).toBe(expected);
+      const reply = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
+        entry.sequence > after && entry.payload.kind === "pm_launch_profile_result" && entry.payload.request_id === requestId)?.payload,
+      { after, requestId: request.request_id }).then(handle => handle.jsonValue());
+      expect(reply, reply.message).toMatchObject({ success: true, project_key: projectKey, member_id: memberId });
+      expect(reply.profile[wireField] ?? null).toBe(expected);
+      expect(reply.profile_revision).toBeTruthy(); profileRevision = reply.profile_revision;
+      await expect.poll(async () => {
+        const status = await latestPmStatus(page);
+        return { project: status?.project_key, member: status?.configured_member_id, revision: status?.profile_revision,
+          value: status?.[`configured_${wireField}`] ?? null, running: status?.is_running };
+      }).toEqual({ project: projectKey, member: memberId, revision: profileRevision, value: expected, running: false });
+      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
+      await expect(detail.locator('[data-member-tuning-revision]')).toHaveText(`Revision: ${profileRevision}`);
+    };
+    for (const [field, value] of [["agent_id", "codex"], ["model", "gpt-6-astra"]]) await saveProfile(field, value);
+    const speed = detail.locator('[data-member-tuning-field="speed"]');
+    await expect(speed).toBeVisible();
+    await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast", "Ultrafast"]);
+    for (const value of ["off", "fast", "", "off", "ultrafast"]) {
+      await saveProfile("speed", value);
+      await expect(speed).toHaveValue(value);
+      await expect.poll(() => latestPmStatus(page)).toMatchObject({ configured_agent_id: "codex", configured_model: "gpt-6-astra", is_running: false });
+    }
     const openSettings = async () => {
       await page.locator(".pm-launcher-shell").hover();
       await page.locator("#op-pm-settings-button").click();
-      await expect(page.locator('.workspace-window[data-preset="settings"]')).toBeVisible();
+      await expect(surface).toBeVisible();
+      await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
+      await expect(surface.locator(`.roster-row[data-member-id="${memberId}"]`)).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator('[data-settings-tab="project-manager"]')).toHaveCount(0);
     };
-    await openSettings();
-    const panel = page.locator('.workspace-window[data-preset="settings"] [data-settings-panel="project-manager"]');
-    const speed = panel.locator('[data-role="pm-speed-select"]');
-    await expect(speed).toBeVisible();
-    await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast", "Ultrafast"]);
-    for (const value of ["fast", "off", "ultrafast"]) {
-      await speed.selectOption(value);
-      await expect.poll(() => latestPmStatus(page)).toMatchObject({
-        configured_agent_id: "codex", configured_model: "gpt-6-astra",
-        configured_reasoning: "high", configured_codex_speed: value, is_running: false,
-      });
-      await expect(speed).toHaveValue(value);
-    }
     await page.reload();
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
+    // Navigation needs the current project's hydrated PM identity.
+    await expect.poll(() => latestPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId,
+      profile_revision: profileRevision, configured_agent_id: "codex", configured_model: "gpt-6-astra", configured_codex_speed: "ultrafast", is_running: false });
     await openSettings();
     await expect(speed).toHaveValue("ultrafast");
-    await expect.poll(() => latestPmStatus(page)).toMatchObject({
-      configured_agent_id: "codex", configured_model: "gpt-6-astra",
-      configured_reasoning: "high", configured_codex_speed: "ultrafast", is_running: false,
-    });
-    // Selecting Claude must never offer the Codex-only tier.
-    await panel.locator('[data-role="pm-agent-select"]').selectOption("claude");
+    await expect(detail.locator('[data-member-tuning-field="agent_id"]')).toHaveValue("codex");
+    await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("gpt-6-astra");
+    await expect(detail.locator('[data-trait="reasoning_level"]')).toHaveValue("high");
+    await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
+    // The same shared editor keeps the Codex-only tier out of Claude's choices.
+    await saveProfile("agent_id", "claude");
     await expect(speed.locator('option[value="ultrafast"]')).toHaveCount(0);
     await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
+    expect((await latestPmStatus(page)).configured_codex_speed ?? null).toBeNull();
+    expect(pmEditorRequests.filter(request => ["open_pm_agent", "restart_pm_agent"].includes(request.kind))).toEqual([]);
   });
+
 });
 
 async function latestPmStatus(page: Page) {

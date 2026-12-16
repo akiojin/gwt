@@ -36,7 +36,7 @@ fn structured_reports_preserve_details_and_replay_suppress_or_report_material_ch
     );
     let mut tick = submission("next-tick", 1);
     tick.events[0].summary.result = "Reworded observation".into();
-    tick.events[0].observed_at = Some(Utc::now());
+    tick.events[0].observed_at = Some(UtcTimestamp::now());
     assert!(post_submission(&repo, &tick).unwrap().reports.is_empty());
     assert_eq!(load_reports(&repo).unwrap().len(), 1);
     tick.request_id = "fatal".into();
@@ -155,6 +155,18 @@ fn structured_journal_preserves_legacy_and_refuses_old_readers_or_torn_unknown_r
         }
         let damaged = [before.clone(), format!("{}\n", entry).into_bytes()].concat();
         fs::write(reports_path(&repo), &damaged).unwrap();
+        if phase == "hash" {
+            // Issue #8602 (ruling 54): a digest mismatch is skipped visibly and
+            // its bytes stay in the journal.
+            let journal = load_report_journal(&repo).unwrap();
+            assert_eq!(journal.unreadable.len(), 1, "{phase}");
+            assert_eq!(
+                journal.unreadable[0].reason,
+                UnreadableReason::DigestMismatch
+            );
+            assert_eq!(fs::read(reports_path(&repo)).unwrap(), damaged);
+            continue;
+        }
         assert!(load_reports(&repo).is_err(), "{phase}");
         assert!(
             post_submission(&repo, &submission("second", 1)).is_err(),
@@ -375,7 +387,7 @@ fn structured_decisions_and_corrections_are_material_but_internal_actions_still_
     batch.request_id = "same-freshness-next-tick".into();
     batch.events[0].expected_revision = 2;
     batch.events[0].summary.result = "Only the freshness wording changed".into();
-    batch.events[0].observed_at = Some(Utc::now());
+    batch.events[0].observed_at = Some(UtcTimestamp::now());
     assert!(post_submission(&repo, &batch).unwrap().reports.is_empty());
 }
 
@@ -423,4 +435,80 @@ fn journal_transaction_rolls_back_partial_sync_and_readback_failures() {
     }
     drop(file);
     assert_eq!(load_report_journal(&repo).unwrap().receipts.len(), 1);
+}
+
+/// Issue #8602 (ruling 54, option a): a v2 line whose payload no longer
+/// matches its digest is skipped, a later line that cannot replay because it
+/// builds on that line is skipped too, both stay visible with their line
+/// numbers, and the rest of the journal (and new appends) keep working.
+#[test]
+fn digest_mismatch_lines_and_their_dependents_are_skipped_visibly() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let repo = home.path().join("repo");
+    post_submission(&repo, &submission("a", 0)).unwrap();
+    let mut fatal = submission("b", 1);
+    fatal.events[0].state.severity = ReportSeverity::Fatal;
+    post_submission(&repo, &fatal).unwrap();
+    let mut other = submission("c", 0);
+    other.events[0].episode_id = "incident-2".into();
+    let kept = post_submission(&repo, &other).unwrap();
+
+    let path = reports_path(&repo);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    assert!(lines[0].contains("Original failure remains unresolved."));
+    lines[0] = lines[0].replace(
+        "Original failure remains unresolved.",
+        "Edited after the write.",
+    );
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    let journal = load_report_journal(&repo).unwrap();
+    assert_eq!(
+        journal.unreadable,
+        vec![
+            UnreadableLine {
+                line: 1,
+                reason: UnreadableReason::DigestMismatch,
+                depends_on: None
+            },
+            UnreadableLine {
+                line: 2,
+                reason: UnreadableReason::DependsOnUnreadable,
+                depends_on: Some(1)
+            },
+        ]
+    );
+    assert_eq!(
+        journal.receipts,
+        vec![kept.clone()],
+        "the independent line is replayed"
+    );
+    assert!(crate::decision_queue::sync_pm_report_decisions(&repo).is_ok());
+
+    // Writing resumes on top of the readable state; the skipped lines stay.
+    let resumed = post_submission(&repo, &submission("d", 0)).unwrap();
+    assert_eq!(resumed.decisions[0].revision, 1);
+    let journal = load_report_journal(&repo).unwrap();
+    assert_eq!(journal.unreadable.len(), 2);
+    assert_eq!(journal.receipts, vec![kept, resumed]);
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .starts_with(&(lines.join("\n") + "\n")));
+}
+
+/// A replay failure that does not build on a skipped line still fails the
+/// whole read, as before.
+#[test]
+fn an_independent_replay_failure_still_fails_the_journal() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let repo = home.path().join("repo");
+    post_submission(&repo, &submission("a", 0)).unwrap();
+    let path = reports_path(&repo);
+    let line = fs::read_to_string(&path).unwrap();
+    // The same request twice is a replay failure with no skipped line before it.
+    fs::write(&path, format!("{line}{line}")).unwrap();
+    assert!(load_report_journal(&repo).is_err());
 }

@@ -20,8 +20,8 @@ test.describe("Issue #5351 cross-project update drain", () => {
       for (const prefs of fixture.preferences) {
         const state = JSON.parse(await readFile(prefs, "utf8"));
         expect(state.enabled).toBe(false);
-        expect(JSON.parse(await readFile(join(prefs, "../pm.json"), "utf8")).settings.auto_start).toBe(false);
       }
+      expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       expect(new URL(BASE).origin).toBe(new URL((await readFile(join(CHECK_HOME, "url.txt"), "utf8")).trim()).origin);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));

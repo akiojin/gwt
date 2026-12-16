@@ -2,15 +2,17 @@
 
 Use the existing build lifecycle JSON operations for Issue-backed work.
 The operation names and state file remain compatibility surfaces. The `spec`
-parameter carries the owner Issue number; it does not require a `gwt-spec`
-label. Keep that same number throughout the lifecycle.
+parameter carries the owner Issue number; it does not require a SPEC
+header. Keep that same number throughout the lifecycle.
 
 - `build.start` with `params.spec:<n>` for every Issue owner, including plain
   Issues in direct mode.
 - `build.phase` with the same `params.spec:<n>` and
   `params.label:"red"|"green"|"refactor"|"verify"|"pr"` at each TDD milestone.
-- `build.complete` with the same `params.spec:<n>` only after verification
-  passed and the Ready PR Gate is satisfied for a releaseable slice.
+- `build.complete` with the same `params.spec:<n>` and the delivered PR as
+  `params.pr:<number>` only after verification passed and the Ready PR Gate is
+  satisfied for a releaseable slice. Without `params.pr`, a head branch with
+  100 or more PRs is refused as a possibly truncated candidate list.
 - `build.abort` with the same `params.spec:<n>` and a concrete `params.reason`
   when implementation cannot proceed.
 

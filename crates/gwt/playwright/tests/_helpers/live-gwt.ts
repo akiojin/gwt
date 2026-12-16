@@ -1,11 +1,15 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page, TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 
 type LiveGwtOptions = {
   enableTestBridge?: boolean;
-  /** Issue #4538: stay on the Hub (`/`) instead of a Project route. */
+  /**
+   * Issue #4538: stay on the page at `/` instead of a Project route.
+   * Issue #7639: that page opens on Home; this opens its Projects view, the
+   * picker these specs drive.
+   */
   hub?: boolean;
   /** Issue #4538: open this Project route (`/p/<key>`) explicitly. */
   projectKey?: string;
@@ -112,13 +116,12 @@ export async function installLiveGwtInitScript(
       (window as any).__gwtPlaywrightMessages = [];
       (window as any).__gwtPlaywrightMessageSequence = 0;
       const NativeWebSocket = window.WebSocket;
-      window.WebSocket = new Proxy(NativeWebSocket, {
-        construct(Target, args) {
-          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
-          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
-          socket.addEventListener("message", (event) => {
+      // Issue #8121: a spliced projection frame arrives as binary; the page
+      // rebuilds its text and reports it here.
+      const record = (data: unknown) => {
+            if (typeof data !== "string") return;
             try {
-              const payload = JSON.parse(String(event.data));
+              const payload = JSON.parse(data);
               const sequence = ((window as any).__gwtPlaywrightMessageSequence as number) + 1;
               (window as any).__gwtPlaywrightMessageSequence = sequence;
               const messages = (window as any).__gwtPlaywrightMessages as Array<{
@@ -126,11 +129,20 @@ export async function installLiveGwtInitScript(
                 payload: unknown;
               }>;
               messages.push({ sequence, payload });
+              // The buffer below is bounded, so a burst of terminal frames can
+              // evict the newest workspace snapshot; keep it addressable.
+              if (payload?.kind === "workspace_state") (window as any).__gwtPlaywrightWorkspaceState = payload;
               if (messages.length > 256) messages.splice(0, messages.length - 256);
             } catch {
               /* non-JSON backend frames are irrelevant to the test bridge */
             }
-          });
+      };
+      (window as any).__gwtPlaywrightRecordFrame = record;
+      window.WebSocket = new Proxy(NativeWebSocket, {
+        construct(Target, args) {
+          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
+          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
+          socket.addEventListener("message", (event) => record(event.data));
           return socket;
         },
       });
@@ -222,6 +234,13 @@ export function liveGwtProjectUrl(base: string, projectKey: string): string {
   return new URL(`/p/${projectKey}`, base).toString();
 }
 
+/** Issue #7639: the Projects view (the picker) of the page at `/`. */
+export function liveGwtProjectsUrl(base: string): string {
+  const url = new URL(base);
+  if (!url.searchParams.has("action")) url.searchParams.set("view", "projects");
+  return url.toString();
+}
+
 /**
  * Issue #4538: `/` is the Hub and the workspace lives at `/p/<key>`. A root
  * `base` resolves to the requested Project, else the first open Project,
@@ -232,7 +251,8 @@ export async function liveGwtRouteUrl(
   base: string,
   options: LiveGwtOptions = {},
 ): Promise<string> {
-  if (options.hub || PROJECT_ROUTE.test(new URL(base).pathname)) return base;
+  if (PROJECT_ROUTE.test(new URL(base).pathname)) return base;
+  if (options.hub) return liveGwtProjectsUrl(base);
   if (options.projectKey) return liveGwtProjectUrl(base, options.projectKey);
   const catalog = await readLiveHubCatalog(page, base);
   const key = catalog.projects[0]?.project_key
@@ -316,114 +336,54 @@ export async function sendLiveGwtEvent(page: Page, payload: unknown): Promise<vo
   }, payload);
 }
 
-export type LiveLaunchWizardFixture = {
-  windowId: string;
-  createdWorkWindow: boolean;
-  cleanup: () => Promise<void>;
-};
-
-const LIVE_WORK_SURFACE_SELECTOR = [
-  '.workspace-window[data-preset="issue"]',
-  '.workspace-window[data-preset="work"]',
-  '.workspace-window[data-preset="branches"]',
-].join(", ");
+// Issue #8553: the Hub creates the device's dedicated PM. Reopening setup
+// must reuse it across projects and must never promote a regular worker.
+export async function openLiveDedicatedPm(page: Page, name: string): Promise<string> {
+  const hub = await page.context().newPage();
+  const errors: string[] = [];
+  hub.on("pageerror", error => errors.push(error.message));
+  hub.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  try {
+    await hub.goto(new URL("/?view=setup&step=pm", page.url()).href);
+    const setup = hub.locator("[data-setup]");
+    await expect(setup.locator("[data-setup-pm]")).toBeVisible();
+    await expect(setup.locator(".gwt-setup__status")).toBeEmpty();
+    const field = setup.locator("[data-setup-pm-name]");
+    if (await field.isVisible()) {
+      await field.fill(name);
+      await setup.locator("[data-setup-next]").click();
+      await expect(setup.locator("[data-setup-open-folder]")).toBeVisible();
+    }
+  } finally {
+    await hub.close();
+  }
+  expect(errors).toEqual([]);
+  await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
+  const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+  const pm = surface.locator(".roster-fixed-pm .roster-row");
+  await expect(pm).toHaveCount(1);
+  await pm.click();
+  await expect(surface.locator('[data-action="select-pm"]')).toHaveCount(0);
+  await expect(surface.locator('[data-member-tuning-field="reasoning"]')).toHaveCount(0);
+  await expect(surface.locator("[data-pm-badge]")).toBeVisible();
+  return (await pm.getAttribute("data-member-id"))!;
+}
 
 /**
- * Open the normal branch Launch Wizard through the active project's
- * canonical Issues/legacy Work singleton. An existing user window is reused
- * and never owned by this helper. If none is visible, the helper requests a
- * persisted Work window; the backend may create one or reveal an existing
- * singleton. Cleanup closes the returned window only when its id did not exist
- * before that request. Neither path creates a branch, worktree, or agent
- * process.
+ * Open the normal branch Launch Wizard for the active project. It uses the
+ * route that addresses no window, so it works whichever window is frontmost
+ * and against backends that still refuse `open_launch_wizard` from an Issues
+ * window (fixed in Issue #7768). No window, branch, worktree, or agent process
+ * is created, so there is nothing to clean up afterwards.
  */
 export async function openLiveLaunchWizardForBranch(
   page: Page,
   branchName = process.env.GWT_PLAYWRIGHT_BRANCH_NAME ?? "develop",
-): Promise<LiveLaunchWizardFixture> {
-  const preexistingWorkSurfaceIds = await liveWorkSurfaceIds(page);
-  let id = await topmostLiveWorkSurfaceId(page);
-  if (!id) {
-    await sendLiveGwtEvent(page, {
-      kind: "create_window",
-      preset: "work",
-      bounds: { x: 96, y: 96, width: 880, height: 520 },
-    });
-    id = await page
-      .waitForFunction((selector) => {
-        const nodes = Array.from(document.querySelectorAll(selector))
-          .filter((node) => !(node as HTMLElement).hidden);
-        const topmost = nodes.sort((left, right) => {
-          const leftZ =
-            Number.parseInt((left as HTMLElement).style.zIndex || "0", 10) || 0;
-          const rightZ =
-            Number.parseInt((right as HTMLElement).style.zIndex || "0", 10) || 0;
-          return rightZ - leftZ;
-        })[0] as HTMLElement | undefined;
-        return topmost?.dataset.id || "";
-      }, LIVE_WORK_SURFACE_SELECTOR)
-      .then((handle) => handle.jsonValue());
-  }
-  if (!id) throw new Error("Work window fixture did not materialize");
-  const createdWorkWindow = !preexistingWorkSurfaceIds.has(id);
-
+): Promise<void> {
   await sendLiveGwtEvent(page, {
-    kind: "open_launch_wizard",
-    id,
+    kind: "open_active_work_launch_wizard",
     branch_name: branchName,
-  });
-
-  let cleaned = false;
-  return {
-    windowId: id,
-    createdWorkWindow,
-    cleanup: async () => {
-      if (!createdWorkWindow || cleaned) return;
-      const stillExists = await page
-        .locator(LIVE_WORK_SURFACE_SELECTOR)
-        .evaluateAll(
-          (nodes, windowId) =>
-            nodes.some((node) => (node as HTMLElement).dataset.id === windowId),
-          id,
-        );
-      if (!stillExists) {
-        cleaned = true;
-        return;
-      }
-      await sendLiveGwtEvent(page, { kind: "close_window", id });
-      await page.waitForFunction(
-        ({ selector, windowId }) =>
-          !Array.from(document.querySelectorAll(selector))
-            .some((node) => (node as HTMLElement).dataset.id === windowId),
-        { selector: LIVE_WORK_SURFACE_SELECTOR, windowId: id },
-      );
-      cleaned = true;
-    },
-  };
-}
-
-async function liveWorkSurfaceIds(page: Page): Promise<Set<string>> {
-  const ids = await page.locator(LIVE_WORK_SURFACE_SELECTOR).evaluateAll((nodes) =>
-    nodes.flatMap((node) => {
-      const id = (node as HTMLElement).dataset.id;
-      return id ? [id] : [];
-    }),
-  );
-  return new Set(ids);
-}
-
-async function topmostLiveWorkSurfaceId(page: Page): Promise<string | null> {
-  return page.locator(LIVE_WORK_SURFACE_SELECTOR).evaluateAll((nodes) => {
-    const topmost = [...nodes]
-      .filter((node) => !(node as HTMLElement).hidden)
-      .sort((left, right) => {
-        const leftZ =
-          Number.parseInt((left as HTMLElement).style.zIndex || "0", 10) || 0;
-        const rightZ =
-          Number.parseInt((right as HTMLElement).style.zIndex || "0", 10) || 0;
-        return rightZ - leftZ;
-      })[0] as HTMLElement | undefined;
-    return topmost?.dataset.id || null;
+    linked_issue_number: null,
   });
 }
 

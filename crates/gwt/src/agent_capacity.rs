@@ -497,6 +497,28 @@ fn read_snapshot(path: &Path) -> io::Result<MachineCapacitySnapshot> {
     serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
 }
 
+fn read_current_machine_snapshot() -> io::Result<Option<MachineCapacitySnapshot>> {
+    let snapshot = match read_snapshot(&snapshot_path()) {
+        Ok(snapshot) => snapshot,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let now = epoch_seconds();
+    let current = fresh(snapshot.observed_at, snapshot.expires_at, now)
+        && now.saturating_sub(snapshot.observed_at) < SNAPSHOT_TTL_SECS;
+    Ok(current.then_some(snapshot))
+}
+
+/// Get the measured machine ceiling. Admission checks current live identities
+/// under the spawn lock because processes may have started since this sample.
+pub(crate) fn fresh_machine_budget() -> Option<usize> {
+    read_current_machine_snapshot()
+        .ok()
+        .flatten()
+        .filter(|snapshot| snapshot.inventory.uncertainties.is_empty())
+        .and_then(|snapshot| snapshot.machine_budget)
+}
+
 fn fresh(observed_at: u64, expires_at: u64, now: u64) -> bool {
     observed_at <= now && now < expires_at
 }
@@ -957,11 +979,12 @@ impl RuntimeProbe {
             })
             .map(sysinfo::Process::pid)
             .collect::<Vec<_>>();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             // Session liveness needs fresh identities for every process; CPU
             // counters are consumed only for GUI roots. On Windows, sampling
-            // every unrelated process repeats GetSystemTimes for each one.
+            // every unrelated process repeats GetSystemTimes for each one; on
+            // macOS it copies each one's argument block (Issue #8121).
             system.refresh_processes_specifics(
                 sysinfo::ProcessesToUpdate::Some(&gui_pids),
                 true,
@@ -988,6 +1011,8 @@ impl RuntimeProbe {
             .last_cpu_sample
             .is_some_and(|sample| sample.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let sampled = cpu_baseline_ready(&self.gui_identities, &current_gui, elapsed);
+        let same_gui_fresh = previous.gui_identities == current_gui
+            && fresh(previous.observed_at, previous.expires_at, now);
         let cpu = if gui.is_empty() {
             Some(0)
         } else if sampled {
@@ -995,12 +1020,13 @@ impl RuntimeProbe {
                 .iter()
                 .map(|process| f64::from(process.cpu_usage()) * 10.0)
                 .sum::<f64>();
-            millicores
-                .is_finite()
-                .then(|| millicores.max(0.0).ceil() as u64)
-        } else if previous.gui_identities == current_gui
-            && fresh(previous.observed_at, previous.expires_at, now)
-        {
+            millicores.is_finite().then(|| {
+                smoothed_gui_cpu(
+                    previous.gui_cpu_millicores.filter(|_| same_gui_fresh),
+                    millicores.max(0.0).ceil() as u64,
+                )
+            })
+        } else if same_gui_fresh {
             previous.gui_cpu_millicores
         } else {
             None
@@ -1050,6 +1076,22 @@ fn is_gui_process(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem.eq_ignore_ascii_case("gwt"))
+}
+
+/// Share of a GUI CPU rise applied per machine refresh (Issue #7922).
+const GUI_CPU_RISE_DIVISOR: u64 = 6;
+
+/// Issue #7922: the CPU budget is P cores minus GUI CPU, so a momentary GUI
+/// spike used to swing admission between 4 and 0 within minutes. A rise is
+/// absorbed over several refreshes (sustained load still converges in about
+/// two minutes); a fall applies at once so relief is never delayed.
+fn smoothed_gui_cpu(previous: Option<u64>, sample: u64) -> u64 {
+    match previous {
+        Some(previous) if sample > previous => {
+            previous + (sample - previous).div_ceil(GUI_CPU_RISE_DIVISOR)
+        }
+        _ => sample,
+    }
 }
 
 fn cpu_baseline_ready(
@@ -1309,10 +1351,7 @@ mod tests {
         let mut walk = TargetWalk::new(path.to_path_buf());
         for _ in 0..100 {
             let mut budget = entry_budget;
-            if let Some(bytes) = walk
-                .advance(&mut budget, Instant::now() + Duration::from_secs(1))
-                .unwrap()
-            {
+            if let Some(bytes) = walk.advance_with(&mut budget, || false).unwrap() {
                 return Some(bytes);
             }
         }
@@ -1359,18 +1398,10 @@ mod tests {
         std::fs::write(temp.path().join("survivor"), [0_u8; 7]).unwrap();
         let mut walk = TargetWalk::new(temp.path().to_path_buf());
         while !walk.pending.contains(&removed) {
-            assert_eq!(
-                walk.advance(&mut 1, Instant::now() + Duration::from_secs(1))
-                    .unwrap(),
-                None
-            );
+            assert_eq!(walk.advance_with(&mut 1, || false).unwrap(), None);
         }
         std::fs::remove_dir_all(&removed).unwrap();
-        assert_eq!(
-            walk.advance(&mut 100, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
-            Some(7)
-        );
+        assert_eq!(walk.advance_with(&mut 100, || false).unwrap(), Some(7));
     }
 
     #[test]
@@ -1380,17 +1411,11 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("artifact"), [0_u8; 9]).unwrap();
         let mut walk = TargetWalk::new(root.clone());
-        assert_eq!(
-            walk.advance(&mut 2, Instant::now() + Duration::from_secs(1))
-                .unwrap(),
-            None
-        );
+        assert_eq!(walk.advance_with(&mut 2, || false).unwrap(), None);
         assert_eq!(walk.bytes, 9);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(
-            walk.advance(&mut 100, Instant::now() + Duration::from_secs(1))
-                .unwrap_err()
-                .kind(),
+            walk.advance_with(&mut 100, || false).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
     }
@@ -1861,8 +1886,46 @@ mod tests {
         }
     }
 
+    /// Issue #8121: between samples only the processes that started, were
+    /// replaced or exited are read again; the table still follows them.
     #[test]
-    #[cfg(windows)]
+    #[cfg(unix)]
+    fn machine_sampling_follows_processes_that_start_and_exit() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let mut probe = RuntimeProbe::default();
+        let sample = |probe: &mut RuntimeProbe| {
+            probe
+                .sample_machine(&MachineCapacitySnapshot::default(), epoch_seconds())
+                .unwrap();
+        };
+        sample(&mut probe);
+        let mut child = gwt_core::process::hidden_command("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = sysinfo::Pid::from_u32(child.id());
+        sample(&mut probe);
+        let listed = probe.system.as_ref().unwrap().process(pid);
+        assert_eq!(
+            listed.map(|process| process.name().to_os_string()),
+            Some("sleep".into()),
+            "a process started between samples is listed with its name"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        sample(&mut probe);
+        assert!(
+            probe.system.as_ref().unwrap().process(pid).is_none(),
+            "a process that exited between samples is dropped"
+        );
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
     fn machine_sampling_does_not_initialize_non_gui_cpu_counters() {
         let _lock = crate::env_test_lock()
             .lock()
@@ -1952,6 +2015,34 @@ mod tests {
         ));
         assert!(!cpu_baseline_ready(&prior, &prior, false));
         assert!(!cpu_baseline_ready(&BTreeSet::new(), &prior, true));
+    }
+
+    /// Issue #7922: one heavy GUI sample (5.26 cores on 6 P cores) used to
+    /// drop the CPU budget straight to 0 and back within minutes.
+    #[test]
+    fn gui_cpu_spike_is_damped_but_relief_applies_at_once() {
+        let budget = |gui| {
+            calculate(&Inputs {
+                cores: Some(6),
+                gui: Some(gui),
+                ..Inputs::default()
+            })
+            .constraints[0]
+                .capacity
+        };
+        let spiked = smoothed_gui_cpu(Some(1_000), 5_260);
+        assert!(spiked < 2_000, "a single spike must be damped: {spiked}");
+        assert!(budget(spiked) >= Some(4));
+        let mut sustained = Some(1_000);
+        for _ in 0..30 {
+            sustained = Some(smoothed_gui_cpu(sustained, 5_260));
+        }
+        assert!(
+            sustained.unwrap() >= 5_000,
+            "sustained load still converges"
+        );
+        assert_eq!(smoothed_gui_cpu(Some(5_000), 800), 800);
+        assert_eq!(smoothed_gui_cpu(None, 5_260), 5_260);
     }
 
     #[test]

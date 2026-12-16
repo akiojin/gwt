@@ -196,6 +196,7 @@ impl RunningGwt {
                 read_capture(&stdout_path),
                 running.stderr(),
             );
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(25));
         }
     }
@@ -265,6 +266,7 @@ fn terminate_child(child: &mut Child) {
             report_phase("shutdown", "exited on SIGTERM", started.elapsed());
             return;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let _ = child.kill();

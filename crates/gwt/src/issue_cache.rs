@@ -5,13 +5,13 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use gwt_core::{
     github_budget::{BudgetLedger, ThrottlePolicy},
     github_quota::GitHubQuota,
     paths::gwt_cache_dir,
     process_console::{capture_gh_blocking, SpawnOptions},
     repo_hash::{compute_repo_hash, RepoHash},
+    timestamp::UtcTimestamp,
 };
 use gwt_github::{
     cache::write_atomic,
@@ -23,13 +23,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const DETACHED_REPO_CACHE_DIR: &str = "__detached__";
-const SPEC_LABEL: &str = "gwt-spec";
-/// Substring that uniquely identifies a SPEC body header. We do not run the
-/// full regex here because callers only need to decide whether to fetch
-/// comments — a positive substring match is enough to trigger the comment
-/// fetch path. The actual structural parse still happens later in
-/// [`gwt_github::body::SpecBody::parse`].
-const SPEC_BODY_HEADER_MARKER: &str = "<!-- gwt-spec id=";
 const ISSUE_CACHE_REFRESH_META_FILE: &str = "refresh-meta.json";
 #[cfg(test)]
 const ISSUE_CACHE_REFRESH_LIMIT: &str = "1000";
@@ -552,9 +545,20 @@ fn sync_issue_cache_from_remote_with_page_cache(
     let cache = Cache::new(cache_root.to_path_buf());
     let ledger = BudgetLedger::global();
     let policy = ThrottlePolicy::current();
+    // Issue #8121: most listed Issues are unchanged. Decide that from the
+    // metadata file and the shared summary list, without opening the body,
+    // the comments, or the SPEC sections of every Issue on every scan.
+    let cached_bodies = cache.list_summaries().map_err(|err| err.to_string())?;
+    let cached_bodies = cached_bodies
+        .iter()
+        .map(|summary| (summary.number, summary.body.as_str()))
+        .collect::<BTreeMap<_, _>>();
     for listed_snapshot in &snapshots {
         gwt_core::operation_deadline::ensure_remaining("Issue cache entry")
             .map_err(|error| error.to_string())?;
+        if listed_snapshot_needs_no_write(&cache, &cached_bodies, listed_snapshot, reuse_pages) {
+            continue;
+        }
         // A targeted read may be newer than a page retained by a failed scan.
         // Bind the comparison to this generation so a concurrent writer wins.
         let generation = cache
@@ -562,9 +566,9 @@ fn sync_issue_cache_from_remote_with_page_cache(
             .map_err(|error| error.to_string())?;
         let cached = cache.load_entry(listed_snapshot.number);
         if cached.as_ref().is_some_and(|entry| {
-            DateTime::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+            UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
                 .ok()
-                .zip(DateTime::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
+                .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
                 .is_some_and(|(cached, listed)| cached > listed)
         }) {
             continue;
@@ -576,7 +580,9 @@ fn sync_issue_cache_from_remote_with_page_cache(
             }) {
                 continue;
             }
-            if let Some(delay) = ledger.burst_wait(GitHubQuota::GraphQl, &policy, Utc::now()) {
+            if let Some(delay) =
+                ledger.burst_wait(GitHubQuota::GraphQl, &policy, UtcTimestamp::now())
+            {
                 if gwt_core::operation_deadline::ensure_remaining("issue cache pacing")
                     .map_err(|error| error.to_string())?
                     .is_some_and(|deadline| {
@@ -590,6 +596,14 @@ fn sync_issue_cache_from_remote_with_page_cache(
                     .map_err(|error| error.to_string())?;
             }
             fetch_issue_snapshot(repo_path, listed_snapshot.number)?
+        } else if reuse_pages
+            && generation.is_some()
+            && cached.is_some_and(|entry| entry.snapshot == *listed_snapshot)
+        {
+            // The monitor may revisit the same page. An identical plain Issue
+            // needs no new generation or durable writes. The queue census and
+            // the original page freshness still apply below.
+            continue;
         } else {
             listed_snapshot.clone()
         };
@@ -612,19 +626,23 @@ fn sync_issue_cache_from_remote_with_page_cache(
         })
         .map(|snapshot| snapshot.number)
         .collect::<BTreeSet<_>>();
-    for entry in cache.list_entries().map_err(|err| err.to_string())? {
-        let number = entry.snapshot.number;
+    // The census reads state and labels only, so the summary list suffices.
+    for entry in cache
+        .list_summaries()
+        .map_err(|err| err.to_string())?
+        .iter()
+    {
+        let number = IssueNumber(entry.number);
         let queued = queued_numbers.contains(&number);
         let queue_labeled = entry
-            .snapshot
             .labels
             .iter()
             .any(|label| label.eq_ignore_ascii_case("gwt-queued"));
         if queued {
-            if entry.snapshot.state == IssueState::Open && queue_labeled {
+            if entry.state == IssueState::Open && queue_labeled {
                 continue;
             }
-        } else if entry.snapshot.state != IssueState::Open || !queue_labeled {
+        } else if entry.state != IssueState::Open || !queue_labeled {
             continue;
         }
         // Read generation before reloading the entry. A writer between either
@@ -673,6 +691,46 @@ fn sync_issue_cache_from_remote_with_page_cache(
     }
     write_issue_cache_refresh_meta_at(cache_root, ISSUE_CACHE_TTL, fetched_at)?;
     Ok(())
+}
+
+/// Whether the refresh loop would leave this listed Issue untouched. Every
+/// `true` mirrors one of the loop's own `continue` decisions; `false` falls
+/// through to the full read, so an unreadable or racing entry stays correct.
+fn listed_snapshot_needs_no_write(
+    cache: &Cache,
+    cached_bodies: &BTreeMap<u64, &str>,
+    listed: &IssueSnapshot,
+    reuse_pages: bool,
+) -> bool {
+    let Some(cached_body) = cached_bodies.get(&listed.number.0) else {
+        return false;
+    };
+    let Some(meta) = cache.load_meta(listed.number) else {
+        return false;
+    };
+    if UtcTimestamp::parse_from_rfc3339(&meta.updated_at)
+        .ok()
+        .zip(UtcTimestamp::parse_from_rfc3339(&listed.updated_at.0).ok())
+        .is_some_and(|(cached, listed)| cached > listed)
+    {
+        return true;
+    }
+    if meta.updated_at != listed.updated_at.0 {
+        return false;
+    }
+    if is_spec_issue(listed) {
+        return meta.author_login.is_some();
+    }
+    reuse_pages
+        && meta.generation.is_some()
+        && meta.comment_ids.is_empty()
+        && listed.comments.is_empty()
+        && meta.number == listed.number.0
+        && meta.author_login == listed.author_login
+        && meta.title == listed.title
+        && meta.labels == listed.labels
+        && (meta.state == "closed") == (listed.state == IssueState::Closed)
+        && *cached_body == listed.body
 }
 
 /// Refresh exactly one Issue snapshot, including comments required by
@@ -749,20 +807,13 @@ pub fn issue_cache_has_entries(cache_root: &Path) -> bool {
     })
 }
 
-/// Decide whether an Issue should be fetched as a SPEC (with comments) during
-/// `sync_issue_cache_from_remote`. The label `gwt-spec` is the primary signal,
-/// but the body header is also authoritative — without this fallback, an
-/// Issue whose `gwt-spec` label has been removed (or was never applied) but
-/// whose body still carries section markers referencing comments would be
-/// cached without those comments, and the next [`gwt_github::cache::Cache::write_snapshot`]
-/// would fail with `MissingComment`.
+/// Section-managed Issues require the full comment snapshot.
 fn is_spec_issue(snapshot: &IssueSnapshot) -> bool {
-    snapshot.labels.iter().any(|label| label == SPEC_LABEL)
-        || snapshot.body.contains(SPEC_BODY_HEADER_MARKER)
+    gwt_github::body::is_spec_body(&snapshot.body)
 }
 
 fn gh_executable() -> std::ffi::OsString {
-    if let Some(path) = std::env::var_os("GWT_TEST_GH") {
+    if let Some(path) = gwt_core::env::var_os("GWT_TEST_GH") {
         return path;
     }
     std::ffi::OsString::from("gh")
@@ -780,13 +831,13 @@ fn read_issue_cache_refresh_meta(cache_root: &Path) -> Option<IssueCacheRefreshM
 
 #[cfg(test)]
 fn write_issue_cache_refresh_meta(cache_root: &Path, ttl: Duration) -> Result<(), String> {
-    write_issue_cache_refresh_meta_at(cache_root, ttl, Utc::now())
+    write_issue_cache_refresh_meta_at(cache_root, ttl, gwt_core::timestamp::UtcTimestamp::now())
 }
 
 fn write_issue_cache_refresh_meta_at(
     cache_root: &Path,
     ttl: Duration,
-    fetched_at: DateTime<Utc>,
+    fetched_at: UtcTimestamp,
 ) -> Result<(), String> {
     fs::create_dir_all(cache_root).map_err(|err| err.to_string())?;
     let ttl_minutes = std::cmp::max(1, ttl.as_secs() / 60);
@@ -799,7 +850,7 @@ fn write_issue_cache_refresh_meta_at(
 }
 
 fn issue_cache_refresh_is_stale(cache_root: &Path, ttl: Duration) -> bool {
-    issue_cache_refresh_status(cache_root, ttl, Utc::now()).stale
+    issue_cache_refresh_status(cache_root, ttl, gwt_core::timestamp::UtcTimestamp::now()).stale
 }
 
 /// Issue #4087 AC-1: the full-refresh cadence of `cache_root` at `now`. The
@@ -808,21 +859,17 @@ fn issue_cache_refresh_is_stale(cache_root: &Path, ttl: Duration) -> bool {
 pub fn issue_cache_refresh_status(
     cache_root: &Path,
     ttl: Duration,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> IssueCacheRefreshStatus {
     let ttl_minutes = std::cmp::max(1, ttl.as_secs() / 60);
     let meta = read_issue_cache_refresh_meta(cache_root);
     let last_full_refresh = meta.as_ref().map(|meta| meta.last_full_refresh.clone());
     let deadline = meta
         .as_ref()
-        .and_then(|meta| DateTime::parse_from_rfc3339(&meta.last_full_refresh).ok())
-        .map(|last| {
-            last.with_timezone(&Utc)
-                + chrono::Duration::from_std(ttl).unwrap_or_else(|_| chrono::Duration::zero())
-        });
+        .and_then(|meta| UtcTimestamp::parse_from_rfc3339(&meta.last_full_refresh).ok())
+        .map(|last| last + time::Duration::try_from(ttl).unwrap_or(time::Duration::ZERO));
     let stale_by_secs = deadline.and_then(|deadline| {
-        now.signed_duration_since(deadline)
-            .to_std()
+        Duration::try_from(now.signed_duration_since(deadline))
             .ok()
             .map(|overrun| overrun.as_secs())
     });
@@ -834,50 +881,6 @@ pub fn issue_cache_refresh_status(
         stale,
         stale_by_secs,
     }
-}
-
-/// SPEC-2017 US-8 — Apply label add / remove operations to a GitHub
-/// Issue via `gh issue edit`. The flags are passed in a single command
-/// so the API call is atomic; either all labels are written or none
-/// are. `labels_to_add` and `labels_to_remove` are deduplicated by the
-/// caller (`update_knowledge_phase`).
-pub(crate) fn write_issue_labels_via_gh(
-    repo_path: &Path,
-    issue_number: u64,
-    labels_to_add: &[String],
-    labels_to_remove: &[String],
-) -> Result<(), String> {
-    if labels_to_add.is_empty() && labels_to_remove.is_empty() {
-        return Ok(());
-    }
-    // Preserve the caller-facing unsandboxed-gh denial (Issue #3675 AC-2).
-    if let Some(detail) =
-        gwt_core::process_console::unsandboxed_gh_denial(&format!("gh issue edit #{issue_number}"))
-    {
-        return Err(format!("gh issue edit #{issue_number}: {detail}"));
-    }
-    let number = issue_number.to_string();
-    let mut args = vec!["issue", "edit", number.as_str()];
-    for label in labels_to_add {
-        args.extend(["--add-label", label]);
-    }
-    for label in labels_to_remove {
-        args.extend(["--remove-label", label]);
-    }
-    let label = format!("gh issue edit #{issue_number}");
-    let output = capture_gh_blocking(
-        gh_executable(),
-        &args,
-        SpawnOptions::new(&label).current_dir(gh_repo_cwd(repo_path)),
-    )
-    .map_err(|err| format!("{label}: {err}"))?;
-    if !output.success() {
-        return Err(format!(
-            "gh issue edit #{issue_number}: {}",
-            output.stderr.trim()
-        ));
-    }
-    Ok(())
 }
 
 /// Run one `gh` read for the Issue cache under the shared GitHub quota gate.
@@ -902,7 +905,7 @@ fn run_gh_issue_command_with_gate(
     }
     gwt_core::operation_deadline::ensure_remaining(label)
         .map_err(|error| format!("{label}: {error}"))?;
-    let now = chrono::Utc::now();
+    let now = UtcTimestamp::now();
     // Issue #3928 AC-1: the window another process persisted suppresses this
     // read too, so a restarted GUI cannot re-fire the resync into it.
     let ledger = BudgetLedger::global();
@@ -966,7 +969,7 @@ fn probe_rate_limit_payload(cwd: &Path) -> Option<String> {
     let payload = output.success().then_some(output.stdout)?;
     // Issue #3891: share the fresh primary window with every other process.
     if let Some(snapshot) =
-        gwt_core::github_budget::parse_rate_limit_probe_all(&payload, chrono::Utc::now())
+        gwt_core::github_budget::parse_rate_limit_probe_all(&payload, UtcTimestamp::now())
     {
         gwt_core::github_budget::BudgetLedger::global().record_probe(&snapshot);
     }
@@ -979,8 +982,8 @@ fn probe_rate_limit_payload(cwd: &Path) -> Option<String> {
 fn fetch_issue_list_snapshots(
     repo_path: &Path,
     page_cache: Option<&Path>,
-) -> Result<(Vec<IssueSnapshot>, DateTime<Utc>), String> {
-    let mut oldest_page = Utc::now();
+) -> Result<(Vec<IssueSnapshot>, UtcTimestamp), String> {
+    let mut oldest_page = gwt_core::timestamp::UtcTimestamp::now();
     let pages = gwt_git::gh_rest::read_pages_with(
         "repos/{owner}/{repo}/issues?state=all&sort=updated&direction=desc",
         |path| {
@@ -992,7 +995,7 @@ fn fetch_issue_list_snapshots(
             let (fetched_at, stdout) = gwt_git::gh_rest::cached_list_response_at_with(
                 cache_dir,
                 path,
-                Utc::now(),
+                gwt_core::timestamp::UtcTimestamp::now(),
                 ISSUE_CACHE_TTL.as_secs() as i64,
                 fetch,
             )?;
@@ -1053,6 +1056,73 @@ fn fetch_issue_snapshot(repo_path: &Path, number: IssueNumber) -> Result<IssueSn
     )?;
 
     parse_issue_snapshot(&stdout, number)
+}
+
+/// Read only the Issue fields needed for launch admission. Unlike cache
+/// ingestion, an absent or unrecognized state is insufficient to confirm Open.
+pub(crate) fn fetch_issue_state_for_launch(
+    repo_path: &Path,
+    number: u64,
+) -> Result<(IssueState, String), String> {
+    fn parse(response: &str) -> Result<(IssueState, String), String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct IssueRevision {
+            state: String,
+            updated_at: String,
+        }
+        let revision: IssueRevision = serde_json::from_str(response).map_err(|e| e.to_string())?;
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&revision.updated_at)
+            .map_err(|error| error.to_string())?;
+        let state = match revision.state.as_str() {
+            "OPEN" => IssueState::Open,
+            "CLOSED" => IssueState::Closed,
+            _ => return Err("unexpected GitHub Issue state".into()),
+        };
+        Ok((state, revision.updated_at))
+    }
+
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    if let Some(response) = gwt_core::test_support::gwt_home_override().and_then(|_| {
+        std::fs::read_to_string(issue_launch_readback_fixture_path(repo_path, number)).ok()
+    }) {
+        return parse(&response);
+    }
+
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + Duration::from_secs(5),
+    );
+    let (owner, repo) = crate::issue_monitor_worker::github_remote_owner_and_repo(repo_path)
+        .map_err(|error| error.to_string())?;
+    let response = run_gh_issue_command(
+        repo_path,
+        &[
+            "issue",
+            "view",
+            &number.to_string(),
+            "--repo",
+            &format!("{owner}/{repo}"),
+            "--json",
+            "state,updatedAt",
+        ],
+        "gh issue launch state",
+    )?;
+    parse(&response)
+}
+
+/// Give owner fixtures a live readback independent of their cached Issue.
+#[cfg(any(test, feature = "test-gh-guard"))]
+#[doc(hidden)]
+pub fn set_issue_launch_readback_fixture(root: &Path, number: u64, response: &str) {
+    let path = issue_launch_readback_fixture_path(root, number);
+    std::fs::create_dir_all(path.parent().expect("fixture parent")).unwrap();
+    std::fs::write(path, response).unwrap();
+}
+
+#[cfg(any(test, feature = "test-gh-guard"))]
+fn issue_launch_readback_fixture_path(root: &Path, number: u64) -> PathBuf {
+    crate::issue_monitor_prefs_path_for_repo_path(root)
+        .with_file_name(format!("fixture-issue-{number}-readback.json"))
 }
 
 fn parse_issue_state(value: Option<&str>) -> IssueState {
@@ -1190,8 +1260,6 @@ fn issue_list_snapshots(rows: &[Value]) -> Vec<IssueSnapshot> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(target_os = "windows", unix))]
-    use std::env;
     use std::fs;
 
     use super::*;
@@ -1282,7 +1350,7 @@ mod tests {
         );
     }
 
-    fn clear_gh_sandbox_markers() -> Vec<gwt_core::test_support::ScopedEnvVar> {
+    fn clear_gh_sandbox_markers() -> Vec<gwt_core::test_support::ScopedEnvOverride> {
         [
             "GWT_TEST_GH_SANDBOX",
             "GWT_TEST_GH",
@@ -1290,7 +1358,7 @@ mod tests {
             "GWT_ALLOW_REAL_GH",
         ]
         .into_iter()
-        .map(gwt_core::test_support::ScopedEnvVar::unset)
+        .map(gwt_core::test_support::ScopedEnvOverride::unset)
         .collect()
     }
 
@@ -1330,8 +1398,12 @@ mod tests {
         let _markers = clear_gh_sandbox_markers();
         let temp = tempdir().expect("tempdir");
 
-        let error = write_issue_labels_via_gh(temp.path(), 42, &["bug".to_string()], &[])
-            .expect_err("an unsandboxed gh label write must be refused in test builds");
+        let error = run_gh_issue_command(
+            temp.path(),
+            &["issue", "edit", "42", "--add-label", "bug"],
+            "label write",
+        )
+        .expect_err("an unsandboxed gh label write must be refused in test builds");
 
         assert!(
             error.contains(gwt_core::process_console::REAL_GH_BLOCKED_ERROR_CODE),
@@ -1485,9 +1557,9 @@ echo [{"number":8,"title":"older open issue","state":"open","updated_at":"2026-1
 "#,
         )
         .unwrap();
-        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", &fake);
-        let _log = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_CALLS", &log);
-        let _mode = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_MODE", "fail");
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake);
+        let _log = gwt_core::test_support::ScopedEnvOverride::set("GWT_5730_CALLS", &log);
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("GWT_5730_MODE", "fail");
         for refresh in [
             sync_issue_cache_from_remote_for_monitor(temp.path(), &cache_root),
             sync_issue_cache_from_remote_if_stale(temp.path(), &cache_root, ISSUE_CACHE_TTL)
@@ -1510,7 +1582,7 @@ echo [{"number":8,"title":"older open issue","state":"open","updated_at":"2026-1
         Cache::new(cache_root.clone())
             .write_snapshot(&authoritative)
             .unwrap();
-        let _success = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_MODE", "ok");
+        let _success = gwt_core::test_support::ScopedEnvOverride::set("GWT_5730_MODE", "ok");
         assert!(
             sync_issue_cache_from_remote_if_stale(temp.path(), &cache_root, ISSUE_CACHE_TTL)
                 .unwrap()
@@ -1551,7 +1623,7 @@ echo [{"number":8,"title":"older open issue","state":"open","updated_at":"2026-1
                 .count(),
             2
         );
-        let snapshot = BudgetLedger::global().snapshot(Utc::now());
+        let snapshot = BudgetLedger::global().snapshot(UtcTimestamp::now());
         let sources = &snapshot.local["core"].points_last_hour_by_source;
         for (caller, expected) in [("issue-cache.refresh", 2), ("issue-cache.queued-issues", 4)] {
             assert_eq!(
@@ -1606,10 +1678,9 @@ exit /b 0\r\n",
             .status()
             .expect("git init");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
-        env::set_var("FAKE_GH_MODE", "ok");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("FAKE_GH_MODE", "ok");
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("sync success");
         let cache = Cache::new(cache_root.clone());
         let entry = cache
@@ -1619,7 +1690,7 @@ exit /b 0\r\n",
         assert_eq!(entry.snapshot.body, "Body");
         assert_eq!(entry.snapshot.labels, vec!["bug".to_string()]);
 
-        env::set_var("FAKE_GH_MODE", "empty");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("FAKE_GH_MODE", "empty");
         sync_issue_cache_from_remote(&repo_path, &empty_cache_root).expect("empty sync succeeds");
         assert!(empty_cache_root.is_dir());
         let entries = fs::read_dir(&empty_cache_root)
@@ -1632,15 +1703,9 @@ exit /b 0\r\n",
             ISSUE_CACHE_REFRESH_META_FILE
         );
 
-        env::set_var("FAKE_GH_MODE", "fail");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("FAKE_GH_MODE", "fail");
         let err = sync_issue_cache_from_remote(&repo_path, &cache_root).unwrap_err();
         assert!(err.contains("gh api issues: gh api down"), "{err}");
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
-        env::remove_var("FAKE_GH_MODE");
     }
 
     #[cfg(target_os = "windows")]
@@ -1687,8 +1752,7 @@ exit /b 1\r\n",
             .status()
             .expect("git init");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("sync success");
         let cache = Cache::new(cache_root);
@@ -1704,11 +1768,6 @@ exit /b 1\r\n",
         );
         assert_eq!(entry.snapshot.comments.len(), 1);
         assert_eq!(entry.snapshot.comments[0].id, gwt_github::CommentId(700));
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
     }
 
     #[cfg(unix)]
@@ -1768,15 +1827,9 @@ exit 1\n",
             .status()
             .expect("git init");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let result = sync_issue_cache_from_remote(&repo_path, &cache_root);
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("sync should succeed when body header marks the issue as a spec");
 
@@ -1790,7 +1843,7 @@ exit 1\n",
                 .sections
                 .get(&gwt_github::SectionName("plan".to_string())),
             Some(&"Plan body for stripped".to_string()),
-            "plan section content from comment must be present even without gwt-spec label"
+            "plan section content from comment must be present even without SPEC header"
         );
         assert_eq!(entry.snapshot.comments.len(), 1);
         assert_eq!(entry.snapshot.comments[0].id, gwt_github::CommentId(777));
@@ -1829,7 +1882,7 @@ exit 1\n",
             <!-- artifact:spec BEGIN -->\\nSpec body\\n<!-- artifact:spec END -->\\n\\n\
             <!-- artifact:tasks BEGIN -->\\n- [ ] T-001\\n<!-- artifact:tasks END -->";
         let view_json = format!(
-            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
+            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
         );
         let fake_gh = repo_path.join("gh.cmd");
         fs::write(
@@ -1846,14 +1899,9 @@ exit /b 1\r\n"
         )
         .expect("write fake gh");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let result =
             refresh_issue_cache_entry_from_remote(&repo_path, &cache_root, IssueNumber(42));
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("targeted refresh succeeds");
         assert_eq!(
@@ -1914,7 +1962,7 @@ exit /b 1\r\n"
             <!-- artifact:spec BEGIN -->\\nSpec body\\n<!-- artifact:spec END -->\\n\\n\
             <!-- artifact:tasks BEGIN -->\\n- [ ] T-001\\n<!-- artifact:tasks END -->";
         let view_json = format!(
-            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
+            r#"{{"number":42,"title":"Targeted spec","body":"{body}","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"2026-08-05T10:00:00Z","comments":[{{"id":"IC_kwDOTest","url":"https://github.com/example/repo/issues/42#issuecomment-777","body":"<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->","createdAt":"2026-08-05T10:00:00Z"}}]}}"#,
         );
         let fake_gh = repo_path.join("fake-gh");
         fs::write(
@@ -1936,14 +1984,9 @@ exit 1\n",
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let result =
             refresh_issue_cache_entry_from_remote(&repo_path, &cache_root, IssueNumber(42));
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("targeted refresh succeeds");
         assert_eq!(
@@ -2042,15 +2085,9 @@ exit 1\n",
         )
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let result = sync_issue_cache_from_remote(&workspace_home, &cache_root);
-
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
 
         result.expect("workspace home sync should use child bare repo cwd");
         assert_eq!(
@@ -2098,7 +2135,9 @@ exit 1\n",
         );
 
         let stale_meta = IssueCacheRefreshMeta {
-            last_full_refresh: (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339(),
+            last_full_refresh: (gwt_core::timestamp::UtcTimestamp::now()
+                - time::Duration::minutes(30))
+            .to_rfc3339(),
             ttl_minutes: 15,
         };
         let bytes = serde_json::to_vec_pretty(&stale_meta).expect("serialize stale meta");
@@ -2117,7 +2156,7 @@ exit 1\n",
         let temp = tempdir().expect("tempdir");
         let cache_root = temp.path().join("cache");
         fs::create_dir_all(cache_root.join("7")).expect("create issue cache entry");
-        let now = Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
 
         let missing = issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, now);
         assert!(
@@ -2129,7 +2168,7 @@ exit 1\n",
         assert_eq!(missing.ttl_minutes, 15);
 
         let stale_meta = IssueCacheRefreshMeta {
-            last_full_refresh: (now - chrono::Duration::minutes(65)).to_rfc3339(),
+            last_full_refresh: (now - time::Duration::minutes(65)).to_rfc3339(),
             ttl_minutes: 15,
         };
         let bytes = serde_json::to_vec_pretty(&stale_meta).expect("serialize stale meta");
@@ -2144,7 +2183,11 @@ exit 1\n",
         assert_eq!(stale.stale_by_secs, Some(50 * 60));
 
         write_issue_cache_refresh_meta(&cache_root, ISSUE_CACHE_TTL).expect("write fresh meta");
-        let fresh = issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, Utc::now());
+        let fresh = issue_cache_refresh_status(
+            &cache_root,
+            ISSUE_CACHE_TTL,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
         assert!(!fresh.stale);
         assert_eq!(fresh.stale_by_secs, None);
         assert!(fresh.last_full_refresh.is_some());
@@ -2259,7 +2302,7 @@ exit 1\n",
             resource: "graphql".to_string(),
             limit: 5000,
             remaining: 0,
-            reset_at: chrono::Utc::now() + chrono::Duration::seconds(300),
+            reset_at: (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(300)),
         });
         gate
     }
@@ -2271,7 +2314,7 @@ exit 1\n",
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The quota-gate refusal under test sits behind the unsandboxed-gh
         // guard (Issue #3675); mark a sandbox so the gate stays reachable.
-        let _sandbox = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let temp = tempdir().expect("tempdir");
         let gate = exhausted_graphql_gate();
 
@@ -2311,7 +2354,7 @@ exit 1\n",
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let repo_path = temp.path().join("repo");
         fs::create_dir_all(&repo_path).expect("create repo path");
-        let reset_at = chrono::Utc::now() + chrono::Duration::seconds(420);
+        let reset_at = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(420);
         let fake_gh = repo_path.join("gh");
         fs::write(
             &fake_gh,
@@ -2332,8 +2375,7 @@ exit 1
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
 
-        let old_gh = env::var_os("GWT_TEST_GH");
-        env::set_var("GWT_TEST_GH", &fake_gh);
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let gate = gwt_core::github_quota::QuotaGate::default();
         let error = run_gh_issue_command_with_gate(
@@ -2344,11 +2386,6 @@ exit 1
         )
         .expect_err("a rate-limited gh call must fail");
 
-        match old_gh {
-            Some(value) => env::set_var("GWT_TEST_GH", value),
-            None => env::remove_var("GWT_TEST_GH"),
-        }
-
         // AC-1: identified as rate limiting, not as an opaque transport error.
         assert!(
             error.contains(gwt_core::github_quota::RATE_LIMITED_ERROR_CODE),
@@ -2356,10 +2393,7 @@ exit 1
         );
         // AC-2: the probed reset window, not a guess.
         assert!(
-            error.contains(&format!(
-                "reset_at={}",
-                reset_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            )),
+            error.contains(&format!("reset_at={}", reset_at.to_rfc3339_seconds())),
             "{error}"
         );
         // The original GitHub wording survives for humans.
@@ -2368,7 +2402,7 @@ exit 1
         assert!(gate
             .active_block(
                 gwt_core::github_quota::GitHubQuota::GraphQl,
-                chrono::Utc::now()
+                UtcTimestamp::now()
             )
             .is_some());
     }
@@ -2385,7 +2419,7 @@ mod rate_limit_tests {
 
     use gwt_core::github_budget::{BudgetLedger, ThrottlePolicy};
     use gwt_core::github_quota::{GitHubQuota, QuotaGate, RateLimitBlock, RATE_LIMITED_ERROR_CODE};
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use gwt_github::{Cache, IssueNumber};
     use tempfile::tempdir;
 
@@ -2408,14 +2442,14 @@ updated_43="${{FAKE_UPDATED_43:-{v1}}}"
 case "$1 $2" in
   "issue list" | "api repos/"*)
     if [ "$1" = "api" ]; then printf 'HTTP/2.0 200 OK\n\r\n'; fi
-    printf '[{{"author":{{"login":"OriginalCreator"}},"number":7,"title":"Plain","body":"Body","labels":[{{"name":"bug"}}],"state":"OPEN","url":"https://example.test/issues/7","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/42","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"%s"}}]\n' "$updated_43"
+    printf '[{{"author":{{"login":"OriginalCreator"}},"number":7,"title":"Plain","body":"Body","labels":[{{"name":"bug"}}],"state":"OPEN","url":"https://example.test/issues/7","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"<!-- gwt-spec id=42 version=1 -->Spec body 42","labels":[{{"name":"design"}}],"state":"OPEN","url":"https://example.test/issues/42","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"<!-- gwt-spec id=43 version=1 -->Spec body 43","labels":[{{"name":"design"}}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"%s"}}]\n' "$updated_43"
     exit 0
     ;;
   "issue view")
     if [ "$3" = "42" ]; then
-      printf '{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"{v1}","comments":[]}}\n'
+      printf '{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"<!-- gwt-spec id=42 version=1 -->Spec body 42","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"{v1}","comments":[]}}\n'
     else
-      printf '{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"%s","comments":[]}}\n' "$updated_43"
+      printf '{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"<!-- gwt-spec id=43 version=1 -->Spec body 43","labels":[{{"name":"design"}}],"state":"OPEN","updatedAt":"%s","comments":[]}}\n' "$updated_43"
     fi
     exit 0
     ;;
@@ -2461,12 +2495,12 @@ exit 1
             .collect()
     }
 
-    fn secondary_refusal(now: chrono::DateTime<chrono::Utc>) -> RateLimitBlock {
+    fn secondary_refusal(now: UtcTimestamp) -> RateLimitBlock {
         RateLimitBlock {
             resource: "graphql".to_string(),
             limit: 0,
             remaining: 0,
-            reset_at: now + chrono::Duration::seconds(60),
+            reset_at: (now + time::Duration::seconds(60)),
         }
     }
 
@@ -2501,11 +2535,11 @@ case "$2" in
     if [ "$page" -lt 11 ]; then
       printf 'Link: <https://api.github.com/repos/o/r/issues?state=open&labels=gwt-queued&per_page=100&page=%s>; rel="next"\r\n\r\n[]' "$((page + 1))"
     else
-      printf '\r\n[{{"number":42,"title":"Canonical queue row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}},{{"number":99,"title":"Beyond general list","state":"open","labels":[{{"name":"gwt-spec"}},{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}}]'
+      printf '\r\n[{{"number":42,"title":"Canonical queue row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}},{{"number":99,"title":"Beyond general list","state":"open","body":"<!-- gwt-spec id=99 version=1 -->","labels":[{{"name":"design"}},{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V2}"}}]'
     fi
     ;;
   *)
-    printf 'HTTP/2.0 200 OK\n\r\n[{{"number":7,"title":"Still open","state":"open","labels":[{{"name":"gwt-queued"}},{{"name":"bug"}},{{"name":"gwt-spec"}}],"updated_at":"{UPDATED_V1}"}},{{"number":42,"title":"Stale general row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V1}"}}]'
+    printf 'HTTP/2.0 200 OK\n\r\n[{{"number":7,"title":"Still open","state":"open","body":"<!-- gwt-spec id=7 version=1 -->","labels":[{{"name":"gwt-queued"}},{{"name":"bug"}},{{"name":"design"}}],"updated_at":"{UPDATED_V1}"}},{{"number":42,"title":"Stale general row","state":"open","labels":[{{"name":"gwt-queued"}}],"updated_at":"{UPDATED_V1}"}}]'
     ;;
 esac
 "###
@@ -2522,11 +2556,12 @@ esac
         let repo = temp.path().join("repo");
         git_init(&repo);
         let cache_root = temp.path().join("cache");
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), false));
+        let _gh =
+            ScopedEnvOverride::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), false));
         let cache = Cache::new(cache_root.clone());
         for (number, labels, updated_at) in [
-            (7, vec!["bug", "gwt-spec", "gwt-queued"], UPDATED_V1),
-            (99, vec!["bug", "gwt-spec"], UPDATED_V2),
+            (7, vec!["bug", "design", "gwt-queued"], UPDATED_V1),
+            (99, vec!["bug", "design"], UPDATED_V2),
             (777, vec!["bug", "gwt-queued"], UPDATED_V1),
         ] {
             cache
@@ -2534,7 +2569,12 @@ esac
                     author_login: Some("OriginalCreator".into()),
                     number: IssueNumber(number),
                     title: format!("Cached {number}"),
-                    body: format!("Cached body {number}"),
+                    body: match number {
+                        7 | 99 => {
+                            format!("<!-- gwt-spec id={number} version=1 -->\nCached body {number}")
+                        }
+                        _ => format!("Cached body {number}"),
+                    },
                     state: if number == 99 {
                         IssueState::Closed
                     } else {
@@ -2552,8 +2592,11 @@ esac
         let queued = cache
             .load_entry(IssueNumber(99))
             .expect("11th label page reaches cache");
-        assert_eq!(queued.snapshot.labels, ["bug", "gwt-spec", "gwt-queued"]);
-        assert_eq!(queued.snapshot.body, "Cached body 99");
+        assert_eq!(queued.snapshot.labels, ["bug", "design", "gwt-queued"]);
+        assert_eq!(
+            queued.snapshot.body,
+            "<!-- gwt-spec id=99 version=1 -->\nCached body 99"
+        );
         assert_eq!(queued.snapshot.title, "Cached 99");
         assert_eq!(queued.snapshot.updated_at.0, UPDATED_V2);
         assert_eq!(queued.snapshot.state, IssueState::Open);
@@ -2561,9 +2604,9 @@ esac
         assert_eq!(current.snapshot.title, "Canonical queue row");
         let unqueued = cache.load_entry(IssueNumber(7)).unwrap();
         assert_eq!(unqueued.snapshot.state, IssueState::Open);
-        assert_eq!(unqueued.snapshot.labels, ["bug", "gwt-spec"]);
+        assert_eq!(unqueued.snapshot.labels, ["bug", "design"]);
         assert_eq!(
-            unqueued.snapshot.body, "Cached body 7",
+            unqueued.snapshot.body, "<!-- gwt-spec id=7 version=1 -->\nCached body 7",
             "matching SPEC skips the body refresh"
         );
         let outside_general = cache.load_entry(IssueNumber(777)).unwrap();
@@ -2573,7 +2616,14 @@ esac
         assert_eq!(outside_general.snapshot.updated_at.0, UPDATED_V1);
         assert_eq!(outside_general.snapshot.state, IssueState::Open);
         assert_eq!(cache.list_entries().unwrap().len(), 4);
-        assert!(!issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, Utc::now()).stale);
+        assert!(
+            !issue_cache_refresh_status(
+                &cache_root,
+                ISSUE_CACHE_TTL,
+                gwt_core::timestamp::UtcTimestamp::now()
+            )
+            .stale
+        );
     }
 
     #[test]
@@ -2603,7 +2653,8 @@ esac
         let meta = cache_root.join(ISSUE_CACHE_REFRESH_META_FILE);
         let old = r#"{"last_full_refresh":"2020-01-01T00:00:00Z","ttl_minutes":15}"#;
         fs::write(&meta, old).unwrap();
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), true));
+        let _gh =
+            ScopedEnvOverride::set("GWT_TEST_GH", write_queue_label_fake_gh(temp.path(), true));
 
         let error = sync_issue_cache_from_remote(&repo, &cache_root).unwrap_err();
 
@@ -2644,7 +2695,7 @@ esac
             "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]'\n",
         )
         .unwrap();
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
 
@@ -2662,10 +2713,10 @@ esac
         git_init(&repo);
         let log = temp.path().join("gh.log");
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let ledger = BudgetLedger::global();
         for _ in 0..ThrottlePolicy::default().burst_calls_per_minute {
-            ledger.record_spawn(GitHubQuota::GraphQl, Utc::now());
+            ledger.record_spawn(GitHubQuota::GraphQl, UtcTimestamp::now());
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             std::time::Instant::now() + Duration::from_secs(10),
@@ -2700,10 +2751,10 @@ esac
         let release = temp.path().join("release");
         let fake_gh = temp.path().join("fake-gh");
         gwt_core::test_support::write_executable_script(&fake_gh, &format!(
-            "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
+            "#!/bin/sh\necho $$ > '{}' || exit 1\nwhile [ ! -f '{}' ]; do :; done\nprintf 'HTTP/2.0 200 OK\\n\\r\\n[]\\n'\n",
             pid_file.display(), release.display(),
         )).expect("fake child");
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
         let ready_pid = pid_file.clone();
@@ -2712,13 +2763,16 @@ esac
             move || {
                 // Only bound fixture startup; the child deadline starts after
                 // readiness, so a loaded host cannot consume its budget.
-                let startup_deadline = std::time::Instant::now() + Duration::from_secs(15);
+                let hang_guard = gwt_core::deadline_budget::HANG_GUARD;
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the child's pid file decides readiness.
+                let startup_deadline = std::time::Instant::now() + hang_guard;
                 while fs::read_to_string(&ready_pid)
                     .ok()
                     .and_then(|pid| pid.trim().parse::<i32>().ok())
                     .is_none()
                 {
                     assert!(
+                        // test-hygiene: allow-wall-clock-deadline Hang guard only; the child's pid file decides readiness.
                         std::time::Instant::now() < startup_deadline,
                         "child startup"
                     );
@@ -2746,7 +2800,14 @@ esac
             .expect_err("an expired scan must not publish a generation");
         assert!(error.contains("deadline expired"), "{error}");
         assert_eq!(fs::read_to_string(meta).unwrap(), old);
-        assert!(issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, Utc::now()).stale);
+        assert!(
+            issue_cache_refresh_status(
+                &cache_root,
+                ISSUE_CACHE_TTL,
+                gwt_core::timestamp::UtcTimestamp::now()
+            )
+            .stale
+        );
         assert!(
             !issue_cache_has_entries(&cache_root),
             "no partial enumeration was published"
@@ -2760,7 +2821,7 @@ esac
         let _home = ScopedGwtHome::set(temp.path().join("home"));
         let log = temp.path().join("gh.log");
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
         let read = run_gh_issue_command_with_gate(
@@ -2771,8 +2832,12 @@ esac
         )
         .expect_err("expired read");
         assert!(read.contains("deadline expired"), "{read}");
-        let write = write_issue_labels_via_gh(temp.path(), 42, &["bug".into()], &[])
-            .expect_err("expired label write");
+        let write = run_gh_issue_command(
+            temp.path(),
+            &["issue", "edit", "42", "--add-label", "bug"],
+            "label write",
+        )
+        .expect_err("expired label write");
         assert!(write.contains("deadline expired"), "{write}");
         assert!(probe_rate_limit_payload(temp.path()).is_none());
         assert!(
@@ -2791,8 +2856,8 @@ esac
         let log = temp.path().join("gh.log");
         git_init(&repo_path);
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _updated = ScopedEnvVar::unset("FAKE_UPDATED_43");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _updated = ScopedEnvOverride::unset("FAKE_UPDATED_43");
 
         sync_issue_cache_from_remote(&repo_path, &cache_root).expect("first sync");
         assert_eq!(
@@ -2806,15 +2871,30 @@ esac
             "a cold cache views every SPEC once"
         );
 
+        let cache = Cache::new(cache_root.clone());
+        let plain_generation = cache.current_generation(IssueNumber(7)).unwrap().unwrap();
         fs::remove_file(&log).expect("reset log");
-        sync_issue_cache_from_remote(&repo_path, &cache_root).expect("second sync");
+        sync_issue_cache_from_remote_for_monitor(&repo_path, &cache_root).expect("second sync");
+        assert_eq!(
+            cache.current_generation(IssueNumber(7)).unwrap(),
+            Some(plain_generation),
+            "a monitor refresh with identical plain Issue data preserves its generation"
+        );
         assert_eq!(
             invocations(&log),
             vec![LIST_CALL, QUEUED_LIST_CALL],
             "unchanged SPECs cost two REST list calls and no views"
         );
 
-        let cache = Cache::new(cache_root.clone());
+        let meta_path = cache_root.join("7/meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta.as_object_mut().unwrap().remove("generation");
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        sync_issue_cache_from_remote_for_monitor(&repo_path, &cache_root)
+            .expect("upgrade legacy plain Issue");
+        assert!(cache.current_generation(IssueNumber(7)).unwrap().is_some());
+
         let mut legacy = cache.load_entry(IssueNumber(42)).unwrap().snapshot;
         legacy.author_login = None;
         cache.write_snapshot(&legacy).unwrap();
@@ -2836,7 +2916,7 @@ esac
         );
 
         fs::remove_file(&log).expect("reset log");
-        let _moved = ScopedEnvVar::set("FAKE_UPDATED_43", UPDATED_V2);
+        let _moved = ScopedEnvOverride::set("FAKE_UPDATED_43", UPDATED_V2);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             std::time::Instant::now() + Duration::from_secs(30),
         );
@@ -2862,13 +2942,13 @@ esac
         let log = temp.path().join("gh.log");
         git_init(&repo_path);
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _updated = ScopedEnvVar::unset("FAKE_UPDATED_43");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _updated = ScopedEnvOverride::unset("FAKE_UPDATED_43");
         // The Monitor scan (another process) just spent the whole per-minute
         // burst on the shared ledger.
         let ledger = BudgetLedger::global();
         let policy = ThrottlePolicy::default();
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         for _ in 0..policy.burst_calls_per_minute {
             ledger.record_spawn(GitHubQuota::GraphQl, now);
         }
@@ -2909,7 +2989,7 @@ esac
         let _home = ScopedGwtHome::set(temp.path().join("home"));
         let log = temp.path().join("gh.log");
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
 
@@ -2934,9 +3014,9 @@ esac
         let log = temp.path().join("gh.log");
         git_init(&repo_path);
         let fake_gh = write_fake_gh(temp.path(), &log);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         let ledger = BudgetLedger::global();
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         for _ in 0..ThrottlePolicy::current().burst_calls_per_minute {
             ledger.record_spawn(GitHubQuota::GraphQl, now);
         }
@@ -2964,10 +3044,10 @@ esac
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _sandbox = ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let temp = tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         BudgetLedger::global().record_block(&secondary_refusal(now), now);
 
         // A fresh process: nothing in the in-memory gate.

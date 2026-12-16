@@ -48,6 +48,6 @@ If `--mode` is omitted, defaults to `full`.
 
 ## Chain Suggestion
 
-- Called from `gwt-build-spec` Phase 3 (mode `full`).
+- Called from `gwt-execute` Phase 3 (mode `full`).
 - Called from `gwt-manage-pr` before PR create/update (mode `pre-pr`).
 - Called manually for ad-hoc verification.
