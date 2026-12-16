@@ -21,7 +21,9 @@ use crate::{
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
-    project_transport::{ClientHub, ClientProjectBinding, ClientQueue, ClientScope, DrainStep},
+    project_transport::{
+        ClientHub, ClientProjectBinding, ClientQueue, ClientScope, DrainStep, TransportState,
+    },
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
 
@@ -781,6 +783,62 @@ pub async fn drive_peer(
     hub.unregister(&client_id);
     peer.close();
     end
+}
+
+/// Starts authenticated sessions on the Host runtime. Their terminal input
+/// goes to the Host transport (`TransportState::send_mobile_input`), whose
+/// final dispatch reaches the pane. Clones share one stop signal.
+#[derive(Clone)]
+pub struct MobileSessionLauncher {
+    runtime: tokio::runtime::Handle,
+    transport: TransportState,
+    clients: ClientHub,
+    stop: watch::Receiver<bool>,
+    now: fn() -> u64,
+}
+
+impl MobileSessionLauncher {
+    /// `now` is the trusted Unix time for every authorization check.
+    pub fn new(
+        runtime: tokio::runtime::Handle,
+        transport: TransportState,
+        clients: ClientHub,
+        stop: watch::Receiver<bool>,
+        now: fn() -> u64,
+    ) -> Self {
+        Self {
+            runtime,
+            transport,
+            clients,
+            stop,
+            now,
+        }
+    }
+
+    /// Whether the Host stopped its sessions. A session launched afterwards
+    /// ends at once.
+    pub fn is_stopped(&self) -> bool {
+        // A dropped sender also stops every session.
+        *self.stop.borrow() || self.stop.has_changed().is_err()
+    }
+
+    /// Drive `session` until it ends, scoped to the panes `allows_pane`
+    /// admits.
+    pub fn launch(
+        &self,
+        session: MobileSession,
+        allows_pane: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> tokio::task::JoinHandle<MobileSessionEnd> {
+        let transport = self.transport.clone();
+        self.runtime.spawn(drive_peer(
+            session,
+            self.clients.clone(),
+            move |request| transport.send_mobile_input(request),
+            allows_pane,
+            self.now,
+            self.stop.clone(),
+        ))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
