@@ -1,13 +1,16 @@
 //! Command decoding, event scoping, and outbound framing for the mobile transport.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    mobile_connection::{AuthorizationError, MobileConnection},
+    mobile_connection::{AuthorizationError, MobileConnection, MobileInputRequest},
     mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
@@ -633,6 +636,68 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
             })
         }
     }
+}
+
+/// A received command admitted for this connection's Project and panes.
+pub enum MobileInbound {
+    /// Send the authorized Project snapshot again.
+    SnapshotResync,
+    /// Queue for the Host input path. Its sequence is consumed only by the
+    /// final dispatch, which repeats every authorization check.
+    TerminalInput(Arc<MobileInputRequest>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MobileCommandError {
+    #[error(transparent)]
+    Invalid(#[from] InvalidMobileCommand),
+    #[error("mobile command outside the authorized scope")]
+    Scope,
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+    #[error(transparent)]
+    Transport(#[from] HostWebRtcError),
+}
+
+/// Admit one frame received on `peer`'s DataChannel. The Host supplies the
+/// authenticated connection, the live client binding and ID, and the Project
+/// it authorized. A rejected frame creates no input request.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_command(
+    frame: &[u8],
+    binary: bool,
+    peer: &mut HostWebRtcPeer,
+    connection: &Arc<MobileConnection>,
+    client: &ClientProjectBinding,
+    client_id: &str,
+    project: &ProjectKey,
+    now: impl FnOnce() -> u64,
+    allows_pane: impl Fn(&str) -> bool,
+) -> Result<MobileInbound, MobileCommandError> {
+    let command = decode_command(frame, binary)?;
+    let binding = peer.peer_binding().ok_or(HostWebRtcError::Channel)?;
+    connection
+        .with_authorized_read(project, &binding, now, || {
+            Ok(client.while_current(project, || match command {
+                MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
+                MobileCommand::TerminalInput {
+                    window,
+                    data,
+                    sequence,
+                } => allows_pane(&window).then(|| {
+                    MobileInbound::TerminalInput(Arc::new(MobileInputRequest::new(
+                        connection.clone(),
+                        client_id.to_owned(),
+                        project.clone(),
+                        sequence,
+                        window,
+                        data,
+                    )))
+                }),
+            }))
+        })?
+        .flatten()
+        .ok_or(MobileCommandError::Scope)
 }
 
 #[cfg(test)]

@@ -1110,6 +1110,277 @@ mod tests {
             && frame["data_base64"] == "eA=="));
     }
 
+    #[test]
+    fn admits_received_commands_only_within_the_authorized_scope() {
+        use std::{
+            cell::Cell,
+            sync::{Arc, RwLock},
+        };
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{admit_command, MobileCommandError, MobileInbound},
+            project_transport::{ClientHub, ClientScope},
+        };
+
+        const NOW: u64 = 1_000_000;
+        const PANE: &str = "claude-1";
+        let input = |window: &str, sequence: &str| {
+            format!(
+                r#"{{"type":"terminal_input","window":"{window}","data":"ls\r","sequence":"{sequence}"}}"#
+            )
+        };
+        // Sent in order; each is admitted as the Host receives it.
+        let frames: Vec<(bool, String)> = vec![
+            (false, input(PANE, "0")),
+            (false, r#"{"type":"snapshot_resync"}"#.into()),
+            (false, input("other-pane", "1")),
+            (false, "{not json".into()),
+            (
+                false,
+                r#"{"type":"pane_send_input","id":"claude-1","data":"x"}"#.into(),
+            ),
+            (true, input(PANE, "1")),
+        ];
+
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let _queue = hub.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = hub.capture_project_binding("phone").unwrap();
+        let allows_pane = |id: &str| id == PANE;
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let browser_channel = Cell::new(None);
+        let mut connection = None;
+        let mut sent = false;
+        let mut admitted = Vec::new();
+        let finished = drive_with_browser_events(
+            &mut host,
+            &mut browser,
+            now,
+            |host, browser, host_output| {
+                if connection.is_none() {
+                    if !matches!(host_output, Output::Event(Event::ChannelOpen(_, _))) {
+                        return None;
+                    }
+                    let peer = host.peer_binding().unwrap();
+                    let session = {
+                        let mut auth = authorization.write().unwrap();
+                        auth.claim_reconnect(device.id(), host.connection_id, NOW)
+                            .unwrap();
+                        let challenge = auth
+                            .challenge_peer_bound(device.id(), &project, &peer, NOW)
+                            .unwrap();
+                        let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                        auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), NOW)
+                            .unwrap()
+                    };
+                    connection = Some(Arc::new(MobileConnection::new(
+                        authorization.clone(),
+                        session,
+                    )));
+                }
+                let connection = connection.as_ref().unwrap();
+                if !sent {
+                    if let Some(id) = browser_channel.get() {
+                        let mut channel = browser.channel(id).unwrap();
+                        for (binary, frame) in &frames {
+                            assert!(channel.write(*binary, frame.as_bytes()).unwrap());
+                        }
+                        sent = true;
+                    }
+                }
+                let Output::Event(Event::ChannelData(data)) = host_output else {
+                    return None;
+                };
+                let admit = |host: &mut HostWebRtcPeer, frame: &[u8], binary: bool| {
+                    admit_command(
+                        frame,
+                        binary,
+                        host,
+                        connection,
+                        &client,
+                        "phone",
+                        &project,
+                        || NOW,
+                        allows_pane,
+                    )
+                };
+                admitted.push(admit(host, &data.data, data.binary));
+                if admitted.len() < frames.len() {
+                    return None;
+                }
+
+                let valid = input(PANE, "1");
+                // A live client binding is required.
+                hub.unregister("phone");
+                assert!(matches!(
+                    admit(host, valid.as_bytes(), false),
+                    Err(MobileCommandError::Scope)
+                ));
+                // A revoked device is refused before its scope is examined.
+                authorization.write().unwrap().revoke(device.id()).unwrap();
+                assert!(matches!(
+                    admit(host, valid.as_bytes(), false),
+                    Err(MobileCommandError::Authorization(
+                        AuthorizationError::Revoked
+                    ))
+                ));
+                host.close();
+                assert!(matches!(
+                    admit(host, valid.as_bytes(), false),
+                    Err(MobileCommandError::Transport(HostWebRtcError::Channel))
+                ));
+                Some(())
+            },
+            |event| {
+                if let Event::ChannelOpen(id, _) = event {
+                    browser_channel.set(Some(id));
+                }
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(finished, Some(()), "the Host did not receive every frame");
+
+        let mut admitted = admitted.into_iter();
+        let Some(Ok(MobileInbound::TerminalInput(request))) = admitted.next() else {
+            panic!("the authorized terminal input was not admitted");
+        };
+        assert_eq!(request.client_id(), "phone");
+        assert_eq!(request.project(), &project);
+        assert_eq!(request.window_id(), PANE);
+        assert_eq!(request.data(), "ls\r");
+        assert!(matches!(
+            admitted.next(),
+            Some(Ok(MobileInbound::SnapshotResync))
+        ));
+        assert!(matches!(
+            admitted.next(),
+            Some(Err(MobileCommandError::Scope))
+        ));
+        for _ in 0..3 {
+            assert!(matches!(
+                admitted.next(),
+                Some(Err(MobileCommandError::Invalid(_)))
+            ));
+        }
+        assert!(admitted.next().is_none());
+    }
+
+    #[test]
+    fn admission_leaves_the_input_sequence_to_final_dispatch() {
+        use std::sync::{Arc, RwLock};
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{admit_command, MobileInbound},
+            project_transport::{ClientHub, ClientScope},
+        };
+
+        const NOW: u64 = 1_000_000;
+        let frame = br#"{"type":"terminal_input","window":"claude-1","data":"a","sequence":"0"}"#;
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let _queue = hub.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = hub.capture_project_binding("phone").unwrap();
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let requests = drive_until(&mut host, &mut browser, now, |host, _, output| {
+            if !matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                return None;
+            }
+            let peer = host.peer_binding().unwrap();
+            let session = {
+                let mut auth = authorization.write().unwrap();
+                auth.claim_reconnect(device.id(), host.connection_id, NOW)
+                    .unwrap();
+                let challenge = auth
+                    .challenge_peer_bound(device.id(), &project, &peer, NOW)
+                    .unwrap();
+                let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), NOW)
+                    .unwrap()
+            };
+            let connection = Arc::new(MobileConnection::new(authorization.clone(), session));
+            let mut admit = || match admit_command(
+                frame,
+                false,
+                host,
+                &connection,
+                &client,
+                "phone",
+                &project,
+                || NOW,
+                |id| id == "claude-1",
+            ) {
+                Ok(MobileInbound::TerminalInput(request)) => request,
+                _ => panic!("the terminal input was not admitted"),
+            };
+            // Admitting the same command twice consumes nothing.
+            Some((admit(), admit()))
+        })
+        .unwrap()
+        .expect("the data channel did not open");
+
+        let dispatch = |request: &crate::mobile_connection::MobileInputRequest| {
+            request.dispatch(
+                || Some(project.clone()),
+                || NOW,
+                |window, data| Ok((window.to_owned(), data.to_owned())),
+            )
+        };
+        assert_eq!(
+            dispatch(&requests.0),
+            Ok(("claude-1".to_owned(), "a".to_owned()))
+        );
+        assert_eq!(dispatch(&requests.1), Err(AuthorizationError::Replay));
+    }
+
     // A browser that heeds the Host answer cannot send an oversized frame, so
     // the oversized case drops the advertised limit from the answer it sees.
     fn send_frame(
