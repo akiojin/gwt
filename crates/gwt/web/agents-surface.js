@@ -136,6 +136,20 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
   const exactReview = target => !disposed && finite(activityModel.read().count) && liveReviews().find(review =>
     review.window_id === target?.window_id && review.session_id === target?.session_id && review.runtime_incarnation === target?.runtime_incarnation);
+  function exactPm(target) {
+    const { agents, count, snapshot } = activityModel.read();
+    return finite(count) && target && target.hostId === snapshot?.host_id && target.projectKey === snapshot?.project_key
+      && agents?.find(agent => agent.is_pm && agent.window_id === target.window_id
+        && agent.session_id === target.session_id && agent.runtime_incarnation === target.runtime_incarnation);
+  }
+  function selectPm(target) {
+    if (disposed || !exactPm(target)) return false;
+    sync();
+    const identity = element.querySelector(".roster-pm-identity");
+    if (identity.hidden || identity.dataset.sessionId !== target.session_id) return false;
+    identity.querySelector('[data-action="pm-terminal"]').focus();
+    return true;
+  }
   function selectReview(target) {
     if (!exactReview(target)) return false;
     if (tab !== "team") { tab = "team"; sync(); }
@@ -836,17 +850,25 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const roster = rosterModel.read(), activity = activityModel.read(), catalog = windowCatalogModel.read().catalog;
     const windows = (catalog.appState.tabs || []).filter(tab => !activity.snapshot?.project_key
       || tab.project_key === activity.snapshot.project_key).flatMap(tab => tab.workspace?.windows || []);
-    const pm = windows.find(window => window.is_pm && window.session_id && (
-      ["stopped", "error"].includes(window.status) || (activity.agents || []).some(assignment => assignment.is_pm
-        && assignment.window_id === window.id && assignment.session_id === window.session_id)
-    ));
+    const livePm = (activity.agents || []).find(agent => agent.is_pm && agent.session_id);
+    const currentPm = livePm && windows.find(window => window.is_pm && window.id === livePm.window_id
+      && window.session_id === livePm.session_id);
+    const pm = currentPm || windows.find(window => window.is_pm && window.session_id && ["stopped", "error"].includes(window.status));
     const identity = element.querySelector(".roster-pm-identity");
     identity.hidden = !pm;
+    identity.dataset.sessionId = currentPm?.session_id || "";
     const pmWait = identity.querySelector(".roster-pm-wait");
     const reason = pm && catalog.waitingDetails?.[pm.id];
     pmWait.hidden = !reason;
     pmWait.textContent = reason ? `Waiting for input · ${reason}` : "";
-    identity.querySelector('[data-action="pm-terminal"]').onclick = pm ? () => onOpenPmTerminal(pm.id, pm.session_id) : null;
+    const openPm = identity.querySelector('[data-action="pm-terminal"]');
+    if (currentPm) {
+      const target = { ...livePm, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key };
+      openPm.onclick = () => {
+        const current = exactPm(target);
+        if (current) onOpenWork(current);
+      };
+    } else openPm.onclick = pm ? () => onOpenPmTerminal(pm.id, pm.session_id) : null;
     identity.querySelector(".roster-pm-name").textContent = pm?.agent_name || (pm ? "Project Manager" : "");
     const schedule = scheduleState();
     if (submittedSnapshot && (schedule.error || schedule.snapshot !== submittedSnapshot)) submittedSnapshot = null;
@@ -921,5 +943,5 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

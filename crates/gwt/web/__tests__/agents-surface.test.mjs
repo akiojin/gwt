@@ -175,6 +175,11 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.ok(identity && !identity.hidden);
   assert.equal(identity.getAttribute("role"), "group");
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu");
+  const target = f.activityModel.read().agents[1];
+  assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
+  assert.equal(f.surface.selectPm(target), true);
+  identity.querySelector('[data-action="pm-terminal"]').click();
+  assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
   const waiting = waitingDetails => {
     f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, waitingDetails, version: catalog.version + 1 } }));
@@ -194,10 +199,13 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(f.surface.element.querySelector('.roster-row[aria-selected="true"]').dataset.memberId, "m1");
   withPm("Yuu updated"); f.flush();
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu updated");
+  const staleOpen = identity.querySelector('[data-action="pm-terminal"]').onclick;
   pm.status = "error";
   withPm("Yuu updated");
   f.activityModel.update(() => ({ count: 1, agents: [current] }));
   f.flush();
+  staleOpen();
+  assert.deepEqual(f.opened, [target], "a retired PM cannot reopen its old live terminal");
   assert.equal(identity.hidden, false, "an errored PM keeps its terminal action");
   pm.status = "running";
   withPm("Yuu updated");

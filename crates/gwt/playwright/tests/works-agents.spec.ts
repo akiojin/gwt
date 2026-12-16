@@ -442,6 +442,24 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
   });
 
+  test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const source = width === 1440 ? workRow(page, "pm-window") : full(page);
+      await source.getByRole("button", { name: "View Yuu in Agents" }).press("Enter");
+      const pm = roster(page).getByRole("group", { name: "Project Manager", exact: true });
+      await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
+      const open = pm.getByRole("button", { name: "Open PM terminal" });
+      await expect(open).toBeFocused();
+      await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
+      await open.press("Space");
+      await expect(main(page)).toHaveAttribute("data-surface", "works");
+      await expect(full(page).locator(".work-name")).toHaveText("Yuu");
+      await expect(full(page).locator('.works-terminal[data-window-id="pm-window"] .xterm')).toHaveCount(1);
+    }
+  });
+
   test("PM-first list opens the same native terminal, passes Esc and links exact current members", async ({ page }, info) => {
     await expect(works(page).locator(".work-row")).toHaveCount(3);
     expect(await works(page).locator(".work-row").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.windowId))).toEqual(["pm-window", "agent-one", "agent-two"]);
