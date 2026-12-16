@@ -3384,19 +3384,18 @@ pub(crate) fn prepare_owner_agent_admission(
         }
         if monitor_requested_tier.is_none() {
             if let Some((member_id, prefs)) = &fresh_member_prefs {
-                let matches = crate::agent_registry::member_profile(prefs, member_id).is_some_and(
-                    |profile| {
-                        // Issue #7647: the agent starts with the project's
-                        // environment, its traits and that environment's
-                        // runtime options, as the candidate was prepared.
-                        let tool = config.agent_id.command();
-                        let profile = if prefs.environment_lists_tool(tool)
-                            || prefs.member_environment_overrides_tool(member_id, tool)
-                        {
-                            profile.on_tool(tool)
-                        } else {
-                            profile
-                        };
+                // Issue #7859: resolve the member exactly as Issues selected it.
+                // A second resolution (`member_profile`) borrowed the first saved
+                // profile for a member with none of its own, so such a member
+                // never matched and its launch was refused on every retry.
+                // Issue #7647: on the project's environment the candidate is
+                // already that environment's tool, traits and runtime options.
+                let tool = config.agent_id.command();
+                let matches = prefs
+                    .member_launch_candidate_with_tool_filter(member_id, |candidate| {
+                        candidate.eq_ignore_ascii_case(tool)
+                    })
+                    .is_some_and(|profile| {
                         let profile = crate::execution_environments::candidate_as_started(
                             prefs, profile, false,
                         );
@@ -3436,8 +3435,7 @@ pub(crate) fn prepare_owner_agent_admission(
                                 .requested_skip_permissions
                                 .unwrap_or(false)
                                 == profile.skip_permissions
-                    },
-                );
+                    });
                 if !matches {
                     return Err(ISSUE_MONITOR_SPAWN_ADMISSION_STALE.into());
                 }
@@ -5364,6 +5362,152 @@ mod owner_admission_tests {
                 "{mode:?}: {refusal}"
             );
         }
+    }
+
+    /// Issue #7859: a member with no saved profile of its own is selected from
+    /// the project's environment with the tool's defaults. The owner re-check
+    /// must resolve the same profile, not borrow the settings of whichever
+    /// member's profile is saved first — that made every launch of such a
+    /// member fail as "Issues spawn admission changed", forever.
+    #[test]
+    fn owner_admits_a_member_selected_without_its_own_saved_profile() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/fixture.git",
+            ],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .current_dir(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let member = roster.members[0].clone();
+        let id = member.agent_member_id.clone();
+        let tool = member.agent_id.clone().unwrap_or_else(|| "codex".into());
+        let added = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Add {
+                model: None,
+                reasoning: None,
+                pm_eligible: false,
+                agent_id: None,
+                name: Some("Cedar".into()),
+            },
+            Some(roster.revision),
+        )
+        .unwrap();
+        let other_id = added
+            .members
+            .iter()
+            .find(|candidate| candidate.name == "Cedar")
+            .expect("second member")
+            .agent_member_id
+            .clone();
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+            // Another member's saved profile heads the list and differs from
+            // the tool's defaults; the selected member has none of its own.
+            let other = serde_json::from_value(serde_json::json!({
+                "agent_id": tool, "agent_member_id": other_id,
+                "model": "other-model", "reasoning": "low", "skip_permissions": true,
+            }))
+            .unwrap();
+            prefs.set_launch_profile_pool(vec![other]);
+            prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
+                environment_id: tool.clone(),
+                tool: tool.clone(),
+            }];
+            Ok(())
+        })
+        .unwrap();
+        let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        // The launch Issues selects for this member.
+        let selected = prefs
+            .member_launch_candidate(&id)
+            .expect("the member is selectable on the project environment");
+        assert!(
+            !selected.skip_permissions,
+            "selected with the tool's defaults"
+        );
+        let selected = crate::execution_environments::candidate_as_started(&prefs, selected, false);
+        let agent = gwt_agent::resolve_agent_id(&selected.agent_id).expect("registered tool");
+        let (default_model, default_reasoning) = crate::launch_wizard::default_launch_tuning(
+            &selected.agent_id,
+            selected.model.as_deref(),
+        );
+        let mut builder = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(&root)
+            .runtime_target(selected.runtime_target)
+            .codex_speed(selected.codex_speed)
+            .skip_permissions(selected.skip_permissions);
+        if let Some(model) = selected.model.clone().or(default_model) {
+            builder = builder.model(model);
+        }
+        if let Some(reasoning) = selected.reasoning.clone().or(default_reasoning) {
+            builder = builder.reasoning_level(reasoning);
+        }
+        let mut config = builder.build();
+        config.branch = Some("work/issue-44".into());
+        let feedback = LaunchFeedbackContext {
+            client_id: "test".into(),
+            title: "test".into(),
+            issue_monitor_issue_number: Some(44),
+            issue_monitor_delivery_id: None,
+            issue_monitor_project_root: Some(root.clone()),
+            issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
+            issue_monitor_autonomous_handoff: None,
+            issue_monitor_autonomous_submit_started: false,
+            issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
+        };
+        let roots = vec![root.clone()];
+        let known = std::collections::HashSet::new();
+        let runtime_handles = std::collections::HashMap::new();
+        let input = OwnerAgentAdmissionInput {
+            project_root: &root,
+            sessions_dir: &sessions,
+            issue_link_cache_dir: temp.path(),
+            window_id: "pane",
+            materializer_id: "test",
+            host_project_roots: &roots,
+            snapshot: crate::IssueMonitorWindowSnapshot {
+                project_tab_id: "tab".into(),
+                observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                windows: vec![],
+            },
+            snapshot_tabs: Default::default(),
+            runtime_handles: &runtime_handles,
+            known_names: &known,
+            metadata: OwnerLaunchMetadata {
+                selected_agent_member_id: Some(id.clone()),
+                launch_feedback_context: Some(feedback),
+                ..Default::default()
+            },
+            is_continue_work: false,
+            restore_source: None,
+        };
+        let result = prepare_owner_agent_admission(input, &mut config);
+        assert!(
+            result.is_ok(),
+            "the launch Issues selected must pass the owner re-check: {:?}",
+            result.err()
+        );
     }
 
     #[test]
