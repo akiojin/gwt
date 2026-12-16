@@ -10053,6 +10053,9 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     )?;
     monitor.set_source_repository(Some((&owner, &repo)));
     timing.next("candidate-load");
+    // Issue #8651 (FR-8651-1): every stage before launch preparation shares the
+    // scan deadline minus the launch reserve.
+    let prelaunch = crate::issue_monitor_worker::ScopedPrelaunchDeadline::enter();
     let mut open_pr_inventory = None;
     let mut loaded =
         crate::issue_monitor_worker::run_scan_stage(IssueMonitorScanStage::CandidateLoad, || {
@@ -10122,9 +10125,17 @@ fn scan_issue_monitor_with_runtime_reconciliation(
         monitor.reconcile_dead_terminal_launches(&execution_observations, &window_now);
     timing.next("candidate-reconciliation");
     let monitor_owner = crate::process::current_claim_owner();
+    // Issue #8651 (FR-8651-2): reconcile on a copy. A reconciliation that
+    // reaches the shared pre-launch deadline is discarded whole, so no partly
+    // rewritten state reaches the launch stage, and the scan continues instead
+    // of suppressing every launch.
+    let mut reconciled = monitor.clone();
+    let mut reconciled_loaded = loaded.clone();
+    let mut reconciliation_degradations = Vec::new();
+    crate::issue_monitor_worker::candidate_reconciliation_io_probe();
     crate::issue_monitor_worker::scan_loaded_issue_monitor_candidates(
-        &mut monitor,
-        &loaded,
+        &mut reconciled,
+        &reconciled_loaded,
         &scope.project_root,
         &now,
     );
@@ -10138,83 +10149,50 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // Issue #3928 AC-2: candidates whose readback GitHub's rate limit refused.
     // They are neither confirmed nor launched this pass — the claim planner
     // skips them — and stay queued for the scan after the backoff window.
-    let mut deferred_candidates = std::collections::BTreeSet::new();
-    let confirmed_previous_candidates = if candidates_are_from_previous_result {
-        let claimable_cap = if monitor.has_launch_profile() {
-            monitor.effective_max_active_agents()
-        } else {
-            0
-        };
-        let (_, claimable) = monitor.claim_candidate_refresh_plan(claimable_cap);
-        let mut confirmed = std::collections::BTreeSet::new();
-        let mut deferral: Option<crate::issue_monitor_worker::IssueMonitorScanFailure> = None;
-        for issue_number in claimable
-            .into_iter()
-            .take(crate::issue_monitor_worker::ISSUE_MONITOR_TARGETED_REFRESH_LIMIT)
-        {
-            let Some(index) = loaded
-                .issues
-                .iter()
-                .position(|issue| issue.number == issue_number)
-            else {
-                continue;
-            };
-            match crate::issue_monitor_worker::try_refresh_issue_monitor_candidate(
-                &scope.project_root,
-                &owner,
-                &repo,
-                &loaded.issues[index],
-            ) {
-                Ok(refreshed) => {
-                    loaded.issues[index] = refreshed;
-                    confirmed.insert(issue_number);
-                }
-                // Issue #4436 AC-1: a per-candidate readback failure used to
-                // abort the whole scan (`launch_suppressed`), so one Issue
-                // whose cache entry could not be parsed stopped every other
-                // Issue from launching. The candidate is left unconfirmed —
-                // exactly as for a rate-limit refusal — and the pass goes on.
-                Err(failure) => {
-                    record_scan_failure_ledger(
-                        &scope.project_root,
-                        failure.stage.as_str(),
-                        &failure.to_string(),
-                        Some(IssueMonitorScanContinuation::DeferredCandidates.as_str()),
-                    );
-                    deferred_candidates.insert(issue_number);
-                    deferral.get_or_insert(failure);
-                }
-            }
-        }
-        if let Some(failure) = deferral {
-            degradations.push(
-                crate::issue_monitor_worker::IssueMonitorScanDegradation::new(
-                    failure,
-                    Some(
-                        deferred_candidates
-                            .iter()
-                            .map(|issue_number| format!("#{issue_number}"))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    ),
-                    crate::issue_monitor_worker::IssueMonitorScanContinuation::DeferredCandidates,
-                ),
-            );
-        }
-        if !confirmed.is_empty() {
-            // Re-apply the canonical transition so the inbox rows the launch
-            // stage reads carry the confirmed state, not the remembered one.
-            crate::issue_monitor_worker::scan_loaded_issue_monitor_candidates(
-                &mut monitor,
-                &loaded,
-                &scope.project_root,
-                &now,
-            );
-        }
-        confirmed
+    let reconciled_confirmed = if candidates_are_from_previous_result
+        && !crate::issue_monitor_worker::prelaunch_deadline_reached()
+    {
+        crate::issue_monitor_worker::time_candidate_reconciliation_step(
+            "targeted-reconfirmation",
+            || {
+                confirm_previous_issue_monitor_candidates(
+                    &scope.project_root,
+                    &owner,
+                    &repo,
+                    &now,
+                    &mut reconciled,
+                    &mut reconciled_loaded,
+                    &mut reconciliation_degradations,
+                )
+            },
+        )
     } else {
         std::collections::BTreeSet::new()
     };
+    let reconciliation_discarded = prelaunch.expired();
+    drop(prelaunch);
+    let confirmed_previous_candidates = if reconciliation_discarded {
+        push_scan_degradation(
+            &mut degradations,
+            &scope.project_root,
+            crate::issue_monitor_worker::IssueMonitorScanDegradation {
+                stage: IssueMonitorScanStage::CandidateReconciliation,
+                target: Some(format!("{owner}/{repo}")),
+                continuation: IssueMonitorScanContinuation::PreviousCandidates,
+                detail: "candidate reconciliation reached the launch reserve; its partial result was discarded".to_string(),
+            },
+        );
+        // FR-8651-3: only a candidate whose current live revision is the one
+        // the previous reconciliation already applied may be claimed.
+        crate::issue_monitor_worker::revision_confirmed_candidates(&monitor, &loaded)
+    } else {
+        monitor = reconciled;
+        loaded = reconciled_loaded;
+        degradations.extend(reconciliation_degradations);
+        reconciled_confirmed
+    };
+    let claims_require_confirmation =
+        candidates_are_from_previous_result || reconciliation_discarded;
     // Merge discovery must leave the launch reserve intact. A later read or
     // deadline check can fail after slots were reconciled, so adopt those
     // changes only when the whole stage completes successfully.
@@ -10330,7 +10308,9 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // (PR detect → review → gate → merge → watch). No-op unless autonomous mode
     // is on; default OFF keeps the SPEC #3165 flow unchanged.
     timing.next("autonomous-progress");
-    if loaded.authorizes_remote_effects() {
+    // Issue #8651 (FR-8651-2): the loop advances from reconciled state only.
+    // A discarded reconciliation leaves it to the next complete pass.
+    if loaded.authorizes_remote_effects() && !reconciliation_discarded {
         for degradation in
             crate::issue_monitor_worker::try_advance_autonomous_in_flight_with_inventory(
                 &mut monitor,
@@ -10404,7 +10384,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
             // candidate — every one past the targeted-refresh limit, and every
             // one the rate limit deferred — into an abort of the whole pass.
             let claimable_candidates =
-                candidates_are_from_previous_result.then_some(&confirmed_previous_candidates);
+                claims_require_confirmation.then_some(&confirmed_previous_candidates);
             // Issue #3928 AC-2: the completion readback below is a live GitHub
             // call for a gwt-spec candidate, so the rate limit can refuse it
             // after the pass already started. Collect those candidates instead
@@ -10529,6 +10509,101 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     timing.next("proposal-return");
     crate::issue_monitor_worker::ensure_scan_deadline(IssueMonitorScanStage::ProposalReturn)?;
     Ok(monitor)
+}
+
+/// Issue #3933 AC-2 / #3928 AC-2 / #4436 AC-1: on a previous-result pass,
+/// read each claimable candidate back before it may authorize a claim.
+/// Returns the confirmed candidates; failed readbacks are deferred.
+fn confirm_previous_issue_monitor_candidates(
+    project_root: &Path,
+    owner: &str,
+    repo: &str,
+    now: &str,
+    monitor: &mut crate::IssueMonitorState,
+    loaded: &mut crate::issue_monitor_worker::LoadedIssueMonitorCandidates,
+    degradations: &mut Vec<crate::issue_monitor_worker::IssueMonitorScanDegradation>,
+) -> std::collections::BTreeSet<u64> {
+    use crate::issue_monitor_worker::{IssueMonitorScanContinuation, IssueMonitorScanStage};
+
+    let claimable_cap = if monitor.has_launch_profile() {
+        monitor.effective_max_active_agents()
+    } else {
+        0
+    };
+    let (_, claimable) = monitor.claim_candidate_refresh_plan(claimable_cap);
+    let mut confirmed = std::collections::BTreeSet::new();
+    let mut deferred_candidates = std::collections::BTreeSet::new();
+    let mut deferral: Option<crate::issue_monitor_worker::IssueMonitorScanFailure> = None;
+    for issue_number in claimable
+        .into_iter()
+        .take(crate::issue_monitor_worker::ISSUE_MONITOR_TARGETED_REFRESH_LIMIT)
+    {
+        let Some(index) = loaded
+            .issues
+            .iter()
+            .position(|issue| issue.number == issue_number)
+        else {
+            continue;
+        };
+        // Issue #8651 (FR-8651-1): each readback has its own bounded budget.
+        match crate::issue_monitor_worker::run_budgeted_readback_stage(
+            IssueMonitorScanStage::CandidateReconciliation,
+            || {
+                crate::issue_monitor_worker::try_refresh_issue_monitor_candidate(
+                    project_root,
+                    owner,
+                    repo,
+                    &loaded.issues[index],
+                )
+            },
+        ) {
+            Ok(refreshed) => {
+                loaded.issues[index] = refreshed;
+                confirmed.insert(issue_number);
+            }
+            // Issue #4436 AC-1: a per-candidate readback failure used to
+            // abort the whole scan (`launch_suppressed`), so one Issue
+            // whose cache entry could not be parsed stopped every other
+            // Issue from launching. The candidate is left unconfirmed —
+            // exactly as for a rate-limit refusal — and the pass goes on.
+            Err(failure) => {
+                record_scan_failure_ledger(
+                    project_root,
+                    failure.stage.as_str(),
+                    &failure.to_string(),
+                    Some(IssueMonitorScanContinuation::DeferredCandidates.as_str()),
+                );
+                deferred_candidates.insert(issue_number);
+                deferral.get_or_insert(failure);
+            }
+        }
+    }
+    if let Some(failure) = deferral {
+        degradations.push(
+            crate::issue_monitor_worker::IssueMonitorScanDegradation::new(
+                failure,
+                Some(
+                    deferred_candidates
+                        .iter()
+                        .map(|issue_number| format!("#{issue_number}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                IssueMonitorScanContinuation::DeferredCandidates,
+            ),
+        );
+    }
+    if !confirmed.is_empty() {
+        // Re-apply the canonical transition so the inbox rows the launch
+        // stage reads carry the confirmed state, not the remembered one.
+        crate::issue_monitor_worker::scan_loaded_issue_monitor_candidates(
+            monitor,
+            loaded,
+            project_root,
+            now,
+        );
+    }
+    confirmed
 }
 
 fn publish_issue_monitor_payloads(
@@ -13618,6 +13693,18 @@ fi
 if [ "$GWT_FAKE_GH_MODE" = "merge_readback_hang" ] && [ "$merged_pulls_query" = "1" ]; then
   # Issue #5603: only merge discovery hangs; unrelated candidate reads stay live.
   sleep 30
+  exit 0
+fi
+if [ "$GWT_FAKE_GH_MODE" = "candidate_reconciliation_slow" ]; then
+  # Issue #8651: one queued Issue whose revision the test may advance.
+  rev="${GWT_FAKE_GH_REVISION:-2026-08-15T00:00:00Z}"
+  case "$*" in
+    *"issue list"* | *"/issues?"*"&page=1 --include")
+      printf '%s%s%s\n' '[{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"' "$rev" '"}]'
+      exit 0
+      ;;
+  esac
+  printf '%s\n' '[]'
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "merge_fail" ] || [ "$GWT_FAKE_GH_MODE" = "merge_readback_hang" ]; then
@@ -20306,6 +20393,161 @@ exit 0
         assert_merge_reconciliation_failure_preserves_slots_and_launches(
             "merge_readback_hang",
             "deadline",
+        );
+    }
+
+    /// Issue #8651: run a reconciled scan, then a second scan whose candidate
+    /// reconciliation I/O waits until its own deadline. Returns the second
+    /// scan, the deadline that I/O saw, and the scan deadline.
+    fn issue_8651_scan_with_slow_candidate_reconciliation(
+        live_revision: &str,
+    ) -> (
+        Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure>,
+        Option<Instant>,
+        Instant,
+    ) {
+        use gwt_core::operation_deadline::{self, ScopedOperationClock, ScopedOperationDeadline};
+        use std::{cell::Cell, cell::RefCell, rc::Rc};
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("create gwt home");
+        let _home = ScopedGwtHome::set(&home);
+        crate::machine_agent_settings::set(
+            Some(1),
+            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            "2026-10-22T00:00:00Z",
+        )
+        .expect("seed machine Manual capacity");
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "candidate_reconciliation_slow");
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo,
+            RuntimeTarget::Host,
+        )
+        .expect("scope");
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_issue_monitor_profile()),
+                ..crate::IssueMonitorPrefs::default()
+            },
+            &[44],
+        );
+        crate::save_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root),
+            &prefs,
+        )
+        .expect("seed Issues prefs");
+        let start = Instant::now();
+        let _clock = ScopedOperationClock::set(start);
+        let scan_deadline = start + super::ISSUE_MONITOR_SCAN_TIMEOUT;
+
+        // The previous scan reconciled #44 at the first revision. Without a
+        // connected GUI it proposes no claim.
+        let previous = {
+            let _deadline = ScopedOperationDeadline::enter(scan_deadline);
+            super::scan_issue_monitor_once_blocking(
+                scope.clone(),
+                test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs),
+                false,
+            )
+            .expect("the previous scan reconciles")
+        };
+        assert!(
+            previous.inbox.iter().any(|item| item.issue.number == 44),
+            "the previous scan holds #44"
+        );
+        assert!(previous.pending_effects().is_empty());
+
+        let _revision = ScopedEnvOverride::set("GWT_FAKE_GH_REVISION", live_revision);
+        let mut previous = previous;
+        previous.set_gui_connected(true);
+        let observed = Rc::new(Cell::new(None));
+        let advanced = Rc::new(RefCell::new(None));
+        let _probe = crate::issue_monitor_worker::ScopedCandidateReconciliationProbe::set({
+            let (observed, advanced) = (observed.clone(), advanced.clone());
+            move || {
+                // Local I/O that waits for a lock or a process until the
+                // deadline it was given.
+                let deadline = operation_deadline::current().expect("scan deadline");
+                observed.set(Some(deadline));
+                advanced.borrow_mut().take();
+                *advanced.borrow_mut() = Some(ScopedOperationClock::set(deadline));
+            }
+        });
+        let _deadline = ScopedOperationDeadline::enter(scan_deadline);
+        let scanned = super::scan_issue_monitor_once_blocking(scope, previous, true);
+        drop(_probe);
+        advanced.borrow_mut().take();
+        (scanned, observed.get(), scan_deadline)
+    }
+
+    /// Issue #8651 (A): slow candidate reconciliation must leave the launch
+    /// reserve. Its partial result is discarded, and a candidate whose current
+    /// live revision is the one the previous scan reconciled still launches.
+    #[test]
+    fn issue_8651_slow_candidate_reconciliation_keeps_the_launch_reserve() {
+        let (scanned, observed, scan_deadline) =
+            issue_8651_scan_with_slow_candidate_reconciliation("2026-08-15T00:00:00Z");
+        assert_eq!(
+            observed,
+            Some(scan_deadline - Duration::from_secs(10)),
+            "reconciliation I/O is bounded by the scan deadline minus the launch reserve"
+        );
+        let scanned = scanned.expect("a slow reconciliation must not suppress the launch stage");
+        let error = scanned
+            .status_view()
+            .last_error
+            .expect("the discarded reconciliation is reported");
+        assert!(error.contains("candidate-reconciliation"), "{error}");
+        assert!(
+            error.contains("continued_with_previous_candidates"),
+            "{error}"
+        );
+        assert!(!error.contains("launch_suppressed"), "{error}");
+        assert!(
+            scanned.pending_effects().iter().any(|effect| matches!(
+                effect.payload,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number: 44,
+                    ..
+                }
+            )),
+            "the revision-confirmed head reaches the launch stage: {:?}",
+            scanned.pending_effects()
+        );
+    }
+
+    /// Issue #8651 (A): a discarded reconciliation never launches on a
+    /// remembered row. When GitHub reports a newer revision than the one the
+    /// previous scan reconciled, the candidate waits for a complete pass.
+    #[test]
+    fn issue_8651_discarded_reconciliation_does_not_launch_a_changed_revision() {
+        let (scanned, _, _) =
+            issue_8651_scan_with_slow_candidate_reconciliation("2026-08-16T00:00:00Z");
+        let scanned = scanned.expect("a slow reconciliation must not suppress the launch stage");
+        assert!(
+            !scanned.pending_effects().iter().any(|effect| matches!(
+                effect.payload,
+                crate::IssueMonitorEffectPayload::AcquireClaim { .. }
+            )),
+            "an unreconciled revision cannot be claimed: {:?}",
+            scanned.pending_effects()
         );
     }
 
