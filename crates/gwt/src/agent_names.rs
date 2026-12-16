@@ -391,9 +391,11 @@ impl AgentRoster {
     }
 
     pub fn implementation_enabled_count(&self) -> usize {
+        // A review is already counted in occupied slots. Keep its member in
+        // the workforce cap while excluding it from implementation selection.
         self.members
             .iter()
-            .filter(|member| member.implementation_eligible())
+            .filter(|member| !member.holds_pm_role())
             .count()
     }
 
@@ -3963,6 +3965,13 @@ mod tests {
         }))
         .unwrap();
         validate_registered_profiles(&prefs, &[profile]).unwrap();
+        let occupied = prefs.agent_roster.as_ref().unwrap();
+        assert_eq!(
+            occupied.implementation_enabled_count(),
+            3,
+            "a busy review uses one slot without shrinking the shared cap"
+        );
+        assert!(!occupied.members[2].implementation_eligible());
         release_project_member(&root, &sessions, &reviewer.agent_member_id, "first").unwrap();
         std::fs::write(sessions.join("unreadable.toml"), "invalid = [").unwrap();
         assert!(reserve("partial").is_none());
