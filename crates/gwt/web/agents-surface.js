@@ -203,10 +203,16 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     return `Recorded name: ${item?.name || "—"} · Tool: ${item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
   }
   const recordedRole = item => `Role: ${{ pm: "Project Manager", review: "Review", implementation: "Implementation" }[item?.role] || "—"}`;
+  function workTarget(current) {
+    if (!current) return null;
+    const { snapshot } = activityModel.read();
+    return { window_id: current.window_id, session_id: current.session_id, runtime_incarnation: current.runtime_incarnation,
+      hostId: snapshot?.host_id, projectKey: snapshot?.project_key };
+  }
   function openCurrent(memberId, expected) {
     const member = rosterModel.read().members.find(member => member.member_id === memberId);
     const current = liveWork(member);
-    if (current && current.window_id === expected.window_id && current.session_id === expected.session_id && current.runtime_incarnation === expected.runtime_incarnation) onOpenWork(current);
+    if (current && exactTarget(expected, [current])) onOpenWork(current);
   }
   function stats(member, className = "") {
     const result = document.createElement("div"); result.className = `roster-stats ${className}`;
@@ -279,9 +285,10 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     if (recover && (intent?.stage !== "failed" || recover.dataset.operationId !== intent.operation_id)) { recover.remove(); recover = null; }
     if (intent?.stage === "failed" && !recover) {
       recover = document.createElement("button"); recover.type = "button"; recover.dataset.action = "open-saved-work"; recover.dataset.operationId = intent.operation_id; recover.textContent = "Open saved work in Works";
+      const target = workTarget(current);
       recover.addEventListener("click", () => {
         const source = liveWork(rosterModel.read().members.find(value => value.member_id === member.member_id));
-        if (source && source.issue_number === intent.source_issue_number && (!intent.source_session_id || source.session_id === intent.source_session_id)) openCurrent(member.member_id, source);
+        if (source && source.issue_number === intent.source_issue_number && (!intent.source_session_id || source.session_id === intent.source_session_id)) openCurrent(member.member_id, target);
         else onOpenSavedWork(intent);
       }); host.append(recover);
     }
@@ -306,7 +313,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const state = scheduleState(), snapshot = state.snapshot;
     const pending = state.pending || submittedSnapshot === snapshot && snapshot !== null;
     const current = liveWork(member);
-    const inputs = [member.member_id, rosterModel.read().revision, rosterModel.read().error, snapshot, state.error, pending, scheduleNotice, current?.window_id, current?.session_id, current?.runtime_incarnation, current?.issue_number];
+    const inputs = [member.member_id, rosterModel.read().revision, rosterModel.read().error, snapshot, state.error, pending, scheduleNotice, JSON.stringify(workTarget(current)), current?.issue_number];
     if (renderedPlans?.inputs.every((value, index) => value === inputs[index])) { syncSwitchControls(renderedPlans.section, member, current); return renderedPlans.section; }
     const section = document.createElement("section"); section.className = "roster-plans";
     renderedPlans = { inputs, section };
@@ -379,8 +386,8 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   function renderDetail(member) {
     const panel = element.querySelector(".roster-detail"), plans = member ? renderPlans(member) : null;
     const head = member ? memberNameField(member) : null;
-    const current = liveWork(member), key = member ? JSON.stringify([member.member_id,
-      current?.window_id, current?.session_id, current?.runtime_incarnation]) : null;
+    const current = liveWork(member), target = workTarget(current);
+    const key = member ? JSON.stringify([member.member_id, target]) : null;
     if (renderedDetail?.key !== key) renderedDetail = null;
     let currentWork = renderedDetail?.currentWork, actions = renderedDetail?.actions;
     // Refresh presentation around unchanged native controls without detaching
@@ -401,7 +408,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
         config.className = "roster-current-config";
         role.className = "roster-current-role";
         label.textContent = "Now"; button.type = "button";
-        button.addEventListener("click", () => openCurrent(member.member_id, current)); result.textContent = "Current work"; li.append(label, button, config, role, result);
+        button.addEventListener("click", () => openCurrent(member.member_id, target)); result.textContent = "Current work"; li.append(label, button, config, role, result);
         currentWork.querySelector("ol").append(li); panel.insertBefore(currentWork, plans);
       }
       currentWork.querySelector("button").textContent = `${current.issue_number ? `#${current.issue_number}` : "—"} ${workTitle(current)}`;
@@ -423,7 +430,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     }
     if (current && !actions) {
       actions = document.createElement("div"); actions.className = "roster-actions";
-      if (current) { const open = document.createElement("button"); open.type = "button"; open.className = "roster-open"; open.textContent = "Open terminal in Works"; open.addEventListener("click", () => openCurrent(member.member_id, current)); actions.append(open); }
+      if (current) { const open = document.createElement("button"); open.type = "button"; open.className = "roster-open"; open.textContent = "Open terminal in Works"; open.addEventListener("click", () => openCurrent(member.member_id, target)); actions.append(open); }
       panel.append(actions);
     }
     panel.insertBefore(history, actions || null);
@@ -764,7 +771,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   const removalEscape = event => { if (removalId !== null && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRemoval(); } };
   document.addEventListener("keydown", removalEscape);
   function memberRow(member, index, count) {
-    const current = liveWork(member), key = current ? JSON.stringify([current.window_id, current.session_id, current.runtime_incarnation]) : "idle";
+    const current = liveWork(member), target = workTarget(current), key = JSON.stringify(target);
     let cached = memberRows.get(member.member_id);
     if (!cached || cached.key !== key) {
       cached?.row.remove();
@@ -775,7 +782,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       if (current) {
         for (const button of [purpose, state]) {
           button.type = "button";
-          button.addEventListener("click", event => { event.stopPropagation(); openCurrent(member.member_id, current); });
+          button.addEventListener("click", event => { event.stopPropagation(); openCurrent(member.member_id, target); });
         }
         state.title = "Open current work in Works";
       }
@@ -840,7 +847,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
           if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
           if (summary.project_key !== rosterModel.read().project_key) { onNavigateProject(summary.project_key); return; }
           const current = liveWork(latest);
-          if (current?.session_id === summary.session_id) openCurrent(member.member_id, current);
+          if (current?.session_id === summary.session_id) openCurrent(member.member_id, target);
           else selectMember(member.member_id);
         });
         assignments.append(button);
