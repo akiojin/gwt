@@ -342,6 +342,26 @@ test("Issue #6362 Agents keeps census-proven work busy before catalog hydration 
   f.surface.dispose();
 });
 
+test("Issue #4777 review shows only the target's implementers and a reserved reviewer counts once", async () => {
+  const f = await fixture();
+  const review = { window_id: "review", session_id: "r1", runtime_incarnation: 1, issue_number: 4777, is_pm: false, review_dispatch: true };
+  f.activityModel.update(state => ({ ...state, count: 2, agents: [current, review] }));
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => ({ ...member, history: [
+    { session_id: "past", role: member.member_id === "m1" ? "implementation" : "review", issue_number: 4777 },
+    { session_id: "other", role: "implementation", issue_number: 4000 },
+  ] })) }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-implementers")?.textContent, "Implemented by One");
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
+    ? { ...member, assignment: { session_id: "r1", role: "review" } } : member) }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-review"), null);
+  assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 2 \/ Team 2/);
+  f.surface.element.querySelector('[data-member-id="m2"] .roster-purpose').click();
+  assert.deepEqual(f.opened, [review]);
+  f.surface.dispose();
+});
+
 test("Issue #7035 Agents lists slot-occupying review windows with name, target and state, and counts them as busy", async () => {
   const f = await fixture();
   f.activityModel.update(state => ({ ...state, count: 2, agents: [...state.agents,
@@ -354,6 +374,7 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   assert.equal(row.querySelector("h3").textContent, "ウタ");
   assert.equal(row.querySelector(".roster-purpose").textContent, "Review · Issue #2970");
   assert.equal(row.querySelector(".roster-state").textContent, "Reviewing #2970");
+  assert.equal(row.querySelector(".roster-implementers")?.textContent, "Implementer unknown");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="r1"]'), null, "a reviewer is not a roster member");
   assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 2 \/ Team 2/,
     "Busy counts the implementation member and the review window that both hold slots");

@@ -131,9 +131,9 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     return (activityModel.read().agents || []).find(assignment => !assignment.is_pm
       && assignment.session_id === member.assignment.session_id) || null;
   }
-  // Issue #7035 AC-1: review windows hold max_active slots without a roster
-  // member, so they are listed from the same child census Busy reads.
-  const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch);
+  // A reserved review already has a member row and occupies only one slot.
+  const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
+    && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
   const exactReview = target => !disposed && finite(activityModel.read().count) && liveReviews().find(review =>
     review.window_id === target?.window_id && review.session_id === target?.session_id && review.runtime_incarnation === target?.runtime_incarnation);
   function selectReview(target) {
@@ -161,7 +161,12 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       if (focused?.windowId === review.window_id && focused.reviewSessionId === review.session_id
         && focused.runtimeIncarnation === String(review.runtime_incarnation) && exactReview(review)) focusTarget = purpose;
       state.textContent = `Reviewing${review.issue_number ? ` #${review.issue_number}` : ""}`;
-      who.append(name, purpose); row.append(avatar({ name: name.textContent }), who, state);
+      const implementers = document.createElement("small");
+      implementers.className = "roster-implementers";
+      const names = rosterModel.read().members.filter(member => review.issue_number && member.history?.some(item =>
+        item.role === "implementation" && item.issue_number === review.issue_number)).map(member => member.name);
+      implementers.textContent = names.length ? `Implemented by ${names.join(", ")}` : "Implementer unknown";
+      who.append(name, purpose, implementers); row.append(avatar({ name: name.textContent }), who, state);
       return row;
     }));
     focusTarget?.focus({ preventScroll: true });
