@@ -36,7 +36,7 @@ const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: 
 const hours = value => finite(value) ? `${Math.round(value / 3600 * 10) / 10}h` : "—";
 // Issue #8513: a statistic that was never measured is not a zero.
 const measured = (value, format) => finite(value) ? format(value) : "Not measured";
-const activityPresentation = state => JSON.stringify([state.count, (state.agents || []).map(agent =>
+const activityPresentation = state => JSON.stringify([state.count, state.snapshot?.host_id, state.snapshot?.project_key, (state.agents || []).map(agent =>
   [agent.window_id, agent.session_id, agent.runtime_incarnation, agent.issue_number, agent.is_pm, agent.review_dispatch, agent.agent_name])
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
 // Issue #7647: an agent's fixed traits. The steps are common to every tool; the
@@ -134,14 +134,15 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   // A reserved review already has a member row and occupies only one slot.
   const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
-  const exactReview = target => !disposed && finite(activityModel.read().count) && liveReviews().find(review =>
-    review.window_id === target?.window_id && review.session_id === target?.session_id && review.runtime_incarnation === target?.runtime_incarnation);
-  function exactPm(target) {
-    const { agents, count, snapshot } = activityModel.read();
-    return finite(count) && target && target.hostId === snapshot?.host_id && target.projectKey === snapshot?.project_key
-      && agents?.find(agent => agent.is_pm && agent.window_id === target.window_id
-        && agent.session_id === target.session_id && agent.runtime_incarnation === target.runtime_incarnation);
+  const reviewTargets = new WeakMap();
+  function exactTarget(target, agents) {
+    const { count, snapshot } = activityModel.read();
+    return !disposed && finite(count) && target && target.hostId === snapshot?.host_id && target.projectKey === snapshot?.project_key
+      && agents.find(agent => agent.window_id === target.window_id && agent.session_id === target.session_id
+        && agent.runtime_incarnation === target.runtime_incarnation);
   }
+  const exactReview = target => exactTarget(target, liveReviews());
+  const exactPm = target => exactTarget(target, (activityModel.read().agents || []).filter(agent => agent.is_pm));
   function selectPm(target) {
     if (disposed || !exactPm(target)) return false;
     sync();
@@ -151,15 +152,18 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     return true;
   }
   function selectReview(target) {
-    if (!exactReview(target)) return false;
-    if (tab !== "team") { tab = "team"; sync(); }
-    const row = [...element.querySelectorAll(".roster-review")].find(row => row.dataset.reviewSessionId === target.session_id);
+    const review = exactReview(target);
+    if (!review) return false;
+    if (tab !== "team" || renderedActivity !== activityPresentation(activityModel.read())) { tab = "team"; sync(); }
+    const row = [...element.querySelectorAll(".roster-review")].find(row => row.dataset.reviewSessionId === review.session_id
+      && row.dataset.windowId === review.window_id && row.dataset.runtimeIncarnation === String(review.runtime_incarnation));
     row?.querySelector("button")?.focus(); row?.scrollIntoView?.({ block: "nearest" });
     return !!row;
   }
   function renderReviews() {
     const host = element.querySelector(".roster-reviews"), reviews = liveReviews();
-    const focused = host.contains(document.activeElement) ? document.activeElement.closest(".roster-review")?.dataset : null;
+    const { snapshot } = activityModel.read();
+    const focused = exactTarget(reviewTargets.get(document.activeElement), reviews);
     let focusTarget = null;
     host.replaceChildren(...reviews.map(review => {
       const row = document.createElement("article"); row.className = "roster-row roster-review"; row.setAttribute("role", "listitem");
@@ -171,9 +175,10 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       purpose.textContent = review.issue_number ? `Review · Issue #${review.issue_number}` : "Review"; purpose.title = purpose.textContent;
       purpose.type = "button"; purpose.setAttribute("aria-label", `Open ${name.textContent} review terminal`);
       purpose.disabled = !finite(activityModel.read().count);
-      purpose.addEventListener("click", () => { const current = exactReview(review); if (current) onOpenWork(current); });
-      if (focused?.windowId === review.window_id && focused.reviewSessionId === review.session_id
-        && focused.runtimeIncarnation === String(review.runtime_incarnation) && exactReview(review)) focusTarget = purpose;
+      const target = { ...review, hostId: snapshot?.host_id, projectKey: snapshot?.project_key };
+      reviewTargets.set(purpose, target);
+      purpose.addEventListener("click", () => { const current = exactReview(target); if (current) onOpenWork(current); });
+      if (focused === review) focusTarget = purpose;
       state.textContent = `Reviewing${review.issue_number ? ` #${review.issue_number}` : ""}`;
       const implementers = document.createElement("small");
       implementers.className = "roster-implementers";
