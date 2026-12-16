@@ -1,7 +1,9 @@
 //! Command decoding, event scoping, and outbound framing for the mobile transport.
 
 use std::{
+    collections::HashMap,
     io::{self, Write},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
@@ -24,8 +26,8 @@ use crate::{
         AuthorizationError, HostBinding, MobileAuthorization, MobileConnection, MobileInputRequest,
     },
     mobile_host::{
-        registration_client::OutboundSignal,
-        signal::{BrowserSignal, HostSignal},
+        registration_client::{ConnectionEvent, OutboundSignal},
+        signal::{BrowserSignal, HostSignal, MAX_CANDIDATES},
         transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
     },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
@@ -1026,6 +1028,105 @@ pub async fn establish_reconnect(
             }
         }
     }
+}
+
+/// Longest a reconnect may take from its announcement to an authenticated
+/// session; a slower connection is dropped.
+const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Signals one connection may have pending: every candidate it may trickle,
+/// plus its offer, end of candidates and proof.
+const CONNECTION_SIGNALS: usize = MAX_CANDIDATES + 4;
+
+/// What `route_reconnects` needs to establish and drive reconnects.
+pub struct ReconnectRoutes {
+    pub host: HostBinding,
+    /// The address each connection's UDP socket binds, and so the only Host
+    /// candidate it offers.
+    pub bind_ip: IpAddr,
+    pub authorization: Arc<RwLock<MobileAuthorization>>,
+    pub launcher: MobileSessionLauncher,
+    /// The panes every routed session may read and write.
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub now: fn() -> u64,
+}
+
+/// Route the registration's connection events until `events` closes. Each
+/// announced reconnect is established on its own task from its relayed
+/// signals, within `ESTABLISH_TIMEOUT`, and its session handed to the
+/// launcher. A closed connection, signals of a connection never announced as
+/// a reconnect, and claimed (pairing) connections get no Host signal. A
+/// connection whose signals back up is dropped. Returning aborts every
+/// reconnect still being established; launched sessions are the launcher's.
+pub async fn route_reconnects(
+    routes: ReconnectRoutes,
+    mut events: mpsc::Receiver<ConnectionEvent>,
+    outbound: mpsc::Sender<OutboundSignal>,
+) {
+    let routes = Arc::new(routes);
+    let mut connections: HashMap<Uuid, mpsc::Sender<BrowserSignal>> = HashMap::new();
+    let mut establishing = tokio::task::JoinSet::new();
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            Some(_) = establishing.join_next() => continue,
+        };
+        match event {
+            None => break,
+            Some(ConnectionEvent::Reconnect {
+                connection_id,
+                device_id,
+            }) => {
+                if connections.contains_key(&connection_id) {
+                    continue;
+                }
+                let (signals, signal_rx) = mpsc::channel(CONNECTION_SIGNALS);
+                connections.insert(connection_id, signals);
+                let routes = routes.clone();
+                let outbound = outbound.clone();
+                establishing.spawn(async move {
+                    let Ok(socket) = UdpSocket::bind(SocketAddr::new(routes.bind_ip, 0)).await
+                    else {
+                        return;
+                    };
+                    let reconnect = MobileReconnect {
+                        host: routes.host.clone(),
+                        connection_id,
+                        device_id: device_id.to_string(),
+                        client_id: format!("mobile-{connection_id}"),
+                        socket,
+                        authorization: routes.authorization.clone(),
+                    };
+                    let established = tokio::time::timeout(
+                        ESTABLISH_TIMEOUT,
+                        establish_reconnect(reconnect, signal_rx, outbound, routes.now),
+                    )
+                    .await;
+                    if let Ok(Ok(session)) = established {
+                        let allows_pane = routes.allows_pane.clone();
+                        routes
+                            .launcher
+                            .launch(session, move |pane: &str| allows_pane(pane));
+                    }
+                });
+            }
+            Some(ConnectionEvent::Signal {
+                connection_id,
+                signal,
+            }) => {
+                if let Some(signals) = connections.get(&connection_id) {
+                    if signals.try_send(signal).is_err() {
+                        connections.remove(&connection_id);
+                    }
+                }
+            }
+            Some(ConnectionEvent::Closed { connection_id }) => {
+                connections.remove(&connection_id);
+            }
+            // Pairing a claimed connection is not served here.
+            Some(ConnectionEvent::Claimed { .. }) => {}
+        }
+    }
+    establishing.shutdown().await;
 }
 
 #[allow(clippy::too_many_arguments)]
