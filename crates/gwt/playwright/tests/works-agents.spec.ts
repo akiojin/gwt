@@ -442,6 +442,27 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
   });
 
+  test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const source = width === 1440 ? workRow(page, "pm-window") : full(page);
+      await source.getByRole("button", { name: "View Yuu in Agents" }).press("Enter");
+      const pm = roster(page).getByRole("group", { name: "Project Manager", exact: true });
+      await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
+      const open = pm.getByRole("button", { name: "View Yuu in Works" });
+      await expect(open).toBeFocused();
+      await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
+      await open.press("Space");
+      await expect(main(page)).toHaveAttribute("data-surface", "works");
+      await expect(full(page).locator(".work-name")).toHaveText("Yuu");
+      await expect(full(page).locator('.works-terminal[data-window-id="pm-window"] .xterm')).toHaveCount(1);
+    }
+    await full(page).getByRole("button", { name: "View Yuu in Agents" }).click();
+    await roster(page).getByRole("button", { name: "Open PM terminal" }).click();
+    await expect(main(page)).toHaveAttribute("data-surface", "pm");
+  });
+
   test("PM-first list opens the same native terminal, passes Esc and links exact current members", async ({ page }, info) => {
     await expect(works(page).locator(".work-row")).toHaveCount(3);
     expect(await works(page).locator(".work-row").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.windowId))).toEqual(["pm-window", "agent-one", "agent-two"]);
@@ -982,8 +1003,8 @@ test.describe("Works and Agents approved baseline", () => {
   // 601px both are 44px tap targets that still open the full terminal view or
   // the member in Agents; wider layouts keep their size.
   test("Works row controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    const open = works(page).locator(".work-row :is(.work-open, .work-member):visible");
-    await expect(open).toHaveCount(5);
+    const open = works(page).locator(".work-row :is(.work-open, button.work-name):visible");
+    await expect(open).toHaveCount(6);
     const minHeights = () => open.evaluateAll(nodes => nodes.map(node => `${getComputedStyle(node).minWidth}x${getComputedStyle(node).minHeight}`));
     const desktop = await minHeights();
     expect(desktop.join(" ")).not.toContain("44px");
@@ -996,7 +1017,7 @@ test.describe("Works and Agents approved baseline", () => {
         return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40), width: box.width, height: box.height };
       }));
       expect(sizes.filter(control => control.name === "Open terminal")).toHaveLength(3);
-      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(2);
+      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(3);
       for (const control of sizes) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);

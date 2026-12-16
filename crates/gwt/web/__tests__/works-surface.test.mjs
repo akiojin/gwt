@@ -36,7 +36,7 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
     mountTerminal(id, root, options) { let input = runtimes.get(id); if (!input) { input = document.createElement("textarea"); input.className = "xterm"; runtimes.set(id, input); } root.appendChild(input); mounts.push({ id, root, readOnly: options?.readOnly }); },
     onRevokeTerminal(id, root) { revocations.push({ id, root }); },
     mountPreview(id, root, options) { if (!previewAvailable()) return () => {}; const pre = document.createElement("pre"); pre.textContent = `${id} output`; root.appendChild(pre); previews.add(pre); previewMounts.push({ id, root, lines: options?.tailLines }); return () => { previews.delete(pre); pre.remove(); }; },
-    onFocus: id => focused.push(id), onLayout() { layouts.push(true); }, onSelectMember: id => selected.push(id), onSelectReview: target => selected.push(target), getTelemetry: () => telemetry,
+    onFocus: id => focused.push(id), onLayout() { layouts.push(true); }, onSelectMember: id => selected.push(id), onSelectReview: target => selected.push(target), onSelectPm: target => selected.push(target), getTelemetry: () => telemetry,
   });
   document.querySelector("main").append(surface.element); surface.sync();
   const flush = () => { for (const frame of [...frames]) { frames.delete(frame); frame(); } };
@@ -174,6 +174,20 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(surface.element.querySelector(".works-empty").textContent, "Local agent activity is unavailable.");
   assert.equal(surface.element.querySelector('[data-count="running"]').textContent, "5", "an unavailable census does not hide the server summary");
   surface.dispose();
+});
+
+test("Works links only the live PM incarnation to its dedicated Agents row", async () => {
+  const f = await fixture();
+  const name = f.surface.element.querySelector('[data-window-id="pm"].work-row button.work-name');
+  assert.ok(name, "the PM name links to Agents without a roster membership");
+  name.click();
+  assert.deepEqual(f.selected, [{ ...live[1], projectKey: undefined, hostId: undefined }]);
+  f.activityModel.update(() => ({ agents: live, count: null }));
+  name.click();
+  f.activityModel.update(() => ({ agents: [{ ...live[1], runtime_incarnation: 3 }], count: 1 }));
+  name.click();
+  assert.equal(f.selected.length, 1, "unknown activity and replaced runtimes reject stale clicks");
+  f.surface.dispose();
 });
 
 test("Works review names return the exact live review to Agents without inventing a member", async () => {

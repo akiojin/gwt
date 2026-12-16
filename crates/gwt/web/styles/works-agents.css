@@ -155,7 +155,7 @@
   white-space: nowrap;
   overflow: auto;
 }
-.works-surface .work-member { color: var(--color-link); text-align: start; }
+.works-surface button.work-name { color: var(--color-link); text-align: start; }
 .work-purpose { max-width: 100%; overflow-x: auto; white-space: nowrap; }
 .work-identity { overflow-wrap: anywhere; }
 .works-surface .work-open { margin-top: var(--space-1); color: var(--color-link); font-size: var(--type-xs); }
@@ -227,7 +227,8 @@
 .agents-surface { gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow: auto; }
 .agents-surface .settings-status { overflow-wrap: anywhere; }
 .roster-pm-identity { border: 1px solid var(--color-border); padding: var(--space-3); background: var(--color-surface-elevated); }
-.roster-pm-name { min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
+.roster-pm-name:enabled { color: var(--color-link); }
+.roster-pm-name { border: 0; background: transparent; text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
 .roster-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .roster-tabs button[aria-selected="true"] { border-color: var(--color-state-active); color: var(--color-text); background: var(--color-surface-elevated); }
 .roster-tabs button { color: var(--color-text-muted); }
@@ -406,10 +407,10 @@
   .agents-surface :is(button, input, select, textarea),
   :root[data-theme] .agents-surface input.settings-checkbox { min-width: 44px; min-height: 44px; }
   /* T-005wo: each Works row's Open terminal (28px) and member name link
-     (24px) kept their desktop text-button size. The full header's name is a
-     .work-member too and is meant to get the same target; it already sits in
+     (24px) kept their desktop text-button size. The full header's name link
+     gets the same target and already sits in
      the 44px control row from T-005h, so the header stays three rows. */
-  .works-surface :is(.work-open, .work-member) { min-width: 44px; min-height: 44px; }
+  .works-surface :is(.work-open, button.work-name) { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 480px) {
   .agents-surface { padding: var(--space-3); }
