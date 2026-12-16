@@ -2,11 +2,12 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
 issues:
+  - 8632
   - 1932
   - 8213
 supersedes_issues:
@@ -138,7 +139,8 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-014**: バージョン・変更ログ・コミット一覧をユーザーに提示し、承認を得てから続行。メジャーバージョン更新時は追加警告。
 - **FR-015**: 以下のファイルを更新：ルート `Cargo.toml`（workspace version）、`package.json`、`Cargo.lock`（`cargo update -w`）、`CHANGELOG.md`（git-cliff）。
 - **FR-016**: `chore(release): v{VERSION}` のコミットを作成し develop に push。
-- **FR-017**: `scripts/release_issue_refs.py` で Closing Issue を収集。gwt-spec ラベル付き Issue は自動クローズ対象から除外。
+- **FR-017**: リリース対象の Issue を収集し、本文先頭に現行または旧 SPEC ヘッダーを持つ Issue を自動クローズの対象から除外する。akiojin/gwt では仕様ファイルの supersedes_issues に記録した移行元も除外する。issues のみにある番号や他リポジトリの同番号にはこの追加除外を適用しない。
+  - 廃止済み（裁定69） `scripts/release_issue_refs.py` で Closing Issue を収集。gwt-spec ラベル付き Issue は自動クローズ対象から除外。
 - **FR-018**: `develop → main` の Release PR を作成または更新。PR 本文には Summary、Changes、Version、Closing Issues、Related Issues を含む。
 - **FR-019**: Closing Issue に対してリリースバージョンと Release PR 番号を含むコメントを追記。
 
