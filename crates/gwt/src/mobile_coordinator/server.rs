@@ -2601,31 +2601,7 @@ mod tests {
 
         // The Host client reports only an approved device's reconnect, bound
         // to that device, and stays registered.
-        let mut approved =
-            MobileAuthorization::load_bound(&fixture.home.join("devices.json"), &binding).unwrap();
-        approved.enable();
-        let key = {
-            use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
-            let rng = ring::rand::SystemRandom::new();
-            let pkcs8 =
-                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap()
-        };
-        let pending = approved
-            .request_pairing(
-                "Phone",
-                ring::signature::KeyPair::public_key(&key).as_ref(),
-                ProjectKey::parse(PROJECT).unwrap(),
-                wall,
-            )
-            .unwrap();
-        let approved_device: Uuid = approved
-            .approve(&pending.id, wall)
-            .unwrap()
-            .id()
-            .parse()
-            .unwrap();
+        let (approved, approved_device) = approved_phone(&fixture, &binding, wall);
         let authority = Arc::new(RwLock::new(approved));
         let client_host = credential.identity().host_id;
         let (stop, stopping) = watch::channel(false);
@@ -2788,6 +2764,133 @@ mod tests {
 
         stop.send(true).unwrap();
         assert!(matches!(bounded(client).await.unwrap(), Ok(())));
+        wait_until_closed(&sessions).await;
+        shutdown.send(()).unwrap();
+        bounded(task).await.unwrap().unwrap();
+    }
+
+    fn approved_phone(
+        fixture: &Fixture,
+        binding: &HostBinding,
+        wall: u64,
+    ) -> (MobileAuthorization, Uuid) {
+        let mut approved =
+            MobileAuthorization::load_bound(&fixture.home.join("devices.json"), binding).unwrap();
+        approved.enable();
+        let key = {
+            use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 =
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                .unwrap()
+        };
+        let pending = approved
+            .request_pairing(
+                "Phone",
+                ring::signature::KeyPair::public_key(&key).as_ref(),
+                ProjectKey::parse(PROJECT).unwrap(),
+                wall,
+            )
+            .unwrap();
+        let approved_device: Uuid = approved
+            .approve(&pending.id, wall)
+            .unwrap()
+            .id()
+            .parse()
+            .unwrap();
+        approved.disable();
+        (approved, approved_device)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_launcher_answers_an_approved_reconnect_and_disables_on_stop() {
+        use crate::{
+            agent_capability::AgentCapabilityRegistry,
+            mobile_host::MobileHost,
+            mobile_transport::{MobileSessionLauncher, ReconnectRegistration},
+            project_transport::{ClientHub, TransportState},
+        };
+        use futures_util::SinkExt as _;
+        use tokio::sync::watch;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let mut fixture = Fixture::new();
+        let wall = real_wall();
+        let (credential, binding) = fixture.issue_credential(wall);
+        let host_id = credential.identity().host_id;
+        let (approved, device_id) = approved_phone(&fixture, &binding, wall);
+        let mut host = MobileHost::default();
+        *host.authorization().write().unwrap() = approved;
+        let server = fixture.start_at(wall).await;
+        let addr = server.local_addr().unwrap();
+        let sessions = Arc::clone(&server.sessions);
+        let (shutdown, signal) = oneshot::channel();
+        let task = tokio::spawn(server.serve_until(async move {
+            let _ = signal.await;
+        }));
+        let hub = ClientHub::default();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "host".into(),
+            Arc::new(|_| {}),
+        );
+        let (stop, stopping) = watch::channel(false);
+        let launcher = MobileSessionLauncher::new(
+            tokio::runtime::Handle::current(),
+            transport,
+            hub,
+            stopping,
+            real_wall,
+        );
+        let registration = ReconnectRegistration {
+            credential,
+            tls: fixture.client_config(),
+            tcp: TcpStream::connect(addr).await.unwrap(),
+            bind_ip: [127, 0, 0, 1].into(),
+            allows_pane: Arc::new(|_| false),
+        };
+        let client = launcher.start_reconnects(&mut host, registration).unwrap();
+        assert!(host.begin_registration().is_none());
+        bounded(async {
+            while !host.authorization().read().unwrap().is_enabled() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let origin = [("origin", "https://coordinator.example".to_string())];
+        let mut browser = open_path(&fixture, addr, BROWSER_RECONNECT_PATH, &origin)
+            .await
+            .unwrap();
+        let request = json!({"type":"request_reconnect","host_id":host_id,"project":PROJECT,"device_id":device_id});
+        bounded(browser.send(Message::text(request.to_string())))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut browser).await["type"], "reconnect_routed");
+        let mut rtc = str0m::Rtc::new(std::time::Instant::now());
+        let mut changes = rtc.sdp_api();
+        changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let payload = json!({"type":"offer","sdp":offer.to_sdp_string()}).to_string();
+        let signal = json!({"type":"signal","payload":payload});
+        bounded(browser.send(Message::text(signal.to_string())))
+            .await
+            .unwrap();
+        let reply = next_json(&mut browser).await;
+        let answer: serde_json::Value =
+            serde_json::from_str(reply["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(answer["type"], "answer");
+        rtc.sdp_api()
+            .accept_answer(
+                pending,
+                str0m::change::SdpAnswer::from_sdp_string(answer["sdp"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+        stop.send(true).unwrap();
+        bounded(client).await.unwrap().unwrap();
+        assert!(!host.authorization().read().unwrap().is_enabled());
+        assert!(host.begin_registration().is_some());
         wait_until_closed(&sessions).await;
         shutdown.send(()).unwrap();
         bounded(task).await.unwrap().unwrap();

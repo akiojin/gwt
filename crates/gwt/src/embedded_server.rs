@@ -44,7 +44,8 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
-use gwt::mobile_transport::MobileSessionLauncher;
+use gwt::mobile_host::registration_client::RegistrationClientError;
+use gwt::mobile_transport::{MobileSessionLauncher, ReconnectRegistration, RegistrationTask};
 use gwt::FrontendEvent;
 #[cfg(test)]
 use gwt::RuntimeHookEvent;
@@ -495,10 +496,21 @@ impl EmbeddedServer {
         }
     }
 
+    /// Explicit trusted PC control only. Use the application's own authority
+    /// so that final input dispatch checks the same Host as registration.
+    #[allow(dead_code)] // The PC enable action is a separate slice of #6476.
+    pub(crate) fn start_mobile_reconnects(
+        &self,
+        app: &mut crate::app_runtime::AppRuntime,
+        registration: ReconnectRegistration,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        self.mobile_sessions
+            .start_reconnects(&mut app.mobile_host, registration)
+    }
+
     /// Starts authenticated mobile sessions whose terminal input reaches the
     /// runtime as `UserEvent::MobileInput`.
-    // The signaling stage that creates sessions is the next slice (#6476).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn mobile_sessions(&self) -> MobileSessionLauncher {
         self.mobile_sessions.clone()
     }

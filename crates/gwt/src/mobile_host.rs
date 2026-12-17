@@ -33,10 +33,16 @@ use uuid::Uuid;
 /// obtaining it neither enables access nor authenticates a registration.
 #[derive(Default)]
 pub struct MobileHost {
+    // The sole receiver lives for one registration. Dropping the Host closes it.
+    registration: tokio::sync::watch::Sender<()>,
     authorization: Arc<RwLock<MobileAuthorization>>,
 }
 
 impl MobileHost {
+    pub(crate) fn begin_registration(&mut self) -> Option<tokio::sync::watch::Receiver<()>> {
+        (self.registration.receiver_count() == 0).then(|| self.registration.subscribe())
+    }
+
     pub fn authorization(&self) -> &Arc<RwLock<MobileAuthorization>> {
         &self.authorization
     }
