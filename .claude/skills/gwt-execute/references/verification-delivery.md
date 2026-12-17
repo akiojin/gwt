@@ -43,10 +43,12 @@ declare delivery complete only after confirming `origin/develop` contains the
 source.
 
 PR work goes through `gwt-manage-pr`. After automated verification and all
-other Ready PR Gate conditions pass, create a Ready PR (or call `pr.ready` for
-an existing Draft), then follow the existing CI auto-merge path until the PR is
-merged. Draft PRs are prohibited. Automated test / headed E2E / CI failures,
-known blockers, and other Ready Gate failures still require repair.
+other Ready PR Gate conditions pass, create a Ready PR. For `akiojin` PRs,
+enable auto-merge at creation and keep it enabled through delivery.
+Use Draft only to pause merging. A Draft PR is never a delivery outcome.
+For a paused PR, wait for an explicit instruction to resume and recheck the
+gate before calling `pr.ready`. Follow CI until merged. Automated test,
+headed E2E, CI, and other Ready Gate failures still require repair.
 
 The legacy `deferred (autonomous execution)` value remains compatible on
 existing autonomous PRs: fresh passing evidence permits Ready without rewriting
