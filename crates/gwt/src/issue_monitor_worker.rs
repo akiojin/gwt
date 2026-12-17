@@ -565,6 +565,9 @@ impl LoadedIssueMonitorCandidates {
 pub enum IssueMonitorScanStage {
     RemoteResolution,
     CandidateLoad,
+    /// Issue #8651: the local reconciliation of loaded candidates into the
+    /// Monitor state, bounded by the shared pre-launch deadline.
+    CandidateReconciliation,
     MergeReconciliation,
     DefaultBaseBranch,
     BranchProtection,
@@ -587,6 +590,7 @@ impl IssueMonitorScanStage {
         match self {
             Self::RemoteResolution => "remote-resolution",
             Self::CandidateLoad => "candidate-load",
+            Self::CandidateReconciliation => "candidate-reconciliation",
             Self::MergeReconciliation => "merge-reconciliation",
             Self::DefaultBaseBranch => "default-base-branch",
             Self::BranchProtection => "branch-protection",
@@ -770,14 +774,105 @@ pub fn issue_monitor_readback_budget() -> std::time::Duration {
     ISSUE_MONITOR_READBACK_BUDGET
 }
 
+thread_local! {
+    static PRELAUNCH_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Issue #8651 (FR-8651-1): the shared deadline of every stage before launch
+/// preparation — the scan deadline minus [`ISSUE_MONITOR_LAUNCH_RESERVE`].
+///
+/// Entering it bounds the ambient operation deadline, so process waits, lock
+/// waits and readbacks in these stages stop before they consume the reserve.
+/// While it is active the reserve is already held back, so the per-readback
+/// helpers below must not subtract it a second time.
+pub(crate) struct ScopedPrelaunchDeadline {
+    previous: Option<std::time::Instant>,
+    _deadline: Option<gwt_core::operation_deadline::ScopedOperationDeadline>,
+}
+
+impl ScopedPrelaunchDeadline {
+    pub(crate) fn enter() -> Self {
+        // A nested scope reuses the outer one: subtracting the reserve again
+        // would hold back twice the launch reserve.
+        // A scan whose whole remaining budget does not exceed the reserve
+        // cannot hold it back without starving every earlier stage, so it
+        // keeps the historical single deadline.
+        let deadline = PRELAUNCH_DEADLINE.with(std::cell::Cell::get).or_else(|| {
+            gwt_core::operation_deadline::current()
+                .filter(|scan_deadline| {
+                    scan_deadline.saturating_duration_since(gwt_core::operation_deadline::now())
+                        > ISSUE_MONITOR_LAUNCH_RESERVE
+                })
+                .map(|scan_deadline| scan_deadline - ISSUE_MONITOR_LAUNCH_RESERVE)
+        });
+        Self {
+            previous: PRELAUNCH_DEADLINE.with(|current| current.replace(deadline)),
+            _deadline: deadline.map(gwt_core::operation_deadline::ScopedOperationDeadline::enter),
+        }
+    }
+
+    /// Whether the shared pre-launch deadline has been reached.
+    pub(crate) fn expired(&self) -> bool {
+        prelaunch_deadline_reached()
+    }
+}
+
+impl Drop for ScopedPrelaunchDeadline {
+    fn drop(&mut self) {
+        PRELAUNCH_DEADLINE.with(|current| current.set(self.previous));
+    }
+}
+
+/// The part of the ambient deadline a readback must still leave for launch.
+/// Zero inside [`ScopedPrelaunchDeadline`], whose deadline already holds the
+/// reserve back.
+fn launch_reserve_to_hold() -> std::time::Duration {
+    if PRELAUNCH_DEADLINE.with(std::cell::Cell::get).is_some() {
+        std::time::Duration::ZERO
+    } else {
+        ISSUE_MONITOR_LAUNCH_RESERVE
+    }
+}
+
 /// Whether the scan still has budget to start another per-candidate readback
 /// and leave the launch stage something to run on. An absent ambient deadline
 /// (direct callers, tests) imposes no limit of its own.
 pub(crate) fn readback_fan_out_has_budget() -> bool {
     gwt_core::operation_deadline::current().is_none_or(|deadline| {
         deadline.saturating_duration_since(gwt_core::operation_deadline::now())
-            > ISSUE_MONITOR_LAUNCH_RESERVE
+            > launch_reserve_to_hold()
     })
+}
+
+/// Issue #8651 (FR-8651-4): time one part of candidate reconciliation, with the
+/// budget left after it, so a slow reconciliation can be attributed.
+pub(crate) fn time_candidate_reconciliation_step<T>(
+    step: &'static str,
+    operation: impl FnOnce() -> T,
+) -> T {
+    let started = std::time::Instant::now();
+    let value = operation();
+    tracing::info!(
+        target: "gwt.issue_monitor.scan",
+        stage = "candidate-reconciliation",
+        step,
+        state = "finished",
+        duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
+        remaining_budget_ms = ?gwt_core::operation_deadline::current().map(|deadline|
+            deadline.saturating_duration_since(gwt_core::operation_deadline::now()).as_millis()),
+        "Issues candidate reconciliation step"
+    );
+    value
+}
+
+/// Whether a daemon scan's shared pre-launch deadline has been reached.
+/// Always false outside [`ScopedPrelaunchDeadline`], so GUI callers of the
+/// shared reconciliation keep their behavior.
+pub(crate) fn prelaunch_deadline_reached() -> bool {
+    PRELAUNCH_DEADLINE
+        .with(std::cell::Cell::get)
+        .is_some_and(|deadline| gwt_core::operation_deadline::now() >= deadline)
 }
 
 pub fn ensure_scan_deadline(stage: IssueMonitorScanStage) -> Result<(), IssueMonitorScanFailure> {
@@ -805,14 +900,15 @@ where
     let now = gwt_core::operation_deadline::now();
     let mut deadline = now + issue_monitor_readback_budget();
     if let Some(scan_deadline) = gwt_core::operation_deadline::current() {
+        let reserve = launch_reserve_to_hold();
         let available = scan_deadline.saturating_duration_since(now);
-        if available <= ISSUE_MONITOR_LAUNCH_RESERVE {
+        if available <= reserve {
             return Err(IssueMonitorScanFailure::new(
                 stage,
                 "scan budget reserved for the launch stage",
             ));
         }
-        deadline = deadline.min(scan_deadline - ISSUE_MONITOR_LAUNCH_RESERVE);
+        deadline = deadline.min(scan_deadline - reserve);
     }
     let _budget = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
     run_scan_stage(stage, operation)
@@ -897,6 +993,48 @@ impl Drop for IssueMonitorScanTiming {
         self.record(self.phase, self.phase_started.elapsed());
         self.record("total", self.started.elapsed());
     }
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static CANDIDATE_RECONCILIATION_PROBE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Issue #8651: stand in for reconciliation I/O that runs until its deadline.
+/// Restores the preceding probe on drop. Its only caller is the Unix-only
+/// daemon server test module, so it is gated the same way (Issue #8658):
+/// a plain `#[cfg(test)]` leaves it dead code in the Windows lib test build.
+#[cfg(all(test, unix))]
+pub(crate) struct ScopedCandidateReconciliationProbe {
+    previous: Option<Box<dyn FnMut()>>,
+}
+
+#[cfg(all(test, unix))]
+impl ScopedCandidateReconciliationProbe {
+    pub(crate) fn set(probe: impl FnMut() + 'static) -> Self {
+        Self {
+            previous: CANDIDATE_RECONCILIATION_PROBE
+                .with(|current| current.replace(Some(Box::new(probe)))),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for ScopedCandidateReconciliationProbe {
+    fn drop(&mut self) {
+        CANDIDATE_RECONCILIATION_PROBE.with(|current| current.replace(self.previous.take()));
+    }
+}
+
+/// Test seam inside candidate reconciliation. A no-op outside tests.
+pub(crate) fn candidate_reconciliation_io_probe() {
+    #[cfg(all(test, unix))]
+    CANDIDATE_RECONCILIATION_PROBE.with(|current| {
+        if let Some(probe) = current.borrow_mut().as_mut() {
+            probe();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -2842,7 +2980,7 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
     if loaded.source != IssueMonitorCandidateSource::Cache {
         monitor.observe_issue_parents(&loaded.issue_parents);
     }
-    let summary =
+    let summary = time_candidate_reconciliation_step("candidate-reflection", || {
         crate::issue_monitor::scan_issue_monitor_candidates_for_project_tab_with_provenance(
             monitor,
             &loaded.issues,
@@ -2850,7 +2988,13 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
             repo_path,
             expected_project_tab_id,
             now,
-        );
+        )
+    });
+    // Issue #8651 (FR-8651-2): a reconciliation past its deadline is discarded
+    // by the scan, so spending more of the launch reserve on it gains nothing.
+    if prelaunch_deadline_reached() {
+        return summary;
+    }
     for (number, assignment) in &loaded.urgent_assignments {
         let revision = loaded
             .issues
@@ -2859,28 +3003,35 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
             .and_then(|issue| issue.updated_at.as_deref());
         monitor.record_urgent_assignment(*number, revision, assignment);
     }
-    if let Err(error) = monitor.synchronize_agent_issue_schedule(repo_path) {
+    if let Err(error) = time_candidate_reconciliation_step("agent-schedule", || {
+        monitor.synchronize_agent_issue_schedule(repo_path)
+    }) {
         monitor.record_scan_error(now, format!("Agent schedule refresh failed: {error}"));
+    }
+    if prelaunch_deadline_reached() {
+        return summary;
     }
     // Issue #3964 AC-1: every scan — daemon or GUI fallback — asks the owner
     // ledger whether a generation-conflict hold still protects anything. The
     // reaper released 29 of the 45 stranded production generations and their
     // rows stayed `agent_failed` regardless, because nothing told the monitor.
-    monitor.release_stranded_generation_failures(now, |issue_number| {
-        match crate::cli::execution_state::owner_generation_hold_for_project(
-            repo_path,
-            issue_number,
-        ) {
-            Ok(hold) => hold,
-            Err(error) => {
-                tracing::debug!(
-                    issue = issue_number,
-                    %error,
-                    "owner generation ledger could not be read; the hold stays in place"
-                );
-                None
+    time_candidate_reconciliation_step("generation-hold", || {
+        monitor.release_stranded_generation_failures(now, |issue_number| {
+            match crate::cli::execution_state::owner_generation_hold_for_project(
+                repo_path,
+                issue_number,
+            ) {
+                Ok(hold) => hold,
+                Err(error) => {
+                    tracing::debug!(
+                        issue = issue_number,
+                        %error,
+                        "owner generation ledger could not be read; the hold stays in place"
+                    );
+                    None
+                }
             }
-        }
+        })
     });
     // Issue #4436 AC-2: a readiness read that could not be completed belongs to
     // the Issue it happened on, not to the whole pass.
@@ -2894,6 +3045,33 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
         monitor.record_scan_error(now, message);
     }
     summary
+}
+
+/// Issue #8651 (FR-8651-3): after a discarded reconciliation, the candidates
+/// that may still authorize a claim — those whose row in this pass's Live list
+/// is the revision the previous reconciliation already applied. A previous
+/// `Open` alone never qualifies, and a Cache pass confirms nothing.
+pub fn revision_confirmed_candidates(
+    monitor: &IssueMonitorState,
+    loaded: &LoadedIssueMonitorCandidates,
+) -> std::collections::BTreeSet<u64> {
+    if loaded.source != IssueMonitorCandidateSource::Live {
+        return std::collections::BTreeSet::new();
+    }
+    loaded
+        .issues
+        .iter()
+        .filter(|live| {
+            live.state == IssueMonitorIssueState::Open
+                && live.updated_at.is_some()
+                && monitor.inbox_item(live.number).is_some_and(|item| {
+                    item.issue.updated_at == live.updated_at
+                        && item.issue.state == live.state
+                        && item.issue.labels == live.labels
+                })
+        })
+        .map(|live| live.number)
+        .collect()
 }
 
 /// Issue #3933 AC-2 (review follow-up): read one candidate's authoritative state
@@ -10068,6 +10246,135 @@ pub(crate) mod tests {
         assert_eq!(outer.duration_since(now()), ISSUE_MONITOR_LAUNCH_RESERVE);
         ensure_scan_deadline(IssueMonitorScanStage::ProposalReturn).unwrap();
         println!("{{\"scenario\":\"readback-reserve\",\"before_readback_budget_seconds\":11,\"after_readback_budget_seconds\":1,\"launch_reserve_seconds\":10,\"proposal_return_valid\":true}}");
+    }
+
+    /// Issue #8651 (FR-8651-1): inside the pre-launch scope the reserve is
+    /// already held back once; readbacks and nested scopes must not hold it
+    /// back again.
+    #[test]
+    fn issue_8651_prelaunch_scope_holds_the_launch_reserve_once() {
+        use gwt_core::operation_deadline::{
+            current, ScopedOperationClock, ScopedOperationDeadline,
+        };
+        use std::time::{Duration, Instant};
+
+        let started = Instant::now();
+        let _clock = ScopedOperationClock::set(started);
+        let scan_deadline = started + Duration::from_secs(20);
+        let _scan = ScopedOperationDeadline::enter(scan_deadline);
+        let prelaunch = ScopedPrelaunchDeadline::enter();
+        let prelaunch_deadline = scan_deadline - ISSUE_MONITOR_LAUNCH_RESERVE;
+        assert_eq!(current(), Some(prelaunch_deadline));
+        {
+            let _nested = ScopedPrelaunchDeadline::enter();
+            assert_eq!(current(), Some(prelaunch_deadline));
+        }
+        let readback =
+            run_budgeted_readback_stage(IssueMonitorScanStage::CandidateReconciliation, || {
+                Ok::<_, String>(current().unwrap())
+            })
+            .expect("ten seconds before the pre-launch deadline is not reserved");
+        assert_eq!(readback, prelaunch_deadline);
+        assert!(readback_fan_out_has_budget());
+        assert!(!prelaunch.expired());
+
+        let _spent = ScopedOperationClock::set(prelaunch_deadline);
+        assert!(prelaunch.expired());
+        assert!(!readback_fan_out_has_budget());
+        drop(prelaunch);
+        assert_eq!(current(), Some(scan_deadline));
+        assert!(
+            !prelaunch_deadline_reached(),
+            "no scope, no pre-launch deadline"
+        );
+
+        // A budget that does not exceed the reserve keeps its single deadline.
+        let short = started + Duration::from_secs(2);
+        let _short_scan = ScopedOperationDeadline::enter(short);
+        let short_prelaunch = ScopedPrelaunchDeadline::enter();
+        assert_eq!(current(), Some(short));
+        assert!(!short_prelaunch.expired());
+    }
+
+    /// Issue #8651 (FR-8651-3): after a discarded reconciliation, only a Live
+    /// row at the revision, state and labels the previous scan applied counts.
+    #[test]
+    fn issue_8651_revision_confirmation_requires_the_reconciled_live_revision() {
+        let issue = |updated_at: &str, labels: &[&str]| IssueMonitorIssue {
+            number: 44,
+            title: "Queued issue".into(),
+            labels: labels.iter().map(ToString::to_string).collect(),
+            state: IssueMonitorIssueState::Open,
+            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            author_login: None,
+            body: None,
+            url: None,
+            updated_at: Some(updated_at.into()),
+        };
+        let loaded = |issue: IssueMonitorIssue, source| LoadedIssueMonitorCandidates {
+            issues: vec![issue],
+            open_pr_observations: BTreeMap::new(),
+            open_pr_observed_at: None,
+            linked_prs: BTreeMap::new(),
+            urgent_assignments: BTreeMap::new(),
+            source,
+            live_error: None,
+            readiness_failures: Vec::new(),
+            issue_parents: BTreeMap::new(),
+        };
+        let mut monitor = IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        monitor.record_candidate(issue("2026-08-15T00:00:00Z", &["bug"]));
+        assert!(
+            monitor.inbox_item(44).is_some(),
+            "the previous scan holds #44"
+        );
+
+        let same = issue("2026-08-15T00:00:00Z", &["bug"]);
+        assert_eq!(
+            revision_confirmed_candidates(
+                &monitor,
+                &loaded(same.clone(), IssueMonitorCandidateSource::Live)
+            ),
+            [44].into()
+        );
+        for (changed, why) in [
+            (issue("2026-08-16T00:00:00Z", &["bug"]), "newer revision"),
+            (
+                issue("2026-08-15T00:00:00Z", &["bug", "hold"]),
+                "changed labels",
+            ),
+            (
+                IssueMonitorIssue {
+                    state: IssueMonitorIssueState::Closed,
+                    ..same.clone()
+                },
+                "closed",
+            ),
+            (
+                IssueMonitorIssue {
+                    updated_at: None,
+                    ..same.clone()
+                },
+                "no revision",
+            ),
+        ] {
+            assert!(
+                revision_confirmed_candidates(
+                    &monitor,
+                    &loaded(changed, IssueMonitorCandidateSource::Live)
+                )
+                .is_empty(),
+                "{why}"
+            );
+        }
+        assert!(
+            revision_confirmed_candidates(
+                &monitor,
+                &loaded(same, IssueMonitorCandidateSource::Cache)
+            )
+            .is_empty(),
+            "a Cache pass confirms nothing"
+        );
     }
 
     #[test]

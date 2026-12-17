@@ -83,7 +83,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 ## Ready PR Gate
 
-- **Draft PR を作成しない。** PR は常に Ready で作成する。PR のスコープは単独で配信可能な大きさに切り、残件は follow-up Issue に立てる。
+- PR は原則 Ready で作成し、作成時に auto-merge を有効化する。マージを止める手段は Draft 化のみで、auto-merge の無効化では止めない。Draft は止める目的でのみ使う。PR のスコープは単独で配信可能な大きさに切り、残件は follow-up Issue に立てる。
 - PR 作成前に `gwt-verify --mode pre-pr` の `Overall: PASS` を確認する。`User Verification Result` は任意の記録欄で、オーナーが明示的に確認を求めた場合のみ必須とする。検証が通らない変更は PR を作らない。
 - 起動経路は実行記録から判定する: `execution.status` の `launch_route` が `autonomous` なら自動実行として扱う。`GWT_AUTONOMOUS_EXECUTION` の未設定は manual の証拠にならない。
 - 自動実行では、Ready PR Gate を満たしたら Ready PR の作成から CI 自動マージまで完結させる。ユーザーへ視覚確認を依頼せず、`User Verification Result: n/a (autonomous)` と、独立した `Agent Visual Check` の結果を記録する。agent 自身の確認を人間の `confirmed` と偽らない。視覚確認の不在を理由に `execution.blocked` を打たない（`execution.blocked` は terminal であり、一時的な検証待ちに使わない）。

@@ -1,8 +1,10 @@
 //! Command decoding, event scoping, and outbound framing for the mobile transport.
 
 use std::{
+    collections::HashMap,
     io::{self, Write},
-    sync::Arc,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -11,13 +13,23 @@ use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
 use str0m::{
     net::{Protocol, Receive},
-    Event, Input, Output,
+    Candidate, Event, Input, Output,
 };
-use tokio::{net::UdpSocket, sync::watch};
+use tokio::{
+    net::UdpSocket,
+    sync::{mpsc, watch},
+};
+use uuid::Uuid;
 
 use crate::{
-    mobile_connection::{AuthorizationError, MobileConnection, MobileInputRequest},
-    mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    mobile_connection::{
+        AuthorizationError, HostBinding, MobileAuthorization, MobileConnection, MobileInputRequest,
+    },
+    mobile_host::{
+        registration_client::{ConnectionEvent, OutboundSignal},
+        signal::{BrowserSignal, HostSignal, MAX_CANDIDATES},
+        transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
@@ -839,6 +851,282 @@ impl MobileSessionLauncher {
             self.stop.clone(),
         ))
     }
+}
+
+/// One connection the coordinator announced as an approved device's
+/// reconnect, after the registration client bound it to that device on the
+/// ledger (`claim_reconnect`). `socket` is bound to the IP the Host offers as
+/// its only candidate.
+pub struct MobileReconnect {
+    pub host: HostBinding,
+    pub connection_id: Uuid,
+    pub device_id: String,
+    pub client_id: String,
+    pub socket: UdpSocket,
+    pub authorization: Arc<RwLock<MobileAuthorization>>,
+}
+
+/// Why `establish_reconnect` returned no session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EstablishError {
+    #[error("the reconnect signals ended or arrived out of order")]
+    Signal,
+    #[error("the mobile WebRTC peer failed")]
+    Peer,
+    #[error("the mobile UDP socket failed")]
+    Transport,
+    #[error(transparent)]
+    Authorization(AuthorizationError),
+}
+
+/// Turn one reconnect's relayed signals into an authenticated session for
+/// `drive_peer`. The browser's offer gets the Host answer; ICE, DTLS and the
+/// data channel then come up over `socket`. Only then does the Host send an
+/// `auth_challenge` bound to the verified peer, and only the matching
+/// `auth_proof` from the device's key yields the session. Data channel frames
+/// before that are dropped unread. The caller bounds the whole exchange by
+/// dropping this future; the returned session must be driven at once.
+pub async fn establish_reconnect(
+    reconnect: MobileReconnect,
+    mut signals: mpsc::Receiver<BrowserSignal>,
+    outbound: mpsc::Sender<OutboundSignal>,
+    mut now: impl FnMut() -> u64,
+) -> Result<MobileSession, EstablishError> {
+    let MobileReconnect {
+        host,
+        connection_id,
+        device_id,
+        client_id,
+        socket,
+        authorization,
+    } = reconnect;
+    let send = |signal| {
+        let outbound = &outbound;
+        async move {
+            outbound
+                .send(OutboundSignal {
+                    connection_id,
+                    signal,
+                })
+                .await
+                .map_err(|_| EstablishError::Signal)
+        }
+    };
+    let local = socket.local_addr().map_err(|_| EstablishError::Transport)?;
+    let Some(BrowserSignal::Offer { sdp }) = signals.recv().await else {
+        return Err(EstablishError::Signal);
+    };
+    let candidate = Candidate::host(local, "udp").map_err(|_| EstablishError::Transport)?;
+    let (mut peer, answer) =
+        HostWebRtcPeer::accept_offer(host, connection_id, &sdp, candidate, Instant::now())
+            .map_err(|_| EstablishError::Peer)?;
+    send(HostSignal::Answer { sdp: answer }).await?;
+
+    let mut open = false;
+    let mut challenge: Option<(String, ProjectKey)> = None;
+    let mut datagram = vec![0; DATAGRAM_BYTES];
+    loop {
+        let deadline = loop {
+            match peer.poll_output().map_err(|_| EstablishError::Peer)? {
+                Output::Transmit(packet) => {
+                    socket
+                        .send_to(&packet.contents, packet.destination)
+                        .await
+                        .map_err(|_| EstablishError::Transport)?;
+                }
+                Output::Timeout(deadline) => break deadline,
+                Output::Event(Event::ChannelOpen(_, _)) => open = true,
+                // Nothing from the browser is read before it is authenticated.
+                Output::Event(_) => {}
+            }
+        };
+        if open && challenge.is_none() {
+            let binding = peer.peer_binding().ok_or(EstablishError::Peer)?;
+            let (issued, project) = {
+                let mut authority = authorization
+                    .write()
+                    .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?;
+                let project = authority
+                    .devices()
+                    .into_iter()
+                    .find(|device| device.id() == device_id)
+                    .map(|device| ProjectKey::parse(device.project()))
+                    .ok_or(EstablishError::Authorization(
+                        AuthorizationError::UnknownDevice,
+                    ))?
+                    .map_err(|_| {
+                        EstablishError::Authorization(AuthorizationError::InvalidDevice)
+                    })?;
+                let issued = authority
+                    .challenge_peer_bound(&device_id, &project, &binding, now())
+                    .map_err(EstablishError::Authorization)?;
+                (issued, project)
+            };
+            let signing_payload = String::from_utf8(issued.signing_payload)
+                .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?;
+            send(HostSignal::AuthChallenge {
+                challenge_id: issued.id.clone(),
+                signing_payload,
+            })
+            .await?;
+            challenge = Some((issued.id, project));
+        }
+
+        tokio::select! {
+            signal = signals.recv() => match signal {
+                Some(BrowserSignal::Candidate { candidate, sdp_mid, sdp_m_line_index }) => {
+                    // A rejected candidate, such as mDNS, leaves the peer usable.
+                    let _ = peer.add_remote_candidate(
+                        &candidate,
+                        sdp_mid.as_deref(),
+                        sdp_m_line_index,
+                    );
+                }
+                Some(BrowserSignal::EndOfCandidates {}) => {}
+                Some(BrowserSignal::AuthProof { challenge_id, signature }) => {
+                    let Some((issued, project)) = challenge.take() else {
+                        return Err(EstablishError::Signal);
+                    };
+                    if challenge_id != issued {
+                        return Err(EstablishError::Signal);
+                    }
+                    let binding = peer.peer_binding().ok_or(EstablishError::Peer)?;
+                    let session = authorization
+                        .write()
+                        .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?
+                        .authenticate_peer_bound(&issued, &binding, &signature, now())
+                        .map_err(EstablishError::Authorization)?;
+                    return Ok(MobileSession {
+                        peer,
+                        socket,
+                        connection: Arc::new(MobileConnection::new(authorization, session)),
+                        client_id,
+                        project,
+                    });
+                }
+                _ => return Err(EstablishError::Signal),
+            },
+            received = socket.recv_from(&mut datagram) => {
+                let (len, source) = received.map_err(|_| EstablishError::Transport)?;
+                let Ok(contents) = datagram[..len].try_into() else {
+                    continue;
+                };
+                let input = Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                peer.handle_input(input).map_err(|_| EstablishError::Peer)?;
+            }
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                peer.handle_input(Input::Timeout(Instant::now()))
+                    .map_err(|_| EstablishError::Peer)?;
+            }
+        }
+    }
+}
+
+/// Longest a reconnect may take from its announcement to an authenticated
+/// session; a slower connection is dropped.
+const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Signals one connection may have pending: every candidate it may trickle,
+/// plus its offer, end of candidates and proof.
+const CONNECTION_SIGNALS: usize = MAX_CANDIDATES + 4;
+
+/// What `route_reconnects` needs to establish and drive reconnects.
+pub struct ReconnectRoutes {
+    pub host: HostBinding,
+    /// The address each connection's UDP socket binds, and so the only Host
+    /// candidate it offers.
+    pub bind_ip: IpAddr,
+    pub authorization: Arc<RwLock<MobileAuthorization>>,
+    pub launcher: MobileSessionLauncher,
+    /// The panes every routed session may read and write.
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub now: fn() -> u64,
+}
+
+/// Route the registration's connection events until `events` closes. Each
+/// announced reconnect is established on its own task from its relayed
+/// signals, within `ESTABLISH_TIMEOUT`, and its session handed to the
+/// launcher. A closed connection, signals of a connection never announced as
+/// a reconnect, and claimed (pairing) connections get no Host signal. A
+/// connection whose signals back up is dropped. Returning aborts every
+/// reconnect still being established; launched sessions are the launcher's.
+pub async fn route_reconnects(
+    routes: ReconnectRoutes,
+    mut events: mpsc::Receiver<ConnectionEvent>,
+    outbound: mpsc::Sender<OutboundSignal>,
+) {
+    let routes = Arc::new(routes);
+    let mut connections: HashMap<Uuid, mpsc::Sender<BrowserSignal>> = HashMap::new();
+    let mut establishing = tokio::task::JoinSet::new();
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            Some(_) = establishing.join_next() => continue,
+        };
+        match event {
+            None => break,
+            Some(ConnectionEvent::Reconnect {
+                connection_id,
+                device_id,
+            }) => {
+                if connections.contains_key(&connection_id) {
+                    continue;
+                }
+                let (signals, signal_rx) = mpsc::channel(CONNECTION_SIGNALS);
+                connections.insert(connection_id, signals);
+                let routes = routes.clone();
+                let outbound = outbound.clone();
+                establishing.spawn(async move {
+                    let Ok(socket) = UdpSocket::bind(SocketAddr::new(routes.bind_ip, 0)).await
+                    else {
+                        return;
+                    };
+                    let reconnect = MobileReconnect {
+                        host: routes.host.clone(),
+                        connection_id,
+                        device_id: device_id.to_string(),
+                        client_id: format!("mobile-{connection_id}"),
+                        socket,
+                        authorization: routes.authorization.clone(),
+                    };
+                    let established = tokio::time::timeout(
+                        ESTABLISH_TIMEOUT,
+                        establish_reconnect(reconnect, signal_rx, outbound, routes.now),
+                    )
+                    .await;
+                    if let Ok(Ok(session)) = established {
+                        let allows_pane = routes.allows_pane.clone();
+                        routes
+                            .launcher
+                            .launch(session, move |pane: &str| allows_pane(pane));
+                    }
+                });
+            }
+            Some(ConnectionEvent::Signal {
+                connection_id,
+                signal,
+            }) => {
+                if let Some(signals) = connections.get(&connection_id) {
+                    if signals.try_send(signal).is_err() {
+                        connections.remove(&connection_id);
+                    }
+                }
+            }
+            Some(ConnectionEvent::Closed { connection_id }) => {
+                connections.remove(&connection_id);
+            }
+            // Pairing a claimed connection is not served here.
+            Some(ConnectionEvent::Claimed { .. }) => {}
+        }
+    }
+    establishing.shutdown().await;
 }
 
 #[allow(clippy::too_many_arguments)]

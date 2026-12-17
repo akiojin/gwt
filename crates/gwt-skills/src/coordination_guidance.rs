@@ -1273,13 +1273,16 @@ mod tests {
     /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
     /// its independent review verdict, and required CI then merges it.
     #[test]
-    fn issue_7697_delivery_guidance_never_tells_an_agent_to_enable_auto_merge() {
+    fn issue_7697_generated_coordination_contract() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
         assert!(contract
             .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
         assert!(!contract.contains("enable `auto-merge` on it"));
+    }
 
+    #[test]
+    fn delivery_flow_enables_auto_merge_at_creation() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
             let flow = std::fs::read_to_string(
@@ -1288,8 +1291,9 @@ mod tests {
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("nor the agent enables auto-merge"));
-            assert!(flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
+            assert!(flow.contains("enable auto-merge at creation"));
+            assert!(!flow.contains("nor the agent enables auto-merge"));
+            assert!(!flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
             assert!(!flow.contains("arms the merge"));
         }
     }

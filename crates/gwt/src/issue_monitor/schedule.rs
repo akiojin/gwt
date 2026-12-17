@@ -342,6 +342,10 @@ fn reconcile_with_health(
                     && preferred.is_some_and(|id| id == &member.agent_member_id)
             })
             .or_else(|| {
+                // A busy previous owner does not make an older participant the successor.
+                if preferred.is_some() {
+                    return None;
+                }
                 members.iter().copied().find(|member| {
                     member.assignment.is_none()
                         && spec.is_some()
@@ -2477,6 +2481,63 @@ mod tests {
             })
             .to_vec();
         (temp, home, roster, prefs)
+    }
+
+    #[test]
+    fn agent_schedule_explicit_choice_precedes_history_then_roster_order() {
+        use AgentScheduleReason::{AssignedByYou, QueueOrder, SameSpecContinuation};
+
+        let (_temp, _home, roster, mut base) = issue_7027_busy_plan();
+        let host = crate::process::current_hostname();
+        base.terminal_queues
+            .get_mut(&host)
+            .unwrap()
+            .entries
+            .retain(|entry| entry.number == 41);
+        base.agent_issue_schedule.reservations.clear();
+        let busy = &roster.members[0].agent_member_id;
+        let first_idle = &roster.members[1].agent_member_id;
+        let previous = &roster.members[2].agent_member_id;
+        let chosen = &roster.members[3].agent_member_id;
+        let specs = BTreeMap::from([(41, 900)]);
+        // An older participant still remembers this SPEC after someone else took over.
+        let older = &mut base.agent_roster.as_mut().unwrap().members[3];
+        older.last_spec_number = Some(900);
+        older.last_owner_project_key = base.agent_registry_project_key.clone();
+
+        for (explicit, history, expected, reason, waits) in [
+            (Some(chosen), previous, chosen, AssignedByYou, false),
+            (Some(busy), previous, busy, AssignedByYou, true),
+            (None, previous, previous, SameSpecContinuation, false),
+            (None, busy, first_idle, QueueOrder, false),
+        ] {
+            let mut prefs = base.clone();
+            if let Some(id) = explicit {
+                prefs
+                    .agent_issue_schedule
+                    .reservations
+                    .push(AgentIssueReservation {
+                        host_id: host.clone(),
+                        agent_member_id: id.clone(),
+                        issue_number: 41,
+                        reason: AssignedByYou,
+                    });
+            }
+            reconcile(
+                &mut prefs,
+                &specs,
+                &BTreeMap::from([(900, history.clone())]),
+                &host,
+            )
+            .unwrap();
+            let planned = &prefs.agent_issue_schedule.reservations[0];
+            assert_eq!(
+                (&planned.agent_member_id, planned.reason),
+                (expected, reason)
+            );
+            let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+            assert_eq!(monitor.agent_schedule_launch_exclusion(41).is_some(), waits);
+        }
     }
 
     #[test]

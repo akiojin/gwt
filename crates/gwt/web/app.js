@@ -6016,6 +6016,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           openAgents("project");
           agentsSurface.selectMember(memberId);
         },
+        onSelectPm: (target) => {
+          openAgents("project");
+          agentsSurface.selectPm(target);
+        },
         onSelectReview: (target) => {
           openAgents("project");
           agentsSurface.selectReview(target);

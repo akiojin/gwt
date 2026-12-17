@@ -1705,6 +1705,454 @@ mod tests {
         assert!(hub.scope("phone").is_none());
     }
 
+    /// An approved device whose reconnect the registration client already
+    /// bound to `connection_id` on the ledger.
+    struct ReconnectFixture {
+        project: gwt_core::repo_hash::ProjectKey,
+        authorization:
+            std::sync::Arc<std::sync::RwLock<crate::mobile_connection::MobileAuthorization>>,
+        device_id: String,
+        key: ring::signature::EcdsaKeyPair,
+        connection_id: Uuid,
+        _dir: tempfile::TempDir,
+    }
+
+    fn signing_key() -> ring::signature::EcdsaKeyPair {
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap()
+    }
+
+    fn reconnect_fixture() -> ReconnectFixture {
+        use std::sync::{Arc, RwLock};
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::signature::KeyPair;
+
+        use crate::mobile_connection::MobileAuthorization;
+
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let key = signing_key();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing(
+                "Phone",
+                key.public_key().as_ref(),
+                project.clone(),
+                LIVE_NOW,
+            )
+            .unwrap();
+        let device = authorization.approve(&pending.id, LIVE_NOW).unwrap();
+        let connection_id = Uuid::new_v4();
+        authorization
+            .claim_reconnect(device.id(), connection_id, LIVE_NOW)
+            .unwrap();
+        ReconnectFixture {
+            project,
+            authorization: Arc::new(RwLock::new(authorization)),
+            device_id: device.id().to_owned(),
+            key,
+            connection_id,
+            _dir: dir,
+        }
+    }
+
+    /// The browser end of a reconnected session, after its proof was sent.
+    struct ReconnectBrowser {
+        commands: tokio::sync::mpsc::UnboundedSender<BrowserCommand>,
+        _events: tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+    }
+
+    /// Run the browser side of a reconnect over the relayed signals: offer,
+    /// accept the Host answer, connect over a real socket, then answer the
+    /// Host's challenge with a proof signed by `key`. `relay` carries each
+    /// browser signal to the Host.
+    async fn reconnect_browser<T>(
+        connection_id: Uuid,
+        key: &ring::signature::EcdsaKeyPair,
+        relay: &tokio::sync::mpsc::Sender<T>,
+        wrap: impl Fn(super::super::signal::BrowserSignal) -> T,
+        outbound: &mut tokio::sync::mpsc::Receiver<
+            super::super::registration_client::OutboundSignal,
+        >,
+    ) -> ReconnectBrowser {
+        use super::super::signal::{BrowserSignal, HostSignal};
+
+        let browser_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut browser = Rtc::new(Instant::now());
+        browser
+            .add_local_candidate(
+                Candidate::host(browser_socket.local_addr().unwrap(), "udp").unwrap(),
+            )
+            .unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let send = |signal| relay.send(wrap(signal));
+        if send(BrowserSignal::Offer {
+            sdp: offer.to_sdp_string(),
+        })
+        .await
+        .is_err()
+        {
+            panic!("the Host stopped reading signals");
+        }
+        let answer = outbound.recv().await.expect("the Host sent no answer");
+        assert_eq!(answer.connection_id, connection_id);
+        let HostSignal::Answer { sdp } = answer.signal else {
+            panic!("the Host's first signal was not its answer");
+        };
+        browser
+            .sdp_api()
+            .accept_answer(pending, SdpAnswer::from_sdp_string(&sdp).unwrap())
+            .unwrap();
+        let (commands_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, browser_events) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run_browser(
+            browser,
+            browser_socket,
+            channel,
+            commands,
+            events,
+        ));
+
+        // A hang here fails by the test runner's timeout.
+        let (challenge_id, signing_payload) = loop {
+            let signal = outbound.recv().await.expect("the Host sent no challenge");
+            assert_eq!(signal.connection_id, connection_id);
+            match signal.signal {
+                HostSignal::AuthChallenge {
+                    challenge_id,
+                    signing_payload,
+                } => break (challenge_id, signing_payload),
+                HostSignal::Candidate { .. } | HostSignal::EndOfCandidates {} => {}
+                other => panic!("unexpected Host signal {other:?}"),
+            }
+        };
+        let signature = key
+            .sign(&ring::rand::SystemRandom::new(), signing_payload.as_bytes())
+            .unwrap();
+        if send(BrowserSignal::AuthProof {
+            challenge_id,
+            signature: signature.as_ref().to_vec(),
+        })
+        .await
+        .is_err()
+        {
+            panic!("the Host stopped reading signals");
+        }
+        ReconnectBrowser {
+            commands: commands_tx,
+            _events: browser_events,
+        }
+    }
+
+    /// Reconnect through `establish_reconnect` directly and return its result.
+    async fn reconnect_with(
+        fixture: &ReconnectFixture,
+        key: &ring::signature::EcdsaKeyPair,
+    ) -> Result<crate::mobile_transport::MobileSession, crate::mobile_transport::EstablishError>
+    {
+        use super::super::registration_client::OutboundSignal;
+        use crate::mobile_transport::{establish_reconnect, MobileReconnect};
+
+        let (signals, signal_rx) = tokio::sync::mpsc::channel(16);
+        let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel::<OutboundSignal>(16);
+        let host = tokio::spawn(establish_reconnect(
+            MobileReconnect {
+                host: host_identity(),
+                connection_id: fixture.connection_id,
+                device_id: fixture.device_id.clone(),
+                client_id: "phone".into(),
+                socket: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                authorization: fixture.authorization.clone(),
+            },
+            signal_rx,
+            outbound_tx,
+            || LIVE_NOW,
+        ));
+        let _browser =
+            reconnect_browser(fixture.connection_id, key, &signals, |s| s, &mut outbound).await;
+        host.await.unwrap()
+    }
+
+    /// Host transport whose mobile input arrives on the returned receiver.
+    fn input_transport(
+        hub: &crate::project_transport::ClientHub,
+    ) -> (
+        crate::project_transport::TransportState,
+        tokio::sync::mpsc::UnboundedReceiver<
+            std::sync::Arc<crate::mobile_connection::MobileInputRequest>,
+        >,
+    ) {
+        use crate::{
+            agent_capability::AgentCapabilityRegistry,
+            project_transport::{TransportEvent, TransportState},
+        };
+
+        let (host_inputs, received) = tokio::sync::mpsc::unbounded_channel();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "host-instance".into(),
+            std::sync::Arc::new(move |event| {
+                if let TransportEvent::MobileInput(request) = event {
+                    let _ = host_inputs.send(request);
+                }
+            }),
+        );
+        (transport, received)
+    }
+
+    fn reconnect_routes(
+        fixture: &ReconnectFixture,
+        hub: &crate::project_transport::ClientHub,
+        transport: crate::project_transport::TransportState,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> crate::mobile_transport::ReconnectRoutes {
+        use crate::mobile_transport::{MobileSessionLauncher, ReconnectRoutes};
+
+        ReconnectRoutes {
+            host: host_identity(),
+            bind_ip: [127, 0, 0, 1].into(),
+            authorization: fixture.authorization.clone(),
+            launcher: MobileSessionLauncher::new(
+                tokio::runtime::Handle::current(),
+                transport,
+                hub.clone(),
+                stop,
+                || LIVE_NOW,
+            ),
+            allows_pane: std::sync::Arc::new(|id: &str| id == LIVE_PANE),
+            now: || LIVE_NOW,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn routed_reconnect_events_reach_the_host_transport_as_session_input() {
+        use super::super::registration_client::ConnectionEvent;
+        use crate::{mobile_transport::route_reconnects, project_transport::ClientHub};
+
+        let fixture = reconnect_fixture();
+        let hub = ClientHub::default();
+        let (transport, mut received) = input_transport(&hub);
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let (events, events_rx) = tokio::sync::mpsc::channel(64);
+        let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel(64);
+        let router = tokio::spawn(route_reconnects(
+            reconnect_routes(&fixture, &hub, transport, stop_rx),
+            events_rx,
+            outbound_tx,
+        ));
+
+        let connection_id = fixture.connection_id;
+        events
+            .send(ConnectionEvent::Reconnect {
+                connection_id,
+                device_id: Uuid::parse_str(&fixture.device_id).unwrap(),
+            })
+            .await
+            .unwrap();
+        let browser = reconnect_browser(
+            connection_id,
+            &fixture.key,
+            &events,
+            |signal| ConnectionEvent::Signal {
+                connection_id,
+                signal,
+            },
+            &mut outbound,
+        )
+        .await;
+        let client = format!("mobile-{connection_id}");
+        while hub.scope(&client).is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        browser
+            .commands
+            .send(BrowserCommand::Write(format!(
+                r#"{{"type":"terminal_input","window":"{LIVE_PANE}","data":"pwd\r","sequence":"0"}}"#
+            )))
+            .unwrap();
+        let request = received
+            .recv()
+            .await
+            .expect("no input reached the Host transport");
+        assert_eq!(request.window_id(), LIVE_PANE);
+        assert_eq!(request.data(), "pwd\r");
+        assert_eq!(request.client_id(), client);
+
+        drop(events);
+        router.await.unwrap();
+        stop.send(true).unwrap();
+        while hub.scope(&client).is_some() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_unknown_and_claimed_connections_get_no_host_signal() {
+        use super::super::{
+            registration_client::ConnectionEvent,
+            signal::{BrowserSignal, HostSignal},
+        };
+        use crate::{mobile_transport::route_reconnects, project_transport::ClientHub};
+
+        let fixture = reconnect_fixture();
+        let hub = ClientHub::default();
+        let (transport, _received) = input_transport(&hub);
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let (events, events_rx) = tokio::sync::mpsc::channel(64);
+        let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel(64);
+        let router = tokio::spawn(route_reconnects(
+            reconnect_routes(&fixture, &hub, transport, stop_rx),
+            events_rx,
+            outbound_tx,
+        ));
+        // A valid offer, so only the routing decides whether the Host answers.
+        let offer = || {
+            let mut browser = Rtc::new(Instant::now());
+            browser.add_local_candidate(candidate(9)).unwrap();
+            let mut changes = browser.sdp_api();
+            changes.add_channel("mobile".to_owned());
+            let (offer, _) = changes.apply().unwrap();
+            BrowserSignal::Offer {
+                sdp: offer.to_sdp_string(),
+            }
+        };
+        let unknown = Uuid::new_v4();
+        let claimed = Uuid::new_v4();
+        for event in [
+            ConnectionEvent::Signal {
+                connection_id: unknown,
+                signal: offer(),
+            },
+            ConnectionEvent::Claimed {
+                connection_id: claimed,
+                invite: [7; 32],
+            },
+            ConnectionEvent::Signal {
+                connection_id: claimed,
+                signal: offer(),
+            },
+            ConnectionEvent::Reconnect {
+                connection_id: fixture.connection_id,
+                device_id: Uuid::parse_str(&fixture.device_id).unwrap(),
+            },
+            ConnectionEvent::Closed {
+                connection_id: fixture.connection_id,
+            },
+            ConnectionEvent::Signal {
+                connection_id: fixture.connection_id,
+                signal: offer(),
+            },
+        ] {
+            events.send(event).await.unwrap();
+        }
+        // A control reconnect routed after all of them. On this
+        // single-threaded runtime the router hands its connections their
+        // signals in order, so a wrongly routed offer above would be answered
+        // first.
+        let control = Uuid::new_v4();
+        for event in [
+            ConnectionEvent::Reconnect {
+                connection_id: control,
+                device_id: Uuid::parse_str(&fixture.device_id).unwrap(),
+            },
+            ConnectionEvent::Signal {
+                connection_id: control,
+                signal: offer(),
+            },
+        ] {
+            events.send(event).await.unwrap();
+        }
+        let first = outbound.recv().await.expect("the Host sent no signal");
+        assert_eq!(first.connection_id, control, "the Host sent a signal");
+        assert!(matches!(first.signal, HostSignal::Answer { .. }));
+        drop(events);
+        router.await.unwrap();
+        assert!(outbound.recv().await.is_none(), "the Host sent a signal");
+        assert!(hub
+            .scope(&format!("mobile-{}", fixture.connection_id))
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_proof_over_the_relayed_signals_yields_an_authenticated_session() {
+        let fixture = reconnect_fixture();
+        let mut session = reconnect_with(&fixture, &fixture.key)
+            .await
+            .expect("the reconnect was not established");
+        assert_eq!(session.project, fixture.project);
+        assert_eq!(session.client_id, "phone");
+        let peer = session.peer.peer_binding().expect("the peer is not bound");
+        session
+            .connection
+            .with_authorized_read(&fixture.project, &peer, || LIVE_NOW, || Ok(()))
+            .expect("the established session may not read its Project");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_proof_signed_by_another_key_yields_no_session() {
+        use crate::{mobile_connection::AuthorizationError, mobile_transport::EstablishError};
+
+        let fixture = reconnect_fixture();
+        let result = reconnect_with(&fixture, &signing_key()).await;
+        assert!(matches!(
+            result,
+            Err(EstablishError::Authorization(
+                AuthorizationError::InvalidSignature
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_fails_without_an_offer_first() {
+        use super::super::signal::BrowserSignal;
+        use crate::mobile_transport::{establish_reconnect, EstablishError, MobileReconnect};
+
+        for first in [
+            None,
+            Some(BrowserSignal::AuthProof {
+                challenge_id: "c".into(),
+                signature: vec![0; 64],
+            }),
+        ] {
+            let fixture = reconnect_fixture();
+            let (signals, signal_rx) = tokio::sync::mpsc::channel(16);
+            let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel(16);
+            if let Some(signal) = first {
+                signals.send(signal).await.unwrap();
+            }
+            drop(signals);
+            let result = establish_reconnect(
+                MobileReconnect {
+                    host: host_identity(),
+                    connection_id: fixture.connection_id,
+                    device_id: fixture.device_id.clone(),
+                    client_id: "phone".into(),
+                    socket: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                    authorization: fixture.authorization.clone(),
+                },
+                signal_rx,
+                outbound_tx,
+                || LIVE_NOW,
+            )
+            .await;
+            assert!(matches!(result, Err(EstablishError::Signal)));
+            assert!(outbound.recv().await.is_none(), "the Host answered");
+        }
+    }
+
     #[test]
     fn admission_leaves_the_input_sequence_to_final_dispatch() {
         use std::sync::{Arc, RwLock};

@@ -36,7 +36,7 @@ const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: 
 const hours = value => finite(value) ? `${Math.round(value / 3600 * 10) / 10}h` : "—";
 // Issue #8513: a statistic that was never measured is not a zero.
 const measured = (value, format) => finite(value) ? format(value) : "Not measured";
-const activityPresentation = state => JSON.stringify([state.count, (state.agents || []).map(agent =>
+const activityPresentation = state => JSON.stringify([state.count, state.snapshot?.host_id, state.snapshot?.project_key, (state.agents || []).map(agent =>
   [agent.window_id, agent.session_id, agent.runtime_incarnation, agent.issue_number, agent.is_pm, agent.review_dispatch, agent.agent_name])
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
 // Issue #7647: an agent's fixed traits. The steps are common to every tool; the
@@ -64,7 +64,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
   const element = document.createElement("section"); element.className = "agents-surface"; element.setAttribute("aria-label", "Agents");
   element.innerHTML = `<header class="roster-heading"><h2>Agents</h2><div class="roster-tabs" role="tablist" aria-label="Agent roster views" data-project-only><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
-    <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden><span class="roster-pm-name"></span><span class="roster-pm-wait" hidden></span><span class="window-role-badge">PM</span><button type="button" class="wizard-button" data-action="pm-terminal">Open PM terminal</button></div>
+    <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden><button type="button" class="roster-pm-name"></button><span class="roster-pm-wait" hidden></span><span class="window-role-badge">PM</span><button type="button" class="wizard-button" data-action="pm-terminal">Open PM terminal</button></div>
     <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" aria-label="Project Manager operations"></section><div class="roster-capacity"><div><b class="roster-count">—</b><span> registered members<br>Members available for implementation <b class="roster-capacity-value">—</b></span><small class="settings-help roster-capacity-help">Registered members enabled for implementation work. It is not a limit on how many run at once.</small></div><div class="roster-capacity-scale"><div class="roster-capacity-bar" role="meter" aria-label="Registered members"><span class="roster-capacity-fill"></span><span class="roster-capacity-limit"></span></div><small class="roster-capacity-note"></small></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
     <p class="roster-description">Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Works.</p><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
     <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden><div class="roster-past-kpis"></div><p class="roster-description">Previous contributors recorded in sessions and Board. Periods are shown in UTC.</p><table><thead><tr><th>Agent</th><th>Kind</th><th>Issues</th><th>Period (UTC)</th><th>Posts</th></tr></thead><tbody></tbody></table><p class="roster-past-empty">No previous contributors are recorded.</p></section>`;
@@ -131,21 +131,39 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     return (activityModel.read().agents || []).find(assignment => !assignment.is_pm
       && assignment.session_id === member.assignment.session_id) || null;
   }
-  // Issue #7035 AC-1: review windows hold max_active slots without a roster
-  // member, so they are listed from the same child census Busy reads.
-  const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch);
-  const exactReview = target => !disposed && finite(activityModel.read().count) && liveReviews().find(review =>
-    review.window_id === target?.window_id && review.session_id === target?.session_id && review.runtime_incarnation === target?.runtime_incarnation);
+  // A reserved review already has a member row and occupies only one slot.
+  const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
+    && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
+  const reviewTargets = new WeakMap();
+  function exactTarget(target, agents) {
+    const { count, snapshot } = activityModel.read();
+    return !disposed && finite(count) && target && target.hostId === snapshot?.host_id && target.projectKey === snapshot?.project_key
+      && agents.find(agent => agent.window_id === target.window_id && agent.session_id === target.session_id
+        && agent.runtime_incarnation === target.runtime_incarnation);
+  }
+  const exactReview = target => exactTarget(target, liveReviews());
+  const exactPm = target => exactTarget(target, (activityModel.read().agents || []).filter(agent => agent.is_pm));
+  function selectPm(target) {
+    if (disposed || !exactPm(target)) return false;
+    sync();
+    const identity = element.querySelector(".roster-pm-identity");
+    if (identity.hidden || identity.dataset.sessionId !== target.session_id) return false;
+    identity.querySelector(".roster-pm-name").focus();
+    return true;
+  }
   function selectReview(target) {
-    if (!exactReview(target)) return false;
-    if (tab !== "team") { tab = "team"; sync(); }
-    const row = [...element.querySelectorAll(".roster-review")].find(row => row.dataset.reviewSessionId === target.session_id);
+    const review = exactReview(target);
+    if (!review) return false;
+    if (tab !== "team" || renderedActivity !== activityPresentation(activityModel.read())) { tab = "team"; sync(); }
+    const row = [...element.querySelectorAll(".roster-review")].find(row => row.dataset.reviewSessionId === review.session_id
+      && row.dataset.windowId === review.window_id && row.dataset.runtimeIncarnation === String(review.runtime_incarnation));
     row?.querySelector("button")?.focus(); row?.scrollIntoView?.({ block: "nearest" });
     return !!row;
   }
   function renderReviews() {
     const host = element.querySelector(".roster-reviews"), reviews = liveReviews();
-    const focused = host.contains(document.activeElement) ? document.activeElement.closest(".roster-review")?.dataset : null;
+    const { snapshot } = activityModel.read();
+    const focused = exactTarget(reviewTargets.get(document.activeElement), reviews);
     let focusTarget = null;
     host.replaceChildren(...reviews.map(review => {
       const row = document.createElement("article"); row.className = "roster-row roster-review"; row.setAttribute("role", "listitem");
@@ -157,11 +175,17 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       purpose.textContent = review.issue_number ? `Review · Issue #${review.issue_number}` : "Review"; purpose.title = purpose.textContent;
       purpose.type = "button"; purpose.setAttribute("aria-label", `Open ${name.textContent} review terminal`);
       purpose.disabled = !finite(activityModel.read().count);
-      purpose.addEventListener("click", () => { const current = exactReview(review); if (current) onOpenWork(current); });
-      if (focused?.windowId === review.window_id && focused.reviewSessionId === review.session_id
-        && focused.runtimeIncarnation === String(review.runtime_incarnation) && exactReview(review)) focusTarget = purpose;
+      const target = { ...review, hostId: snapshot?.host_id, projectKey: snapshot?.project_key };
+      reviewTargets.set(purpose, target);
+      purpose.addEventListener("click", () => { const current = exactReview(target); if (current) onOpenWork(current); });
+      if (focused === review) focusTarget = purpose;
       state.textContent = `Reviewing${review.issue_number ? ` #${review.issue_number}` : ""}`;
-      who.append(name, purpose); row.append(avatar({ name: name.textContent }), who, state);
+      const implementers = document.createElement("small");
+      implementers.className = "roster-implementers";
+      const names = rosterModel.read().members.filter(member => review.issue_number && member.history?.some(item =>
+        item.role === "implementation" && item.issue_number === review.issue_number)).map(member => member.name);
+      implementers.textContent = names.length ? `Implemented by ${names.join(", ")}` : "Implementer unknown";
+      who.append(name, purpose, implementers); row.append(avatar({ name: name.textContent }), who, state);
       return row;
     }));
     focusTarget?.focus({ preventScroll: true });
@@ -179,10 +203,16 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     return `Recorded name: ${item?.name || "—"} · Tool: ${item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
   }
   const recordedRole = item => `Role: ${{ pm: "Project Manager", review: "Review", implementation: "Implementation" }[item?.role] || "—"}`;
+  function workTarget(current) {
+    if (!current) return null;
+    const { snapshot } = activityModel.read();
+    return { window_id: current.window_id, session_id: current.session_id, runtime_incarnation: current.runtime_incarnation,
+      hostId: snapshot?.host_id, projectKey: snapshot?.project_key };
+  }
   function openCurrent(memberId, expected) {
     const member = rosterModel.read().members.find(member => member.member_id === memberId);
     const current = liveWork(member);
-    if (current && current.window_id === expected.window_id && current.session_id === expected.session_id && current.runtime_incarnation === expected.runtime_incarnation) onOpenWork(current);
+    if (current && exactTarget(expected, [current])) onOpenWork(current);
   }
   function stats(member, className = "") {
     const result = document.createElement("div"); result.className = `roster-stats ${className}`;
@@ -255,9 +285,10 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     if (recover && (intent?.stage !== "failed" || recover.dataset.operationId !== intent.operation_id)) { recover.remove(); recover = null; }
     if (intent?.stage === "failed" && !recover) {
       recover = document.createElement("button"); recover.type = "button"; recover.dataset.action = "open-saved-work"; recover.dataset.operationId = intent.operation_id; recover.textContent = "Open saved work in Works";
+      const target = workTarget(current);
       recover.addEventListener("click", () => {
         const source = liveWork(rosterModel.read().members.find(value => value.member_id === member.member_id));
-        if (source && source.issue_number === intent.source_issue_number && (!intent.source_session_id || source.session_id === intent.source_session_id)) openCurrent(member.member_id, source);
+        if (source && source.issue_number === intent.source_issue_number && (!intent.source_session_id || source.session_id === intent.source_session_id)) openCurrent(member.member_id, target);
         else onOpenSavedWork(intent);
       }); host.append(recover);
     }
@@ -282,7 +313,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const state = scheduleState(), snapshot = state.snapshot;
     const pending = state.pending || submittedSnapshot === snapshot && snapshot !== null;
     const current = liveWork(member);
-    const inputs = [member.member_id, rosterModel.read().revision, rosterModel.read().error, snapshot, state.error, pending, scheduleNotice, current?.window_id, current?.session_id, current?.runtime_incarnation, current?.issue_number];
+    const inputs = [member.member_id, rosterModel.read().revision, rosterModel.read().error, snapshot, state.error, pending, scheduleNotice, JSON.stringify(workTarget(current)), current?.issue_number];
     if (renderedPlans?.inputs.every((value, index) => value === inputs[index])) { syncSwitchControls(renderedPlans.section, member, current); return renderedPlans.section; }
     const section = document.createElement("section"); section.className = "roster-plans";
     renderedPlans = { inputs, section };
@@ -355,8 +386,8 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   function renderDetail(member) {
     const panel = element.querySelector(".roster-detail"), plans = member ? renderPlans(member) : null;
     const head = member ? memberNameField(member) : null;
-    const current = liveWork(member), key = member ? JSON.stringify([member.member_id,
-      current?.window_id, current?.session_id, current?.runtime_incarnation]) : null;
+    const current = liveWork(member), target = workTarget(current);
+    const key = member ? JSON.stringify([member.member_id, target]) : null;
     if (renderedDetail?.key !== key) renderedDetail = null;
     let currentWork = renderedDetail?.currentWork, actions = renderedDetail?.actions;
     // Refresh presentation around unchanged native controls without detaching
@@ -377,7 +408,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
         config.className = "roster-current-config";
         role.className = "roster-current-role";
         label.textContent = "Now"; button.type = "button";
-        button.addEventListener("click", () => openCurrent(member.member_id, current)); result.textContent = "Current work"; li.append(label, button, config, role, result);
+        button.addEventListener("click", () => openCurrent(member.member_id, target)); result.textContent = "Current work"; li.append(label, button, config, role, result);
         currentWork.querySelector("ol").append(li); panel.insertBefore(currentWork, plans);
       }
       currentWork.querySelector("button").textContent = `${current.issue_number ? `#${current.issue_number}` : "—"} ${workTitle(current)}`;
@@ -399,7 +430,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     }
     if (current && !actions) {
       actions = document.createElement("div"); actions.className = "roster-actions";
-      if (current) { const open = document.createElement("button"); open.type = "button"; open.className = "roster-open"; open.textContent = "Open terminal in Works"; open.addEventListener("click", () => openCurrent(member.member_id, current)); actions.append(open); }
+      if (current) { const open = document.createElement("button"); open.type = "button"; open.className = "roster-open"; open.textContent = "Open terminal in Works"; open.addEventListener("click", () => openCurrent(member.member_id, target)); actions.append(open); }
       panel.append(actions);
     }
     panel.insertBefore(history, actions || null);
@@ -740,7 +771,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   const removalEscape = event => { if (removalId !== null && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRemoval(); } };
   document.addEventListener("keydown", removalEscape);
   function memberRow(member, index, count) {
-    const current = liveWork(member), key = current ? JSON.stringify([current.window_id, current.session_id, current.runtime_incarnation]) : "idle";
+    const current = liveWork(member), target = workTarget(current), key = JSON.stringify(target);
     let cached = memberRows.get(member.member_id);
     if (!cached || cached.key !== key) {
       cached?.row.remove();
@@ -751,7 +782,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
       if (current) {
         for (const button of [purpose, state]) {
           button.type = "button";
-          button.addEventListener("click", event => { event.stopPropagation(); openCurrent(member.member_id, current); });
+          button.addEventListener("click", event => { event.stopPropagation(); openCurrent(member.member_id, target); });
         }
         state.title = "Open current work in Works";
       }
@@ -816,7 +847,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
           if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
           if (summary.project_key !== rosterModel.read().project_key) { onNavigateProject(summary.project_key); return; }
           const current = liveWork(latest);
-          if (current?.session_id === summary.session_id) openCurrent(member.member_id, current);
+          if (current?.session_id === summary.session_id) openCurrent(member.member_id, target);
           else selectMember(member.member_id);
         });
         assignments.append(button);
@@ -831,18 +862,31 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
     const roster = rosterModel.read(), activity = activityModel.read(), catalog = windowCatalogModel.read().catalog;
     const windows = (catalog.appState.tabs || []).filter(tab => !activity.snapshot?.project_key
       || tab.project_key === activity.snapshot.project_key).flatMap(tab => tab.workspace?.windows || []);
-    const pm = windows.find(window => window.is_pm && window.session_id && (
-      ["stopped", "error"].includes(window.status) || (activity.agents || []).some(assignment => assignment.is_pm
-        && assignment.window_id === window.id && assignment.session_id === window.session_id)
-    ));
+    const livePm = (activity.agents || []).find(agent => agent.is_pm && agent.session_id);
+    const currentPm = livePm && windows.find(window => window.is_pm && window.id === livePm.window_id
+      && window.session_id === livePm.session_id);
+    const pm = currentPm || windows.find(window => window.is_pm && window.session_id && ["stopped", "error"].includes(window.status));
     const identity = element.querySelector(".roster-pm-identity");
     identity.hidden = !pm;
+    identity.dataset.sessionId = currentPm?.session_id || "";
     const pmWait = identity.querySelector(".roster-pm-wait");
     const reason = pm && catalog.waitingDetails?.[pm.id];
     pmWait.hidden = !reason;
     pmWait.textContent = reason ? `Waiting for input · ${reason}` : "";
     identity.querySelector('[data-action="pm-terminal"]').onclick = pm ? () => onOpenPmTerminal(pm.id, pm.session_id) : null;
-    identity.querySelector(".roster-pm-name").textContent = pm?.agent_name || (pm ? "Project Manager" : "");
+    const pmName = identity.querySelector(".roster-pm-name");
+    pmName.textContent = pm?.agent_name || (pm ? "Project Manager" : "");
+    pmName.disabled = !currentPm || !finite(activity.count);
+    pmName.onclick = null;
+    pmName.removeAttribute("aria-label");
+    if (!pmName.disabled) {
+      const target = { ...livePm, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key };
+      pmName.setAttribute("aria-label", `View ${pmName.textContent} in Works`);
+      pmName.onclick = () => {
+        const current = exactPm(target);
+        if (current) onOpenWork(current);
+      };
+    }
     const schedule = scheduleState();
     if (submittedSnapshot && (schedule.error || schedule.snapshot !== submittedSnapshot)) submittedSnapshot = null;
     const members = roster.members || [];
@@ -916,5 +960,5 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

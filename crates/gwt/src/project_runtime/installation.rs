@@ -3797,39 +3797,69 @@ pub(crate) fn prepare_owner_agent_admission(
     } else if is_review {
         config.env_vars.remove("GWT_AGENT_MEMBER_ID");
         config.env_vars.remove("GWT_AGENT_RESERVATION_ID");
-        let history = gwt_core::paths::gwt_project_dir_for_repo_path(input.project_root)
-            .join("agent-names.jsonl");
-        let inherited = inherited_agent_name.or_else(|| {
-            name_predecessor_session_id
-                .as_ref()
-                .and_then(|id| {
-                    gwt_agent::Session::load(&input.sessions_dir.join(format!("{id}.toml"))).ok()
-                })
-                .and_then(|session| session.agent_name)
-        });
-        let name = match inherited {
-            Some(name) => {
-                let mut known = std::collections::HashSet::from([name.clone()]);
-                if is_review && !is_pm {
-                    crate::agent_names::ensure_available_initial(&name, input.known_names)?;
-                    known.extend(input.known_names.iter().cloned());
+        let token = uuid::Uuid::new_v4().to_string();
+        let reviewer = config
+            .linked_issue_number
+            .filter(|_| {
+                review_dispatch
+                    && input.restore_source.is_none()
+                    && inherited_agent_name.is_none()
+                    && name_predecessor_session_id.is_none()
+            })
+            .and_then(|issue| {
+                crate::agent_names::reserve_review_member(
+                    input.project_root,
+                    input.sessions_dir,
+                    &token,
+                    issue,
+                    config.agent_id.command(),
+                    input.known_names,
+                )
+            });
+        if let Some(member) = reviewer {
+            config
+                .env_vars
+                .insert("GWT_AGENT_MEMBER_ID".into(), member.agent_member_id);
+            config
+                .env_vars
+                .insert("GWT_AGENT_RESERVATION_ID".into(), token);
+            config.env_vars.insert("GWT_AGENT_NAME".into(), member.name);
+        } else {
+            let history = gwt_core::paths::gwt_project_dir_for_repo_path(input.project_root)
+                .join("agent-names.jsonl");
+            let inherited = inherited_agent_name.or_else(|| {
+                name_predecessor_session_id
+                    .as_ref()
+                    .and_then(|id| {
+                        gwt_agent::Session::load(&input.sessions_dir.join(format!("{id}.toml")))
+                            .ok()
+                    })
+                    .and_then(|session| session.agent_name)
+            });
+            let name = match inherited {
+                Some(name) => {
+                    let mut known = std::collections::HashSet::from([name.clone()]);
+                    if is_review && !is_pm {
+                        crate::agent_names::ensure_available_initial(&name, input.known_names)?;
+                        known.extend(input.known_names.iter().cloned());
+                    }
+                    crate::agent_names::remember(&history, &known)?;
+                    name
                 }
-                crate::agent_names::remember(&history, &known)?;
-                name
-            }
-            None => {
-                let language = gwt_config::Settings::load()
-                    .map(|settings| settings.ai.effective_language())
-                    .unwrap_or("en");
-                crate::agent_names::allocate(
-                    &history,
-                    language,
-                    input.known_names,
-                    input.known_names,
-                )?
-            }
-        };
-        config.env_vars.insert("GWT_AGENT_NAME".into(), name);
+                None => {
+                    let language = gwt_config::Settings::load()
+                        .map(|settings| settings.ai.effective_language())
+                        .unwrap_or("en");
+                    crate::agent_names::allocate(
+                        &history,
+                        language,
+                        input.known_names,
+                        input.known_names,
+                    )?
+                }
+            };
+            config.env_vars.insert("GWT_AGENT_NAME".into(), name);
+        }
     } else {
         let reservation_id = config
             .env_vars

@@ -395,16 +395,17 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     const reviews = roster(page).getByRole("list", { name: "Review windows" });
     await expect(reviews).toBeHidden();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reviewWindow(2970));
+    await page.evaluate(() => (window as any).__worksAgentsFixture.reviewWindow(4000));
     await expect(reviews).toBeVisible();
     const row = reviews.locator('.roster-row[data-review-session-id="s-review"]');
     await expect(row.locator("h3")).toHaveText("Uta");
-    await expect(row.locator(".roster-purpose")).toHaveText("Review · Issue #2970");
-    await expect(row.locator(".roster-state")).toHaveText("Reviewing #2970");
+    await expect(row.locator(".roster-purpose")).toHaveText("Review · Issue #4000");
+    await expect(row.locator(".roster-state")).toHaveText("Reviewing #4000");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
     await page.evaluate(() => (window as any).__worksAgentsFixture.echoInputForWorks());
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 1000 });
+      await expect(row.locator(".roster-implementers")).toHaveText("Implemented by Aster");
       const open = row.getByRole("button", { name: "Open Uta review terminal" });
       await open.focus(); await open.press("Enter");
       await expect(main(page)).toHaveAttribute("data-surface", "works");
@@ -427,9 +428,39 @@ test.describe("Works and Agents approved baseline", () => {
     }
     await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
     await page.screenshot({ path: info.outputPath("issue-7035-review-windows.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.bindReviewer());
+    await expect(reviews).toBeHidden();
+    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
+    const reviewer = roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose');
+    await expect(reviewer).toContainText("Review · Issue #4000");
+    await reviewer.click();
+    await expect(full(page).locator(".xterm")).toHaveCount(1);
+    await full(page).getByRole("button", { name: "View Cedar in Agents" }).click();
+    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Cedar");
     await page.evaluate(() => (window as any).__worksAgentsFixture.census(["pm-window", "agent-one"]));
     await expect(reviews).toBeHidden();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
+  });
+
+  test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const source = width === 1440 ? workRow(page, "pm-window") : full(page);
+      await source.getByRole("button", { name: "View Yuu in Agents" }).press("Enter");
+      const pm = roster(page).getByRole("group", { name: "Project Manager", exact: true });
+      await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
+      const open = pm.getByRole("button", { name: "View Yuu in Works" });
+      await expect(open).toBeFocused();
+      await expectNoHorizontalOverflow(page, ".agents-surface:not(.agents-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
+      await open.press("Space");
+      await expect(main(page)).toHaveAttribute("data-surface", "works");
+      await expect(full(page).locator(".work-name")).toHaveText("Yuu");
+      await expect(full(page).locator('.works-terminal[data-window-id="pm-window"] .xterm')).toHaveCount(1);
+    }
+    await full(page).getByRole("button", { name: "View Yuu in Agents" }).click();
+    await roster(page).getByRole("button", { name: "Open PM terminal" }).click();
+    await expect(main(page)).toHaveAttribute("data-surface", "pm");
   });
 
   test("PM-first list opens the same native terminal, passes Esc and links exact current members", async ({ page }, info) => {
@@ -972,8 +1003,8 @@ test.describe("Works and Agents approved baseline", () => {
   // 601px both are 44px tap targets that still open the full terminal view or
   // the member in Agents; wider layouts keep their size.
   test("Works row controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    const open = works(page).locator(".work-row :is(.work-open, .work-member):visible");
-    await expect(open).toHaveCount(5);
+    const open = works(page).locator(".work-row :is(.work-open, button.work-name):visible");
+    await expect(open).toHaveCount(6);
     const minHeights = () => open.evaluateAll(nodes => nodes.map(node => `${getComputedStyle(node).minWidth}x${getComputedStyle(node).minHeight}`));
     const desktop = await minHeights();
     expect(desktop.join(" ")).not.toContain("44px");
@@ -986,7 +1017,7 @@ test.describe("Works and Agents approved baseline", () => {
         return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40), width: box.width, height: box.height };
       }));
       expect(sizes.filter(control => control.name === "Open terminal")).toHaveLength(3);
-      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(2);
+      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(3);
       for (const control of sizes) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1554,7 +1585,7 @@ async function installWorksAgentsBackend(page: Page) {
     const members: any[] = savedRoster?.members ?? [
       { agent_member_id: "m-one", agent_id: "codex", name: "Aster", created_at: "2026-10-20T00:00:00Z", last_issue_number: 4777, last_spec_number: null, assignment: assignment("s-one", 4777), provider: "Codex", model: "Fixture model", saved_manual_profile: { agent_id: "codex", agent_member_id: "m-one", model: "saved-manual-model", reasoning: "high", runtime_target: "Host", skip_permissions: false }, issue_count: 3, landed_count: 2, active_seconds: 7200, tokens: 5000, history: [
         { session_id: "s-one", name: "Launch author", provider: "codex", model: "launch-model", issue_number: 4777, title: "Current issue", result: "Running", started_at: "2026-10-23T00:00:00Z", ended_at: null },
-        { session_id: "s-earlier", name: "Recorded author", provider: "claude", model: "recorded-model", issue_number: 4000, title: "Earlier slice", result: "landed", started_at: "2026-10-20T00:00:00Z", ended_at: "2026-10-20T02:00:00Z" },
+        { session_id: "s-earlier", role: "implementation", name: "Recorded author", provider: "claude", model: "recorded-model", issue_number: 4000, title: "Earlier slice", result: "landed", started_at: "2026-10-20T00:00:00Z", ended_at: "2026-10-20T02:00:00Z" },
         { session_id: "s-later", issue_number: 4600, title: "Later slice", result: null, started_at: "2026-10-22T00:00:00Z", ended_at: "2026-10-22T02:00:00Z" },
       ] },
       { agent_member_id: "m-two", agent_id: "claude", name: "Birch", created_at: "2026-10-20T00:00:00Z", last_issue_number: 4001, last_spec_number: null, assignment: assignment("s-two", 4001), provider: "Claude", model: "Fixture model", issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
@@ -1847,6 +1878,16 @@ async function installWorksAgentsBackend(page: Page) {
       changeQueueRevision() { queueRevision = "queue-v1:fixture-2"; },
       releaseSchedule() { if (!pendingSchedule) throw new Error("no schedule mutation is pending"); const action = pendingSchedule; pendingSchedule = null; applySchedule(action); },
       output(id: string, text: string) { socket.emit({ kind: "terminal_output", id, data_base64: btoa(text) }); },
+      bindReviewer() {
+        const reviewer = members.find(member => member.agent_member_id === "m-idle");
+        reviewer.assignment = { ...assignment("s-review", 4000), role: "review" };
+        agents.find(agent => agent.session_id === "s-review").agent_name = reviewer.name;
+        Object.assign(windows.find(data => data.id === "review-window")!, { agent_name: reviewer.name, agent_member_id: reviewer.agent_member_id });
+        revision++;
+        socket.emit(rosterSnapshot());
+        socket.emit(workspace());
+        socket.emit(activity());
+      },
       reviewWindow(issue_number: number) {
         windows.push(baseWindow("review-window", { preset: "codex", agent_id: "codex", session_id: "s-review", agent_name: "Uta", dynamic_title: `Review · Issue #${issue_number}`, linked_issue_number: issue_number }));
         agents = [...agents, { window_id: "review-window", session_id: "s-review", runtime_incarnation: 1, issue_number,

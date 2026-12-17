@@ -175,6 +175,13 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.ok(identity && !identity.hidden);
   assert.equal(identity.getAttribute("role"), "group");
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu");
+  const target = f.activityModel.read().agents[1];
+  assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
+  assert.equal(f.surface.selectPm(target), true);
+  identity.querySelector('[data-action="pm-terminal"]').click();
+  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Works");
+  identity.querySelector("button.roster-pm-name").click();
+  assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
   const waiting = waitingDetails => {
     f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, waitingDetails, version: catalog.version + 1 } }));
@@ -188,16 +195,19 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(identity.querySelector(".window-role-badge").textContent, "PM");
   const children = [...f.surface.element.children];
   assert.ok(children.indexOf(identity) < children.indexOf(f.surface.element.querySelector(".roster-team")));
-  assert.deepEqual([...identity.querySelectorAll("button")].map(button => button.textContent), ["Open PM terminal"]);
+  assert.deepEqual([...identity.querySelectorAll("button")].map(button => button.textContent), ["Yuu", "Open PM terminal"]);
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "2");
   assert.equal(f.surface.element.querySelectorAll(".roster-list .roster-row").length, 2);
   assert.equal(f.surface.element.querySelector('.roster-row[aria-selected="true"]').dataset.memberId, "m1");
   withPm("Yuu updated"); f.flush();
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu updated");
+  const staleOpen = identity.querySelector("button.roster-pm-name").onclick;
   pm.status = "error";
   withPm("Yuu updated");
   f.activityModel.update(() => ({ count: 1, agents: [current] }));
   f.flush();
+  staleOpen();
+  assert.deepEqual(f.opened, [target], "a retired PM cannot reopen its old live terminal");
   assert.equal(identity.hidden, false, "an errored PM keeps its terminal action");
   pm.status = "running";
   withPm("Yuu updated");
@@ -310,6 +320,21 @@ test("Agents current pill, row task and Now task open the exact assignment, whil
   f.flush(); assert.equal(f.surface.element.querySelector(".roster-now"), null);
 });
 
+test("Issue #4777 member links cannot follow the same runtime IDs into another host or project", async () => {
+  const f = await fixture();
+  const links = () => [".roster-workers .roster-purpose", ".roster-current", ".roster-now button", ".roster-open"]
+    .map(selector => f.surface.element.querySelector(selector));
+  for (const snapshot of [{ host_id: "next" }, { host_id: "next", project_key: "beta" }]) {
+    const previous = links();
+    f.activityModel.update(state => ({ ...state, snapshot }));
+    for (const button of previous) button.click();
+    assert.equal(f.opened.length, 0, "old actions must reject the new scope before repaint");
+    f.flush();
+    for (const button of links()) button.click();
+    assert.deepEqual(f.opened.splice(0), [current, current, current, current]);
+  }
+});
+
 test("Issue #6362 Agents keeps census-proven work busy before catalog hydration and across project tabs", async () => {
   const f = await fixture();
   const catalog = f.windowCatalogModel.read().catalog;
@@ -342,6 +367,26 @@ test("Issue #6362 Agents keeps census-proven work busy before catalog hydration 
   f.surface.dispose();
 });
 
+test("Issue #4777 review shows only the target's implementers and a reserved reviewer counts once", async () => {
+  const f = await fixture();
+  const review = { window_id: "review", session_id: "r1", runtime_incarnation: 1, issue_number: 4777, is_pm: false, review_dispatch: true };
+  f.activityModel.update(state => ({ ...state, count: 2, agents: [current, review] }));
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => ({ ...member, history: [
+    { session_id: "past", role: member.member_id === "m1" ? "implementation" : "review", issue_number: 4777 },
+    { session_id: "other", role: "implementation", issue_number: 4000 },
+  ] })) }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-implementers")?.textContent, "Implemented by One");
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
+    ? { ...member, assignment: { session_id: "r1", role: "review" } } : member) }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-review"), null);
+  assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 2 \/ Team 2/);
+  f.surface.element.querySelector('[data-member-id="m2"] .roster-purpose').click();
+  assert.deepEqual(f.opened, [review]);
+  f.surface.dispose();
+});
+
 test("Issue #7035 Agents lists slot-occupying review windows with name, target and state, and counts them as busy", async () => {
   const f = await fixture();
   f.activityModel.update(state => ({ ...state, count: 2, agents: [...state.agents,
@@ -354,6 +399,7 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   assert.equal(row.querySelector("h3").textContent, "ウタ");
   assert.equal(row.querySelector(".roster-purpose").textContent, "Review · Issue #2970");
   assert.equal(row.querySelector(".roster-state").textContent, "Reviewing #2970");
+  assert.equal(row.querySelector(".roster-implementers")?.textContent, "Implementer unknown");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="r1"]'), null, "a reviewer is not a roster member");
   assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 2 \/ Team 2/,
     "Busy counts the implementation member and the review window that both hold slots");
@@ -366,17 +412,35 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   f.surface.sync();
   assert.ok(f.document.activeElement === f.surface.element.querySelector(".roster-review button"), "readback preserves keyboard focus on the same review");
   assert.equal(f.surface.selectReview({ ...target, runtime_incarnation: 2 }), false);
+  for (const snapshot of [{ host_id: "next" }, { host_id: "next", project_key: "beta" }]) {
+    const previous = f.surface.element.querySelector(".roster-review button");
+    previous.focus();
+    const old = f.activityModel.read().snapshot;
+    f.activityModel.update(state => ({ ...state, snapshot }));
+    previous.click();
+    assert.equal(f.opened.length, 1, "an old review button cannot follow a scope change");
+    assert.equal(f.surface.selectReview({ ...target, hostId: old?.host_id, projectKey: old?.project_key }), false);
+    f.flush();
+    const fresh = f.surface.element.querySelector(".roster-review button");
+    assert.ok(fresh !== previous && f.document.activeElement !== fresh, "focus cannot follow a scope change");
+    assert.equal(f.surface.selectReview({ ...target, hostId: snapshot.host_id, projectKey: snapshot.project_key }), true);
+    assert.equal(f.document.activeElement, fresh);
+  }
+  const currentOpen = f.surface.element.querySelector(".roster-review button");
+  const currentTarget = { ...target, hostId: "next", projectKey: "beta" };
+  currentOpen.click();
+  assert.deepEqual(f.opened, [target, target]);
   f.activityModel.update(state => ({ ...state, count: null }));
-  open.click();
-  assert.equal(f.opened.length, 1, "unknown activity cannot authorize the retained review button");
-  assert.equal(f.surface.selectReview(target), false);
+  currentOpen.click();
+  assert.equal(f.opened.length, 2, "unknown activity cannot authorize the retained review button");
+  assert.equal(f.surface.selectReview(currentTarget), false);
   f.activityModel.update(state => ({ ...state, count: 2 }));
   const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
   assert.equal(preview.querySelector(".roster-review button").disabled, true);
   f.activityModel.update(state => ({ ...state, count: 1, agents: state.agents.filter(agent => !agent.review_dispatch) }));
-  open.click();
-  assert.deepEqual(f.opened, [target], "a detached button cannot open a retired review");
-  assert.equal(f.surface.selectReview(target), false);
+  currentOpen.click();
+  assert.deepEqual(f.opened, [target, target], "a detached button cannot open a retired review");
+  assert.equal(f.surface.selectReview(currentTarget), false);
   f.flush();
   assert.equal(reviews.hidden, true, "the list hides once no review window runs");
   assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 1 \/ Team 2/);
@@ -717,6 +781,12 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.equal(recovery?.textContent, "Open saved work in Works"); recovery.click();
   assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Works");
   assert.deepEqual(f.saved, []);
+  f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
+  recovery.click();
+  assert.equal(f.opened.length, 1);
+  f.flush();
+  f.surface.element.querySelector('[data-action="open-saved-work"]').click();
+  assert.equal(f.opened.length, 2, "recovery is rebound to the new host after repaint");
   f.switchModel.update(state => ({ ...state, disconnected: true })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Unknown.*Reconnect/s);
   f.switchModel.update(() => ({ ...switchingState(), intents: [{ ...intent, stage: "completed" }], notice: { member_id: "m1", message: "No saved request was observed. Request again to recheck the current member." } })); f.flush();
