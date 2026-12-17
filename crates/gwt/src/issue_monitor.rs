@@ -19789,7 +19789,17 @@ impl IssueMonitorState {
                 prefs
                     .autonomous_records
                     .iter()
-                    .filter(|record| Self::is_in_flight_phase(record.phase))
+                    .filter(|record| {
+                        // Eligibility marks even the unclaimed spare Implementing.
+                        // Keep it in the head until a launch or runtime binds it.
+                        Self::is_in_flight_phase(record.phase)
+                            && (record.phase != AutonomousPhase::Implementing
+                                || record.active_launch_id.is_some()
+                                || record.reviewed_sha.is_some()
+                                || record.pending_cancelled_claim_phase().is_some()
+                                || self.active_launches.contains(&record.issue_number)
+                                || self.has_observed_monitor_runtime(record.issue_number))
+                    })
                     .map(|record| record.issue_number),
             )
         {
@@ -31412,6 +31422,35 @@ mod tests {
         let mut monitor = IssueMonitorState::new(config);
         monitor.set_source_repository(Some(("example", "project")));
         monitor
+    }
+
+    #[test]
+    fn issue_8651_eligible_spare_stays_in_the_queue_until_launched() {
+        let mut monitor = autonomous_state();
+        let now = "2026-12-17T00:00:00Z";
+        monitor.terminal_queue_push(&[43, 44], "owner", now);
+        let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+            required_checks: vec!["ci".into()],
+        };
+        assert_eq!(
+            monitor.prepare_autonomous_candidate(
+                &auto_issue(44, "## Acceptance Criteria\n- [ ] AC-1: x\n"),
+                &protection,
+                now,
+            ),
+            EligibilityDecision::Eligible
+        );
+        // The reader reconstructs its state from disk after #43 exits.
+        let reader = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        assert!(!targets.active.contains(&44));
+        assert!(targets.head.contains(&44));
+
+        monitor.set_active_launch_id(44, Some("launch-44".into()));
+        let reader = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        assert!(targets.active.contains(&44));
+        assert!(!targets.head.contains(&44));
     }
 
     /// Issue #8651 (FR-8651-6): the working set keeps this terminal's whole

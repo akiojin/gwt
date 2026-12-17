@@ -318,7 +318,23 @@ ${options.targetRefreshGate ? `
 ${options.targetRefreshGate ? `if(held)fs.writeFileSync(gate+'.returned','');` : ""}
   process.exit(0);
 }
-if(a[0]==='api'&&a[1]==='graphql'){console.log(JSON.stringify({data:{repository:{issue:{timelineItems:{nodes:[],pageInfo:{hasNextPage:false,endCursor:null}}}}}}));process.exit(0);}
+if(a[0]==='api'&&a[1]==='graphql'){
+  // The working-set reader needs an explicit empty timeline per requested Issue.
+  // An omitted alias means that GitHub did not answer for that Issue.
+  const timeline={timelineItems:{nodes:[],pageInfo:{hasNextPage:false,endCursor:null}}};
+  const repository={};
+  for(const issue of issues){
+    const alias='i'+issue.number;
+    if(text.includes(alias+': issue(number: '+issue.number+')'))repository[alias]=timeline;
+  }
+  if(!Object.keys(repository).length)repository.issue=timeline;
+  console.log(JSON.stringify({data:{repository}}));
+  process.exit(0);
+}
+if(a[0]==='api'&&issues.some(issue=>a.includes('repos/fixture/'+issue.repo+'/branches/main/protection'))){
+  console.log(JSON.stringify({required_status_checks:{contexts:['fixture-check']},allow_force_pushes:{enabled:false}}));
+  process.exit(0);
+}
 if(a[0]==='pr'&&a[1]==='list'){console.log('[]');process.exit(0);}
 console.error('Unimplemented fixture gh: '+text);process.exit(64);
 `;
