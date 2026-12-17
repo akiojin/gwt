@@ -26,9 +26,13 @@ use crate::{
         AuthorizationError, HostBinding, MobileAuthorization, MobileConnection, MobileInputRequest,
     },
     mobile_host::{
-        registration_client::{ConnectionEvent, OutboundSignal},
+        credential::LoadedHostCredential,
+        registration_client::{
+            run_registration, ConnectionEvent, OutboundSignal, RegistrationClientError,
+        },
         signal::{BrowserSignal, HostSignal, MAX_CANDIDATES},
         transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+        MobileHost,
     },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
@@ -797,6 +801,20 @@ pub async fn drive_peer(
     end
 }
 
+/// Completes when the registration stops or the coordinator fails.
+pub type RegistrationTask = tokio::task::JoinHandle<Result<(), RegistrationClientError>>;
+
+/// Explicit PC selection for reconnects only. The stream must be connected
+/// to the selected credential's coordinator, whose TLS identity is verified
+/// by the registration client. No invite channel is exposed.
+pub struct ReconnectRegistration {
+    pub credential: LoadedHostCredential,
+    pub tls: Arc<rustls::ClientConfig>,
+    pub tcp: tokio::net::TcpStream,
+    pub bind_ip: IpAddr,
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
 /// Starts authenticated sessions on the Host runtime. Their terminal input
 /// goes to the Host transport (`TransportState::send_mobile_input`), whose
 /// final dispatch reaches the pane. Clones share one stop signal.
@@ -825,6 +843,46 @@ impl MobileSessionLauncher {
             stop,
             now,
         }
+    }
+
+    /// Run one registration and its signal router together on the server
+    /// runtime. Neither can outlive the other or the PC Host.
+    pub fn start_reconnects(
+        &self,
+        host: &mut MobileHost,
+        registration: ReconnectRegistration,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        if self.is_stopped() {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        let mut lifetime = host
+            .begin_registration()
+            .ok_or(RegistrationClientError::AlreadyRunning)?;
+        let authority = host.authorization().clone();
+        let routes = ReconnectRoutes {
+            host: registration.credential.binding().clone(),
+            bind_ip: registration.bind_ip,
+            authorization: authority.clone(),
+            launcher: self.clone(),
+            allows_pane: registration.allows_pane,
+            now: self.now,
+        };
+        let mut stop = self.stop.clone();
+        Ok(self.runtime.spawn(async move {
+            let (events, incoming) = mpsc::channel(64);
+            let (outgoing, signals) = mpsc::channel(64);
+            let client = run_registration(
+                authority, &registration.credential, registration.tls, registration.tcp,
+                stop.clone(), mpsc::channel(1).1, signals, events,
+            );
+            tokio::select! {
+                biased;
+                _ = lifetime.changed() => Ok(()),
+                _ = stop.wait_for(|stopped| *stopped) => Ok(()),
+                result = client => result,
+                _ = route_reconnects(routes, incoming, outgoing) => Err(RegistrationClientError::Closed),
+            }
+        }))
     }
 
     /// Whether the Host stopped its sessions. A session launched afterwards
