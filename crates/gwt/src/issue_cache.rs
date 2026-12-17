@@ -1528,6 +1528,9 @@ fn publish_monitor_working_set(
     Ok(set.generation)
 }
 
+type LinkedPrReader<'a> =
+    dyn FnMut(&[u64]) -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String> + 'a;
+
 /// The reads one working-set pass may make, injected so tests fix them.
 pub(crate) struct MonitorWorkingSetReaders<'a> {
     /// Answers one `gh api <path> --include`.
@@ -1536,11 +1539,7 @@ pub(crate) struct MonitorWorkingSetReaders<'a> {
     pub issue: &'a mut dyn FnMut(u64) -> Result<IssueSnapshot, String>,
     /// Reads the linked pull requests of several Issues in one batch. Issues
     /// absent from the answer stay unobserved.
-    pub linked_prs:
-        &'a mut dyn FnMut(
-            &[u64],
-        )
-            -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String>,
+    pub linked_prs: &'a mut LinkedPrReader<'a>,
 }
 
 /// One reader pass over injected readers. `on_publish` sees every published
