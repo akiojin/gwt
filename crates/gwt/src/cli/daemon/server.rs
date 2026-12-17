@@ -554,6 +554,7 @@ impl OwnerDaemonFixture {
             })),
             admission_override: Some(Arc::new(Ok)),
             hold_effects: true,
+            working_set_reader: false,
             scan_idle_observer: Some(Arc::new(move |idle| idle_hook.publish_idle(idle))),
             state_observer: Some(Arc::new(move |monitor| {
                 snapshot_sender.send_replace(
@@ -1417,6 +1418,15 @@ async fn run_bound_server(
     // Keep one handle through listener and worker shutdown: a failed worker
     // must not admit a second daemon while this server still answers IPC.
     let authority_lease = Arc::new(authority_lease);
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let working_set_reader_enabled = test_hooks.working_set_reader;
+    #[cfg(not(any(test, feature = "test-gh-guard")))]
+    let working_set_reader_enabled = true;
+    // Issue #8651 (FR-8651-5): the project's resident Issues reader. It runs
+    // apart from the scan and never takes the scan's locks.
+    let working_set_reader = working_set_reader_enabled.then(|| {
+        spawn_issue_monitor_working_set_reader(endpoint.scope.clone(), Arc::clone(&shutdown))
+    });
     let mut issue_monitor_worker = spawn_issue_monitor_worker(
         endpoint.scope.clone(),
         hub.clone(),
@@ -1490,6 +1500,10 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
+    if let Some(reader) = working_set_reader {
+        // A started pass is bounded by its own deadline; stop the loop.
+        reader.abort();
+    }
     project_transport.shutdown().await;
 
     // The worker owns authority revocation, durable compensations, and child
@@ -1651,6 +1665,10 @@ struct IssueMonitorWorkerTestHooks {
     scan_concurrency_probe: Option<Arc<IssueMonitorScanConcurrencyProbe>>,
     #[cfg(all(test, unix))]
     startup_timeout: Option<Duration>,
+    /// Issue #8651: start the Issues working-set reader. Off in tests so a
+    /// test daemon never reads GitHub behind its fake `gh`.
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    working_set_reader: bool,
     #[cfg(all(test, unix))]
     startup_retry_submitted: Option<Arc<tokio::sync::Notify>>,
     #[cfg(all(test, unix))]
@@ -1936,6 +1954,121 @@ fn spawn_issue_monitor_worker_with_lease(
     )
 }
 
+/// Issue #8651 (FR-8651-5): how often the working-set reader looks for
+/// changes when nothing else wakes it.
+const ISSUE_MONITOR_WORKING_SET_INTERVAL: Duration = Duration::from_secs(60);
+/// One reader pass, independent of the scan deadline.
+const ISSUE_MONITOR_WORKING_SET_PASS_BUDGET: Duration = Duration::from_secs(120);
+
+/// Issue #8651 (FR-8651-8): the per-project signal a published working-set
+/// change sends to that project's Issues scan.
+fn issue_monitor_working_set_wake(project_root: &Path) -> Arc<Notify> {
+    static WAKES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<PathBuf, Arc<Notify>>>,
+    > = std::sync::OnceLock::new();
+    WAKES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(project_root.to_path_buf())
+        .or_insert_with(|| Arc::new(Notify::new()))
+        .clone()
+}
+
+fn spawn_issue_monitor_working_set_reader(
+    scope: RuntimeScope,
+    shutdown: Arc<DaemonShutdown>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let wake = issue_monitor_working_set_wake(&scope.project_root);
+        loop {
+            let project_root = scope.project_root.clone();
+            match spawn_blocking_with_caller_env(move || {
+                run_issue_monitor_working_set_pass(&project_root)
+            })
+            .await
+            {
+                Ok(Ok(Some(pass))) if pass.rows_changed => wake.notify_one(),
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        target: "gwt.issue_monitor.working_set",
+                        %error,
+                        "Issues working set pass failed"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "gwt.issue_monitor.working_set",
+                        %error,
+                        "Issues working set pass did not join"
+                    );
+                }
+            }
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                _ = tokio::time::sleep(ISSUE_MONITOR_WORKING_SET_INTERVAL) => {}
+            }
+        }
+    })
+}
+
+/// One working-set pass for the project, or `None` when another reader holds
+/// the pass or the Monitor is off (FR-8651-5/9/11).
+fn run_issue_monitor_working_set_pass(
+    project_root: &Path,
+) -> Result<Option<crate::issue_cache::MonitorWorkingSetPass>, String> {
+    let started = Instant::now();
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + ISSUE_MONITOR_WORKING_SET_PASS_BUDGET,
+    );
+    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+        project_root,
+    ))
+    .map_err(|error| format!("Issues prefs: {error}"))?;
+    if !prefs.enabled {
+        return Ok(None);
+    }
+    let (owner, repo) = crate::issue_monitor_worker::github_remote_owner_and_repo(project_root)
+        .map_err(|error| error.to_string())?;
+    let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
+        .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo));
+    fs::create_dir_all(crate::issue_cache::monitor_working_set_dir(&cache_root))
+        .map_err(|error| error.to_string())?;
+    let _lock = match gwt_core::operation_deadline::NamedFileLock::try_acquire(
+        &crate::issue_cache::monitor_working_set_lock_path(&cache_root),
+        "Issues working set reader",
+    ) {
+        Ok(lock) => lock,
+        Err(error) if gwt_core::operation_deadline::is_lock_contended(&error) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut state =
+        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+    state.refresh_agent_capacity(project_root);
+    let targets = state.monitor_working_set_targets(&crate::process::current_hostname());
+    let pass = crate::issue_cache::refresh_monitor_working_set(
+        project_root,
+        &cache_root,
+        &format!("{owner}/{repo}"),
+        &targets,
+        &mut |_| {},
+    )?;
+    tracing::info!(
+        target: "gwt.issue_monitor.working_set",
+        duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
+        delta_requests = pass.delta_requests,
+        delta_rows = pass.delta_rows,
+        filled = ?pass.filled,
+        failures = ?pass.failures,
+        generation = ?pass.published_generation,
+        rows_changed = pass.rows_changed,
+        head = ?targets.head,
+        "Issues working set pass"
+    );
+    Ok(Some(pass))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_issue_monitor_worker(
     scope: RuntimeScope,
@@ -2176,6 +2309,9 @@ fn spawn_issue_monitor_worker(
         // claim heartbeats accept cached reads; controls and other effect
         // completion still request fresh reads.
         let mut periodic_scan_requested = false;
+        // Issue #8651 (FR-8651-8): a published working-set change asks for a
+        // scan like the timer does, so cached reads remain acceptable.
+        let working_set_wake = issue_monitor_working_set_wake(&scope.project_root);
         let mut in_flight_scan: Option<InFlightIssueMonitorScan> = None;
         let mut scan_retry_at: Option<Instant> = None;
         let mut admission_requested = false;
@@ -2969,6 +3105,9 @@ fn spawn_issue_monitor_worker(
                         periodic_scan_requested |= issue_monitor_needs_periodic_scan(&monitor, &prefs_path);
                     }
                     publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+                }
+                _ = working_set_wake.notified() => {
+                    periodic_scan_requested = true;
                 }
                 _ = interval.tick() => {
                     if !pending_authority_controls
@@ -13707,6 +13846,18 @@ if [ "$GWT_FAKE_GH_MODE" = "candidate_reconciliation_slow" ]; then
   printf '%s\n' '[]'
   exit 0
 fi
+if [ "$GWT_FAKE_GH_MODE" = "working_set" ]; then
+  # Issue #8651: the working-set reader reads queued Issues by number.
+  printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
+  case "$1 $2" in
+    "issue view")
+      printf '{"number":%s,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","updatedAt":"2026-12-16T00:00:00Z","author":{"login":"author"},"comments":[]}\n' "$3"
+      exit 0
+      ;;
+  esac
+  printf '%s\n' 'unexpected working-set read' >&2
+  exit 1
+fi
 if [ "$GWT_FAKE_GH_MODE" = "merge_fail" ] || [ "$GWT_FAKE_GH_MODE" = "merge_readback_hang" ]; then
   case "$*" in
     *"issue list"* | *"/issues?"*"&page=1 --include")
@@ -20263,6 +20414,90 @@ exit 0
             error,
             "Git origin remote is not a GitHub URL: https://example.com/owner/repo.git"
         );
+    }
+
+    /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
+    /// queue head by number into the working set, reads nothing while the
+    /// Monitor is off, leaves a pass another reader holds, and never reads
+    /// the full Issue list.
+    #[test]
+    fn issue_8651_working_set_pass_fills_the_queue_head_by_number() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("create gwt home");
+        let _home = ScopedGwtHome::set(&home);
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let calls = temp.path().join("gh-calls.log");
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                max_active_agents: 1,
+                ..crate::IssueMonitorPrefs::default()
+            },
+            &[44, 45, 46],
+        );
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed Issues prefs");
+        assert_eq!(
+            super::run_issue_monitor_working_set_pass(&repo).expect("disabled pass"),
+            None
+        );
+        assert!(!calls.exists(), "a disabled Monitor reads nothing");
+
+        crate::save_issue_monitor_prefs(
+            &prefs_path,
+            &crate::IssueMonitorPrefs {
+                enabled: true,
+                ..prefs
+            },
+        )
+        .expect("enable Issues");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        fs::create_dir_all(crate::issue_cache::monitor_working_set_dir(&cache_root)).unwrap();
+        {
+            let _other_reader = gwt_core::operation_deadline::NamedFileLock::acquire(
+                &crate::issue_cache::monitor_working_set_lock_path(&cache_root),
+                "test working-set reader",
+            )
+            .unwrap();
+            assert_eq!(
+                super::run_issue_monitor_working_set_pass(&repo).expect("contended pass"),
+                None
+            );
+            assert!(!calls.exists(), "a held pass is left to its reader");
+        }
+
+        let pass = super::run_issue_monitor_working_set_pass(&repo)
+            .expect("working-set pass")
+            .expect("the pass ran");
+        assert_eq!(pass.filled, vec![44, 45], "one free slot plus one spare");
+        assert!(pass.rows_changed);
+        let set = crate::issue_cache::load_monitor_working_set(&cache_root, "example/repo")
+            .expect("published working set");
+        assert_eq!(set.queue, vec![44, 45, 46]);
+        assert_eq!(set.rows.keys().copied().collect::<Vec<_>>(), vec![44, 45]);
+        let log = fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("issue view 44"), "{log}");
+        assert!(
+            !log.contains("direction=desc"),
+            "never the full list: {log}"
+        );
+        assert!(Arc::ptr_eq(
+            &super::issue_monitor_working_set_wake(&repo),
+            &super::issue_monitor_working_set_wake(&repo)
+        ));
     }
 
     fn assert_merge_reconciliation_failure_preserves_slots_and_launches(

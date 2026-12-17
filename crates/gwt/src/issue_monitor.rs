@@ -19764,6 +19764,52 @@ impl IssueMonitorState {
     /// SPEC #3590 AC-3: a locally observed pane that is no longer alive holds
     /// no slot, judged by the same `idle_window_is_alive` predicate as
     /// `active_issue_numbers`.
+    /// Issue #8651 (FR-8651-6): what the Issues working set must hold for
+    /// `host`: its whole queue in order, the first free-slot + 1 entries as
+    /// the head, and every launched or in-flight Issue.
+    pub(crate) fn monitor_working_set_targets(
+        &self,
+        host: &str,
+    ) -> crate::issue_cache::MonitorWorkingSetTargets {
+        let prefs = self.prefs();
+        let queue: Vec<u64> = prefs
+            .terminal_queues
+            .get(host)
+            .map(|queue| queue.entries.iter().map(|entry| entry.number).collect())
+            .unwrap_or_default();
+        let mut active = Vec::new();
+        for number in prefs
+            .launched_issues
+            .iter()
+            .map(|launched| launched.issue_number)
+            .chain(
+                prefs
+                    .autonomous_records
+                    .iter()
+                    .filter(|record| Self::is_in_flight_phase(record.phase))
+                    .map(|record| record.issue_number),
+            )
+        {
+            if !active.contains(&number) {
+                active.push(number);
+            }
+        }
+        let free = self
+            .effective_max_active_agents()
+            .saturating_sub(self.occupied_slot_count());
+        let head = queue
+            .iter()
+            .filter(|number| !active.contains(number))
+            .take(free + 1)
+            .copied()
+            .collect();
+        crate::issue_cache::MonitorWorkingSetTargets {
+            queue,
+            head,
+            active,
+        }
+    }
+
     fn occupied_slot_count(&self) -> usize {
         let dead_local_panes = self
             .monitor_canvas_windows()
@@ -31349,6 +31395,65 @@ mod tests {
         let mut monitor = IssueMonitorState::new(config);
         monitor.set_source_repository(Some(("example", "project")));
         monitor
+    }
+
+    /// Issue #8651 (FR-8651-6): the working set keeps this terminal's whole
+    /// queue, reads ahead only free slots + 1 of it, and always holds what
+    /// is launched.
+    #[test]
+    fn issue_8651_working_set_targets_follow_free_slots_and_the_terminal_queue() {
+        let host = "host-a";
+        let mut prefs = IssueMonitorPrefs {
+            max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+            max_active_agents: 2,
+            enabled: true,
+            launched_issues: vec![IssueMonitorLaunchedIssue {
+                issue_number: 9,
+                window_id: "window-9".into(),
+            }],
+            ..IssueMonitorPrefs::default()
+        };
+        for (terminal, numbers) in [(host, vec![5, 9, 6, 7, 8]), ("host-b", vec![40])] {
+            prefs
+                .terminal_queues
+                .entry(terminal.into())
+                .or_default()
+                .entries = numbers
+                .into_iter()
+                .map(|number| IssueMonitorTerminalQueueEntry {
+                    number,
+                    queued_at: "2026-12-16T00:00:00Z".into(),
+                    queued_by: "pm".into(),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        let monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
+        let free = monitor
+            .effective_max_active_agents()
+            .saturating_sub(monitor.occupied_slot_count());
+
+        let targets = monitor.monitor_working_set_targets(host);
+
+        assert_eq!(
+            targets.queue,
+            vec![5, 9, 6, 7, 8],
+            "the whole queue, in order"
+        );
+        assert_eq!(targets.active, vec![9]);
+        assert_eq!(
+            targets.head,
+            [5, 6, 7, 8][..free + 1].to_vec(),
+            "free slots + 1, skipping what already runs"
+        );
+        assert!(
+            !targets.queue.contains(&40),
+            "another terminal's queue is not ours"
+        );
+        assert!(monitor
+            .monitor_working_set_targets("host-c")
+            .queue
+            .is_empty());
     }
 
     fn test_monitor_with_prefs(
