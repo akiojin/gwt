@@ -1980,7 +1980,6 @@ fn spawn_issue_monitor_working_set_reader(
     shutdown: Arc<DaemonShutdown>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let wake = issue_monitor_working_set_wake(&scope.project_root);
         loop {
             let project_root = scope.project_root.clone();
             match spawn_blocking_with_caller_env(move || {
@@ -1988,7 +1987,6 @@ fn spawn_issue_monitor_working_set_reader(
             })
             .await
             {
-                Ok(Ok(Some(pass))) if pass.rows_changed => wake.notify_one(),
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => {
                     tracing::warn!(
@@ -2051,8 +2049,9 @@ fn run_issue_monitor_working_set_pass(
         project_root,
         &cache_root,
         &format!("{owner}/{repo}"),
+        &state.prefs(),
         &targets,
-        &mut |_| {},
+        &mut |_| issue_monitor_working_set_wake(project_root).notify_one(),
     )?;
     tracing::info!(
         target: "gwt.issue_monitor.working_set",

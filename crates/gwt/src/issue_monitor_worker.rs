@@ -2519,6 +2519,139 @@ fn load_open_pr_launch_observations(
     (observations, Some(observed_at), linked)
 }
 
+pub(crate) fn working_set_queue_version(prefs: &crate::IssueMonitorPrefs) -> String {
+    use sha2::{Digest, Sha256};
+    let host = crate::process::current_hostname();
+    let entries = prefs.terminal_queues.get(&host).map(|q| &q.entries);
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::json!([host, entries, prefs.autonomous_mode]).to_string())
+    )
+}
+
+/// The reader owns all external observations. Never turn a missing timeline,
+/// unreadable assignment or inconsistent PR state into permission to launch.
+pub(crate) fn read_launch_evidence(
+    root: &Path,
+    repository: &str,
+    row: &crate::issue_cache::MonitorWorkingSetRow,
+    prs: &[crate::cli::LinkedPrSummary],
+    prefs: &crate::IssueMonitorPrefs,
+    branches: &gwt_git::pr_status::OpenPrInventory,
+) -> Result<crate::issue_cache::MonitorLaunchEvidence, String> {
+    let number = row.number;
+    let snapshot = crate::issue_cache::fetch_issue_snapshot(root, IssueNumber(number))?;
+    if snapshot.number.0 != number || !row.same_revision(&snapshot) {
+        return Err("Issue changed during observation".into());
+    }
+    let issue = if gwt_github::body::is_spec_body(&snapshot.body) {
+        let comments = snapshot
+            .comments
+            .iter()
+            .map(|c| gwt_github::body::Comment {
+                id: c.id.0,
+                body: c.body.clone(),
+            })
+            .collect::<Vec<_>>();
+        let spec_body =
+            gwt_github::SpecBody::parse(&snapshot.body, &comments).map_err(|e| e.to_string())?;
+        cached_issue_monitor_candidate(CacheEntry {
+            snapshot,
+            spec_body,
+            spec_parse_error: None,
+        })
+    } else {
+        IssueMonitorIssue {
+            number,
+            author_login: snapshot.author_login,
+            title: snapshot.title,
+            labels: snapshot.labels,
+            state: if row.open {
+                IssueMonitorIssueState::Open
+            } else {
+                IssueMonitorIssueState::Closed
+            },
+            body: Some(snapshot.body),
+            url: None,
+            updated_at: Some(row.updated_at.clone()),
+            readiness: IssueMonitorReadiness::NotApplicable,
+        }
+    };
+    let urgent = if row.open
+        && issue
+            .labels
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("urgent"))
+    {
+        let (owner, repo) = repository.split_once('/').ok_or("invalid repository")?;
+        Some(
+            gwt_github::client::http::HttpIssueClient::from_runtime_environment(owner, repo)
+                .map_err(|e| e.to_string())?
+                .fetch_label_assignment(IssueNumber(number), "urgent")
+                .map_err(|e| e.to_string())?
+                .ok_or("unobserved urgent assignment")?,
+        )
+    } else {
+        None
+    };
+    let mut open = prs
+        .iter()
+        .filter(|pr| pr.will_close_target && pr.state.eq_ignore_ascii_case("OPEN"))
+        .map(|pr| pr.number)
+        .collect::<BTreeSet<_>>();
+    let branch = crate::issue_monitor::issue_monitor_launch_plan(&issue).branch_name;
+    open.extend(branches.numbers_by_branch.get(&branch).copied());
+    let mut related = open.clone();
+    if let Some(hold) = prefs
+        .open_pr_observations
+        .get(&number)
+        .and_then(|o| o.hold.as_ref())
+    {
+        related.insert(hold.pr_number);
+    }
+    let mut readbacks = BTreeMap::new();
+    for pr in &related {
+        let lifecycle = fetch_pr_lifecycle_for_monitor(root, *pr).map_err(|e| e.to_string())?;
+        let is_open = lifecycle.0 == gwt_git::pr_status::PrState::Open;
+        if (!is_open && open.contains(pr))
+            || prs
+                .iter()
+                .any(|p| p.number == *pr && p.state.eq_ignore_ascii_case("OPEN") != is_open)
+        {
+            return Err(format!("conflicting lifecycle for PR #{pr}"));
+        }
+        readbacks.insert(*pr, lifecycle);
+    }
+    let hold = collect_open_pr_launch_observations(
+        &[(number, (related.into_iter().collect(), true))].into(),
+        |pr| {
+            readbacks
+                .remove(&pr)
+                .ok_or_else(|| "missing lifecycle".into())
+        },
+    )
+    .remove(&number)
+    .ok_or("unobserved hold")?;
+    let completed = linked_pr_completion_is_fresh_for_issue(&issue, prs);
+    let protection = if prefs.autonomous_mode && row.open && !completed && hold.is_none() {
+        let base = try_resolve_default_base_branch(root).map_err(|e| e.to_string())?;
+        let status = fetch_branch_protection_for_monitor(root, repository, &base)
+            .map_err(|e| e.to_string())?;
+        Some((base, status))
+    } else {
+        None
+    };
+    Ok(crate::issue_cache::MonitorLaunchEvidence {
+        issue,
+        completed,
+        hold,
+        urgent,
+        protection,
+        authority: prefs.effect_authority_epoch,
+        queue_version: working_set_queue_version(prefs),
+    })
+}
+
 fn collect_open_pr_launch_observations(
     // The bool permits release: complete association evidence or a directly
     // confirmed terminal prior hold. Other known failed reads remain unknown.
