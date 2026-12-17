@@ -2064,6 +2064,10 @@ fn reserve_project_member_inner(
                         && historical_member.as_deref() == Some(member.agent_member_id.as_str())
                 })
                 .or_else(|| {
+                    // Only fall back to member records when Session history has no owner.
+                    if historical_member.is_some() {
+                        return None;
+                    }
                     roster.members.iter().position(|member| {
                         matches_tool(member)
                             && member.assignment.is_none()
@@ -3975,6 +3979,51 @@ mod tests {
         release_project_member(&root, &sessions, &reviewer.agent_member_id, "first").unwrap();
         std::fs::write(sessions.join("unreadable.toml"), "invalid = [").unwrap();
         assert!(reserve("partial").is_none());
+    }
+
+    #[test]
+    fn direct_reservation_skips_older_spec_owner_when_latest_is_busy() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 3 },
+            None,
+        )
+        .unwrap();
+        let older = &roster.members[2].agent_member_id;
+        reserve_project_member(
+            &root,
+            &sessions,
+            "older",
+            Some(42),
+            Some(42),
+            None,
+            Some(older),
+        )
+        .unwrap();
+        release_project_member(&root, &sessions, older, "older").unwrap();
+
+        let mut latest = gwt_agent::Session::new(&root, "work/x", gwt_agent::AgentId::Codex);
+        latest.project_state_root = Some(root.clone());
+        latest.agent_member_id = Some(roster.members[0].agent_member_id.clone());
+        latest.linked_issue_number = Some(42);
+        latest.update_status(gwt_agent::AgentStatus::Stopped);
+        latest.save(&sessions).unwrap();
+        let busy =
+            reserve_project_member(&root, &sessions, "busy", Some(7), Some(7), None, None).unwrap();
+        assert_eq!(
+            previous_spec_member(&root, &sessions, 42),
+            Some(busy.agent_member_id)
+        );
+
+        let next = reserve_project_member(&root, &sessions, "next", Some(42), Some(42), None, None)
+            .unwrap();
+        assert_eq!(next.agent_member_id, roster.members[1].agent_member_id);
     }
 
     #[test]
