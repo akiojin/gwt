@@ -342,6 +342,10 @@ fn reconcile_with_health(
                     && preferred.is_some_and(|id| id == &member.agent_member_id)
             })
             .or_else(|| {
+                // A busy previous owner does not make an older participant the successor.
+                if preferred.is_some() {
+                    return None;
+                }
                 members.iter().copied().find(|member| {
                     member.assignment.is_none()
                         && spec.is_some()
@@ -2496,6 +2500,10 @@ mod tests {
         let previous = &roster.members[2].agent_member_id;
         let chosen = &roster.members[3].agent_member_id;
         let specs = BTreeMap::from([(41, 900)]);
+        // An older participant still remembers this SPEC after someone else took over.
+        let older = &mut base.agent_roster.as_mut().unwrap().members[3];
+        older.last_spec_number = Some(900);
+        older.last_owner_project_key = base.agent_registry_project_key.clone();
 
         for (explicit, history, expected, reason, waits) in [
             (Some(chosen), previous, chosen, AssignedByYou, false),
