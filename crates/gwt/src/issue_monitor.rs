@@ -408,7 +408,7 @@ pub enum MergedIssueSettlementAction {
 }
 
 /// One merged pull request for an Issue's work branch, as the scan saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedIssueDelivery {
     pub pr_number: u64,
     pub merge_sha: Option<String>,
@@ -5866,6 +5866,8 @@ enum IssueMonitorSourceRepository {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorState {
     #[serde(skip)]
+    pub(crate) candidate_snapshot: Option<crate::issue_monitor_worker::CandidateSnapshot>,
+    #[serde(skip)]
     pub(crate) agent_registry_revision: Option<u64>,
     #[serde(skip)]
     pub(crate) agent_registry_project_key: Option<String>,
@@ -9439,6 +9441,7 @@ impl IssueMonitorState {
 
     pub fn new(config: IssueMonitorConfig) -> Self {
         Self {
+            candidate_snapshot: None,
             agent_registry_revision: None,
             agent_registry_project_key: None,
             agent_registry_profiles: BTreeMap::new(),
@@ -30224,6 +30227,20 @@ pub fn scan_issue_monitor_candidates_for_project_tab_with_provenance(
         && crate::start_work::resolve_launch_agent_base_branch(project_root).is_ok()
     {
         monitor.apply_legacy_git_launch_failure_migration(project_root);
+    }
+    if monitor.candidate_snapshot.is_some() && source == IssueMonitorCandidateSource::LiveIncomplete
+    {
+        for issue in issues
+            .iter()
+            .filter(|i| i.state == IssueMonitorIssueState::Open)
+        {
+            monitor.transition_issue_closure(
+                issue.number,
+                IssueClosureState::Reopened,
+                IssueClosureEvidence::ExplicitRevision,
+                issue.updated_at.clone(),
+            );
+        }
     }
     if source == IssueMonitorCandidateSource::Live {
         // Issue #3959 AC-5: drop verdicts a superseded classifier wrote before
