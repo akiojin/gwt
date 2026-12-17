@@ -8305,6 +8305,16 @@ fn spawn_issue_monitor_scan_with_deadline(
         // must not start a host-wide sweep on a CI runner that is low on disk.
         #[cfg(not(test))]
         crate::worktree::gc::maybe_spawn(&scope.project_root);
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        if !test_hooks.working_set_reader {
+            return scan_issue_monitor_from_source(
+                scope,
+                monitor,
+                gui_connected,
+                native_owner.as_ref(),
+                false,
+            );
+        }
         scan_issue_monitor_with_runtime_reconciliation(
             scope,
             monitor,
@@ -8629,6 +8639,44 @@ fn commit_issue_monitor_scan_observed(
         |disk, live, retired| {
             if disk.effect_authority_epoch != captured_authority_epoch {
                 return Ok(false);
+            }
+            if let Some(snapshot) = scanned.candidate_snapshot.take() {
+                let claims = proposed_effects
+                    .iter()
+                    .filter(|effect| {
+                        !disk
+                            .pending_effects
+                            .iter()
+                            .any(|old| old.effect_id == effect.effect_id)
+                    })
+                    .filter_map(|effect| match effect.payload {
+                        crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+                            Some(issue_number)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if !claims.is_empty() {
+                    let Some((owner, repo)) = snapshot.repository.split_once('/') else {
+                        return Ok(false);
+                    };
+                    let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
+                        .unwrap_or_else(|| {
+                            crate::issue_cache::issue_cache_root_for_repo_slug(owner, repo)
+                        });
+                    let Some(set) =
+                        crate::issue_cache::load_monitor_working_set(&root, &snapshot.repository)
+                    else {
+                        return Ok(false);
+                    };
+                    let now = gwt_core::timestamp::UtcTimestamp::now();
+                    if claims
+                        .iter()
+                        .any(|n| !snapshot.current_for(&set, disk, *n, now))
+                    {
+                        return Ok(false);
+                    }
+                }
             }
             rebase_daemon_waits(&mut scanned, disk, live, retired)?;
             scanned
@@ -10135,14 +10183,24 @@ fn scan_issue_monitor_once_blocking(
     monitor: crate::IssueMonitorState,
     gui_connected: bool,
 ) -> Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure> {
-    scan_issue_monitor_with_runtime_reconciliation(scope, monitor, gui_connected, None)
+    scan_issue_monitor_from_source(scope, monitor, gui_connected, None, false)
 }
 
 fn scan_issue_monitor_with_runtime_reconciliation(
     scope: RuntimeScope,
+    monitor: crate::IssueMonitorState,
+    gui_connected: bool,
+    native_owner: Option<&crate::project_runtime::owner::OwnerHandle>,
+) -> Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure> {
+    scan_issue_monitor_from_source(scope, monitor, gui_connected, native_owner, true)
+}
+
+fn scan_issue_monitor_from_source(
+    scope: RuntimeScope,
     mut monitor: crate::IssueMonitorState,
     gui_connected: bool,
     native_owner: Option<&crate::project_runtime::owner::OwnerHandle>,
+    reader_enabled: bool,
 ) -> Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure> {
     use crate::issue_monitor::IssueMonitorDependencyObservation;
     use crate::issue_monitor_worker::{
@@ -10195,7 +10253,22 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // scan deadline minus the launch reserve.
     let prelaunch = crate::issue_monitor_worker::ScopedPrelaunchDeadline::enter();
     let mut open_pr_inventory = None;
-    let mut loaded =
+    let snapshot = reader_enabled.then(|| {
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(&scope.project_root)
+            .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo));
+        let set = crate::issue_cache::load_monitor_working_set(&root, &format!("{owner}/{repo}"));
+        let targets = monitor.monitor_working_set_targets(&crate::process::current_hostname());
+        crate::issue_monitor_worker::CandidateSnapshot::select(
+            set.as_ref(),
+            &targets,
+            &monitor.prefs(),
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+    });
+    monitor.candidate_snapshot = snapshot.clone();
+    let mut loaded = if let Some(snapshot) = &snapshot {
+        snapshot.loaded(&mut monitor)
+    } else {
         crate::issue_monitor_worker::run_scan_stage(IssueMonitorScanStage::CandidateLoad, || {
             crate::issue_monitor_worker::load_open_issue_monitor_candidates_for_repo_path_observing(
                 &scope.project_root,
@@ -10203,7 +10276,8 @@ fn scan_issue_monitor_with_runtime_reconciliation(
                 &repo,
                 |result| open_pr_inventory = Some(result.clone()),
             )
-        })?;
+        })?
+    };
     let mut degradations = Vec::new();
     // Issue #3933 AC-2: a failed live issue list used to discard the whole pass,
     // which left free agent slots idle for as long as GitHub was unreachable.
@@ -10336,28 +10410,31 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // changes only when the whole stage completes successfully.
     timing.next("merge-reconciliation");
     let mut reconciled_monitor = monitor.clone();
-    let merge_reconciliation = match crate::issue_monitor_worker::observe_optional_readback(
-        &scope.project_root,
-        "merge-reconciliation",
-        crate::issue_monitor_worker::run_budgeted_readback_stage(
-            IssueMonitorScanStage::MergeReconciliation,
-            || {
-                crate::issue_monitor_worker::reconcile_issue_monitor_merges(
-                    &mut reconciled_monitor,
-                    &scope.project_root,
-                    &owner,
-                    &repo,
-                    &loaded.linked_prs,
-                )
-            },
-        ),
-    ) {
-        Ok(reconciliation) => {
-            monitor = reconciled_monitor;
-            reconciliation
-        }
-        Err(failure) => {
-            push_scan_degradation(
+    let merge_reconciliation = if let Some(snapshot) = &snapshot {
+        snapshot.reconcile_merges(&mut monitor)
+    } else {
+        match crate::issue_monitor_worker::observe_optional_readback(
+            &scope.project_root,
+            "merge-reconciliation",
+            crate::issue_monitor_worker::run_budgeted_readback_stage(
+                IssueMonitorScanStage::MergeReconciliation,
+                || {
+                    crate::issue_monitor_worker::reconcile_issue_monitor_merges(
+                        &mut reconciled_monitor,
+                        &scope.project_root,
+                        &owner,
+                        &repo,
+                        &loaded.linked_prs,
+                    )
+                },
+            ),
+        ) {
+            Ok(reconciliation) => {
+                monitor = reconciled_monitor;
+                reconciliation
+            }
+            Err(failure) => {
+                push_scan_degradation(
                 &mut degradations,
                 &scope.project_root,
                 crate::issue_monitor_worker::IssueMonitorScanDegradation::new(
@@ -10366,7 +10443,8 @@ fn scan_issue_monitor_with_runtime_reconciliation(
                     crate::issue_monitor_worker::IssueMonitorScanContinuation::PreviousCandidates,
                 ),
             );
-            crate::issue_monitor_worker::IssueMonitorMergeReconciliation::default()
+                crate::issue_monitor_worker::IssueMonitorMergeReconciliation::default()
+            }
         }
     };
     // SPEC #3200 T-041/T-044: autonomous pre-launch eligibility gate + stuck-slot
@@ -10374,7 +10452,9 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // the SPEC #3165 human-gated flow unchanged).
     timing.next("autonomous-eligibility");
     let default_base_branch = crate::issue_monitor_worker::ScanDefaultBaseBranch::new();
-    if loaded.authorizes_remote_effects() {
+    if let Some(snapshot) = &snapshot {
+        snapshot.apply_eligibility(&mut monitor, &loaded.issues, &now);
+    } else if loaded.authorizes_remote_effects() {
         for degradation in crate::issue_monitor_worker::try_apply_autonomous_eligibility(
             &mut monitor,
             &loaded.issues,
@@ -10448,7 +10528,9 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     timing.next("autonomous-progress");
     // Issue #8651 (FR-8651-2): the loop advances from reconciled state only.
     // A discarded reconciliation leaves it to the next complete pass.
-    if loaded.authorizes_remote_effects() && !reconciliation_discarded {
+    if (loaded.authorizes_remote_effects() || snapshot.as_ref().is_some_and(|s| s.has_active()))
+        && !reconciliation_discarded
+    {
         for degradation in
             crate::issue_monitor_worker::try_advance_autonomous_in_flight_with_inventory(
                 &mut monitor,
@@ -10504,7 +10586,39 @@ fn scan_issue_monitor_with_runtime_reconciliation(
         }
     }
     timing.next("claim-preparation");
-    if (loaded.authorizes_remote_effects() || candidates_are_from_previous_result)
+    if let Some(snapshot) = snapshot {
+        if let Some(number) = snapshot.deferred {
+            monitor.record_scan_error(
+                &now,
+                format!("Issue #{number}: waiting for current working-set evidence"),
+            );
+        }
+        if !reconciliation_discarded
+            && monitor.config.enabled
+            && gui_connected
+            && monitor.has_launch_profile()
+        {
+            let active_cap = monitor.effective_max_active_agents();
+            let completion =
+                |number| -> Result<_, crate::issue_monitor_worker::IssueMonitorScanFailure> {
+                    use crate::issue_monitor::ClaimProbeOutcome;
+                    Ok(snapshot
+                        .rows
+                        .get(&number)
+                        .and_then(|row| row.evidence.launch.as_ref())
+                        .map_or(ClaimProbeOutcome::Deferred, |v| {
+                            ClaimProbeOutcome::from_completed(v.value.completed)
+                        }))
+                };
+            monitor.try_prepare_claim_effects_with_probe_confirmed(
+                &monitor_owner,
+                &now,
+                active_cap,
+                Some(&snapshot.confirmed),
+                completion,
+            )?;
+        }
+    } else if (loaded.authorizes_remote_effects() || candidates_are_from_previous_result)
         && monitor.config.enabled
         && gui_connected
     {
@@ -20413,6 +20527,114 @@ exit 0
             error,
             "Git origin remote is not a GitHub URL: https://example.com/owner/repo.git"
         );
+    }
+
+    #[test]
+    fn issue_8651_cold_and_ready_candidate_scans_never_read_github() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("create gwt home");
+        let _home = ScopedGwtHome::set(&home);
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let calls = temp.path().join("gh-calls.log");
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_issue_monitor_profile()),
+                ..crate::IssueMonitorPrefs::default()
+            },
+            &[44, 45, 46],
+        );
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo,
+            RuntimeTarget::Host,
+        )
+        .unwrap();
+        let result = super::scan_issue_monitor_with_runtime_reconciliation(
+            scope.clone(),
+            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs),
+            true,
+            None,
+        );
+        assert!(
+            !calls.exists(),
+            "cold scan called gh: {:?}",
+            fs::read_to_string(&calls)
+        );
+        let scanned = result.expect("absent snapshot defers work without aborting the scan");
+        assert!(!scanned.pending_effects().iter().any(|e| matches!(
+            e.payload,
+            crate::IssueMonitorEffectPayload::AcquireClaim { .. }
+        )));
+
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(&scope.project_root)
+            .unwrap_or_else(|| {
+                crate::issue_cache::issue_cache_root_for_repo_slug("example", "repo")
+            });
+        let mut scanned = scanned;
+        scanned.set_gui_connected(true);
+        crate::issue_cache::seed_launch_snapshot(&root, &scanned.prefs());
+        let ready = super::scan_issue_monitor_with_runtime_reconciliation(
+            scope.clone(),
+            scanned.clone(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !calls.exists(),
+            "ready scan called gh: {:?}",
+            fs::read_to_string(&calls)
+        );
+        assert!(
+            ready.pending_effects().iter().any(|e| matches!(
+                e.payload,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number: 44,
+                    ..
+                }
+            )),
+            "{:?} {:?}",
+            ready.candidate_snapshot,
+            ready.status_view()
+        );
+        let epoch = scanned.effect_authority_epoch();
+        assert!(
+            super::commit_issue_monitor_scan_if_current(
+                &scope.project_root,
+                &prefs_path,
+                &mut scanned,
+                ready,
+                epoch
+            ),
+            "an unchanged snapshot must survive the durable fence"
+        );
+        assert!(scanned.pending_effects().iter().any(|effect| matches!(
+            effect.payload,
+            crate::IssueMonitorEffectPayload::AcquireClaim {
+                issue_number: 44,
+                ..
+            }
+        )));
+        assert!(!calls.exists());
     }
 
     /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
