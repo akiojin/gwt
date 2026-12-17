@@ -283,6 +283,19 @@ pub(crate) fn fetch_linked_prs_bulk_for_monitor(
     )
 }
 
+/// Issue #8651 PR 3a: the working-set reader's linked-PR evidence for
+/// `repository` (`owner/repo`), through the same per-Issue read cache.
+pub(crate) fn fetch_linked_prs_for_working_set(
+    repository: &str,
+    numbers: &[u64],
+) -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String> {
+    let (owner, repo) = repository
+        .split_once('/')
+        .ok_or_else(|| format!("not an owner/repo slug: {repository}"))?;
+    fetch_linked_prs_bulk_for_monitor(owner, repo, numbers, |_, _| {})
+        .map_err(|error| error.to_string())
+}
+
 /// Injectable core of [`fetch_linked_prs_bulk_for_monitor`].
 fn fetch_linked_prs_bulk_for_monitor_with<F>(
     owner: &str,
@@ -521,6 +534,220 @@ pub fn execute_claim_renewal<C: IssueClient + ?Sized>(
 pub struct IssueMonitorDaemonPayload {
     pub event: String,
     pub payload: Value,
+}
+
+/// One immutable selection. Keep the exact rows through the prefs transaction
+/// so an unrelated publication cannot invalidate an otherwise current claim.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct CandidateSnapshot {
+    pub generation: u64,
+    pub repository: String,
+    pub queue: Vec<u64>,
+    pub rows: BTreeMap<u64, crate::issue_cache::MonitorWorkingSetRow>,
+    pub confirmed: BTreeSet<u64>,
+    pub deferred: Option<u64>,
+}
+
+impl CandidateSnapshot {
+    fn valid(
+        row: &crate::issue_cache::MonitorWorkingSetRow,
+        number: u64,
+        prefs: &crate::IssueMonitorPrefs,
+        version: &str,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        let (Some(launch), Some(linked)) = (&row.evidence.launch, &row.evidence.linked_prs) else {
+            return false;
+        };
+        let v = &launch.value;
+        let issue = &v.issue;
+        row.number == number
+            && issue.number == number
+            && issue.updated_at.as_ref() == Some(&row.updated_at)
+            && issue.title == row.title
+            && issue.labels == row.labels
+            && (issue.body.as_deref().unwrap_or_default() == row.body
+                || (is_spec_candidate(issue)
+                    && issue.body.as_deref().is_some_and(|b| {
+                        b.strip_prefix(&row.body)
+                            .is_some_and(|rest| rest.starts_with("\n\n"))
+                    })))
+            && row.open == (issue.state == IssueMonitorIssueState::Open)
+            && launch.is_current(&row.updated_at, now)
+            && linked.is_current(&row.updated_at, now)
+            && v.queue_version == version
+            && v.authority == prefs.effect_authority_epoch
+            && v.completed == linked_pr_completion_is_fresh_for_issue(issue, &linked.value)
+            && (!row.open
+                || !row.labels.iter().any(|l| l.eq_ignore_ascii_case("urgent"))
+                || v.urgent.is_some())
+            && (!prefs.autonomous_mode
+                || !row.open
+                || v.completed
+                || v.hold.is_some()
+                || v.protection.is_some())
+    }
+
+    pub fn select(
+        set: Option<&crate::issue_cache::MonitorWorkingSet>,
+        targets: &crate::issue_cache::MonitorWorkingSetTargets,
+        prefs: &crate::IssueMonitorPrefs,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Self {
+        use crate::issue_cache::MonitorWorkingSetScope;
+        let mut result = Self::default();
+        let Some(set) = set.filter(|s| s.queue == targets.queue && s.generation > 0) else {
+            result.deferred = targets.head.first().copied();
+            return result;
+        };
+        result.generation = set.generation;
+        result.repository = set.repository.clone();
+        result.queue = set.queue.clone();
+        let version = working_set_queue_version(prefs);
+        for number in &targets.head {
+            let Some(row) = set.rows.get(number).filter(|row| {
+                row.scope == MonitorWorkingSetScope::Head
+                    && Self::valid(row, *number, prefs, &version, now)
+            }) else {
+                result.deferred = Some(*number);
+                break;
+            };
+            result.rows.insert(*number, row.clone());
+            if row.open
+                && row
+                    .evidence
+                    .launch
+                    .as_ref()
+                    .is_some_and(|e| e.value.hold.is_none() && !e.value.completed)
+            {
+                result.confirmed.insert(*number);
+            }
+        }
+        for number in targets.active.iter().chain(
+            set.rows
+                .iter()
+                .filter_map(|(n, r)| (r.scope == MonitorWorkingSetScope::Named).then_some(n)),
+        ) {
+            if let Some(row) = set.rows.get(number).filter(|r| {
+                matches!(
+                    r.scope,
+                    MonitorWorkingSetScope::Active | MonitorWorkingSetScope::Named
+                ) && Self::valid(r, *number, prefs, &version, now)
+            }) {
+                result.rows.insert(*number, row.clone());
+            }
+        }
+        result
+    }
+
+    pub fn current_for(
+        &self,
+        set: &crate::issue_cache::MonitorWorkingSet,
+        prefs: &crate::IssueMonitorPrefs,
+        number: u64,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        set.repository == self.repository
+            && set.generation >= self.generation
+            && set.queue == self.queue
+            && self.confirmed.contains(&number)
+            && self.rows.get(&number).is_some_and(|row| {
+                set.rows.get(&number) == Some(row)
+                    && Self::valid(row, number, prefs, &working_set_queue_version(prefs), now)
+            })
+    }
+
+    pub fn loaded(&self, monitor: &mut IssueMonitorState) -> LoadedIssueMonitorCandidates {
+        let mut loaded = LoadedIssueMonitorCandidates {
+            issues: Vec::new(),
+            open_pr_observations: BTreeMap::new(),
+            open_pr_observed_at: None,
+            linked_prs: BTreeMap::new(),
+            urgent_assignments: BTreeMap::new(),
+            source: IssueMonitorCandidateSource::LiveIncomplete,
+            live_error: None,
+            readiness_failures: Vec::new(),
+            issue_parents: BTreeMap::new(),
+        };
+        for number in self
+            .queue
+            .iter()
+            .filter(|n| self.rows.contains_key(n))
+            .chain(self.rows.keys().filter(|n| !self.queue.contains(n)))
+        {
+            let row = &self.rows[number];
+            let (Some(launch), Some(linked)) = (&row.evidence.launch, &row.evidence.linked_prs)
+            else {
+                continue;
+            };
+            let evidence = &launch.value;
+            monitor.reconcile_open_pr_holds(
+                &[(*number, evidence.hold.clone())].into(),
+                &launch.fetched_at,
+            );
+            loaded.issues.push(evidence.issue.clone());
+            loaded.linked_prs.insert(*number, linked.value.clone());
+            if let Some(assignment) = &evidence.urgent {
+                loaded
+                    .urgent_assignments
+                    .insert(*number, assignment.clone());
+            }
+        }
+        loaded
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.rows
+            .values()
+            .any(|r| r.scope == crate::issue_cache::MonitorWorkingSetScope::Active)
+    }
+
+    pub fn reconcile_merges(
+        &self,
+        monitor: &mut IssueMonitorState,
+    ) -> IssueMonitorMergeReconciliation {
+        let deliveries = self
+            .rows
+            .values()
+            .filter_map(|r| r.evidence.launch.as_ref()?.value.delivery.clone())
+            .collect::<BTreeMap<_, _>>();
+        let branches = deliveries.keys().cloned().collect();
+        monitor.record_merged_deliveries(&deliveries);
+        let mut merged = monitor.reconcile_merged_branches(&branches);
+        for issue in monitor.untracked_merged_branch_candidates(&branches) {
+            if self
+                .rows
+                .get(&issue.number)
+                .and_then(|row| row.evidence.launch.as_ref())
+                .is_some_and(|l| l.value.completed)
+                && monitor.record_untracked_completion(issue.number)
+            {
+                merged.push(issue.number);
+            }
+        }
+        IssueMonitorMergeReconciliation { merged, deliveries }
+    }
+
+    pub fn apply_eligibility(
+        &self,
+        monitor: &mut IssueMonitorState,
+        issues: &[IssueMonitorIssue],
+        now: &str,
+    ) {
+        if !monitor.config.enabled || !monitor.autonomous_mode() {
+            return;
+        }
+        for issue in autonomous_eligibility_candidates(monitor, issues, now) {
+            if let Some((_, protection)) = self
+                .rows
+                .get(&issue.number)
+                .and_then(|r| r.evidence.launch.as_ref())
+                .and_then(|l| l.value.protection.as_ref())
+            {
+                monitor.prepare_autonomous_candidate(issue, protection, now);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2506,6 +2733,149 @@ fn load_open_pr_launch_observations(
     (observations, Some(observed_at), linked)
 }
 
+pub(crate) fn working_set_queue_version(prefs: &crate::IssueMonitorPrefs) -> String {
+    use sha2::{Digest, Sha256};
+    let host = crate::process::current_hostname();
+    let entries = prefs.terminal_queues.get(&host).map(|q| &q.entries);
+    format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::json!([
+                host,
+                entries,
+                prefs.priority_order,
+                prefs.autonomous_mode,
+                prefs.agent_registry_revision
+            ])
+            .to_string()
+        )
+    )
+}
+
+/// The reader owns all external observations. Never turn a missing timeline,
+/// unreadable assignment or inconsistent PR state into permission to launch.
+pub(crate) fn read_launch_evidence(
+    root: &Path,
+    repository: &str,
+    row: &crate::issue_cache::MonitorWorkingSetRow,
+    prs: &[crate::cli::LinkedPrSummary],
+    prefs: &crate::IssueMonitorPrefs,
+    branches: &gwt_git::pr_status::OpenPrInventory,
+) -> Result<crate::issue_cache::MonitorLaunchEvidence, String> {
+    let number = row.number;
+    let snapshot = crate::issue_cache::fetch_monitor_snapshot(root, IssueNumber(number))?;
+    if snapshot.number.0 != number || !row.same_revision(&snapshot) {
+        return Err("Issue changed during observation".into());
+    }
+    let issue = if gwt_github::body::is_spec_body(&snapshot.body) {
+        let comments = snapshot
+            .comments
+            .iter()
+            .map(|c| gwt_github::body::Comment {
+                id: c.id.0,
+                body: c.body.clone(),
+            })
+            .collect::<Vec<_>>();
+        let spec_body =
+            gwt_github::SpecBody::parse(&snapshot.body, &comments).map_err(|e| e.to_string())?;
+        cached_issue_monitor_candidate(CacheEntry {
+            snapshot,
+            spec_body,
+            spec_parse_error: None,
+        })
+    } else {
+        IssueMonitorIssue {
+            number,
+            author_login: snapshot.author_login,
+            title: snapshot.title,
+            labels: snapshot.labels,
+            state: if row.open {
+                IssueMonitorIssueState::Open
+            } else {
+                IssueMonitorIssueState::Closed
+            },
+            body: Some(snapshot.body),
+            url: None,
+            updated_at: Some(row.updated_at.clone()),
+            readiness: IssueMonitorReadiness::NotApplicable,
+        }
+    };
+    let urgent = if row.open
+        && issue
+            .labels
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("urgent"))
+    {
+        let (owner, repo) = repository.split_once('/').ok_or("invalid repository")?;
+        Some(
+            gwt_github::client::http::HttpIssueClient::from_runtime_environment(owner, repo)
+                .map_err(|e| e.to_string())?
+                .fetch_label_assignment(IssueNumber(number), "urgent")
+                .map_err(|e| e.to_string())?
+                .ok_or("unobserved urgent assignment")?,
+        )
+    } else {
+        None
+    };
+    let mut open = prs
+        .iter()
+        .filter(|pr| pr.will_close_target && pr.state.eq_ignore_ascii_case("OPEN"))
+        .map(|pr| pr.number)
+        .collect::<BTreeSet<_>>();
+    let branch = crate::issue_monitor::issue_monitor_launch_plan(&issue).branch_name;
+    open.extend(branches.numbers_by_branch.get(&branch).copied());
+    let mut related = open.clone();
+    if let Some(hold) = prefs
+        .open_pr_observations
+        .get(&number)
+        .and_then(|o| o.hold.as_ref())
+    {
+        related.insert(hold.pr_number);
+    }
+    let mut readbacks = BTreeMap::new();
+    for pr in &related {
+        let lifecycle = fetch_pr_lifecycle_for_monitor(root, *pr).map_err(|e| e.to_string())?;
+        let is_open = lifecycle.0 == gwt_git::pr_status::PrState::Open;
+        if (!is_open && open.contains(pr))
+            || prs
+                .iter()
+                .any(|p| p.number == *pr && p.state.eq_ignore_ascii_case("OPEN") != is_open)
+        {
+            return Err(format!("conflicting lifecycle for PR #{pr}"));
+        }
+        readbacks.insert(*pr, lifecycle);
+    }
+    let hold = collect_open_pr_launch_observations(
+        &[(number, (related.into_iter().collect(), true))].into(),
+        |pr| {
+            readbacks
+                .remove(&pr)
+                .ok_or_else(|| "missing lifecycle".into())
+        },
+    )
+    .remove(&number)
+    .ok_or("unobserved hold")?;
+    let completed = linked_pr_completion_is_fresh_for_issue(&issue, prs);
+    let protection = if prefs.autonomous_mode && row.open && !completed && hold.is_none() {
+        let base = try_resolve_default_base_branch(root).map_err(|e| e.to_string())?;
+        let status = fetch_branch_protection_for_monitor(root, repository, &base)
+            .map_err(|e| e.to_string())?;
+        Some((base, status))
+    } else {
+        None
+    };
+    Ok(crate::issue_cache::MonitorLaunchEvidence {
+        delivery: None,
+        issue,
+        completed,
+        hold,
+        urgent,
+        protection,
+        authority: prefs.effect_authority_epoch,
+        queue_version: working_set_queue_version(prefs),
+    })
+}
+
 fn collect_open_pr_launch_observations(
     // The bool permits release: complete association evidence or a directly
     // confirmed terminal prior hold. Other known failed reads remain unknown.
@@ -2977,7 +3347,7 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
             monitor.reconcile_provider_account("claude", &account_id, now);
         }
     }
-    if loaded.source != IssueMonitorCandidateSource::Cache {
+    if loaded.source != IssueMonitorCandidateSource::Cache && monitor.candidate_snapshot.is_none() {
         monitor.observe_issue_parents(&loaded.issue_parents);
     }
     let summary = time_candidate_reconciliation_step("candidate-reflection", || {
@@ -3152,19 +3522,13 @@ fn refresh_issue_monitor_candidate_cache_entry(
     })
 }
 
-fn refresh_saved_switch_blockers(
-    repo_path: &Path,
-    owner: &str,
-    repo: &str,
-    prefs: &crate::IssueMonitorPrefs,
-    issues: &mut Vec<IssueMonitorIssue>,
-) {
+pub(crate) fn saved_switch_blockers(prefs: &crate::IssueMonitorPrefs) -> BTreeSet<u64> {
     use crate::issue_monitor::AgentSwitchStage;
     if !prefs.enabled {
-        return;
+        return BTreeSet::new();
     }
     let host = crate::process::current_hostname();
-    let blockers: BTreeSet<_> = prefs
+    prefs
         .agent_switch_intents
         .values()
         .filter(|intent| {
@@ -3176,7 +3540,17 @@ fn refresh_saved_switch_blockers(
         })
         .filter_map(|intent| intent.resume_condition.as_ref())
         .flat_map(|condition| condition.blocker_numbers.iter().copied())
-        .collect();
+        .collect()
+}
+
+fn refresh_saved_switch_blockers(
+    repo_path: &Path,
+    owner: &str,
+    repo: &str,
+    prefs: &crate::IssueMonitorPrefs,
+    issues: &mut Vec<IssueMonitorIssue>,
+) {
+    let blockers = saved_switch_blockers(prefs);
     // Closed blockers disappear from the open listing. Read the exact Issue
     // through the existing cache refresh path even when no claim slot is free.
     // In the cache fallback an old closure cannot stand in for this read.

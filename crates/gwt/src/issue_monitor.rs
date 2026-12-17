@@ -408,7 +408,7 @@ pub enum MergedIssueSettlementAction {
 }
 
 /// One merged pull request for an Issue's work branch, as the scan saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedIssueDelivery {
     pub pr_number: u64,
     pub merge_sha: Option<String>,
@@ -5866,6 +5866,8 @@ enum IssueMonitorSourceRepository {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorState {
     #[serde(skip)]
+    pub(crate) candidate_snapshot: Option<crate::issue_monitor_worker::CandidateSnapshot>,
+    #[serde(skip)]
     pub(crate) agent_registry_revision: Option<u64>,
     #[serde(skip)]
     pub(crate) agent_registry_project_key: Option<String>,
@@ -9439,6 +9441,7 @@ impl IssueMonitorState {
 
     pub fn new(config: IssueMonitorConfig) -> Self {
         Self {
+            candidate_snapshot: None,
             agent_registry_revision: None,
             agent_registry_project_key: None,
             agent_registry_profiles: BTreeMap::new(),
@@ -19786,7 +19789,17 @@ impl IssueMonitorState {
                 prefs
                     .autonomous_records
                     .iter()
-                    .filter(|record| Self::is_in_flight_phase(record.phase))
+                    .filter(|record| {
+                        // Eligibility marks even the unclaimed spare Implementing.
+                        // Keep it in the head until a launch or runtime binds it.
+                        Self::is_in_flight_phase(record.phase)
+                            && (record.phase != AutonomousPhase::Implementing
+                                || record.active_launch_id.is_some()
+                                || record.reviewed_sha.is_some()
+                                || record.pending_cancelled_claim_phase().is_some()
+                                || self.active_launches.contains(&record.issue_number)
+                                || self.has_observed_monitor_runtime(record.issue_number))
+                    })
                     .map(|record| record.issue_number),
             )
         {
@@ -30225,6 +30238,20 @@ pub fn scan_issue_monitor_candidates_for_project_tab_with_provenance(
     {
         monitor.apply_legacy_git_launch_failure_migration(project_root);
     }
+    if monitor.candidate_snapshot.is_some() && source == IssueMonitorCandidateSource::LiveIncomplete
+    {
+        for issue in issues
+            .iter()
+            .filter(|i| i.state == IssueMonitorIssueState::Open)
+        {
+            monitor.transition_issue_closure(
+                issue.number,
+                IssueClosureState::Reopened,
+                IssueClosureEvidence::ExplicitRevision,
+                issue.updated_at.clone(),
+            );
+        }
+    }
     if source == IssueMonitorCandidateSource::Live {
         // Issue #3959 AC-5: drop verdicts a superseded classifier wrote before
         // this scan reaches the shared loop, so the released rows are queued
@@ -31395,6 +31422,35 @@ mod tests {
         let mut monitor = IssueMonitorState::new(config);
         monitor.set_source_repository(Some(("example", "project")));
         monitor
+    }
+
+    #[test]
+    fn issue_8651_eligible_spare_stays_in_the_queue_until_launched() {
+        let mut monitor = autonomous_state();
+        let now = "2026-12-17T00:00:00Z";
+        monitor.terminal_queue_push(&[43, 44], "owner", now);
+        let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+            required_checks: vec!["ci".into()],
+        };
+        assert_eq!(
+            monitor.prepare_autonomous_candidate(
+                &auto_issue(44, "## Acceptance Criteria\n- [ ] AC-1: x\n"),
+                &protection,
+                now,
+            ),
+            EligibilityDecision::Eligible
+        );
+        // The reader reconstructs its state from disk after #43 exits.
+        let reader = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        assert!(!targets.active.contains(&44));
+        assert!(targets.head.contains(&44));
+
+        monitor.set_active_launch_id(44, Some("launch-44".into()));
+        let reader = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        assert!(targets.active.contains(&44));
+        assert!(!targets.head.contains(&44));
     }
 
     /// Issue #8651 (FR-8651-6): the working set keeps this terminal's whole
