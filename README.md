@@ -2620,6 +2620,13 @@ header. An answer from either location resolves the same decision. Find project
 PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
+Use **Tasks** on Home to choose an open project and inspect its saved request
+tasks. Open a task's details to review its original request and completion
+criteria. You can correct the task when its complete editable values are
+available. Completing it requires a reason and fresh evidence; cancelling or
+reopening it changes tracking and does not stop an agent or modify an Issue.
+Active standing instructions appear separately from tasks.
+
 A registered PM publishes non-Q&A updates through `pm.report.post` with a versioned
 `submission`: a `request_id`, project-local event/episode identities, expected
 revisions, typed material state, `summary`, full `details`, and `refs`.

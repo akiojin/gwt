@@ -4828,3 +4828,61 @@ fn pm_repair_rejects_a_request_for_another_project_before_store_access() {
     }
     assert_eq!(before, fs::read(path).ok());
 }
+
+#[test]
+fn pm_request_task_browser_update_accepts_selected_key_without_exposing_id() {
+    use sha2::{Digest, Sha256};
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let key = format!("{:x}", Sha256::digest(b"synthetic-task"));
+    let ambiguous = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":9,
+            "task_key": key, "request": { "operation_id":"ambiguous-update", "expected_revision":3,
+                "reason":"Correct the title", "task": {"id":"synthetic-task", "title":"Wrong", "purpose":"Purpose",
+                    "completion_conditions":["Outcome"], "issue_numbers":[], "goal_ids":[], "assignee":null} }}),
+    );
+    assert_eq!(ambiguous["code"], "invalid_request");
+    assert_eq!(store.read().unwrap().unwrap().revision, 3);
+    let result = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":1,
+            "task_key": key, "request": { "operation_id":"fixture-update", "expected_revision":3,
+                "reason":"Correct the title", "task": {"id":"", "title":"Corrected", "purpose":"Exercise only the browser adapter",
+                    "completion_conditions":["Synthetic fixture outcome"], "issue_numbers":[], "goal_ids":[], "assignee":null} }}),
+    );
+    assert_eq!(result["state"], "ready");
+    assert_eq!(result["receipt"]["actor"]["kind"], "user");
+    assert_eq!(
+        store.read().unwrap().unwrap().tasks["synthetic-task"]
+            .draft
+            .title,
+        "Corrected"
+    );
+}

@@ -2183,3 +2183,35 @@ test('Chat opens the message a theme came from, or says it is gone', () => {
   assert.match(notice.textContent, /no longer in the conversation/);
   view.dispose();
 });
+
+
+test('Task completion requires fresh evidence and matching revision metadata', () => {
+  const { model, update } = fixture();
+  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  const read = model.requestPmTaskDetail('pm', 'one');
+  model.applyPmWindowReceiveEvent(detailReply(read, { detail: { ...selectedDetail(),
+    condition_revision: 2, review_generation: 3, review_required: false } }));
+  assert.equal(typeof model.requestPmTaskComplete, 'function');
+  assert.equal(model.requestPmTaskComplete('pm', 'reason', ''), null);
+  const request = model.requestPmTaskComplete('pm', 'reason', 'proof');
+  assert.equal(request.kind, 'complete_pm_request_task');
+  assert.equal(request.request.condition_revision, 2);
+  assert.equal(request.request.review_generation, 3);
+  assert.deepEqual(request.request.evidence, ['proof']);
+});
+
+test('Task correction sends a complete bounded draft through its selected key', () => {
+  const { model, update } = fixture();
+  update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
+  const read = model.requestPmTaskDetail('pm', 'one');
+  const editable = { id: '', title: 'Original', purpose: 'Purpose', completion_conditions: ['Outcome'],
+    issue_numbers: [3431], goal_ids: [], assignee: null };
+  model.applyPmWindowReceiveEvent(detailReply(read, { detail: { ...selectedDetail(), editable_draft: editable } }));
+  assert.equal(typeof model.requestPmTaskUpdate, 'function');
+  const request = model.requestPmTaskUpdate('pm', 'Correct title', { ...editable, title: 'Corrected', issue_numbers: [1] });
+  assert.equal(request.kind, 'update_pm_request_task');
+  assert.equal(request.task_key, 'one');
+  assert.equal(request.request.task.id, '');
+  assert.deepEqual(request.request.task.issue_numbers, [3431]);
+  assert.equal(request.request.expected_revision, 4);
+});

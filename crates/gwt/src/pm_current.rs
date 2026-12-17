@@ -213,6 +213,10 @@ pub struct PmCurrentSnapshot {
     pub facts: PmMonitorFacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_tasks: Option<PmTaskOverview>,
+    #[serde(default)]
+    pub standing_instructions: Vec<String>,
+    #[serde(default)]
+    pub standing_instruction_count: usize,
 }
 
 /// Runs off the GUI thread. All facts have their own authority; a missing
@@ -341,18 +345,80 @@ fn current_from_facts(
     let stale_minutes = status
         .as_ref()
         .and_then(|status| status.stale_minutes(gwt_core::timestamp::UtcTimestamp::now()));
+    let instructions = gwt_core::user_instruction::load(repo)
+        .map_err(|error| format!("Standing instructions could not be loaded: {error}"))?
+        .into_iter()
+        .filter(|instruction| {
+            instruction.kind == gwt_core::user_instruction::UserInstructionKind::Standing
+                && instruction.superseded_by.is_none()
+        })
+        .collect::<Vec<_>>();
+    let standing_instruction_count = instructions.len();
+    let standing_instructions = instructions
+        .into_iter()
+        .take(20)
+        .map(|instruction| {
+            let mut chars = instruction.summary.chars();
+            let mut summary: String = chars.by_ref().take(240).collect();
+            if chars.next().is_some() {
+                summary.push('…');
+            }
+            summary
+        })
+        .collect();
     Ok(PmCurrentSnapshot {
         observed_at,
         status,
         stale_minutes,
         facts,
         request_tasks: Some(tasks::load(repo)),
+        standing_instructions,
+        standing_instruction_count,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_snapshot_projects_only_active_standing_instruction_summaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let path = gwt_core::user_instruction::instructions_path(&repo);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let entry = |id: &str, kind: &str, superseded: Option<&str>| {
+            serde_json::json!({
+                "id": id, "created_at": "2026-11-13T00:00:00Z", "original": "private original",
+                "summary": format!("summary {id}"), "answer": "private answer", "actions": [],
+                "issue_numbers": [], "kind": kind, "superseded_by": superseded
+            })
+        };
+        std::fs::write(
+            path,
+            serde_json::to_vec(&vec![
+                entry("active", "standing", None),
+                entry("old", "standing", Some("active")),
+                entry("once", "one_off", None),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let current = current_from_facts(
+            &repo,
+            gwt_core::timestamp::UtcTimestamp::now(),
+            PmMonitorFacts::default(),
+        )
+        .unwrap();
+        let value = serde_json::to_value(current).unwrap();
+        assert_eq!(
+            value["standing_instructions"],
+            serde_json::json!(["summary active"])
+        );
+        assert!(!value.to_string().contains("private original"));
+    }
 
     #[test]
     fn request_task_overview_uses_reports_versions_and_bounds_private_tracking_data() {
@@ -649,6 +715,8 @@ mod tests {
             request_tasks: Some(PmTaskOverview::Error {
                 message: "temporarily unreadable tasks".into(),
             }),
+            standing_instructions: Vec::new(),
+            standing_instruction_count: 0,
         });
         let (failed, _) = reader
             .poll_with(task_input.clone(), Some(&recovered), now, || {

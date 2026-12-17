@@ -2671,3 +2671,101 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     await style.evaluate(node => node.remove());
   }
 });
+
+test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ page }, info) => {
+  test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL || !HOME, 'requires isolated checkout fixture');
+  test.setTimeout(90000);
+  const taskId = 'home-task-fixture';
+  const sourceId = 'home-source-fixture';
+  const original = 'Prepare the fixture report';
+  let statePath = '';
+  const target = await startExactRelaunchFixture(info, { page, async beforeStart({ home, project, preferences }) {
+    const projectKey = basename(join(preferences, '..'));
+    const at = '2026-11-06T00:00:00Z';
+    const draft = { id: taskId, title: 'Prepare the fixture report', purpose: original,
+      completion_conditions: ['Report is delivered'], issue_numbers: [], goal_ids: [], assignee: null };
+    const task = { draft, source_id: sourceId, parent_id: null, status: 'pending', condition_revision: 1,
+      review_generation: 1, review_required: false, next_action: null, wait_reason: null, completion: null };
+    const childDraft = { ...draft, id: 'home-child-fixture', title: 'Deliver source data', purpose: 'Prepare data' };
+    const pendingChild = { ...task, draft: childDraft, parent_id: taskId };
+    const child = { ...pendingChild, status: 'completed', completion: { condition_revision: 1, review_generation: 1, evidence: ['Fixture data delivered'] } };
+    const source = { id: sourceId, project_key: projectKey, original,
+      authority: { session_id: 'fixture-intake', turn_id: 'fixture-turn', prompt_sha256: createHash('sha256').update(original).digest('hex') } };
+    const directory = join(preferences, 'request-tasks'); mkdirSync(directory, { recursive: true, mode: 0o700 });
+    statePath = join(directory, 'state.json');
+    writeFileSync(join(directory, 'state.initialized'), projectKey, { mode: 0o600 });
+    const receipt = (actor: { kind: string; id: string }, operation_id: string, expected_revision: number,
+      action: Record<string, unknown>, tasks: unknown[]) => {
+      const request = { operation_id, expected_revision, reason: 'Fixture seed', action };
+      return { operation_id, action: action.kind, request_digest: createHash('sha256').update(JSON.stringify([actor, request])).digest('hex'),
+        revision: expected_revision + 1, actor, at, reason: request.reason, source_id: sourceId, tasks };
+    };
+    writeFileSync(statePath, JSON.stringify({ schema_version: 1, project_key: projectKey, revision: 3,
+      sources: { [sourceId]: source }, pending: [], tasks: { [taskId]: task, [childDraft.id]: child }, receipts: [
+        receipt({ kind: 'intake', id: 'fixture-intake' }, 'fixture-capture', 0, { kind: 'capture', source }, []),
+        receipt({ kind: 'pm', id: 'fixture-pm' }, 'fixture-decompose', 1, { kind: 'decompose', source_id: sourceId, root: draft, children: [childDraft] }, [task, pendingChild]),
+        receipt({ kind: 'pm', id: 'fixture-pm' }, 'fixture-child-complete', 2, { kind: 'complete', task_id: childDraft.id, condition_revision: 1, review_generation: 1, evidence: ['Fixture data delivered'] }, [child]),
+      ] }), { mode: 0o600 });
+    writeFileSync(join(preferences, 'user-instructions.json'), JSON.stringify([{ id: 'fixture-policy', created_at: at, original: 'private fixture policy',
+      summary: 'Keep the user informed', answer: 'Fixture answer', actions: [], issue_numbers: [], kind: 'standing', superseded_by: null }]));
+    seedFixturePm(preferences, { registration: { session_id: SESSION, agent_id: 'codex', worktree_path: project, created_at: at } });
+    writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
+      windows: [{ id: 'pm-home-task', title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
+        z_index: 1, status: 'stopped', session_id: SESSION, agent_id: 'codex', persist: true }], next_z_index: 2 }));
+    mkdirSync(join(home, '.gwt/sessions'), { recursive: true });
+    writeFileSync(join(home, '.gwt/sessions', `${SESSION}.toml`), `id = "${SESSION}"\nworktree_path = ${JSON.stringify(project)}\nbranch = "main"\nagent_id = { type = "Codex" }\nstatus = "Stopped"\ncreated_at = "${at}"\nupdated_at = "${at}"\nlast_activity_at = "${at}"\n`);
+  } });
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  try {
+    const theme = info.project.name.includes('light') ? 'light' : 'dark';
+    await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
+    await gotoLiveGwt(page, target.url);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
+    const startProject = page.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
+    await expect(startProject).toBeVisible();
+    await startProject.click();
+    await expect(page.locator('#op-pm-entry')).toHaveAttribute('data-pm-state', 'stopped', { timeout: 30000 });
+    await page.goto(target.url);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const composer = page.getByRole('textbox', { name: 'Message to the Project Manager' });
+    await composer.fill('Keep this draft');
+    await page.locator('[data-home-tasks]').click();
+    const tasks = page.getByRole('region', { name: 'Request tasks' });
+    await expect(tasks.getByText('Prepare the fixture report').first()).toBeVisible();
+    const policies = tasks.getByRole('region', { name: 'Standing instructions' });
+    await expect(policies.getByText('Keep the user informed')).toBeVisible();
+    await expect(policies.getByRole('checkbox')).toHaveCount(0);
+    await expect(tasks.getByText('Deliver source data')).toBeVisible();
+    await expect(tasks.getByText('Subtasks: 1 of 1 completed')).toBeVisible();
+    await tasks.locator('article').filter({ has: page.getByRole('heading', { name: 'Prepare the fixture report', exact: true }) }).getByRole('button', { name: 'View task details' }).click();
+    await expect(tasks.getByRole('heading', { name: 'Purpose' })).toBeVisible();
+    await tasks.getByLabel('Reason').fill('Verified delivery');
+    await tasks.getByLabel('Evidence').fill('Fixture report delivered');
+    await tasks.getByRole('button', { name: 'Mark complete' }).click();
+    await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].status).toBe('completed');
+    await expect(tasks.getByText(/Task change recorded/)).toBeVisible();
+    await expect(tasks.getByLabel('Completed: Prepare the fixture report')).toBeChecked();
+    await tasks.getByRole('button', { name: 'Reload details' }).click();
+    await expect(tasks.getByLabel('Task title')).toHaveValue('Prepare the fixture report');
+    await tasks.getByLabel('Task title').fill('Corrected fixture report');
+    await tasks.getByLabel('Reason').fill('Correct the task title');
+    await tasks.getByRole('button', { name: 'Save correction' }).click();
+    await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].draft.title).toBe('Corrected fixture report');
+    await expect(tasks.getByLabel('Completed: Corrected fixture report')).toBeChecked();
+    await page.setViewportSize({ width: 400, height: 800 });
+    await expect(tasks.getByRole('button', { name: 'Back to Home' })).toBeVisible();
+    await tasks.getByRole('button', { name: 'Back to Home' }).click();
+    await expect(composer).toHaveValue('Keep this draft');
+    await page.locator('[data-home-tasks]').focus();
+    await page.keyboard.press('Enter');
+    await expect(tasks.getByLabel('Completed: Corrected fixture report')).toBeChecked();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    expect(errors).toEqual([]);
+    await tasks.evaluate(element => { element.scrollTop = 0; });
+    const screenshot = info.outputPath(`home-tasks-${theme}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true, animations: 'disabled' });
+    await info.attach('Home Tasks', { path: screenshot, contentType: 'image/png' });
+  } finally { await target.stop(); }
+});

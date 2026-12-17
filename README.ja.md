@@ -2398,6 +2398,11 @@ gwt が対処メッセージを表示）。
 **Board** で確認できます。PM のセッション出力は、課題詳細やプロジェクトの
 エージェント画面からターミナルで開けます。
 
+ホームの **Tasks** から開いているプロジェクトを選び、保存済みの依頼タスクを確認できます。
+詳細では原文と完了条件を確認でき、編集に必要な全データがある場合は修正もできます。
+完了には理由と新しい根拠が必要です。継続中の指示はタスクと分けて表示します。
+取消や再オープンは追跡状態の変更であり、エージェントの停止や Issue の変更は行いません。
+
 登録済み PM の Q&A 以外の更新は、`pm.report.post` の version 付き `submission` に
 `request_id`、project 内の event / episode identity、期待 revision、型付き状態、`summary`、
 省略のない `details`、`refs` を渡します。`pm.report.list` は履歴・event revision・投稿 receipt を

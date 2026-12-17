@@ -284,7 +284,7 @@ function homeConversationView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, scheduleFrame,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
 }) {
   const state = createUiStateStore(EMPTY_STATE);
   const query = new URL(win.location.href).searchParams;
@@ -405,6 +405,7 @@ export function createHomeConversation({
     importFromGitHub: () => onClone("search"),
     clone: () => onClone("url"),
     openProjects: () => onOpenProjects(),
+    openTasks: () => onOpenTasks(),
   };
 
   // A receive only commits state; everything that follows from it is below.
