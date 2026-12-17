@@ -2865,16 +2865,12 @@ mod tests {
 
         let agents = std::fs::read_to_string(workspace_root.join("AGENTS.md"))
             .unwrap_or_else(|err| panic!("failed to read AGENTS.md: {err}"));
-        // `Ready PR 禁止` used to be required here. That phrase encoded the
-        // retired rule "incomplete work may only be a Draft PR"; keeping it
-        // would pin AGENTS.md to a policy this repository no longer has.
-        // The gate still exists — it moved from "Ready vs Draft" to
-        // "PR vs no PR" — so assert the phrase that carries it now.
         for required in [
             "Ready PR Gate",
-            "Draft PR",
+            "PR は原則 Ready で作成",
+            "作成時に auto-merge を有効化",
+            "マージを止める手段は Draft 化のみ",
             "単独で配信可能",
-            "Draft PR を作成しない",
             "User Verification Result` は任意",
         ] {
             assert!(
@@ -2894,8 +2890,10 @@ mod tests {
                 "Draft PR",
                 "releaseable slice",
                 "Ready for review",
+                "enable auto-merge at creation",
                 "known blockers",
-                "Draft PRs are prohibited",
+                "Use Draft only to pause merging",
+                "explicit instruction to resume",
                 "User Verification Result is optional",
             ] {
                 assert!(
@@ -2905,6 +2903,7 @@ mod tests {
             }
             for retired in [
                 "pr.draft",
+                "Draft PRs are prohibited",
                 "Draft PR is the only allowed PR state",
                 "params.draft:true",
                 "Draft PR creation stays available",
@@ -3043,7 +3042,8 @@ mod tests {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for required in [
-                "Draft PRs are prohibited",
+                "Use Draft only to pause merging",
+                "explicit instruction to resume",
                 "Ready PR Gate",
                 "releaseable slice",
             ] {
@@ -3166,7 +3166,8 @@ mod tests {
                 // Issue #4396: gwtd cannot merge; `pr.ready` hands the PR to
                 // the repository's merge automation, which must exist.
                 "gwtd has no merge operation",
-                "`pr.ready` hands the PR to that automation",
+                "explicit instruction to resume",
+                "before calling `pr.ready`",
                 "Confirm the PR has merge automation",
                 // Merged-state watch surface and completion signal.
                 "pr.view",
