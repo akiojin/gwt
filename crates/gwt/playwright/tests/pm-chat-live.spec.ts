@@ -2724,7 +2724,8 @@ test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ 
     await gotoLiveGwt(page, target.url);
     await page.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
     const startProject = page.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
-    if (await startProject.isVisible()) await startProject.click();
+    await expect(startProject).toBeVisible();
+    await startProject.click();
     await expect(page.locator('#op-pm-entry')).toHaveAttribute('data-pm-state', 'stopped', { timeout: 30000 });
     await page.goto(target.url);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
