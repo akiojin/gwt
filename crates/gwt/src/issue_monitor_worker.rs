@@ -283,6 +283,19 @@ pub(crate) fn fetch_linked_prs_bulk_for_monitor(
     )
 }
 
+/// Issue #8651 PR 3a: the working-set reader's linked-PR evidence for
+/// `repository` (`owner/repo`), through the same per-Issue read cache.
+pub(crate) fn fetch_linked_prs_for_working_set(
+    repository: &str,
+    numbers: &[u64],
+) -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String> {
+    let (owner, repo) = repository
+        .split_once('/')
+        .ok_or_else(|| format!("not an owner/repo slug: {repository}"))?;
+    fetch_linked_prs_bulk_for_monitor(owner, repo, numbers, |_, _| {})
+        .map_err(|error| error.to_string())
+}
+
 /// Injectable core of [`fetch_linked_prs_bulk_for_monitor`].
 fn fetch_linked_prs_bulk_for_monitor_with<F>(
     owner: &str,
