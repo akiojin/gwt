@@ -1067,7 +1067,7 @@ mod tests {
                 "https://github.com/fixture/schedule.git",
             ],
         ] {
-            assert!(std::process::Command::new("git")
+            assert!(gwt_core::process::hidden_command("git")
                 .current_dir(&root)
                 .args(args)
                 .output()
@@ -1100,7 +1100,7 @@ mod tests {
         for number in [901, 902] {
             let mut session = gwt_agent::Session::new(
                 &root,
-                &format!("work/issue-{number}"),
+                format!("work/issue-{number}"),
                 gwt_agent::AgentId::Codex,
             );
             session.linked_issue_number = Some(number);
