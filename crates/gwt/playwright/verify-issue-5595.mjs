@@ -1,4 +1,4 @@
-// Issue #5595: checkout assets, isolated HOME, real headed dark/light Chromium.
+// Issue #5595: checkout assets, isolated HOME, real dark/light Chromium.
 // Build first: cargo build -p gwt --bin gwt --bin gwtd
 // Usage: node crates/gwt/playwright/verify-issue-5595.mjs [Playwright arguments]
 import { spawn } from "node:child_process";
@@ -175,7 +175,6 @@ try {
         + "|Windowize opens the mirrored agent in Agents|Windowize from the split view opens Agents"
         + "|Issue #5395:|Issue auto refresh reads only|an unfocused Issue window"] : []),
     "--output", join(evidence, "playwright"), "--trace=on", "--workers=1", "--retries=0", ...forwarded];
-  if (!testArgs.includes("--headed")) testArgs.push("--headed");
   // Probe before restart without the canonical reporter: only the complete
   // post-restart matrix writes GWT_HEADED_E2E_REPORT, exactly once.
   const beforeArgs = [];

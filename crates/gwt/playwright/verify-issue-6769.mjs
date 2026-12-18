@@ -1,4 +1,4 @@
-// Issue #6769: checkout assets, isolated HOME, real headed dark/light Chromium.
+// Issue #6769: checkout assets, isolated HOME, real dark/light Chromium.
 // Build first: cargo build -p gwt --bin gwt --bin gwtd
 // Usage: node crates/gwt/playwright/verify-issue-6769.mjs [Playwright arguments]
 import { spawn } from "node:child_process";
@@ -173,7 +173,6 @@ try {
     GWT_PLAYWRIGHT_CHECKOUT_ROOT: root, GWT_PLAYWRIGHT_CHECK_HOME: home, GWT_PLAYWRIGHT_PROJECT_ROOT: root };
   const args = [cli, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "manual-update-check-live.spec.ts", "update-drain-cta-live.spec.ts", "update-modal.spec.ts",
     "--output", join(evidence, "playwright"), "--trace=on", "--workers=1", "--retries=0", ...process.argv.slice(2)];
-  if (!args.includes("--headed")) args.push("--headed");
   await finish(start(process.execPath, args, testEnv, "", true), 600_000);
 } catch (error) {
   console.error(error);

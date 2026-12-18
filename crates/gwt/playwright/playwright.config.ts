@@ -47,6 +47,8 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: process.env.CI ? "github" : "list",
   use: {
+    // Live suites inherit this too. The Playwright CLI can opt into headed CI.
+    headless: true,
     baseURL: process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/",
     // Retain failures for the full suite; native terminal tests also retain
     // passing traces for the agent's headed review.

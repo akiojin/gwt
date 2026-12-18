@@ -228,7 +228,7 @@ try {
   }
   Push-Location $repoRoot
   try {
-    & node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 --headed --reporter=list,json --output "$evidence/playwright" crates/gwt/playwright/tests/update-handoff-live.spec.ts @PlaywrightArgs
+    & node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 --reporter=list,json --output "$evidence/playwright" crates/gwt/playwright/tests/update-handoff-live.spec.ts @PlaywrightArgs
     $exitCode = $LASTEXITCODE
   } finally { Pop-Location }
 } finally {

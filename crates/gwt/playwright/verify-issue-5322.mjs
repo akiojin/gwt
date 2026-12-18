@@ -1,4 +1,4 @@
-// Issue #5322: isolated checkout servers, two independent projects, headed Chromium.
+// Issue #5322: isolated checkout servers, two independent projects, Chromium.
 // Build first: cargo build -p gwt --bin gwt --bin gwtd
 // Usage: node crates/gwt/playwright/verify-issue-5322.mjs [Playwright arguments]
 import { spawn } from "node:child_process";
@@ -229,7 +229,6 @@ try {
     GWT_L3_SCREENSHOT_DIR: evidence, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root };
   const args = [join(root, "scripts/run-visual-tests.sh"), "settings-issues-live.spec.ts", "--workers=1", "--retries=0",
     "--trace=on", "--output", join(evidence, "playwright"), ...process.argv.slice(2)];
-  if (!args.includes("--headed")) args.push("--headed");
   await finish(start("bash", args, testEnv, root, "", true), 600_000);
 } catch (error) {
   console.error(error);

@@ -8,7 +8,7 @@ const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
 const PROJECT = process.env.GWT_PLAYWRIGHT_PROJECT_ROOT ?? "";
 
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 
 test.describe("Issue #5248 pane close snapshot", () => {
   test.skip(!BASE, "requires an isolated checkout gwt instance");
