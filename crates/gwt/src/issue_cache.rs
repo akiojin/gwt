@@ -1615,6 +1615,12 @@ pub(crate) fn refresh_monitor_working_set_with(
         match scope {
             Some(scope) => {
                 if row.scope != scope {
+                    // Even a fresh Active observation predates re-admission.
+                    // Invalidate before the first intermediate publication.
+                    if scope == MonitorWorkingSetScope::Head {
+                        row.evidence = Default::default();
+                    }
+                    pass.rows_changed = true;
                     row.scope = scope;
                     dirty = true;
                 }
@@ -2038,6 +2044,11 @@ pub fn refresh_monitor_working_set(
         }
     }
     Ok(pass)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn publish_test_set(root: &Path, set: &mut MonitorWorkingSet) {
+    publish_monitor_working_set(root, set, UtcTimestamp::now()).unwrap();
 }
 
 #[cfg(all(test, unix))]
@@ -2500,6 +2511,43 @@ mod tests {
         }
 
         #[test]
+        fn issue_8651_promoted_head_discards_fresh_active_evidence_before_publication() {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            let mut set = held_set(root);
+            let row = set.rows.get_mut(&7).unwrap();
+            row.scope = MonitorWorkingSetScope::Active;
+            row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                value: vec![],
+                fetched_at: T0.into(),
+                for_revision: T0.into(),
+            });
+            seed(root, &mut set, T0);
+            let mut notices = vec![];
+            let mut requested = vec![];
+            refresh_monitor_working_set_with(
+                root,
+                REPO,
+                &held_targets(),
+                at(T0),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut no_issue_reads,
+                    linked_prs: &mut |numbers| {
+                        requested.extend_from_slice(numbers);
+                        Err("offline".into())
+                    },
+                },
+                &mut |generation| notices.push(generation),
+            )
+            .unwrap();
+            assert!(requested.contains(&7));
+            assert!(!notices.is_empty());
+            let after = load_monitor_working_set(root, REPO).unwrap();
+            assert!(after.rows[&7].evidence.linked_prs.is_none());
+        }
+
+        #[test]
         fn snapshot_holds_the_frontier_and_rechecks_only_the_claimed_revision() {
             let temp = tempdir().unwrap();
             let mut set = held_set(temp.path());
@@ -2558,6 +2606,45 @@ mod tests {
             set.rows.insert(7, make(7));
             let ready = select(&set);
             assert_eq!(ready.confirmed.len(), 2);
+            let mut held = set.clone();
+            held.rows
+                .get_mut(&7)
+                .unwrap()
+                .evidence
+                .launch
+                .as_mut()
+                .unwrap()
+                .value
+                .hold = Some(crate::issue_monitor::IssueMonitorOpenPrHold {
+                pr_number: 70,
+                lifecycle: "open".into(),
+                auto_merge_enabled: None,
+            });
+            let proposal = select(&held);
+            assert!(proposal.confirmed.contains(&3));
+            assert!(proposal.current_for(&held, &prefs, 3, at(T0)));
+            assert!(
+                !proposal.current_for(&set, &prefs, 3, at(T0)),
+                "a released predecessor needs a fresh plan"
+            );
+            let mut aged = held.clone();
+            let evidence = &mut aged.rows.get_mut(&7).unwrap().evidence;
+            for stamp in [
+                &mut evidence.launch.as_mut().unwrap().fetched_at,
+                &mut evidence.linked_prs.as_mut().unwrap().fetched_at,
+            ] {
+                *stamp = "2026-12-16T09:55:11Z".into();
+            }
+            let t = at("2026-12-16T10:00:10Z");
+            let pending = crate::issue_monitor_worker::CandidateSnapshot::select(
+                Some(&aged),
+                &targets,
+                &prefs,
+                t,
+            );
+            assert!(pending.current_for(&aged, &prefs, 3, t));
+            assert!(!pending.current_for(&aged, &prefs, 3, t + time::Duration::seconds(2)));
+            assert!(pending.current_for(&held, &prefs, 3, t + time::Duration::seconds(2)));
             set.rows.remove(&3);
             set.generation += 1;
             assert!(ready.current_for(&set, &prefs, 7, at(T0)));

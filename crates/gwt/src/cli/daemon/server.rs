@@ -8640,23 +8640,36 @@ fn commit_issue_monitor_scan_observed(
             if disk.effect_authority_epoch != captured_authority_epoch {
                 return Ok(false);
             }
-            if let Some(snapshot) = scanned.candidate_snapshot.take() {
-                let claims = proposed_effects
-                    .iter()
-                    .filter(|effect| {
-                        !disk
-                            .pending_effects
-                            .iter()
-                            .any(|old| old.effect_id == effect.effect_id)
-                    })
-                    .filter_map(|effect| match effect.payload {
-                        crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
-                            Some(issue_number)
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                if !claims.is_empty() {
+            rebase_daemon_waits(&mut scanned, disk, live, retired)?;
+            scanned
+                .reconcile_dead_terminal_launches(&execution_observations, &execution_observed_at);
+            // A rebase can import the stale owner this scan just disproved.
+            // Revalidate the producing Session after adopting the latest ACKs.
+            scanned.reconcile_observed_launch_bindings(
+                &live_launch_owners,
+                &live_observed_at,
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
+            scanned.reconcile_unowned_excluded_launches(disk.last_scan_at.as_deref());
+            let snapshot = scanned.candidate_snapshot.take();
+            let claims = proposed_effects
+                .iter()
+                .filter(|effect| {
+                    !disk
+                        .pending_effects
+                        .iter()
+                        .any(|old| old.effect_id == effect.effect_id)
+                })
+                .filter_map(|effect| match effect.payload {
+                    crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+                        Some(issue_number)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if !claims.is_empty() {
+                // Only the legacy, reader-disabled test driver has no snapshot.
+                if let Some(snapshot) = snapshot {
                     let Some((owner, repo)) = snapshot.repository.split_once('/') else {
                         return Ok(false);
                     };
@@ -8670,25 +8683,28 @@ fn commit_issue_monitor_scan_observed(
                         return Ok(false);
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
-                    if claims
+                    let targets =
+                        scanned.monitor_working_set_targets(&crate::process::current_hostname());
+                    let current = crate::issue_monitor_worker::CandidateSnapshot::select(
+                        Some(&set),
+                        &targets,
+                        disk,
+                        now,
+                    );
+                    if !scanned.claims_fit_current_slots(
+                        &current.confirmed,
+                        &claims,
+                        &now.to_rfc3339_seconds(),
+                    ) || claims
                         .iter()
                         .any(|n| !snapshot.current_for(&set, disk, *n, now))
                     {
                         return Ok(false);
                     }
+                } else if scanned.candidate_snapshot_required {
+                    return Ok(false);
                 }
             }
-            rebase_daemon_waits(&mut scanned, disk, live, retired)?;
-            scanned
-                .reconcile_dead_terminal_launches(&execution_observations, &execution_observed_at);
-            // A rebase can import the stale owner this scan just disproved.
-            // Revalidate the producing Session after adopting the latest ACKs.
-            scanned.reconcile_observed_launch_bindings(
-                &live_launch_owners,
-                &live_observed_at,
-                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-            );
-            scanned.reconcile_unowned_excluded_launches(disk.last_scan_at.as_deref());
             for effect in proposed_effects.iter().cloned() {
                 if !scanned
                     .pending_effects()
@@ -10254,17 +10270,14 @@ fn scan_issue_monitor_from_source(
     let prelaunch = crate::issue_monitor_worker::ScopedPrelaunchDeadline::enter();
     let mut open_pr_inventory = None;
     let snapshot = reader_enabled.then(|| {
-        let root = crate::issue_cache::issue_cache_root_for_repo_path(&scope.project_root)
-            .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo));
-        let set = crate::issue_cache::load_monitor_working_set(&root, &format!("{owner}/{repo}"));
-        let targets = monitor.monitor_working_set_targets(&crate::process::current_hostname());
-        crate::issue_monitor_worker::CandidateSnapshot::select(
-            set.as_ref(),
-            &targets,
-            &monitor.prefs(),
-            gwt_core::timestamp::UtcTimestamp::now(),
+        crate::issue_monitor_worker::CandidateSnapshot::read(
+            &scope.project_root,
+            &owner,
+            &repo,
+            &monitor,
         )
     });
+    monitor.candidate_snapshot_required = reader_enabled;
     monitor.candidate_snapshot = snapshot.clone();
     let mut loaded = if let Some(snapshot) = &snapshot {
         snapshot.loaded(&mut monitor)
@@ -20635,6 +20648,160 @@ exit 0
             }
         )));
         assert!(!calls.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue_8651_released_head_wins_the_last_slot_on_both_paths() {
+        use crate::issue_cache::{
+            load_monitor_working_set, publish_test_set, seed_launch_snapshot,
+            MonitorWorkingSetScope,
+        };
+        use crate::issue_monitor_worker::CandidateSnapshot;
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_issue_monitor_profile()),
+                ..Default::default()
+            },
+            &[44, 45, 46],
+        );
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo.clone(),
+            RuntimeTarget::Host,
+        )
+        .unwrap();
+        let mut live = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        live.set_gui_connected(true);
+        seed_launch_snapshot(&root, &prefs);
+        let mut set = load_monitor_working_set(&root, "example/repo").unwrap();
+        let mut second = set.rows[&44].clone();
+        second.number = 45;
+        second.evidence.launch.as_mut().unwrap().value.issue.number = 45;
+        set.rows.insert(45, second);
+        for row in set.rows.values() {
+            live.record_candidate(row.evidence.launch.as_ref().unwrap().value.issue.clone());
+        }
+        let proposal = |mut monitor: crate::IssueMonitorState, independent: bool| {
+            if independent {
+                monitor.candidate_snapshot_required = true;
+                monitor.candidate_snapshot =
+                    Some(CandidateSnapshot::read(&repo, "example", "repo", &monitor));
+                super::issue_monitor_admission::prepare_with(
+                    monitor,
+                    &prefs,
+                    true,
+                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                    |_| panic!("independent path read GitHub"),
+                    |_| panic!("independent path checked completion remotely"),
+                )
+                .unwrap()
+            } else {
+                super::scan_issue_monitor_with_runtime_reconciliation(
+                    scope.clone(),
+                    monitor,
+                    true,
+                    None,
+                )
+                .unwrap()
+            }
+        };
+        let numbers = |monitor: &crate::IssueMonitorState| {
+            monitor
+                .pending_effects()
+                .iter()
+                .filter_map(|e| match e.payload {
+                    crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+                        Some(issue_number)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let epoch = live.effect_authority_epoch();
+        set.rows.get_mut(&44).unwrap().scope = MonitorWorkingSetScope::Active;
+        publish_test_set(&root, &mut set);
+        assert!(numbers(&proposal(live.clone(), true)).is_empty());
+        let first = set.rows.get_mut(&44).unwrap();
+        first.scope = MonitorWorkingSetScope::Head;
+        first.evidence.launch.as_mut().unwrap().value.hold =
+            Some(crate::issue_monitor::IssueMonitorOpenPrHold {
+                pr_number: 8666,
+                lifecycle: "open".into(),
+                auto_merge_enabled: None,
+            });
+        publish_test_set(&root, &mut set);
+        let old = [true, false].map(|path| proposal(live.clone(), path));
+        for scan in &old {
+            assert_eq!(numbers(scan), [45]);
+        }
+        // A lost snapshot must fail closed even in the reader-enabled test driver.
+        for mut missing in old.clone() {
+            missing.candidate_snapshot = None;
+            assert!(!super::commit_issue_monitor_scan_if_current(
+                &repo, &path, &mut live, missing, epoch
+            ));
+            assert!(numbers(&live).is_empty());
+        }
+        // Reconfirming the same hold leaves the second row admissible.
+        publish_test_set(&root, &mut set);
+        for reverse in [false, true] {
+            crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            let mut driver = live.clone();
+            let mut contenders = old.clone();
+            if reverse {
+                contenders.reverse();
+            }
+            for scan in contenders {
+                super::commit_issue_monitor_scan_if_current(&repo, &path, &mut driver, scan, epoch);
+            }
+            assert_eq!(numbers(&driver), [45]);
+        }
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        set.rows
+            .get_mut(&44)
+            .unwrap()
+            .evidence
+            .launch
+            .as_mut()
+            .unwrap()
+            .value
+            .hold = None;
+        publish_test_set(&root, &mut set);
+        for scan in old {
+            assert!(!super::commit_issue_monitor_scan_if_current(
+                &repo, &path, &mut live, scan, epoch
+            ));
+            assert!(numbers(&live).is_empty());
+        }
+        for independent_first in [false, true] {
+            crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            let mut driver = live.clone();
+            let fresh =
+                [independent_first, !independent_first].map(|path| proposal(driver.clone(), path));
+            for scan in fresh {
+                assert_eq!(numbers(&scan), [44]);
+                super::commit_issue_monitor_scan_if_current(&repo, &path, &mut driver, scan, epoch);
+            }
+            assert_eq!(numbers(&driver), [44]);
+        }
     }
 
     /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
