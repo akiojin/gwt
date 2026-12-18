@@ -28807,9 +28807,9 @@ impl IssueMonitorState {
         classified
     }
 
-    /// Retire an exact completed child without declaring its entire GUI host dead.
+    /// Retire an exact settled child without declaring its entire GUI host dead.
     /// The caller decides whether remaining owner work warrants another slice.
-    pub(crate) fn retire_exited_completed_holder(
+    pub(crate) fn retire_exited_settled_holder(
         &mut self,
         number: u64,
         observation: &IssueMonitorExecutionObservation,
@@ -28829,7 +28829,11 @@ impl IssueMonitorState {
                 _ => snapshot.observed_at.as_str(),
             }
         });
-        if observation.settlement != IssueMonitorExecutionSettlement::Completed
+        let settled = observation.settlement == IssueMonitorExecutionSettlement::Completed
+            || (observation.settlement == IssueMonitorExecutionSettlement::Blocked
+                && bound.is_some()
+                && self.active_launches.contains(&number));
+        if !settled
             || observation.process_held
             || self
                 .pending_launches
@@ -28941,7 +28945,7 @@ impl IssueMonitorState {
             })
             .collect::<Vec<_>>();
         for (number, observation) in completed {
-            if self.retire_exited_completed_holder(number, observation, now) {
+            if self.retire_exited_settled_holder(number, observation, now) {
                 child_exits.released.push(number);
                 if self.finish_terminal_launch_release(number, observation.settlement, now) {
                     child_exits.requeued.push(number);
@@ -60257,6 +60261,25 @@ mod tests {
     }
 
     #[test]
+    fn issue_8121_exited_blocked_holder_returns_slot_without_relaunch() {
+        let mut monitor = launched_cohort(&[(42, "tab-1::stopped")]);
+        let mut observed = settlements(&[(42, IssueMonitorExecutionSettlement::Blocked)]);
+        let proof = observed.get_mut(&42).unwrap();
+        proof.exited_holder_session_id = Some("blocked-holder".into());
+        proof.process_held = true;
+        assert!(monitor
+            .reconcile_dead_terminal_launches(&observed, IDLE_NOW)
+            .released
+            .is_empty());
+        observed.get_mut(&42).unwrap().process_held = false;
+        let result = monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
+        assert_eq!(result.released, vec![42]);
+        assert_eq!(monitor.occupied_slot_count(), 0);
+        assert!(!monitor.queue.contains(&42));
+        assert!(result.requeued.is_empty());
+    }
+
+    #[test]
     fn issue_5876_completed_child_retirement_preserves_uncertain_and_successor_work() {
         let base = launched_cohort(&[(42, "tab-1::finished")]);
         let mut proof =
@@ -60297,7 +60320,7 @@ mod tests {
             }
             let before = monitor.prefs();
             assert!(
-                !monitor.retire_exited_completed_holder(42, &observed, IDLE_NOW),
+                !monitor.retire_exited_settled_holder(42, &observed, IDLE_NOW),
                 "{scenario}"
             );
             assert_eq!(
@@ -60337,7 +60360,7 @@ mod tests {
             BTreeMap::from([("tab-1::finished".into(), 42)]),
             IDLE_NOW,
         );
-        assert!(monitor.retire_exited_completed_holder(42, &proof, IDLE_NOW));
+        assert!(monitor.retire_exited_settled_holder(42, &proof, IDLE_NOW));
         assert_eq!(
             monitor.prefs().monitor_runtime_counts["102:1002"].counts,
             BTreeMap::from([(42, 1)]),

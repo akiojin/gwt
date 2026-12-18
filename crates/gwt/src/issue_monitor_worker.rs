@@ -1459,6 +1459,13 @@ fn project_execution_observations(
         diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
     };
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    // The execution ledger is keyed by the repository, not the layout
+    // directory containing it. Never pick a child of an ambiguous layout.
+    let identity = gwt_core::repo_hash::detect_repo_identity(project_root);
+    let project_root = match identity.as_ref().map(|value| &value.source) {
+        Some(gwt_core::repo_hash::RepoIdentitySource::NestedBareRepository(path)) => path.as_path(),
+        _ => project_root,
+    };
     let worktrees = gwt_git::worktree::WorktreeManager::new(project_root)
         .list()
         .unwrap_or_default();
@@ -8629,6 +8636,41 @@ pub(crate) mod tests {
         .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
         .unwrap();
         (owner, session_id.to_string(), host_started)
+    }
+
+    #[test]
+    fn issue_8121_layout_observes_the_same_execution_as_its_bare_repository() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let checkout = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(checkout.path());
+        completed_child_exit_fixture(checkout.path());
+        let layout = tempfile::tempdir().unwrap();
+        let bare = layout.path().join("project.git");
+        assert!(gwt_core::test_support::fixture_git_command(layout.path())
+            .args(["init", "--bare", "project.git"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(gwt_core::test_support::fixture_git_command(&bare)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://example.com/t/trusted-store.git"
+            ])
+            .status()
+            .unwrap()
+            .success());
+        let direct = read_execution_observations(&bare, &[42]);
+        assert_eq!(
+            direct[&42].settlement,
+            IssueMonitorExecutionSettlement::Completed
+        );
+        assert_eq!(read_execution_observations(layout.path(), &[42]), direct);
     }
 
     #[test]
