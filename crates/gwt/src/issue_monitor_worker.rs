@@ -588,6 +588,24 @@ impl CandidateSnapshot {
                 || v.protection.is_some())
     }
 
+    pub(crate) fn read(
+        project_root: &std::path::Path,
+        owner: &str,
+        repo: &str,
+        monitor: &IssueMonitorState,
+    ) -> Self {
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
+            .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(owner, repo));
+        let set = crate::issue_cache::load_monitor_working_set(&root, &format!("{owner}/{repo}"));
+        let targets = monitor.monitor_working_set_targets(&crate::process::current_hostname());
+        Self::select(
+            set.as_ref(),
+            &targets,
+            &monitor.prefs(),
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+    }
+
     pub fn select(
         set: Option<&crate::issue_cache::MonitorWorkingSet>,
         targets: &crate::issue_cache::MonitorWorkingSetTargets,
@@ -647,6 +665,34 @@ impl CandidateSnapshot {
         number: u64,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> bool {
+        // A fresh release can make an earlier row eligible even though the
+        // proposed row is unchanged. Replan instead of minting a claim here.
+        let version = working_set_queue_version(prefs);
+        for predecessor in self.queue.iter().take_while(|n| **n != number) {
+            let Some(old) = self
+                .rows
+                .get(predecessor)
+                .filter(|row| row.scope == crate::issue_cache::MonitorWorkingSetScope::Head)
+            else {
+                continue;
+            };
+            let Some(row) = set.rows.get(predecessor) else {
+                return false;
+            };
+            if row.scope != old.scope || !Self::valid(row, *predecessor, prefs, &version, now) {
+                return false;
+            }
+            if row.open
+                && row
+                    .evidence
+                    .launch
+                    .as_ref()
+                    .is_some_and(|p| !p.value.completed && p.value.hold.is_none())
+                && (!self.confirmed.contains(predecessor) || old != row)
+            {
+                return false;
+            }
+        }
         set.repository == self.repository
             && set.generation >= self.generation
             && set.queue == self.queue
@@ -2023,7 +2069,7 @@ pub fn reconcile_issue_monitor_windows_with_observations(
 ) -> crate::IssueMonitorIdleReconciliation {
     apply_process_holds(monitor, settlements);
     monitor.reconcile_observed_launch_bindings(live_launch_owners, observed_at, now);
-    monitor.reconcile_cancelled_claim_phases(settlements, now);
+    monitor.reconcile_cancelled_claim_phases(settlements, observed_at, now);
     monitor.recover_stuck_autonomous(now);
     // Issue #7688: a scan with no canvas still ends an unspawned review.
     monitor.expire_unbound_review_reservations(now);
