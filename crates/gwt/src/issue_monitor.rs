@@ -5867,6 +5867,8 @@ enum IssueMonitorSourceRepository {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorState {
     #[serde(skip)]
+    pub(crate) candidate_snapshot_required: bool,
+    #[serde(skip)]
     pub(crate) candidate_snapshot: Option<crate::issue_monitor_worker::CandidateSnapshot>,
     #[serde(skip)]
     pub(crate) agent_registry_revision: Option<u64>,
@@ -6597,6 +6599,8 @@ pub struct AutonomousSteeringRequest {
 pub struct CancelledClaimPhase {
     pub authority_epoch: u64,
     pub reconciled: bool,
+    #[serde(default)]
+    pub cancelled_at: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
 /// SPEC #3200 T-022/T-016/T-018: the typed container for one issue's autonomous
@@ -7363,10 +7367,11 @@ impl AutonomousIssueRecord {
     }
 
     fn mark_cancelled_claim_phase(&mut self, authority_epoch: u64) {
-        if self.phase == AutonomousPhase::Implementing && self.reviewed_sha.is_none() {
+        if self.phase == AutonomousPhase::Implementing {
             self.cancelled_claim_phase = Some(CancelledClaimPhase {
                 authority_epoch,
                 reconciled: false,
+                cancelled_at: Some(gwt_core::timestamp::UtcTimestamp::now()),
             });
         }
     }
@@ -9444,6 +9449,7 @@ impl IssueMonitorState {
 
     pub fn new(config: IssueMonitorConfig) -> Self {
         Self {
+            candidate_snapshot_required: !cfg!(any(test, feature = "test-gh-guard")),
             candidate_snapshot: None,
             agent_registry_revision: None,
             agent_registry_project_key: None,
@@ -19433,6 +19439,7 @@ impl IssueMonitorState {
     pub(crate) fn reconcile_cancelled_claim_phases(
         &mut self,
         observations: &BTreeMap<u64, IssueMonitorExecutionObservation>,
+        observed_at: &str,
         now: &str,
     ) {
         let cancelled = self
@@ -19461,15 +19468,38 @@ impl IssueMonitorState {
                     .any(|dispatch| dispatch.issue_number == number)
                 || self.autonomous_record(number).is_some_and(|record| {
                     record.phase != AutonomousPhase::Implementing
-                        || record.reviewed_sha.is_some()
-                        || record.pr_number.is_some()
+                        || record.active_launch_id.is_some()
                 })
             {
                 self.autonomous_record_mut(number)
                     .reconcile_cancelled_claim_phase();
                 continue;
             }
-            if self.fresh_window_snapshot(now).is_none()
+            // Older records lack an observation boundary. Establish one and
+            // wait for a new observation rather than trusting a cached empty pane.
+            let Some(cancelled_at) = self
+                .autonomous_record(number)
+                .and_then(|r| r.pending_cancelled_claim_phase())
+                .and_then(|phase| phase.cancelled_at)
+            else {
+                if let Some(phase) = self
+                    .autonomous_record_mut(number)
+                    .cancelled_claim_phase
+                    .as_mut()
+                {
+                    phase.cancelled_at = Some(gwt_core::timestamp::UtcTimestamp::now());
+                }
+                continue;
+            };
+            let after = |stamp: &str| {
+                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(stamp)
+                    .is_ok_and(|at| at > cancelled_at)
+            };
+            if !self
+                .fresh_window_snapshot(now)
+                .is_some_and(|snapshot| after(&snapshot.observed_at))
+                || !after(observed_at)
+                || self.process_hold_unproven_issues.contains(&number)
                 || self.has_monitor_pane_for_issue(number)
                 || observations
                     .get(&number)
@@ -19799,7 +19829,6 @@ impl IssueMonitorState {
                         Self::is_in_flight_phase(record.phase)
                             && (record.phase != AutonomousPhase::Implementing
                                 || record.active_launch_id.is_some()
-                                || record.reviewed_sha.is_some()
                                 || record.pending_cancelled_claim_phase().is_some()
                                 || self.active_launches.contains(&record.issue_number)
                                 || self.has_observed_monitor_runtime(record.issue_number))
@@ -22639,6 +22668,51 @@ impl IssueMonitorState {
     /// scan that probes every open issue burns its whole deadline before it can
     /// commit anything. The planner below only ever walks this list, so a scan
     /// only ever needs to probe this list.
+    fn claim_is_withheld(&self, number: u64) -> bool {
+        self.wait_project_root.as_deref().is_some_and(|root| {
+            crate::project_execution_policy::admission(root, &[format!("issue:{number}")]).is_err()
+        })
+    }
+
+    /// Recheck the queue in order without preparing effects or consuming IDs.
+    pub(crate) fn claims_fit_current_slots(
+        &self,
+        confirmed: &BTreeSet<u64>,
+        claims: &[u64],
+        now: &str,
+    ) -> bool {
+        let cap = self.effective_max_active_agents();
+        let (mut available, candidates) = self.claim_probe_plan(cap);
+        let mut withheld = self.policy_withheld_claim_count();
+        let mut pending = claims.iter().copied().peekable();
+        for number in candidates {
+            if available == 0 || pending.peek().is_none() {
+                break;
+            }
+            if !confirmed.contains(&number)
+                || !self.retry_ready_for_saved_profile(number, now)
+                || self.inbox_item(number).is_none()
+                || self
+                    .permission_readiness_block_for_launch(number, now)
+                    .is_some()
+            {
+                continue;
+            }
+            if self.claim_is_withheld(number) {
+                if withheld >= cap {
+                    continue;
+                }
+                withheld += 1;
+            } else {
+                available -= 1;
+            }
+            if pending.next() != Some(number) {
+                return false;
+            }
+        }
+        pending.peek().is_none()
+    }
+
     pub fn claim_probe_plan(&self, active_cap: usize) -> (usize, Vec<u64>) {
         self.claim_probe_plan_in(&SharedPrefs::new(), active_cap)
     }
@@ -22769,10 +22843,7 @@ impl IssueMonitorState {
             let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
                 continue;
             };
-            let withheld = self.wait_project_root.as_deref().is_some_and(|root| {
-                crate::project_execution_policy::admission(root, &[format!("issue:{issue_number}")])
-                    .is_err()
-            });
+            let withheld = self.claim_is_withheld(issue_number);
             if withheld && withheld_claims >= withheld_cap {
                 continue;
             }
@@ -49952,8 +50023,71 @@ mod tests {
         monitor
     }
 
+    #[test]
+    fn issue_8651_reviewed_claim_waits_for_post_cancel_observations() {
+        let mut original = provisional_claim_monitor();
+        let record = original.autonomous_record_mut(42);
+        record.reviewed_sha = Some("4e7bf262eb".into());
+        record.pr_number = Some(8666);
+        let mut prefs = original.prefs();
+        prefs.advance_effect_authority_epoch().unwrap();
+        let mut cold = test_monitor_with_prefs(
+            original.config.clone(),
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap(),
+        );
+        assert!(cold.cancelled_claim_awaits_runtime(42));
+        let cancelled = cold
+            .autonomous_record(42)
+            .unwrap()
+            .cancelled_claim_phase
+            .unwrap()
+            .cancelled_at
+            .unwrap();
+        let now = (cancelled + time::Duration::seconds(2)).to_rfc3339_seconds();
+        let before = (cancelled - time::Duration::seconds(1)).to_rfc3339_seconds();
+        let observed = settlements(&[(42, IssueMonitorExecutionSettlement::Unknown)]);
+        cold.reconcile_cancelled_claim_phases(&observed, &now, &now);
+        assert!(cold.cancelled_claim_awaits_runtime(42));
+        cold.record_window_snapshot(idle_snapshot(&before, Vec::new()));
+        cold.reconcile_cancelled_claim_phases(&observed, &now, &now);
+        assert!(cold.cancelled_claim_awaits_runtime(42));
+        cold.record_window_snapshot(idle_snapshot(&now, Vec::new()));
+        cold.reconcile_cancelled_claim_phases(&observed, &before, &now);
+        assert!(cold.cancelled_claim_awaits_runtime(42));
+        cold.reconcile_cancelled_claim_phases(&BTreeMap::new(), &now, &now);
+        assert!(cold.cancelled_claim_awaits_runtime(42));
+        cold.reconcile_cancelled_claim_phases(&observed, &now, &now);
+        assert!(!cold.cancelled_claim_awaits_runtime(42));
+        assert_eq!(
+            cold.autonomous_record(42).unwrap().reviewed_sha.as_deref(),
+            Some("4e7bf262eb")
+        );
+    }
+
+    #[test]
+    fn issue_8651_review_history_is_not_a_running_implementation() {
+        let mut monitor = autonomous_state();
+        monitor.terminal_queue_push(&[4777], "owner", "2026-12-17T00:00:00Z");
+        let record = monitor.autonomous_record_mut(4777);
+        record.phase = AutonomousPhase::Implementing;
+        record.reviewed_sha = Some("4e7bf262eb".into());
+        record.pr_number = Some(8666);
+        let reader = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        assert_eq!(targets.head, vec![4777]);
+        assert!(!targets.active.contains(&4777));
+    }
+
     fn observe_cancelled_claims(monitor: &mut IssueMonitorState) {
-        let now = "2026-10-22T00:00:01Z";
+        let now = &(monitor
+            .autonomous_record(42)
+            .unwrap()
+            .cancelled_claim_phase
+            .unwrap()
+            .cancelled_at
+            .unwrap()
+            + time::Duration::seconds(2))
+        .to_rfc3339_seconds();
         monitor.record_window_snapshot(idle_snapshot(now, Vec::new()));
         let settlements = settlements(&[
             (42, IssueMonitorExecutionSettlement::Unknown),
@@ -50011,7 +50145,12 @@ mod tests {
         original: IssueMonitorState,
         prefs: IssueMonitorPrefs,
     ) {
-        let now = "2026-10-22T00:00:01Z";
+        let clock = prefs
+            .autonomous_records
+            .iter()
+            .find_map(|record| record.cancelled_claim_phase?.cancelled_at)
+            .unwrap();
+        let now = &(clock + time::Duration::seconds(2)).to_rfc3339_seconds();
         let mut cold = test_monitor_with_prefs(original.config.clone(), prefs.clone());
         assert!(cold.execution_settlement_issue_numbers().contains(&42));
         assert_eq!(
@@ -50047,20 +50186,20 @@ mod tests {
             (42, IssueMonitorExecutionSettlement::Unknown),
             (43, IssueMonitorExecutionSettlement::Unknown),
         ]);
-        cold.reconcile_cancelled_claim_phases(&observed, now);
+        cold.reconcile_cancelled_claim_phases(&observed, now, now);
         assert!(
             cold.cancelled_claim_awaits_runtime(42),
             "missing canvas is unknown"
         );
         cold.record_window_snapshot(idle_snapshot(now, Vec::new()));
-        cold.reconcile_cancelled_claim_phases(&BTreeMap::new(), now);
+        cold.reconcile_cancelled_claim_phases(&BTreeMap::new(), now, now);
         assert!(
             cold.cancelled_claim_awaits_runtime(42),
             "missing process observation is unknown"
         );
         let mut held = observed.clone();
         held.get_mut(&42).unwrap().process_held = true;
-        cold.reconcile_cancelled_claim_phases(&held, now);
+        cold.reconcile_cancelled_claim_phases(&held, now, now);
         assert!(cold.cancelled_claim_awaits_runtime(42));
         let mut pane = cold.clone();
         pane.record_window_snapshot(idle_snapshot(
@@ -50072,7 +50211,7 @@ mod tests {
                 false,
             )],
         ));
-        pane.reconcile_cancelled_claim_phases(&held, now);
+        pane.reconcile_cancelled_claim_phases(&held, now, now);
         assert_eq!(
             pane.autonomous_record(42).unwrap().phase,
             AutonomousPhase::Implementing
@@ -50082,25 +50221,25 @@ mod tests {
             "unbound physical work must keep cancellation provenance"
         );
 
-        let later = "2026-10-22T00:20:01Z";
-        pane.reconcile_cancelled_claim_phases(&observed, later);
+        let later = &(clock + time::Duration::minutes(20)).to_rfc3339_seconds();
+        pane.reconcile_cancelled_claim_phases(&observed, later, later);
         assert!(
             pane.cancelled_claim_awaits_runtime(42),
             "stale pane cannot consume the cancellation"
         );
         pane.record_window_snapshot(idle_snapshot(later, Vec::new()));
-        pane.reconcile_cancelled_claim_phases(&observed, later);
+        pane.reconcile_cancelled_claim_phases(&observed, later, later);
         assert_eq!(
             pane.autonomous_record(42).unwrap().phase,
             AutonomousPhase::Idle
         );
         let mut census = cold.clone();
         census.record_monitor_runtime_counts(123, 1, BTreeMap::from([(42, 1)]), now);
-        census.reconcile_cancelled_claim_phases(&observed, now);
+        census.reconcile_cancelled_claim_phases(&observed, now, now);
         assert!(census.cancelled_claim_awaits_runtime(42));
         census.record_monitor_runtime_counts(123, 1, BTreeMap::new(), later);
         census.record_window_snapshot(idle_snapshot(later, Vec::new()));
-        census.reconcile_cancelled_claim_phases(&observed, later);
+        census.reconcile_cancelled_claim_phases(&observed, later, later);
         assert_eq!(
             census.autonomous_record(42).unwrap().phase,
             AutonomousPhase::Idle
@@ -50108,14 +50247,14 @@ mod tests {
         let mut active = cold.clone();
         active.window_snapshot = None;
         active.active_launches.push(42);
-        active.reconcile_cancelled_claim_phases(&BTreeMap::new(), now);
+        active.reconcile_cancelled_claim_phases(&BTreeMap::new(), now, now);
         assert_eq!(
             active.autonomous_record(42).unwrap().phase,
             AutonomousPhase::Implementing
         );
         assert!(!active.cancelled_claim_awaits_runtime(42));
 
-        cold.reconcile_cancelled_claim_phases(&observed, now);
+        cold.reconcile_cancelled_claim_phases(&observed, now, now);
         assert_eq!(
             cold.autonomous_record(42).unwrap().phase,
             AutonomousPhase::Idle
@@ -52846,6 +52985,7 @@ mod tests {
         let cancellation = CancelledClaimPhase {
             authority_epoch: 1,
             reconciled: false,
+            cancelled_at: None,
         };
         cancelled_predecessor.autonomous_records[0].cancelled_claim_phase = Some(cancellation);
         ended
