@@ -2,6 +2,9 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { expect, type BrowserType, type TestInfo } from "@playwright/test";
 import { ORIGIN_URL, serveEmbeddedFrontend } from "./embedded-frontend";
+import { watchChromium } from "../../browser-guard.cjs";
+
+const owner = watchChromium();
 
 export interface NativePage {
   addInitScript<A>(fn: (arg: A) => unknown, arg?: A): Promise<void>;
@@ -17,7 +20,7 @@ export async function withNativeHiddenPage<T, A>(
   restored?: (page: NativePage) => Promise<void>,
 ): Promise<T> {
   const server = await browserType.launchServer({ headless: false,
-    args: ["--remote-debugging-port=0"], ignoreDefaultArgs: [
+    args: ["--remote-debugging-port=0", owner], ignoreDefaultArgs: [
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows",
     ] });
@@ -105,8 +108,18 @@ export async function withNativeHiddenPage<T, A>(
     });
   } catch (error) { failures.push(error); }
   finally {
-    native?.close();
-    try { await server.close(); } catch (error) { failures.push(error); }
+    try { native?.close(); } catch (error) { failures.push(error); }
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([server.close(), new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Chromium close timed out")), 5000);
+      })]);
+    } catch (error) {
+      failures.push(error);
+      try { await server.kill(); } catch (killError) { failures.push(killError); }
+    } finally {
+      clearTimeout(deadline);
+    }
     try { await embedded?.close(); } catch (error) { failures.push(error); }
     try {
       await info.attach("native-chromium-actions.json", { contentType: "application/json",
