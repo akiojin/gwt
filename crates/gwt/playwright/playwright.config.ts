@@ -1,7 +1,6 @@
 import { chromium, defineConfig, devices } from "@playwright/test";
-import { watchChromium } from "./browser-guard.cjs";
+import { desktop } from "./launch-options.cjs";
 
-const owner = watchChromium();
 const chromiumChannel = process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL;
 const ciHeadedEvidence = process.env.GWT_CI_HEADED_EVIDENCE === "1";
 const desktopChrome = chromiumChannel
@@ -59,7 +58,7 @@ export default defineConfig({
     // For explicit headed runs, open the window off screen where supported.
     // Do not start it
     // minimized: a minimized page reports visibilityState "hidden".
-    launchOptions: { args: ["--window-position=-32000,-32000", owner] },
+    launchOptions: desktop,
   },
   projects: [
     {
