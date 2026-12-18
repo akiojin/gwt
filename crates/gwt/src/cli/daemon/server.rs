@@ -1424,6 +1424,12 @@ async fn run_bound_server(
     let working_set_reader_enabled = true;
     // Issue #8651 (FR-8651-5): the project's resident Issues reader. It runs
     // apart from the scan and never takes the scan's locks.
+    let schedule_reader = working_set_reader_enabled.then(|| {
+        let root = endpoint.scope.project_root.clone();
+        let wake = issue_monitor_working_set_wake(&root);
+        let reader = crate::issue_monitor::ScheduleHistoryReader::install(&root);
+        tokio::spawn(reader.run(root, wake))
+    });
     let working_set_reader = working_set_reader_enabled.then(|| {
         spawn_issue_monitor_working_set_reader(endpoint.scope.clone(), Arc::clone(&shutdown))
     });
@@ -1500,6 +1506,9 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
+    if let Some(reader) = schedule_reader {
+        reader.abort();
+    }
     if let Some(reader) = working_set_reader {
         // A started pass is bounded by its own deadline; stop the loop.
         reader.abort();
@@ -8637,6 +8646,10 @@ fn commit_issue_monitor_scan_observed(
         None,
         || {},
         |disk, live, retired| {
+            if !scanned.schedule_history_current() {
+                issue_monitor_working_set_wake(project_root).notify_one();
+                return Ok(false);
+            }
             if disk.effect_authority_epoch != captured_authority_epoch {
                 return Ok(false);
             }
@@ -8704,6 +8717,10 @@ fn commit_issue_monitor_scan_observed(
                 } else if scanned.candidate_snapshot_required {
                     return Ok(false);
                 }
+            }
+            if !scanned.schedule_history_current() {
+                issue_monitor_working_set_wake(project_root).notify_one();
+                return Ok(false);
             }
             for effect in proposed_effects.iter().cloned() {
                 if !scanned

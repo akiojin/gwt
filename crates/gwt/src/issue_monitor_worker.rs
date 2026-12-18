@@ -5005,6 +5005,7 @@ pub fn cached_agent_member_spec_owner(project_root: &Path, issue_number: u64) ->
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static SPEC_OWNER_PROBES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     static SPEC_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -5018,6 +5019,8 @@ fn spec_owner_in_cache(root: &Path, issue_number: u64) -> Option<u64> {
     let key = (root.to_path_buf(), issue_number);
     // Stamp before reading: a write in between leaves the older stamp, which
     // the next lookup rejects.
+    #[cfg(test)]
+    SPEC_OWNER_PROBES.with(|probes| probes.borrow_mut().push(issue_number));
     let stamp = cache.summary_stamp(number);
     if let Some(stamp) = &stamp {
         let owners = owners

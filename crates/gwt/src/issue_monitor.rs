@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod schedule;
+pub(crate) use schedule::history::Reader as ScheduleHistoryReader;
 mod switch;
 mod switch_checkpoint;
 pub use schedule::{
@@ -5883,6 +5884,8 @@ pub struct IssueMonitorState {
     agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
     // Automatic scan proposals are valid only against this exact source snapshot.
     #[serde(skip)]
+    agent_history_source: Option<(std::path::PathBuf, u64)>,
+    #[serde(skip)]
     agent_schedule_source: Option<(AgentIssueSchedule, String, u64)>,
     /// Issue #7027: idle members the last scan could not plan, with reasons.
     #[serde(skip)]
@@ -9454,6 +9457,7 @@ impl IssueMonitorState {
             agent_roster: None,
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
+            agent_history_source: None,
             agent_schedule_source: None,
             agent_schedule_ineligible: BTreeMap::new(),
             roster_machine_policy: None,
