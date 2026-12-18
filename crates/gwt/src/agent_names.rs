@@ -1505,13 +1505,29 @@ pub(crate) fn previous_spec_members(
     sessions_dir: &Path,
     requested: &std::collections::BTreeSet<u64>,
 ) -> std::collections::BTreeMap<u64, String> {
-    let mut newest = std::collections::BTreeMap::new();
+    resolve_spec_history(root, sessions_dir, requested, |issue| {
+        Ok(crate::issue_monitor_worker::cached_agent_member_spec_owner(
+            root, issue,
+        ))
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|(spec, member)| member.map(|id| (spec, id)))
+    .collect()
+}
+
+/// A missing key means no prior assignment. None means the newest matching
+/// Session could not be resolved: never substitute an older owner for it.
+pub(crate) fn resolve_spec_history(
+    root: &Path,
+    sessions_dir: &Path,
+    requested: &std::collections::BTreeSet<u64>,
+    mut owner_for: impl FnMut(u64) -> io::Result<Option<u64>>,
+) -> io::Result<std::collections::BTreeMap<u64, Option<String>>> {
     if requested.is_empty() {
-        return newest;
+        return Ok(Default::default());
     }
-    let Ok(sessions) = gwt_agent::session_ledger::load_sessions_shared(sessions_dir) else {
-        return newest;
-    };
+    let sessions = gwt_agent::session_ledger::load_sessions_shared(sessions_dir)?;
     let mut member_snapshot = None;
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let project_root = normalized(root);
@@ -1546,18 +1562,21 @@ pub(crate) fn previous_spec_members(
         let owner = if requested.contains(&issue) {
             Some(issue)
         } else {
-            *specs.entry(issue).or_insert_with(|| {
-                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, issue)
-            })
+            match specs.entry(issue) {
+                std::collections::hash_map::Entry::Occupied(owner) => *owner.get(),
+                std::collections::hash_map::Entry::Vacant(slot) => *slot.insert(owner_for(issue)?),
+            }
         };
         if let Some(owner) = owner.filter(|owner| requested.contains(owner)) {
-            let Ok(snapshot) = member_snapshot
+            let member = match member_snapshot
                 .get_or_insert_with(crate::agent_registry::SessionMemberSnapshot::load)
-            else {
-                continue;
-            };
-            let Ok(Some(member)) = snapshot.resolve_session(&session) else {
-                continue;
+            {
+                Ok(snapshot) => match snapshot.resolve_session(&session) {
+                    Ok(None) => continue,
+                    Ok(member) => member,
+                    Err(_) => None,
+                },
+                Err(_) => None,
             };
             let candidate = (session.created_at, session.id.clone(), member);
             if history
@@ -1568,12 +1587,10 @@ pub(crate) fn previous_spec_members(
             }
         }
     }
-    newest.extend(
-        history
-            .into_iter()
-            .map(|(spec, (_, _, member))| (spec, member)),
-    );
-    newest
+    Ok(history
+        .into_iter()
+        .map(|(spec, (_, _, member))| (spec, member))
+        .collect())
 }
 
 fn previous_spec_member(root: &Path, sessions_dir: &Path, spec_number: u64) -> Option<String> {

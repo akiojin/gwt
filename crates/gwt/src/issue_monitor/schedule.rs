@@ -1,4 +1,5 @@
 //! Persistent member plans over the canonical terminal queue (Issue #4777).
+pub(super) mod history;
 use super::*;
 use crate::agent_names::AgentMember;
 
@@ -227,18 +228,25 @@ fn reconcile_with_health(
     host: &str,
     runner_health: &BTreeMap<String, String>,
 ) -> io::Result<BTreeMap<String, String>> {
-    reconcile_with_history(prefs, host, runner_health, |_| {
-        (specs.clone(), historical.clone())
+    reconcile_with_history(prefs, host, runner_health, |_| HistoryBatch {
+        data: (specs.clone(), historical.clone()),
+        ..Default::default()
     })
 }
 
 type ScheduleHistory = (BTreeMap<u64, u64>, BTreeMap<u64, String>);
 
+#[derive(Default, Clone, PartialEq)]
+struct HistoryBatch {
+    data: ScheduleHistory,
+    pending: BTreeSet<u64>,
+}
+
 fn reconcile_with_history(
     prefs: &mut IssueMonitorPrefs,
     host: &str,
     runner_health: &BTreeMap<String, String>,
-    history: impl FnOnce(&[u64]) -> ScheduleHistory,
+    history: impl FnOnce(&[u64]) -> HistoryBatch,
 ) -> io::Result<BTreeMap<String, String>> {
     let Some(roster) = prefs.agent_roster.as_ref() else {
         return Ok(BTreeMap::new());
@@ -343,11 +351,15 @@ fn reconcile_with_history(
         .iter()
         .filter_map(|(number, pin)| pin.is_none().then_some(*number))
         .collect::<Vec<_>>();
-    let (specs, historical) = if needed.is_empty() {
-        ScheduleHistory::default()
+    let HistoryBatch {
+        data: (specs, historical),
+        pending,
+    } = if needed.is_empty() {
+        HistoryBatch::default()
     } else {
         history(&needed)
     };
+    let mut deferred = false;
     for (number, pin) in unassigned {
         if let Some(pin) = pin {
             reservations.push(AgentIssueReservation {
@@ -356,6 +368,10 @@ fn reconcile_with_history(
                 issue_number: number,
                 reason: AgentScheduleReason::QueueOrder,
             });
+            continue;
+        }
+        deferred |= pending.contains(&number);
+        if deferred {
             continue;
         }
         let spec = specs.get(&number);
@@ -397,6 +413,22 @@ fn reconcile_with_history(
                 .min_by_key(|member| (load(member), member.assignment.is_some()))
         });
         if let Some(member) = member {
+            // Transfers compare the load *after* every initial assignment.
+            // Never persist a provisional busy owner or an early transfer.
+            if !pending.is_empty()
+                && (member.assignment.is_some()
+                    || prefs
+                        .agent_switch_admission_exclusion(
+                            Some(number),
+                            &member.agent_member_id,
+                            false,
+                            host,
+                        )
+                        .is_some())
+            {
+                deferred = true;
+                continue;
+            }
             reservations.push(AgentIssueReservation {
                 host_id: host.into(),
                 agent_member_id: member.agent_member_id.clone(),
@@ -415,6 +447,9 @@ fn reconcile_with_history(
         prefs.agent_switch_admission_exclusion(Some(number), member, false, host)
     };
     for index in 0..reservations.len() {
+        if !pending.is_empty() {
+            break;
+        }
         let entry = &reservations[index];
         if entry.host_id != host
             || entry.reason == AgentScheduleReason::AssignedByYou
@@ -741,10 +776,29 @@ impl IssueMonitorState {
         ));
         let host = crate::process::current_hostname();
         let runner_health = member_runner_health(&prefs, probe);
+        self.agent_history_source = None;
+        let reader = history::lookup(root);
+        let mut requested = false;
         self.agent_schedule_ineligible =
             reconcile_with_history(&mut prefs, &host, &runner_health, |needed| {
-                context(root, needed, &sessions)
+                requested = true;
+                if let Some(reader) = &reader {
+                    let (batch, revision) = reader.request(needed);
+                    self.agent_history_source = revision.map(|r| (root.to_path_buf(), r));
+                    batch
+                } else {
+                    // GUI-only synchronization has no resident daemon reader.
+                    HistoryBatch {
+                        data: context(root, needed, &sessions),
+                        ..Default::default()
+                    }
+                }
             })?;
+        if !requested {
+            if let Some(reader) = reader {
+                reader.idle();
+            }
+        }
         self.agent_issue_schedule = prefs.agent_issue_schedule;
         Ok(())
     }
@@ -770,21 +824,30 @@ impl IssueMonitorState {
             })
     }
 
+    pub(crate) fn schedule_history_current(&self) -> bool {
+        self.agent_history_source
+            .as_ref()
+            .is_none_or(|(root, revision)| {
+                history::lookup(root).is_some_and(|reader| reader.current(*revision))
+            })
+    }
+
     pub(super) fn rebase_agent_issue_schedule(&mut self, disk: &IssueMonitorPrefs) {
         // A scan may propose automatic plans. Retain them only while all their
         // inputs still match; a concurrent operator move always wins on disk.
         let current = self.prefs();
-        let keep = self
-            .agent_schedule_source
-            .as_ref()
-            .is_some_and(|(schedule, queue, roster)| {
-                *schedule == disk.agent_issue_schedule
-                    && *queue == current.agent_schedule_queue_revision()
-                    && current
-                        .agent_roster
-                        .as_ref()
-                        .is_some_and(|current| current.revision == *roster)
-            });
+        let keep = self.schedule_history_current()
+            && self
+                .agent_schedule_source
+                .as_ref()
+                .is_some_and(|(schedule, queue, roster)| {
+                    *schedule == disk.agent_issue_schedule
+                        && *queue == current.agent_schedule_queue_revision()
+                        && current
+                            .agent_roster
+                            .as_ref()
+                            .is_some_and(|current| current.revision == *roster)
+                });
         if !keep {
             self.agent_issue_schedule = disk.agent_issue_schedule.clone();
             self.agent_schedule_source = None;
@@ -1134,6 +1197,123 @@ mod tests {
         let probes = SPEC_OWNER_PROBES.take();
         assert!(probes.contains(&41) && probes.contains(&902));
         assert!(!probes.contains(&42) && !probes.contains(&43));
+        // Both daemon paths share this synchronization entrypoint. A cold
+        // background reader may not fall back to a synchronous history walk.
+        let reader = history::Reader::install(&root);
+        monitor
+            .agent_issue_schedule
+            .reservations
+            .retain(|r| r.issue_number != 41);
+        let disk = monitor.prefs();
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        assert!(monitor.scheduled_agent_member_id(41).is_none());
+        assert!(monitor.scheduled_agent_member_id(42).is_some());
+        assert!(SPEC_OWNER_PROBES.take().is_empty());
+        let mut index = history::Index::default();
+        assert!(index.refresh(&reader, &root).unwrap().0);
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        assert!(monitor.scheduled_agent_member_id(41).is_some());
+        assert!(monitor.schedule_history_current());
+        reader.invalidate(Some(41), false);
+        assert!(!monitor.schedule_history_current());
+        monitor.rebase_agent_issue_schedule(&disk);
+        assert!(monitor.scheduled_agent_member_id(41).is_none());
+    }
+
+    #[test]
+    fn issue_8651_unresolved_tail_cannot_reverse_a_busy_member_transfer() {
+        let (_temp, _home, root, sessions, _) = fixture();
+        let roster = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Resize { size: 3 },
+            None,
+        )
+        .unwrap();
+        let host = crate::process::current_hostname();
+        let ids: Vec<_> = roster
+            .members
+            .iter()
+            .map(|m| m.agent_member_id.clone())
+            .collect();
+        let busy = crate::agent_names::reserve_project_member(
+            &root,
+            &sessions,
+            "busy",
+            Some(99),
+            None,
+            None,
+            Some(&ids[2]),
+        )
+        .unwrap();
+        let mut initial =
+            load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
+                .unwrap();
+        initial.agent_roster.as_mut().unwrap().members[2] = busy;
+        let entries = &mut initial.terminal_queues.get_mut(&host).unwrap().entries;
+        let mut fourth = entries[0].clone();
+        fourth.number = 44;
+        entries.push(fourth);
+        let specs = BTreeMap::from([(44, 900)]);
+        let history = BTreeMap::from([(900, ids[0].clone())]);
+        let mut complete = initial.clone();
+        reconcile(&mut complete, &specs, &history, &host).unwrap();
+        let assignment = |p: &IssueMonitorPrefs| {
+            p.agent_issue_schedule
+                .reservations
+                .iter()
+                .map(|r| ids.iter().position(|id| id == &r.agent_member_id).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(assignment(&complete), [0, 1, 1, 0]);
+        assert_eq!(
+            complete.agent_issue_schedule.reservations[3].reason,
+            AgentScheduleReason::SameSpecContinuation
+        );
+        let mut reversed = initial.clone();
+        reconcile_with_history(&mut reversed, &host, &BTreeMap::new(), |_| HistoryBatch {
+            pending: BTreeSet::from([41]),
+            data: (specs.clone(), history.clone()),
+        })
+        .unwrap();
+        assert!(reversed.agent_issue_schedule.reservations.is_empty());
+        reconcile(&mut reversed, &specs, &history, &host).unwrap();
+        assert_eq!(
+            reversed.agent_issue_schedule.reservations,
+            complete.agent_issue_schedule.reservations
+        );
+        let mut partial = initial;
+        // Q4 has not been observed yet. The partial result cannot determine Q3's transfer.
+        reconcile_with_history(&mut partial, &host, &BTreeMap::new(), |_| HistoryBatch {
+            pending: BTreeSet::from([44]),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(assignment(&partial), [0, 1]);
+        let mut restored = serde_json::from_slice(&serde_json::to_vec(&partial).unwrap()).unwrap();
+        reconcile(&mut restored, &specs, &history, &host).unwrap();
+        assert_eq!(
+            restored.agent_issue_schedule.reservations,
+            complete.agent_issue_schedule.reservations
+        );
+    }
+
+    #[test]
+    fn issue_8651_ledger_failure_is_not_an_empty_history() {
+        let (_temp, _home, root, _, _) = fixture();
+        let unreadable = root.join("not-a-directory");
+        fs::write(&unreadable, "bad ledger").unwrap();
+        assert!(crate::agent_names::resolve_spec_history(
+            &root,
+            &unreadable,
+            &BTreeSet::from([900]),
+            |_| Ok(None)
+        )
+        .is_err());
     }
 
     fn move_action(
