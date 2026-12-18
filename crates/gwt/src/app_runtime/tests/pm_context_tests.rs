@@ -3702,7 +3702,7 @@ fn restart_pm_agent_without_native_handle_starts_a_new_conversation() {
 /// start; the PM takes the same path as Restart instead.
 #[test]
 fn unresumable_registered_pm_is_restarted_instead_of_retried() {
-    check_refused_automatic_pm_resume(false, true);
+    check_refused_automatic_pm_resume(false, true, false);
 }
 
 /// Issue #8623 (6th): the saved conversation never recorded its Claude
@@ -3710,17 +3710,22 @@ fn unresumable_registered_pm_is_restarted_instead_of_retried() {
 /// to a new conversation instead of a resume the launch would refuse.
 #[test]
 fn registered_pm_without_a_conversation_account_restarts_in_a_new_conversation() {
-    check_refused_automatic_pm_resume(false, false);
+    check_refused_automatic_pm_resume(false, false, false);
 }
 
 /// A refusal the owner marks retryable keeps the registration: the next
 /// automatic start retries the same conversation.
 #[test]
 fn retryable_registered_pm_resume_refusal_keeps_the_registration() {
-    check_refused_automatic_pm_resume(true, true);
+    check_refused_automatic_pm_resume(true, true, false);
 }
 
-fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
+#[test]
+fn unregistered_pm_restore_returns_to_automatic_ensure() {
+    check_refused_automatic_pm_resume(false, true, true);
+}
+
+fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool, unregistered: bool) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
@@ -3799,6 +3804,9 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
             manual_wizard: None,
         },
     );
+    if unregistered {
+        gwt::pm_registry::deregister_pm(&prefs_path, "pm-session-live").unwrap();
+    }
     let message = "The saved Session is no longer marked for restore".to_string();
     let events =
         runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
@@ -3811,7 +3819,12 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
             cancel_ack,
             restore_refusal: Some(super::super::RemoteRestoreRefusal {
                 message: message.clone(),
-                code: "window_closed".into(),
+                code: if unregistered {
+                    "unregistered_pm"
+                } else {
+                    "window_closed"
+                }
+                .into(),
                 remove_placeholder: false,
                 source_session_id: "pm-session-live".into(),
                 retryable,
@@ -3855,7 +3868,7 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool) {
         .collect();
     assert_eq!(
         pending,
-        vec![recorded_account],
+        vec![recorded_account && !unregistered],
         "a resumable conversation resumes through the Restart path; one without its account starts a new conversation"
     );
     assert_eq!(
