@@ -227,6 +227,19 @@ fn reconcile_with_health(
     host: &str,
     runner_health: &BTreeMap<String, String>,
 ) -> io::Result<BTreeMap<String, String>> {
+    reconcile_with_history(prefs, host, runner_health, |_| {
+        (specs.clone(), historical.clone())
+    })
+}
+
+type ScheduleHistory = (BTreeMap<u64, u64>, BTreeMap<u64, String>);
+
+fn reconcile_with_history(
+    prefs: &mut IssueMonitorPrefs,
+    host: &str,
+    runner_health: &BTreeMap<String, String>,
+    history: impl FnOnce(&[u64]) -> ScheduleHistory,
+) -> io::Result<BTreeMap<String, String>> {
     let Some(roster) = prefs.agent_roster.as_ref() else {
         return Ok(BTreeMap::new());
     };
@@ -309,29 +322,43 @@ fn reconcile_with_health(
         })
         .cloned()
         .collect::<Vec<_>>();
+    // Resolve history only for automatic assignments that survived the same
+    // reservation, claim and switch checks used to build this plan.
+    let mut unassigned = Vec::new();
     for entry in queue {
         if prefs.scheduled_issue_in_flight(entry.number)
             || prefs.scheduled_issue_has_pending_claim(entry.number)
-            || reservations
-                .iter()
-                .any(|reservation| reservation.issue_number == entry.number)
+            || reservations.iter().any(|r| r.issue_number == entry.number)
         {
             continue;
         }
-        if let Some(pin) = prefs.agent_switch_intents.values().find(|intent| {
+        let pin = prefs.agent_switch_intents.values().find(|intent| {
             intent.has_admission_pin()
                 && intent.request.target_issue_number == Some(entry.number)
                 && intent.source.assignment.host_id == host
-        }) {
+        });
+        unassigned.push((entry.number, pin));
+    }
+    let needed = unassigned
+        .iter()
+        .filter_map(|(number, pin)| pin.is_none().then_some(*number))
+        .collect::<Vec<_>>();
+    let (specs, historical) = if needed.is_empty() {
+        ScheduleHistory::default()
+    } else {
+        history(&needed)
+    };
+    for (number, pin) in unassigned {
+        if let Some(pin) = pin {
             reservations.push(AgentIssueReservation {
                 host_id: host.into(),
                 agent_member_id: pin.request.member_id.clone(),
-                issue_number: entry.number,
+                issue_number: number,
                 reason: AgentScheduleReason::QueueOrder,
             });
             continue;
         }
-        let spec = specs.get(&entry.number);
+        let spec = specs.get(&number);
         let preferred = spec.and_then(|spec| historical.get(spec));
         let same_spec = members
             .iter()
@@ -373,7 +400,7 @@ fn reconcile_with_health(
             reservations.push(AgentIssueReservation {
                 host_id: host.into(),
                 agent_member_id: member.agent_member_id.clone(),
-                issue_number: entry.number,
+                issue_number: number,
                 reason: if same_spec.is_some() {
                     AgentScheduleReason::SameSpecContinuation
                 } else {
@@ -475,21 +502,13 @@ fn reconcile_with_health(
     Ok(ineligible)
 }
 
-fn context(
-    root: &Path,
-    prefs: &IssueMonitorPrefs,
-    sessions: &Path,
-) -> (BTreeMap<u64, u64>, BTreeMap<u64, String>) {
-    // Every owner lookup below resolves this project's Issue cache from the
-    // repository identity. Resolve it once per call, not once per Issue.
+fn context(root: &Path, numbers: &[u64], sessions: &Path) -> ScheduleHistory {
     gwt_core::repo_hash::with_repo_identity_memo(|_| {
-        let specs: BTreeMap<_, _> = prefs
-            .terminal_queues
-            .values()
-            .flat_map(|queue| &queue.entries)
-            .filter_map(|entry| {
-                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, entry.number)
-                    .map(|owner| (entry.number, owner))
+        let specs: BTreeMap<_, _> = numbers
+            .iter()
+            .filter_map(|&number| {
+                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, number)
+                    .map(|owner| (number, owner))
             })
             .collect();
         // Observe the Session ledger once for the queue, rather than once per SPEC.
@@ -594,7 +613,12 @@ fn mutate_project_agent_schedule_with_probe(
     let host = crate::process::current_hostname();
     let (specs, historical, runner_health) = if matches!(action, AgentScheduleAction::Read) {
         let observed = load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
-        let (specs, historical) = context(root, &observed, sessions_dir);
+        let numbers = observed
+            .terminal_queues
+            .values()
+            .flat_map(|queue| queue.entries.iter().map(|e| e.number))
+            .collect::<Vec<_>>();
+        let (specs, historical) = context(root, &numbers, sessions_dir);
         (specs, historical, member_runner_health(&observed, probe))
     } else {
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
@@ -715,11 +739,12 @@ impl IssueMonitorState {
                 .expect("roster initialized")
                 .revision,
         ));
-        let (specs, historical) = context(root, &prefs, &sessions);
         let host = crate::process::current_hostname();
         let runner_health = member_runner_health(&prefs, probe);
         self.agent_schedule_ineligible =
-            reconcile_with_health(&mut prefs, &specs, &historical, &host, &runner_health)?;
+            reconcile_with_history(&mut prefs, &host, &runner_health, |needed| {
+                context(root, needed, &sessions)
+            })?;
         self.agent_issue_schedule = prefs.agent_issue_schedule;
         Ok(())
     }
@@ -1024,6 +1049,93 @@ mod tests {
         .unwrap();
         (temp, home, root, sessions, roster)
     }
+    #[test]
+    fn issue_8651_reserved_queue_skips_historical_issue_stamps() {
+        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
+        use gwt_github::{Cache, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        for args in [
+            vec!["init"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/fixture/schedule.git",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+        let roster = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        let cache = Cache::new(crate::issue_cache::issue_cache_root_for_repo_path(&root).unwrap());
+        for number in [41, 42, 43, 901, 902] {
+            cache
+                .write_snapshot(&IssueSnapshot {
+                    number: IssueNumber(number),
+                    author_login: None,
+                    title: format!("Issue {number}"),
+                    body: "## Related SPECs\n\n#3671\n".into(),
+                    labels: vec!["bug".into()],
+                    state: IssueState::Open,
+                    updated_at: UpdatedAt::new("t1"),
+                    comments: vec![],
+                })
+                .unwrap();
+        }
+        for number in [901, 902] {
+            let mut session = gwt_agent::Session::new(
+                &root,
+                &format!("work/issue-{number}"),
+                gwt_agent::AgentId::Codex,
+            );
+            session.linked_issue_number = Some(number);
+            session.agent_member_id = Some(roster.members[0].agent_member_id.clone());
+            session.save(&sessions).unwrap();
+        }
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let mut monitor = IssueMonitorState::with_prefs(
+            IssueMonitorConfig::default(),
+            load_issue_monitor_prefs(&path).unwrap(),
+        );
+        monitor.terminal_queue_push(&[41, 42, 43], "owner", "2026-12-18T00:00:00Z");
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        let before = monitor.prefs().agent_issue_schedule;
+        assert_eq!(before.reservations.len(), 3);
+        assert!(SPEC_OWNER_PROBES.take().contains(&901));
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        assert_eq!(before, monitor.prefs().agent_issue_schedule);
+        assert_eq!(SPEC_OWNER_PROBES.take(), Vec::<u64>::new());
+        monitor
+            .agent_issue_schedule
+            .reservations
+            .retain(|r| r.issue_number != 41);
+        monitor
+            .synchronize_agent_issue_schedule_with_probe(&root, |_| Ok(()))
+            .unwrap();
+        let probes = SPEC_OWNER_PROBES.take();
+        assert!(probes.contains(&41) && probes.contains(&902));
+        assert!(!probes.contains(&42) && !probes.contains(&43));
+    }
+
     fn move_action(
         snapshot: &AgentScheduleSnapshot,
         number: u64,
