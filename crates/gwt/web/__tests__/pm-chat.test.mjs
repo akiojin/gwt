@@ -472,6 +472,7 @@ test('A current-card failure keeps the last explanation but never hides newly sa
   const state = model.readPmWindowState().windows.pm;
   assert.deepEqual(state.reports.map(item => item.id), ['one', 'two'], 'saved reports are displayed');
   assert.equal(state.current, before, 'the last confirmed explanation is kept');
+  assert.match(root.querySelector('.pm-chat__current-stale').textContent, /Last updated/);
   assert.equal(root.querySelectorAll('.pm-chat__body [data-report-id]').length, 2);
   assert.match(root.querySelector('.pm-chat__body').textContent, /PM current status could not be loaded/);
   update([report('three')], 'Unreadable reports', { request_tasks: taskOverview() });
@@ -2239,6 +2240,31 @@ test('Task correction sends a complete bounded draft through its selected key', 
   assert.equal(request.request.task.id, '');
   assert.deepEqual(request.request.task.issue_numbers, [3431]);
   assert.equal(request.request.expected_revision, 4);
+});
+
+test('#8715 retained empty queues and absent task lists keep their last successful update', async () => {
+  const { root, model, update, queue } = fixture();
+  const state = () => model.readPmWindowState().windows.pm;
+  update();
+  await waitForPm(() => root.querySelector('.task-decisions__empty'), 'unknown queue');
+  assert.doesNotMatch(root.querySelector('.task-decisions').textContent, /No decisions waiting/);
+  assert.doesNotMatch(root.textContent, /0 working · 0 waiting/);
+  queue([]);
+  await waitForPm(() => root.querySelector('.task-home')?.textContent.includes('No decisions waiting'), 'queue independent of tasks');
+  assert.match(root.querySelector('.task-home').textContent, /Theme counts unavailable/);
+  const empty = { request_tasks: { state: 'absent' } };
+  queue([], empty);
+  const confirmed = state();
+  await waitForPm(() => root.querySelector('.task-decisions').textContent.includes('No decisions waiting'), 'empty queue');
+  update([], 'Offline');
+  for (const selector of ['.task-home', '.task-decisions', '.task-progress', '.pm-chat__tasks']) {
+    await waitForPm(() => root.querySelector(selector)?.textContent.includes('Last updated'), selector);
+  }
+  assert.ok(confirmed.tasksUpdatedAt && confirmed.decisionsUpdatedAt);
+  assert.equal(state().tasksUpdatedAt, confirmed.tasksUpdatedAt);
+  assert.equal(state().decisionsUpdatedAt, confirmed.decisionsUpdatedAt);
+  queue([], empty);
+  await waitForPm(() => !root.querySelector('.task-decisions').textContent.includes('Last updated'), 'fresh queue');
 });
 
 test('PM reports omit unobserved activity and use labels for report kinds', () => {

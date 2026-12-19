@@ -1510,3 +1510,23 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
     };
   }, { groupedSettings, ownership, focusedId, deferWindows });
 }
+
+test("#8715 the shared header does not present a partial queue total as zero", async ({ page }) => {
+  await installSurfaceAssets(page);
+  await installSurfaceRailBackend(page);
+  await page.goto(surfaceAppUrl);
+  const pm = page.locator('.app-head [data-destination="pm"]');
+  await expect(pm).toBeVisible();
+  const counts = (id: number, other: number | null) => page.evaluate(({ id, other }) => {
+    (window as any).__surfaceRailSocket().emit({ kind: "decision_counts", request_id: id, projects: [
+      { project_key: location.pathname.split("/").filter(Boolean).at(-1), waiting_count: 0 },
+      { project_key: "fedcba9876543210", waiting_count: other },
+    ] });
+  }, { id, other });
+  await counts(1, 1);
+  await expect(pm).toHaveAttribute("aria-label", /1 decision waiting$/);
+  await counts(2, null);
+  await expect(pm).toHaveAttribute("aria-label", /decision count unavailable$/);
+  await counts(3, 0);
+  await expect(pm).toHaveAttribute("aria-label", /no decisions waiting$/);
+});

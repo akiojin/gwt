@@ -1,3 +1,4 @@
+import { localTimeLabel } from "./time-labels.js";
 import { useEffect, useRef, useState } from 'react';
 import { projectDisplayName } from '../../../web/project-page-metadata.js';
 import { TASK_STATUS_LABELS } from '../components/TaskCard.jsx';
@@ -62,7 +63,8 @@ export function HomeTasks({ store, projects, actions, epoch }) {
       {projects.map((project, index) => <option key={project.project_key} value={project.project_key}>{projectDisplayName(project, `Untitled project ${index + 1}`)}</option>)}
     </select></label>
     <button type="button" className="wizard-button" onClick={() => actions.refresh(true)}>Reload themes</button>
-    <p role="status">{status}</p>
+    <p role="status">{status}{status && current?.tasksUpdatedAt && ` Showing previous themes. Last updated: ${localTimeLabel(current.tasksUpdatedAt)}`}</p>
+    {overview?.state === 'absent' ? <p>No themes have been recorded yet.</p> : null}
     {overview?.state === 'ready' ? <p>{`${overview.total} ${overview.total === 1 ? 'theme' : 'themes'} · ${overview.pending_intake || 0} awaiting classification${overview.total > (overview.tasks?.length || 0) ? ` · showing ${overview.tasks?.length || 0}` : ''}`}</p> : null}
     {instructions.length ? <section className="home-tasks__policies" aria-label="Standing instructions">
       <h2>Standing instructions</h2><ul>{instructions.map((instruction, index) => <li key={index}>{instruction}</li>)}</ul>
@@ -88,7 +90,7 @@ export function HomeTasks({ store, projects, actions, epoch }) {
           {data.evidence_total > data.evidence.length ? <p>{`Showing ${data.evidence.length} of ${data.evidence_total} evidence items.`}</p> : null}</> : null}
         {data.history?.length ? <><h3>History</h3><ul>{data.history.map((item, index) => <li key={index}>{`${item.action} · ${item.actor_kind} · ${item.actor_id?.text || ''} · ${item.at || ''} · ${item.reason?.text || ''}`}</li>)}</ul>
           {data.history_total > data.history.length ? <p>{`Showing ${data.history.length} of ${data.history_total} history entries.`}</p> : null}</> : null}
-        {task.stale ? <p>Details may be stale. Reload before changing this theme.</p> : null}
+        {task.stale ? <p>Details may be stale.{task.updatedAt && ` Last updated: ${localTimeLabel(task.updatedAt)}.`} Reload before changing this theme.</p> : null}
         {data.review_required ? <p>PM reassessment is required before completion.</p> : null}
         {!data.editable_draft ? <p>Full theme data is not available for editing here.</p> : null}
       </div> : <p>{task?.error || 'Loading details…'}</p>}

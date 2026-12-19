@@ -37,6 +37,7 @@ type GitdirTargets = HashMap<PathBuf, ((SystemTime, u64), PathBuf)>;
 #[cfg(test)]
 thread_local! {
     static GITDIR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STAMP_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Default)]
@@ -85,21 +86,26 @@ pub(super) fn list(
     if inventory.dirty.swap(false, Ordering::AcqRel) {
         state.snapshot = None;
     }
-    let Ok(stamp) = source_stamp(&common, &mut state.gitdirs) else {
-        // Without a reliable freshness proof, ask Git instead of serving old data.
-        state.snapshot = None;
-        return load();
-    };
-    if let Some(snapshot) = state.snapshot.as_ref().filter(|s| s.stamp == stamp) {
-        ensure_remaining("worktree inventory")?;
-        return Ok(snapshot.entries.clone());
-    }
     let path = common.join(SNAPSHOT);
-    if let Some(snapshot) = read_snapshot(&path, &stamp) {
-        ensure_remaining("worktree inventory")?;
-        let entries = snapshot.entries.clone();
-        state.snapshot = Some(snapshot);
-        return Ok(entries);
+    // A pre-lock sweep can only save work if there is a snapshot to validate.
+    // Absence is just a hint: always check again under the publication lock.
+    let may_have_snapshot = state.snapshot.is_some() || path.try_exists().unwrap_or(true);
+    if may_have_snapshot {
+        let Ok(stamp) = source_stamp(&common, &mut state.gitdirs) else {
+            // Without a reliable freshness proof, ask Git instead of serving old data.
+            state.snapshot = None;
+            return load();
+        };
+        if let Some(snapshot) = state.snapshot.as_ref().filter(|s| s.stamp == stamp) {
+            ensure_remaining("worktree inventory")?;
+            return Ok(snapshot.entries.clone());
+        }
+        if let Some(snapshot) = read_snapshot(&path, &stamp) {
+            ensure_remaining("worktree inventory")?;
+            let entries = snapshot.entries.clone();
+            state.snapshot = Some(snapshot);
+            return Ok(entries);
+        }
     }
     let lock = match NamedFileLock::acquire_quiet(
         &common.join("gwt-worktree-inventory.lock"),
@@ -114,7 +120,16 @@ pub(super) fn list(
         }
     };
     // Another process may have published while this caller waited for the lock.
-    let mut stamp = source_stamp(&common, &mut state.gitdirs)?;
+    let mut stamp = match source_stamp(&common, &mut state.gitdirs) {
+        Ok(stamp) => stamp,
+        // This was our first sweep. Keep the same Git fallback on failure.
+        Err(_) if !may_have_snapshot => {
+            drop(lock);
+            ensure_remaining("worktree inventory")?;
+            return load();
+        }
+        Err(error) => return Err(error.into()),
+    };
     if let Some(snapshot) = read_snapshot(&path, &stamp) {
         ensure_remaining("worktree inventory")?;
         let entries = snapshot.entries.clone();
@@ -167,6 +182,8 @@ fn read_snapshot(path: &Path, stamp: &Stamp) -> Option<Snapshot> {
 }
 
 fn source_stamp(common: &Path, gitdirs: &mut GitdirTargets) -> io::Result<Stamp> {
+    #[cfg(test)]
+    STAMP_SCANS.with(|count| count.set(count.get() + 1));
     let stamp_of = |path: &Path| match fs::metadata(path) {
         Ok(metadata) => Ok(Some((metadata.modified()?, metadata.len()))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -265,6 +282,23 @@ fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_snapshot_only_needs_the_two_scans_around_git() {
+        let repo = tempfile::tempdir().unwrap();
+        let common = repo.path().join(".git");
+        fs::create_dir_all(common.join("worktrees")).unwrap();
+        let scans = || STAMP_SCANS.with(std::cell::Cell::get);
+        let before = scans();
+        list(repo.path(), || {
+            assert_eq!(scans() - before, 1, "no cache to validate before locking");
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(scans() - before, 2);
+        list(repo.path(), || panic!("unchanged listing must be reused")).unwrap();
+        assert_eq!(scans() - before, 3);
+    }
 
     /// Every caller pays for the stamp, in a repository with hundreds of
     /// worktrees: an unchanged `gitdir` file is not opened again.

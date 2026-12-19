@@ -78,7 +78,7 @@ function withDecisions(state, event) {
     return {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
-      decisions: project.decisions || [], waitingCount: project.waiting_count ?? 0,
+      decisions: project.decisions || [], waitingCount: project.waiting_count,
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
     };
@@ -122,7 +122,7 @@ function withDecisionResult(state, event) {
   if (!pending?.decisionId || pending.requestId !== event.request_id) return state;
   const queue = event.decisions;
   const next = queue ? withProjects(state, state.projects.map(project => project.key !== pending.projectKey ? project
-    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count ?? 0 })) : state;
+    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
       message: pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
@@ -251,10 +251,11 @@ function homeConversationView(state, route) {
     .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")), ...replyWaiting];
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
-  const count = state.loaded ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
+  const complete = state.loaded && state.projects.every(project =>
+    !project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount >= 0);
+  const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = state.projects.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
-  const incomplete = notices.length > 0;
   // A refreshed queue can remove the card that would otherwise carry this error.
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
     notices.push(state.failure.message);
@@ -262,8 +263,8 @@ function homeConversationView(state, route) {
   const greeting = !state.catalogLoaded || !state.loaded ? COPY.loading
     : !state.hasProjects ? COPY.greeting.noProjects
       : !projects.length ? COPY.greeting.noneOpen
-        : count ? COPY.greeting.waiting(count)
-          : incomplete ? "Some decisions could not be checked." : COPY.greeting.clear;
+        : count == null ? "Some decisions could not be checked."
+          : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
   const replyTo = waiting.find(topic => topic.id === state.replyTo) ?? null;
   return {
     pm: { name: state.pm?.name || COPY.pmName, role: COPY.pmRole,
@@ -272,7 +273,8 @@ function homeConversationView(state, route) {
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
     waiting: count,
-    waitingLabel: count ? COPY.waiting(count) : incomplete ? "Count unavailable" : COPY.noneWaiting,
+    waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
+      : count ? COPY.waiting(count) : COPY.noneWaiting,
     // The first decision down the timeline that has not been put off.
     firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
@@ -448,7 +450,7 @@ export function createHomeConversation({
     model.update(() => view);
     if (waitingChanged || current.pm !== lastPm) {
       lastPm = current.pm;
-      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar, decisions: view.waiting ?? 0 });
+      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar, decisions: view.waiting });
     }
   });
   // A message in flight is given a bounded time to be confirmed; once it is
