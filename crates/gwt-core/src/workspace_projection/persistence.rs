@@ -938,9 +938,13 @@ fn record_container_detachments_locked(
     }
     // Write ahead: even if the projection save fails, subsequent reads and
     // rebuilds enforce this decision. Both writes hold the WorkItems lock.
+    save_container_detachments(works_path, &detachments)
+}
+
+fn save_container_detachments(works_path: &Path, detachments: &ContainerDetachments) -> Result<()> {
     write_atomic(
         &container_detachments_path(works_path),
-        &serde_json::to_vec_pretty(&detachments)
+        &serde_json::to_vec_pretty(detachments)
             .map_err(|error| GwtError::Other(format!("container detachments json: {error}")))?,
     )
 }
@@ -956,7 +960,11 @@ fn record_launch_container_detachments_locked(
     let projection = &transaction.projection;
     let mut removed = ContainerDetachments::new();
     for event in &transaction.events {
-        if !matches!(event.kind, WorkEventKind::Start | WorkEventKind::Resume) {
+        let correction = matches!(event.kind, WorkEventKind::Claim | WorkEventKind::Update)
+            && event.work_item_id.starts_with("work-successor-")
+            && event.owner.is_some()
+            && event.agent_id.is_some();
+        if !correction && !matches!(event.kind, WorkEventKind::Start | WorkEventKind::Resume) {
             continue;
         }
         let (Some(container), Some(session_id)) = (
@@ -1001,6 +1009,47 @@ fn record_launch_container_detachments_locked(
             continue;
         };
         if !session_bound_candidate_path_matches(agent.worktree_path.as_deref(), &authority_path)? {
+            continue;
+        }
+        if correction {
+            // A Host ensure may reassign the very same local checkout after
+            // its Work became the canonical successor. Only a fresh, bound
+            // assignment at that checkout supersedes this exact receipt.
+            // Shared intake and ordinary event replay never enter this path.
+            if event.agent_id.as_deref() == Some(agent.agent_id.as_str())
+                && transaction.events_path.as_ref() == Some(&gwt_repo_local_work_events_dir(path))
+                && work_items.work_items.iter().any(|item| {
+                    item.id == event.work_item_id
+                        && item.owner == event.owner
+                        && item
+                            .events
+                            .iter()
+                            .any(WorkEvent::is_successor_lineage_anchor)
+                        && item
+                            .agents
+                            .iter()
+                            .any(|a| a.session_id == session_id && a.agent_id == event.agent_id)
+                        && item.execution_containers.iter().any(|c| {
+                            c.branch == container.branch
+                                && c.worktree_path == container.worktree_path
+                        })
+                })
+            {
+                let mut records = load_container_detachments(&transaction.work_items_path)?;
+                if let Some(entries) = records.get_mut(&event.work_item_id) {
+                    let before = entries.len();
+                    entries.retain(|entry| {
+                        entry.branch != container.branch
+                            || entry.worktree_path != container.worktree_path
+                    });
+                    if entries.len() != before {
+                        if entries.is_empty() {
+                            records.remove(&event.work_item_id);
+                        }
+                        save_container_detachments(&transaction.work_items_path, &records)?;
+                    }
+                }
+            }
             continue;
         }
         for item in &work_items.work_items {
