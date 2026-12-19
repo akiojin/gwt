@@ -27,13 +27,13 @@ function summaryFor(home) {
   if (decisionsWaiting > 0) {
     return {
       title: `${prefix}${decisionsWaiting} decision${decisionsWaiting === 1 ? "" : "s"} need${decisionsWaiting === 1 ? "s" : ""} your attention`,
-      description: "Review what is waiting so those tasks can continue.",
+      description: "Review what is waiting so those themes can continue.",
       action: "decide",
     };
   }
   return {
     title: `${prefix}No decisions waiting`,
-    description: "Nothing needs your input right now. You can start a new task or check progress.",
+    description: "Nothing needs your input right now. You can start a new theme or check progress.",
     action: null,
   };
 }
@@ -62,7 +62,7 @@ export function TaskHome({ store, onCreateTask = () => {}, onReviewDecisions = (
           <p className="task-home__eyebrow">Your project at a glance</p>
           <h1>Home</h1>
         </div>
-        <button type="button" className="task-home__primary" onClick={onCreateTask}>+ Create task</button>
+        <button type="button" className="task-home__primary" onClick={onCreateTask}>+ Create theme</button>
       </div>
 
       <div className="task-home__hero">
@@ -78,12 +78,12 @@ export function TaskHome({ store, onCreateTask = () => {}, onReviewDecisions = (
 
       {counts ? (
         <div className="task-home__counts">
-          <div><strong>{counts.inProgress}</strong> Tasks in progress</div>
-          <div><strong>{counts.queued}</strong> Tasks queued</div>
+          <div><strong>{counts.inProgress}</strong> Themes in progress</div>
+          <div><strong>{counts.queued}</strong> Themes queued</div>
         </div>
       ) : null}
 
-      {overview?.state === "absent" ? <p>No request tasks have been recorded yet.</p> : null}
+      {overview?.state === "absent" ? <p>No themes have been recorded yet.</p> : null}
       {stale && overview ? <p className="task-home__stale">Showing the last confirmed summary — the latest refresh failed.</p> : null}
 
       {recent.length ? <h2 className="task-home__section">Recent progress</h2> : null}

@@ -48,10 +48,10 @@ export function TaskCard({
         {needsDecision ? (
           <button type="button" onClick={() => onReviewDecision(task)}>Review decision</button>
         ) : null}
-        <button type="button" onClick={() => onViewTaskDetails(task.key)}>View task details</button>
+        <button type="button" onClick={() => onViewTaskDetails(task.key)}>View theme details</button>
       </div>
       <details className="task-card__details">
-        <summary>Task details</summary>
+        <summary>Theme details</summary>
         {criteria ? (
           <>
             <p>{`Purpose: ${criteria.purpose}`}</p>
@@ -70,7 +70,7 @@ export function TaskCard({
           </>
         ) : null}
         {task.parent_key ? (
-          <p className="task-card__meta">{`Part of: ${parentTitle || "a task outside this preview"}`}</p>
+          <p className="task-card__meta">{`Part of: ${parentTitle || "a theme outside this preview"}`}</p>
         ) : null}
         <p className="task-card__meta">{`Reference: ${task.key}`}</p>
       </details>

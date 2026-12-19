@@ -50,31 +50,31 @@ export function HomeTasks({ store, projects, actions, epoch }) {
   const canEdit = fresh && data?.editable_draft && draft && Boolean(draft.title.trim()) && Boolean(draft.purpose.trim())
     && draft.completion_conditions.length > 0 && draft.completion_conditions.every(value => value.trim());
   const parents = new Map((overview?.tasks || []).map(item => [item.key, item.title]));
-  const status = !projects.length ? 'Open a project to view its tasks.' : state.error || current?.requestTasksError || (!current?.loaded ? 'Loading tasks…' : '');
+  const status = !projects.length ? 'Open a project to view its themes.' : state.error || current?.requestTasksError || (!current?.loaded ? 'Loading themes…' : '');
 
-  return <section className="task-progress home-tasks" aria-label="Request tasks">
-    <header><h1>Tasks</h1><button type="button" className="wizard-button" onClick={actions.back}>Back to Home</button></header>
+  return <section className="task-progress home-tasks" aria-label="Themes">
+    <header><h1>Themes</h1><button type="button" className="wizard-button" onClick={actions.back}>Back to Home</button></header>
     <label>Project <select aria-label="Project" value={state.projectKey || ''} onChange={event => chooseProject(event.target.value)}>
       {projects.map(project => <option key={project.project_key} value={project.project_key}>{project.title || project.project_key}</option>)}
     </select></label>
-    <button type="button" className="wizard-button" onClick={() => actions.refresh(true)}>Reload tasks</button>
+    <button type="button" className="wizard-button" onClick={() => actions.refresh(true)}>Reload themes</button>
     <p role="status">{status}</p>
-    {overview?.state === 'ready' ? <p>{`${overview.total} tasks · ${overview.pending_intake || 0} awaiting classification${overview.total > (overview.tasks?.length || 0) ? ` · showing ${overview.tasks?.length || 0}` : ''}`}</p> : null}
+    {overview?.state === 'ready' ? <p>{`${overview.total} ${overview.total === 1 ? 'theme' : 'themes'} · ${overview.pending_intake || 0} awaiting classification${overview.total > (overview.tasks?.length || 0) ? ` · showing ${overview.tasks?.length || 0}` : ''}`}</p> : null}
     {instructions.length ? <section className="home-tasks__policies" aria-label="Standing instructions">
       <h2>Standing instructions</h2><ul>{instructions.map((instruction, index) => <li key={index}>{instruction}</li>)}</ul>
       {current.current.standing_instruction_count > instructions.length ? <p>{`Showing ${instructions.length} of ${current.current.standing_instruction_count} standing instructions.`}</p> : null}
     </section> : null}
     <div>{(overview?.tasks || []).map(item => <article className="task-card" key={item.key}>
-      {item.parent_key ? <p>{`Part of: ${parents.get(item.parent_key) || 'a task outside this preview'}`}</p> : null}
-      <input type="checkbox" disabled checked={item.status === 'completed'} aria-label={`Completed: ${item.title || 'Untitled task'}`} />
-      <h2>{item.title || 'Untitled task'}</h2>
+      {item.parent_key ? <p>{`Part of: ${parents.get(item.parent_key) || 'a theme outside this preview'}`}</p> : null}
+      <input type="checkbox" disabled checked={item.status === 'completed'} aria-label={`Completed: ${item.title || 'Untitled theme'}`} />
+      <h2>{item.title || 'Untitled theme'}</h2>
       <p>{[statusLabels[item.status] || item.status, item.assignee || 'Unassigned', item.wait_reason || item.next_action].filter(Boolean).join(' · ')}</p>
       {item.child_progress ? <p>{`Subtasks: ${item.child_progress.completed} of ${item.child_progress.total} completed${item.child_progress.cancelled ? ` · ${item.child_progress.cancelled} cancelled` : ''}`}</p> : null}
       {item.review_required ? <p>PM reassessment required</p> : null}
-      <button type="button" className="wizard-button" onClick={() => chooseTask(item.key)}>View task details</button>
+      <button type="button" className="wizard-button" onClick={() => chooseTask(item.key)}>View theme details</button>
     </article>)}
-    {overview?.state === 'ready' && !overview.tasks?.length ? <p>No request tasks yet.</p> : null}</div>
-    {selected ? <section className="home-tasks__detail" aria-label="Task details">
+    {overview?.state === 'ready' && !overview.tasks?.length ? <p>No themes yet.</p> : null}</div>
+    {selected ? <section className="home-tasks__detail" aria-label="Theme details">
       {data ? <div>
         {data.original?.text ? <><h2>Original request</h2><p>{data.original.text}</p></> : null}
         {data.purpose?.text ? <><h2>Purpose</h2><p>{data.purpose.text}</p></> : null}
@@ -84,21 +84,21 @@ export function HomeTasks({ store, projects, actions, epoch }) {
           {data.evidence_total > data.evidence.length ? <p>{`Showing ${data.evidence.length} of ${data.evidence_total} evidence items.`}</p> : null}</> : null}
         {data.history?.length ? <><h3>History</h3><ul>{data.history.map((item, index) => <li key={index}>{`${item.action} · ${item.actor_kind} · ${item.actor_id?.text || ''} · ${item.at || ''} · ${item.reason?.text || ''}`}</li>)}</ul>
           {data.history_total > data.history.length ? <p>{`Showing ${data.history.length} of ${data.history_total} history entries.`}</p> : null}</> : null}
-        {task.stale ? <p>Details may be stale. Reload before changing this task.</p> : null}
+        {task.stale ? <p>Details may be stale. Reload before changing this theme.</p> : null}
         {data.review_required ? <p>PM reassessment is required before completion.</p> : null}
-        {!data.editable_draft ? <p>Full task data is not available for editing here.</p> : null}
+        {!data.editable_draft ? <p>Full theme data is not available for editing here.</p> : null}
       </div> : <p>{task?.error || 'Loading details…'}</p>}
-      {mutation?.status === 'recorded' ? <p>Task change recorded. Reload details to see the current state.</p> : null}
+      {mutation?.status === 'recorded' ? <p>Theme change recorded. Reload details to see the current state.</p> : null}
       {mutation?.error ? <p role="alert">{mutation.error}</p> : null}
-      <p>These actions change task tracking only; they do not stop agents or modify Issues or pull requests.</p>
+      <p>These actions change theme tracking only; they do not stop agents or modify Issues or pull requests.</p>
       <label>Reason <textarea value={reason} onInput={event => setReason(event.currentTarget.value)} /></label>
       <label>Evidence <textarea value={evidence} onInput={event => setEvidence(event.currentTarget.value)} /></label>
       <button type="button" className="wizard-button primary" disabled={!canComplete} onClick={() => actions.complete(reason, evidence)}>Mark complete</button>
-      {['pending', 'in_progress', 'waiting', 'completed'].includes(data?.status) ? <button type="button" className="wizard-button" disabled={!fresh} onClick={() => actions.cancel(reason)}>Cancel task</button> : null}
-      {data?.status === 'completed' ? <button type="button" className="wizard-button" disabled={!fresh} onClick={() => actions.reopen(reason)}>Reopen task</button> : null}
-      {data?.editable_draft && draft ? <section aria-label="Correct task">
-        <label>Task title <input aria-label="Task title" value={draft.title} onInput={event => setDraft({ ...draft, title: event.currentTarget.value })} /></label>
-        <label>Task purpose <input aria-label="Task purpose" value={draft.purpose} onInput={event => setDraft({ ...draft, purpose: event.currentTarget.value })} /></label>
+      {['pending', 'in_progress', 'waiting', 'completed'].includes(data?.status) ? <button type="button" className="wizard-button" disabled={!fresh} onClick={() => actions.cancel(reason)}>Cancel theme</button> : null}
+      {data?.status === 'completed' ? <button type="button" className="wizard-button" disabled={!fresh} onClick={() => actions.reopen(reason)}>Reopen theme</button> : null}
+      {data?.editable_draft && draft ? <section aria-label="Correct theme">
+        <label>Theme title <input aria-label="Theme title" value={draft.title} onInput={event => setDraft({ ...draft, title: event.currentTarget.value })} /></label>
+        <label>Theme purpose <input aria-label="Theme purpose" value={draft.purpose} onInput={event => setDraft({ ...draft, purpose: event.currentTarget.value })} /></label>
         {draft.completion_conditions.map((value, index) => <label key={index}>{`Completion criterion ${index + 1} `}<textarea aria-label={`Completion criterion ${index + 1}`} value={value}
           onInput={event => setDraft({ ...draft, completion_conditions: draft.completion_conditions.map((item, i) => i === index ? event.currentTarget.value : item) })} /></label>)}
         <button type="button" className="wizard-button" disabled={!canEdit} onClick={() => actions.update(reason, draft)}>Save correction</button>
