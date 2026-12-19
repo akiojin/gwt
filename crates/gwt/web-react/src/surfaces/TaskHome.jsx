@@ -58,7 +58,7 @@ export function TaskHome({ store, onCreateTask = () => {}, onReviewDecisions = (
         <button type="button" className="task-home__primary" onClick={onCreateTask}>+ Create task</button>
       </div>
 
-      <div className="task-home__hero">
+      <div className="task-home__hero" data-decision-waiting={summary.action === "decide" ? "" : undefined}>
         <p className="task-home__eyebrow">Your next step</p>
         <h2>{summary.title}</h2>
         <p>{summary.description}</p>

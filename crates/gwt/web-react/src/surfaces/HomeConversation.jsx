@@ -23,6 +23,7 @@ const COPY = {
   replyWaiting: "Project Manager is replying",
   to: project => `to ${project}`,
   decisionWaiting: "Decision waiting",
+  allDecisions: "View all decisions",
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
   later: "Decide later",
@@ -140,7 +141,7 @@ export function HomeConversation({ store, actions }) {
     } else if (anchorNode) {
       if (anchor.before === undefined || anchor.before !== view.topics[0]?.id) scrollAnchor.current = null;
       restoreScrollAnchor(logRef.current, anchorNode, anchor.top);
-    } else if (following.current) {
+    } else if (!view.decisionsOnly && following.current) {
       scrollToEnd(logRef.current);
     }
   }, [timelineKey, view.initialMessage]);
@@ -306,6 +307,11 @@ export function HomeConversation({ store, actions }) {
             >
               {view.waitingLabel}
             </button>
+            {view.decisionsUrl ? (
+              <a className="gwt-home__all-decisions" data-home-all-decisions href={view.decisionsUrl}>
+                {COPY.allDecisions}
+              </a>
+            ) : null}
           </p>
         </div>
         {!view.decisionsOnly ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Tasks</button> : null}
@@ -383,6 +389,7 @@ export function HomeConversation({ store, actions }) {
             className={`gwt-home__msg gwt-home__msg--pm${highlight === topic.id ? " is-highlighted" : ""}`}
             key={topic.id}
             data-home-topic={topic.id}
+            data-decision-waiting=""
             tabIndex={-1}
             ref={node => { if (node) messageRefs.current.set(topic.id, node); else messageRefs.current.delete(topic.id); }}
           >
