@@ -431,6 +431,14 @@ automatic Direct/Relay selection, and validation on physical phones are not avai
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
+To disable mobile access in the running GUI, run this on the same PC.
+The command requires a loopback HTTP address and reports success only after
+the GUI confirms shutdown. Saved device records are preserved.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
+
 The planned self-hosted connection has these prerequisites:
 
 - A mobile-reachable HTTPS origin with a browser-trusted certificate to load
