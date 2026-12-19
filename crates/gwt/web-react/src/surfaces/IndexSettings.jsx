@@ -1,0 +1,82 @@
+function Card({ kind, label, value, detail }) {
+  return (
+    <div className="settings-index-summary-card" data-health-kind={kind}>
+      <span className="settings-index-summary-label">{label}</span>
+      <strong>{value}</strong>
+      {detail && <span className="settings-index-summary-detail">{detail}</span>}
+    </div>
+  );
+}
+
+function HealthCell({ scope, hash, view, span, rebuild }) {
+  const state = !view ? "settings-index-cell-empty" : view.healthy ? "ready" : "unhealthy";
+  return (
+    <td className={`settings-index-cell ${state}`} data-scope={scope} data-worktree-hash={hash} colSpan={span}>
+      {!view ? "—" : <>
+        <div className="settings-index-cell-status">{view.healthy ? "ready" : view.reason || "unhealthy"}</div>
+        <div className="settings-index-cell-meta">
+          <span>{view.document_count ?? 0} docs</span>
+          {view.last_repair_at && <span data-role="last-repair-at">last {view.last_repair_at}</span>}
+        </div>
+        <button type="button" className="settings-index-rebuild" data-action="rebuild-cell"
+          data-scope={scope} data-worktree-hash={hash} onClick={() => rebuild(scope, hash)}>Rebuild</button>
+      </>}
+    </td>
+  );
+}
+
+export function IndexSettings({ projectRoot, status, summary, shared, perWorktree, refresh, rebuild }) {
+  if (!projectRoot || !status) return (
+    <div className="settings-help settings-index-empty" data-role="index-settings-empty">
+      <strong>Status unavailable.</strong>{" "}
+      {projectRoot ? <button type="button" className="settings-index-refresh" data-action="refresh-index-status"
+        onClick={refresh}>Refresh status</button> : "Select a project."}
+    </div>
+  );
+  const scopes = status.scopes || {};
+  const hashes = Object.keys(status.worktrees || {}).sort();
+  if (!hashes.length && !shared.some(id => scopes[id]) && !perWorktree.some(id => Object.keys(scopes[id] || {}).length)) {
+    return <p className="settings-help" data-role="index-settings-status">
+      Project index status: {summary.state}.{summary.detail && ` ${summary.detail}`}
+    </p>;
+  }
+  const attention = summary.scopeTotal - summary.scopeReadyCount;
+  const kind = attention ? "degraded" : "ready";
+  return (
+    <>
+      <div className="settings-index-summary" data-role="index-health-summary">
+        <Card label="State" kind={kind} value={summary.state} />
+        <Card label="Search scopes" kind="ready" value={`Ready ${summary.scopeReadyCount}/${summary.scopeTotal}`} />
+        <Card label="Attention" kind={kind} value={attention ? `${attention} need attention` : "None"}
+          detail={summary.attentionScopes.map(item => item.label).join(", ")} />
+      </div>
+      <h3 className="settings-section-heading">Project index health</h3>
+      <table className="settings-index-table" data-role="index-settings-table">
+        <thead><tr>
+          <th scope="col">Scope</th>
+          {hashes.length ? hashes.map(hash => (
+            <th key={hash} scope="col" data-worktree-hash={hash}>{status.worktrees[hash]?.branch || hash}</th>
+          )) : <th scope="col">Repo</th>}
+        </tr></thead>
+        <tbody>
+          {[...shared, ...perWorktree].map(scope => {
+            const repo = shared.includes(scope);
+            return (
+              <tr key={scope} data-scope={scope}>
+                <th scope="row">{scope}
+                  {(repo || hashes.length > 0) && <button type="button" className="settings-index-rebuild-all"
+                    data-scope={scope} data-action="rebuild-scope" onClick={() => rebuild(scope)}>Rebuild all</button>}
+                </th>
+                {repo || !hashes.length
+                  ? <HealthCell scope={scope} span={repo ? hashes.length || 1 : undefined}
+                      view={repo ? scopes[scope] : null} rebuild={rebuild} />
+                  : hashes.map(hash => <HealthCell key={hash} scope={scope} hash={hash}
+                      view={scopes[scope]?.[hash]} rebuild={rebuild} />)}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}
