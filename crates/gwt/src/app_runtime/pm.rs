@@ -726,22 +726,31 @@ impl AppRuntime {
     /// Restart path: that resumes the saved conversation when the agent still
     /// can, and starts a new one when it cannot.
     ///
-    /// Returns the released session id. Transient and retryable failures, and
-    /// anything that is not the current registration, are left alone.
-    pub(super) fn release_unresumable_pm_registration(
+    /// A stale automatic restore is not a failure of the current PM. Re-read
+    /// the current registration through the automatic gate, respecting opt-out.
+    pub(super) fn pm_ensure_after_restore_refusal(
         &mut self,
         context: &super::ProjectContext,
         window_id: &str,
         detail: &str,
         refusal: Option<&super::RemoteRestoreRefusal>,
         feedback: Option<&super::RestoreLaunchFeedback>,
-    ) -> Option<String> {
+    ) -> Option<PmEnsureTrigger> {
         let feedback = feedback
             .filter(|feedback| feedback.origin == super::startup::RestoreOrigin::Automatic)?;
         if pm_launch_refusal_is_transient(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
         {
             return None;
+        }
+        if refusal.is_some_and(|reason| {
+            reason.code == "unregistered_pm"
+                && reason.source_session_id == feedback.source_session_id
+        }) {
+            self.project_state_mut(context)?
+                .pending_pm_launches
+                .remove(window_id);
+            return Some(PmEnsureTrigger::Automatic);
         }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
         match pm_registry::deregister_pm(&prefs_path, &feedback.source_session_id) {
@@ -762,7 +771,9 @@ impl AppRuntime {
             error = %Self::user_facing_launch_error_detail(detail),
             "the registered Project Manager could not be resumed; restarting it"
         );
-        Some(feedback.source_session_id.clone())
+        Some(PmEnsureTrigger::Restart(Some(
+            feedback.source_session_id.clone(),
+        )))
     }
 
     pub(super) fn report_pm_launch_failure(

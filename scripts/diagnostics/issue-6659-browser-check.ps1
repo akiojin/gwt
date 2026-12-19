@@ -134,7 +134,7 @@ try {
         $savedRunner[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $runner[$key])
     }
-    & node $cli test toast-host.spec.ts --grep $TestFilter --config crates/gwt/playwright/playwright.config.ts --workers=1 --retries=0 --headed --output "$checkHome/playwright" @PlaywrightArguments
+    & node $cli test toast-host.spec.ts --grep $TestFilter --config crates/gwt/playwright/playwright.config.ts --workers=1 --retries=0 --output "$checkHome/playwright" @PlaywrightArguments
     $exitCode = $LASTEXITCODE
 } finally {
     foreach ($key in $savedRunner.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunner[$key]) }

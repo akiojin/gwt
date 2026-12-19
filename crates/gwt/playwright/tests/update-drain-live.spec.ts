@@ -6,7 +6,7 @@ import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helper
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 
 test.describe("Issue #5351 cross-project update drain", () => {
   test.skip(!BASE || !process.env.GWT_PLAYWRIGHT_UPDATE_DRAIN, "requires verify-issue-5351.ps1 isolation");

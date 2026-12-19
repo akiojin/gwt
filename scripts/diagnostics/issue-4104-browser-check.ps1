@@ -95,7 +95,7 @@ try {
     Set-CheckEnvironment @{GWT_PLAYWRIGHT_BASE_URL=$baseUrl;GWT_PLAYWRIGHT_CHECK_HOME=$checkHome;
         GWT_PLAYWRIGHT_NODE_MODULES="$deps/node_modules";NODE_PATH="$deps/node_modules";
         NODE_OPTIONS="--require $($deps.Replace('\','/'))/resolve-playwright.cjs"}
-    & node "$deps/node_modules/@playwright/test/cli.js" test agent-window-scroll.spec.ts --config=crates/gwt/playwright/playwright.config.ts --headed --workers=1 "--output=$artifacts" @PlaywrightArguments
+    & node "$deps/node_modules/@playwright/test/cli.js" test agent-window-scroll.spec.ts --config=crates/gwt/playwright/playwright.config.ts --workers=1 "--output=$artifacts" @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed: $LASTEXITCODE" }
 } finally {
     try {

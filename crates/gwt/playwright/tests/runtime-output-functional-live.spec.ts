@@ -11,7 +11,7 @@ const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME || "";
 const AGENT = "runtime-output-5379-0";
 
 test.skip(!BASE || !HOME || process.platform !== "win32", "requires issue-5379-browser-check.ps1");
-test.use({ headless: false, viewport: { width: 1280, height: 900 } });
+test.use({ viewport: { width: 1280, height: 900 } });
 test("one Agent delivers fixed output and restores its screen", async ({ page }, info) => {
   test.setTimeout(180_000);
   await withLiveGwtBackendLock(BASE, info, async () => {

@@ -614,7 +614,7 @@ async function run(options) {
     const exitCode = await new Promise((resolve, reject) => {
       testChild = spawn('bash', [path.join(ROOT, 'scripts/run-visual-tests.sh'),
         'crates/gwt/playwright/tests/pull-render-performance.spec.ts', '--grep', 'real AgentBootstrap measurement',
-        '--headed', '--workers=1', '--retries=0', `--project=chromium-${options.theme}`, '--output', path.join(home, 'playwright')],
+        '--workers=1', '--retries=0', `--project=chromium-${options.theme}`, '--output', path.join(home, 'playwright')],
       { cwd: ROOT, detached: true, env: { ...process.env, GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: home,
         GWT_PLAYWRIGHT_CHECKOUT_ROOT: ROOT, GWT_PLAYWRIGHT_PROJECT_ROOT: project, GWT_PULL_RENDER_MANIFEST: path.join(home, 'manifest.json') }, stdio: 'inherit' });
       testChild.once('error', reject); testChild.once('exit', code => resolve(code));

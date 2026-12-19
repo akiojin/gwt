@@ -1181,7 +1181,7 @@ fn read_candidates_scope_with_snapshot(
     snapshot: &mut Option<Result<ProcessCensus, sysinfo::Error>>,
 ) -> Vec<RuntimeCandidate> {
     let mut process_evidence = None;
-    read_candidates_with_liveness(
+    let candidates = read_candidates_with_liveness(
         project_root,
         sessions_dir,
         session_id,
@@ -1204,7 +1204,48 @@ fn read_candidates_scope_with_snapshot(
             });
             !*observed || pids.contains(&host_pid)
         },
-    )
+    );
+    // A missing legacy ledger cannot be attributed to any project. A PID
+    // recycled after the sidecar was written is not its original host.
+    inventory.uncertainties.retain(|row| {
+        if !row.reason.starts_with("session_unreadable:") {
+            return true;
+        }
+        let Some(id) = row.session_id.as_deref() else {
+            return true;
+        };
+        if !matches!(
+            sessions_dir.join(format!("{id}.toml")).try_exists(),
+            Ok(false)
+        ) {
+            return true;
+        }
+        let Ok(runtime) = cached_runtime(&row.runtime_path) else {
+            return true;
+        };
+        if runtime.child_pid.is_some() || runtime.host_started_at.is_some() {
+            return true;
+        }
+        let Some(pid) = row
+            .runtime_path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str()?.parse::<u32>().ok())
+        else {
+            return true;
+        };
+        let Ok(census) = snapshot.get_or_insert_with(process_snapshot) else {
+            return true;
+        };
+        let started = census
+            .rows
+            .get(&pid)
+            .and_then(|row| i64::try_from(row.start_time).ok())
+            .and_then(gwt_core::timestamp::UtcTimestamp::from_unix_seconds);
+        started.is_none_or(|start| start <= runtime.updated_at)
+            || census.rows.values().any(|row| row.parent == Some(pid))
+    });
+    candidates
 }
 
 fn runtime_has_live_process(host_pid: u32, runtime: &SessionRuntimeState) -> bool {
@@ -2208,6 +2249,54 @@ mod tests {
             inventory.uncertainties[0].reason,
             "child_exited_with_live_process_group"
         );
+    }
+
+    #[test]
+    fn issue_8121_missing_legacy_session_and_recycled_host_do_not_hold_all_issues() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        let pid = std::process::id();
+        let mut runtime = SessionRuntimeState::new(AgentStatus::Running);
+        runtime.updated_at = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(100).unwrap();
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions, pid, "old",
+            ))
+            .unwrap();
+        for (start, child, expected) in [(99, false, 1), (101, true, 1), (101, false, 0)] {
+            let mut rows = std::collections::HashMap::new();
+            rows.insert(
+                pid,
+                ProcessCensusRow {
+                    parent: None,
+                    start_time: start,
+                    name: None,
+                },
+            );
+            if child {
+                rows.insert(
+                    pid + 1,
+                    ProcessCensusRow {
+                        parent: Some(pid),
+                        start_time: 102,
+                        name: None,
+                    },
+                );
+            }
+            let mut inventory = SessionInventory::default();
+            read_candidates_scope_with_snapshot(
+                Some(temp.path()),
+                &sessions,
+                None,
+                &mut inventory,
+                &mut Some(Ok(ProcessCensus { rows })),
+            );
+            assert_eq!(
+                inventory.uncertainties.len(),
+                expected,
+                "start {start}, child {child}"
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ const phase = process.env.GWT_5504_PHASE ?? "after";
 const paneCount = 8;
 const settleMs = 5_000;
 const measurementMs = 10_000;
-test.use({ viewport: { width: 1440, height: 900 }, headless: false, reducedMotion: "no-preference" });
+test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "no-preference" });
 
 type ProcessCpu = { pid: number; process_name: string; cpu_seconds: number; captured_at: string };
 type RendererCpu = { id: number; type: string; cpuTime: number };

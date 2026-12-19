@@ -9,7 +9,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const json = async (path: string) => JSON.parse(await readFile(path, "utf8"));
 const exec = promisify(execFile);

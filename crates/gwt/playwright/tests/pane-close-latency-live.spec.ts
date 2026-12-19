@@ -37,7 +37,7 @@
  * RPC overhead is not part of the sample. The spec runs under both
  * `chromium-dark` and `chromium-light` projects and self-skips when
  * `GWT_PLAYWRIGHT_BASE_URL` is unset, like every other live spec.
- * Set `GWT_PLAYWRIGHT_HEADLESS=1` to run it headless (CI without a display).
+ * The runner defaults to headless; request a visible browser explicitly.
  */
 import { test, expect } from "@playwright/test";
 import {
@@ -58,10 +58,6 @@ const WORK_CYCLE_TIMEOUT_MS = 240_000;
 // of the same cycle land one after another; probe across that window.
 const POST_BURST_PROBE_WINDOW_MS = 20_000;
 const POST_BURST_PROBE_INTERVAL_MS = 250;
-
-// Headed by default: the Issue requires a real browser measurement. CI hosts
-// without a display opt into headless explicitly.
-test.use({ headless: process.env.GWT_PLAYWRIGHT_HEADLESS === "1" });
 
 type CloseSample = {
   id: string;
