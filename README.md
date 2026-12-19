@@ -2735,8 +2735,10 @@ each session's in-progress minute. A missing session, missing or unmeasured buck
 (`null`), or unavailable usage makes the affected point a gap and shows **—** when it is
 the latest point. A fully measured window with no tokens shows **0**.
 Today and Fleet explain whether measurements are missing, partial, unavailable, or complete;
-unknown totals stay **—**, while measured zero stays **0**. Cost and Landed PRs are omitted
-because their data sources are not connected.
+unknown totals stay **—**, while measured zero stays **0**. Landed PRs counts PRs merged
+into the implementation base branch during the host's local day when a fresh, complete
+observation is available; otherwise it shows **—**. Cost is omitted until its data source
+is connected.
 
 Issues shows host-wide **Verification slots** as running, capacity, and available counts.
 `issue.monitor.status` exposes the same observation as `verification_capacity`.

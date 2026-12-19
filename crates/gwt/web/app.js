@@ -2,7 +2,7 @@ import { createLaunchOperationId } from "/launch-pending-controller.js";
 import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from "/project-execution-policy-model.js";
 import { createCloseProjectController } from "/close-project-confirm-modal.js";
 import { createUiStateStore } from "/ui-state-store.js";
-import { createAgentActivityModel, createAgentRosterModel, createMemberTuningModel, createAgentScheduleModel, createAgentSwitchModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
+import { createAgentActivityModel, createAgentRosterModel, createMemberTuningModel, createAgentScheduleModel, createAgentSwitchModel, createLandedMetricModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
       import { Terminal } from "/assets/xterm/xterm.mjs";
       import { FitAddon } from "/assets/xterm/addon-fit.mjs";
       // SPEC-3064 Phase 3 (E7): the migration-modal / project-clone-modal /
@@ -513,6 +513,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const { model: switchModel, beginAgentSwitchRequest, applyAgentSwitchSnapshot, applyAgentSwitchError, clearAgentSwitch } = createAgentSwitchModel(routeProjectKey);
       const worksTelemetryModel = createUiStateStore({ sessions: [] });
       const sessionUsageModel = createUiStateStore([]);
+      const landedReplyModel = createUiStateStore(null);
+      const landedMetric = createLandedMetricModel({ projectKey: () => activeProjectKey(), send });
       // Issue #7741: the execution environment definitions and the last refusal.
       const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null });
       const poolLoginEventModel = createUiStateStore(null);
@@ -1016,7 +1018,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         // Attention and acknowledgements describe this connection; never replay
         // stale focus, permission, or revisions after reconnect.
-        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention") return "unavailable";
+        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention" || message.kind === "load_landed_metric") return "unavailable";
         // Retain the origin across reconnects: switching projects must never
         // replay input or actions through another project's connection.
         pendingMessages.push({ projectKey: activeProjectKey(), message });
@@ -1165,7 +1167,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
 
       function setConnectionState(connected, recoverSnapshots = false) {
-        if (!connected) { clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); clearAgentRosterRename(); tuningController.disconnectTuning(); }
+        if (!connected) { landedMetric.clear(); clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); clearAgentRosterRename(); tuningController.disconnectTuning(); }
+        else if (worksHost) landedMetric.request();
         connectionOverlay.setConnected(connected);
         updateThemeConnection(connected);
         handleLaunchWizardTransportChange(connected);
@@ -5495,6 +5498,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               providers: event.providers || [],
             });
             break;
+          case "landed_metric":
+            landedReplyModel.update(() => event);
+            break;
           case "runtime_health":
             runtimeHealthModel.update(() => event.snapshot || {});
             break;
@@ -5990,8 +5996,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         area.classList.toggle("is-works", host === area);
         worksSurface.element.hidden = !host;
         (host || area).appendChild(worksSurface.element);
-        if (host) { worksSurface.sync(); requestAgentRoster(); }
+        if (host) { worksSurface.sync(); requestAgentRoster(); landedMetric.request(); }
         else {
+          landedMetric.clear();
           for (const [id, previous] of worksPreviousHosts) {
             if (worksPreviousHosts.get(id) === previous) {
               settleWorksTerminal(id, previous.root, previous.identity, "departure");
@@ -6044,7 +6051,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           openAgents("project");
           agentsSurface.selectReview(target);
         },
-        getTelemetry: () => worksTelemetryModel.read(),
+        getTelemetry: () => ({ ...worksTelemetryModel.read(), landed: landedMetric.model.read().count }),
         onFocus: focusWindowLocally,
         onPreviewFocus: (id) => {
           focusWindowLocally(id);
@@ -6070,6 +6077,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       worksSurface.element.hidden = true;
       document.querySelector(".surface-area").appendChild(worksSurface.element);
+      // Correlate each reply before frame batching can coalesce it with a stale one.
+      landedReplyModel.subscribe(reply => reply, reply => {
+        if (reply) landedMetric.apply(reply);
+      });
+      landedMetric.model.subscribeFrame(state => state.count, () => worksSurface.sync(false));
       let latestSessionUsage = [];
       function updateWorksTelemetry(sessions = latestSessionUsage) {
         latestSessionUsage = sessions;
@@ -6081,6 +6093,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         })));
       }
       sessionUsageModel.subscribe(state => state, sessions => {
+        if (worksHost) landedMetric.request();
         applyAgentRosterUsage(sessions, activeProjectTab()?.project_root);
         updateWorksTelemetry(sessions);
       });
@@ -6475,6 +6488,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         rearmVisibleTerminalViewportRefreshes();
         resumeKnowledgeEventRefresh();
         refreshVisibleKnowledgeWindows();
+      });
+      document.addEventListener("visibilitychange", () => {
+        landedMetric.clear();
+        if (!document.hidden && worksHost) landedMetric.request();
       });
       window.addEventListener("pageshow", () => requestVisiblePmReports(true));
       // SPEC-2356 — bridge rail + hotkey commands into existing

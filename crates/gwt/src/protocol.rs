@@ -834,6 +834,10 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// Read the current project's bounded landed-PR observation.
+    LoadLandedMetric {
+        request_id: String,
+    },
     /// Issue #7643: delete one theme. The host closes the GitHub Issue as not
     /// planned, only when the number names a current theme; the screen
     /// confirms first.
@@ -3014,6 +3018,12 @@ pub enum BackendEvent {
         #[serde(default)]
         providers: Vec<gwt_core::usage::UsageSourceDescriptor>,
     },
+    LandedMetric {
+        project_key: String,
+        request_id: String,
+        count: Option<usize>,
+        valid_for_ms: u64,
+    },
     RuntimeHealth {
         snapshot: RuntimeHealthSnapshotView,
     },
@@ -4174,6 +4184,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "landed_metric",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "runtime_health",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -4707,6 +4722,7 @@ impl BackendEvent {
             BackendEvent::AgentSwitch { .. } => "agent_switch",
             BackendEvent::AgentSwitchError { .. } => "agent_switch_error",
             BackendEvent::ProviderUsage { .. } => "provider_usage",
+            BackendEvent::LandedMetric { .. } => "landed_metric",
             BackendEvent::RuntimeHealth { .. } => "runtime_health",
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",
