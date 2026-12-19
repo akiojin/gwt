@@ -1,3 +1,4 @@
+import { localTimeLabel } from "./time-labels.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // Task-centered entry surface (SPEC #7007, US-1/US-2). Reads only through the
@@ -15,15 +16,16 @@ const STATUS_LABELS = {
 };
 
 function summaryFor(home) {
-  const { overview, decisionsWaiting, stale } = home;
-  if (decisionsWaiting == null || overview == null) {
+  const { decisionsWaiting } = home;
+  if (home.loaded === false) return { title: "Loading project status…", description: "", action: null };
+  if (decisionsWaiting == null) {
     return {
       title: "Unable to refresh your project status",
       description: "We could not load the latest status. Try again to see what needs your attention.",
       action: null,
     };
   }
-  const prefix = stale ? "Showing the last confirmed summary. " : "";
+  const prefix = home.staleDecisionsAt ? "Showing the last confirmed summary. " : "";
   if (decisionsWaiting > 0) {
     return {
       title: `${prefix}${decisionsWaiting} decision${decisionsWaiting === 1 ? "" : "s"} need${decisionsWaiting === 1 ? "s" : ""} your attention`,
@@ -33,7 +35,7 @@ function summaryFor(home) {
   }
   return {
     title: `${prefix}No decisions waiting`,
-    description: "Nothing needs your input right now. You can start a new task or check progress.",
+    description: home.staleDecisionsAt ? "The decision queue could not be refreshed." : "Nothing needs your input right now. You can start a new task or check progress.",
     action: null,
   };
 }
@@ -83,8 +85,10 @@ export function TaskHome({ store, onCreateTask = () => {}, onReviewDecisions = (
         </div>
       ) : null}
 
+      {home.staleDecisionsAt ? <p role="status">Decisions may be stale. Last updated: {localTimeLabel(home.staleDecisionsAt)}</p> : null}
+      {home.loaded && !overview ? <p role="status">Task counts unavailable.</p> : null}
       {overview?.state === "absent" ? <p>No request tasks have been recorded yet.</p> : null}
-      {stale && overview ? <p className="task-home__stale">Showing the last confirmed summary — the latest refresh failed.</p> : null}
+      {stale && overview ? <p className="task-home__stale">Showing the last confirmed summary — the latest refresh failed.{home.tasksUpdatedAt && ` Last updated: ${localTimeLabel(home.tasksUpdatedAt)}`}</p> : null}
 
       {recent.length ? <h2 className="task-home__section">Recent progress</h2> : null}
       {recent.map(task => {

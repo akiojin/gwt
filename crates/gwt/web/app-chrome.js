@@ -95,7 +95,7 @@ function chromeView(state, handlers) {
       if (avatar.imageUrl) view.avatarImage = avatar.imageUrl;
       view.count = waiting;
       if (!view.reason) {
-        view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
+        view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "notifications") {
@@ -144,7 +144,7 @@ export function projectPm(roster, pmWindow) {
 // A page without a project passes none, which disables every such entry.
 export function createAppChrome({ document, handlers = {} }) {
   let state = {
-    pmName: "", pmAvatar: null, decisions: 0, unread: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
+    pmName: "", pmAvatar: null, decisions: null, unread: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -165,7 +165,7 @@ export function createAppChrome({ document, handlers = {} }) {
       header: mount("app-header", createDetachedIslandContainer(document)),
       footer: mount("app-footer", createDetachedIslandContainer(document)),
     }),
-    setPm: ({ name = "", decisions = 0, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
+    setPm: ({ name = "", decisions = null, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
     setNotifications: ({ count = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),
