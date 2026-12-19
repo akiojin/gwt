@@ -714,6 +714,7 @@ async function openThemePanel(page: Page, theme: string, origin: string) {
   await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
     tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
   } }), alpha.project_key);
+  await page.waitForFunction(() => (window as any).__homeSent.some((m: any) => m.kind === "load_pm_reports"));
 }
 
 test("#3431 a late correction receipt preserves another theme's draft", async ({ page }, info) => {
