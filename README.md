@@ -439,6 +439,15 @@ the GUI confirms shutdown. Saved device records are preserved.
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
 ```
 
+To revoke one device, replace the example UUID with its device ID and run
+this on the same PC. The GUI must have restored its device store. The command
+reports success only after the GUI saves the revocation. Startup restoration
+is still in development.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
+```
+
 The planned self-hosted connection has these prerequisites:
 
 - A mobile-reachable HTTPS origin with a browser-trusted certificate to load
