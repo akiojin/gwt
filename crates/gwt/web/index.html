@@ -143,51 +143,8 @@
           </div>
           <div class="react-island" id="app-head-team"></div>
         </header>
-        <!-- SPEC-3038 US-1: the Command Rail is the always-visible 64px home
-             for navigation, window operations, and system actions. Operation
-             IDs (#tile-button etc.) and data-cmd attributes are preserved so
-             app.js / operator-shell.js wiring stays intact. Icons are Unicode
-             symbols; hover flyouts carry the label + real shortcut. -->
-        <aside class="op-rail" id="op-rail" aria-label="Command rail">
-          <div class="op-rail__group" role="group" aria-label="Navigate">
-            <!-- The PM status dot remains visible. Open the agent ledger
-                 to use the PM terminal or manage the project's PM. -->
-            <div class="pm-launcher-shell">
-              <button
-                class="op-rail__item op-rail__item--pm"
-                type="button"
-                id="op-pm-entry"
-                data-pm-state="absent"
-                data-surface="pm"
-                aria-pressed="false"
-                aria-label="Project Manager"
-                title="Project Manager"
-              >
-                <svg class="op-rail__icon op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v10H10l-6 4z"/><path d="M8 9h8"/><path d="M8 12h5"/></svg>
-                <span class="op-rail__surface-label" aria-hidden="true">PM</span>
-                <span class="op-rail__pm-dot" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pm-launcher-gear"
-                type="button"
-                id="op-pm-settings-button"
-                aria-label="Project Manager settings"
-                title="Project Manager settings"
-              >
-                <span aria-hidden="true">⚙</span>
-              </button>
-            </div>
-          </div>
-          <div class="op-rail__divider" aria-hidden="true"></div>
-          <!-- Issue #4777 T-1: the rail picks a fixed workspace surface. Every
-               window preset folds into Issues / Agents / Board / Settings
-               (surface-rail.js), and the entry for the focused window's
-               surface is pressed. Issue #7880 (design item 137): Works has
-               no rail entry; a terminal opens from the Issue detail or the
-               Agents screen. The PM sits above them, cut off by the
-               rule, because it is the user's own window and not one of the
-               agents. SPEC-3885: Issues keeps the ⌘G entry id. -->
-          <div class="op-rail__group op-rail__group--surfaces" role="group" aria-label="Surfaces">
+        <aside class="workspace-tools" id="workspace-tools" aria-label="Workspace tools">
+          <nav class="op-rail op-rail__group op-rail__group--surfaces" id="op-rail" aria-label="Project screens">
             <button class="op-rail__item op-rail__surface" type="button" data-surface="themes" aria-pressed="false" title="Themes: groups of issues and how far each has come">
               <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 12v6"/></svg>
               <span class="op-rail__surface-label">Themes</span>
@@ -224,6 +181,40 @@
               <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H9l-5 4z"/></svg>
               <span class="op-rail__surface-label">Board</span>
             </button>
+            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-index" title="Index: search indexed project content">
+              <span class="op-rail__surface-icon" aria-hidden="true">⌕</span>
+              <span class="op-rail__surface-label">Index</span>
+            </button>
+          </nav>
+          <div class="app-tools op-rail__group" id="app-tools" role="group" aria-label="Application tools">
+            <span class="app-tools__label">App</span>
+            <!-- The PM status dot remains visible. Open the agent ledger
+                 to use the PM terminal or manage the project's PM. -->
+            <div class="pm-launcher-shell">
+              <button
+                class="op-rail__item op-rail__item--pm"
+                type="button"
+                id="op-pm-entry"
+                data-pm-state="absent"
+                data-surface="pm"
+                aria-pressed="false"
+                aria-label="Project Manager"
+                title="Project Manager"
+              >
+                <svg class="op-rail__icon op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v10H10l-6 4z"/><path d="M8 9h8"/><path d="M8 12h5"/></svg>
+                <span class="op-rail__surface-label" aria-hidden="true">PM</span>
+                <span class="op-rail__pm-dot" aria-hidden="true"></span>
+              </button>
+              <button
+                class="pm-launcher-gear"
+                type="button"
+                id="op-pm-settings-button"
+                aria-label="Project Manager settings"
+                title="Project Manager settings"
+              >
+                <span aria-hidden="true">⚙</span>
+              </button>
+            </div>
             <button
               class="op-rail__item op-rail__surface"
               type="button"
@@ -237,10 +228,6 @@
             <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-logs" title="Logs: application events and process activity">
               <span class="op-rail__surface-icon" aria-hidden="true">≡</span>
               <span class="op-rail__surface-label">Logs</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-index" title="Index: search indexed project content">
-              <span class="op-rail__surface-icon" aria-hidden="true">⌕</span>
-              <span class="op-rail__surface-label">Index</span>
             </button>
             <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-profile" aria-label="Environment variables" title="Manage environment variable sets">
               <span class="op-rail__surface-icon" aria-hidden="true">◑</span>
