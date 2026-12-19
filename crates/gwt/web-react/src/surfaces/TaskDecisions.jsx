@@ -147,6 +147,7 @@ export function TaskDecisions({ store, onAnswerDecision, onReplyInChat, onDeferD
                 className="task-decisions__card"
                 key={item.id}
                 data-decision-id={item.id}
+                data-decision-waiting={answeredText ? undefined : ""}
                 ref={element => {
                   if (element) cardRefs.current.set(item.id, element);
                   else cardRefs.current.delete(item.id);

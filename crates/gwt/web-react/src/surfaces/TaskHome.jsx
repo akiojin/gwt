@@ -1,3 +1,4 @@
+import { TASK_STATUS_LABELS } from "../components/TaskCard.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // Task-centered entry surface (SPEC #7007, US-1/US-2). Reads only through the
@@ -5,14 +6,6 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 // overview, pending decision reports) into the store,
 // push payloads never reach this component directly.
 const selectHome = state => state;
-
-const STATUS_LABELS = {
-  pending: "Queued",
-  in_progress: "In progress",
-  waiting: "Waiting",
-  completed: "Completed",
-  cancelled: "Cancelled",
-};
 
 function summaryFor(home) {
   const { overview, decisionsWaiting, stale } = home;
@@ -65,7 +58,7 @@ export function TaskHome({ store, onCreateTask = () => {}, onReviewDecisions = (
         <button type="button" className="task-home__primary" onClick={onCreateTask}>+ Create task</button>
       </div>
 
-      <div className="task-home__hero">
+      <div className="task-home__hero" data-decision-waiting={summary.action === "decide" ? "" : undefined}>
         <p className="task-home__eyebrow">Your next step</p>
         <h2>{summary.title}</h2>
         <p>{summary.description}</p>
@@ -89,18 +82,18 @@ export function TaskHome({ store, onCreateTask = () => {}, onReviewDecisions = (
       {recent.length ? <h2 className="task-home__section">Recent progress</h2> : null}
       {recent.map(task => {
         const needsDecision = Boolean(task.review_required) || task.status === "waiting";
+        const label = TASK_STATUS_LABELS[task.status];
+        const badge = needsDecision ? "Needs your decision" : label;
         const stage = task.status === "waiting"
           ? (task.wait_reason || "Waiting")
-          : (task.next_action || STATUS_LABELS[task.status] || "In progress");
+          : (task.next_action || label);
         return (
           <article key={task.key} className="task-home__card">
             <div className="task-home__card-top">
               <h3>{task.title}</h3>
-              <span className={needsDecision ? "task-home__badge task-home__badge--attention" : "task-home__badge"}>
-                {needsDecision ? "Needs your decision" : (STATUS_LABELS[task.status] || task.status)}
-              </span>
+              {badge ? <span className={needsDecision ? "task-home__badge task-home__badge--attention" : "task-home__badge"}>{badge}</span> : null}
             </div>
-            <p>{`${task.assignee || "Unassigned"} · ${stage}`}</p>
+            <p>{[task.assignee || "Unassigned", stage].filter(Boolean).join(" · ")}</p>
             {needsDecision ? (
               <div className="task-home__actions">
                 <button type="button" onClick={onReviewDecisions}>Review decision →</button>

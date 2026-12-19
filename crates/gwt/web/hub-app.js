@@ -13,6 +13,7 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
 import { HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-route.js";
+import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createHomeConversation } from "./home-conversation.js";
@@ -314,7 +315,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   }
 
   function projectLink(project, className = "gwt-hub__project") {
-    const link = node("a", className, project.title || project.project_key);
+    const link = node("a", className, projectDisplayName(project));
     link.href = projectUrlPath(project.project_key);
     link.target = "_blank";
     link.rel = "noopener";
@@ -326,7 +327,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     list.replaceChildren();
     const needle = search.hidden ? "" : search.value.trim().toLowerCase();
     const entries = needle
-      ? all.filter(entry => String(entry.title || entry.project_key || "").toLowerCase().includes(needle))
+      ? all.filter(entry => projectDisplayName(entry).toLowerCase().includes(needle))
       : all;
     if (entries.length === 0) {
       list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
@@ -349,7 +350,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Issue #7728: the Hub list and Settings mount the same stop/start surface.
   function autonomyControl(project) {
     const control = createProjectAutonomyControl({
-      document: doc, projectTitle: project.title || project.project_key, onForceStopResult: showError,
+      document: doc, projectTitle: projectDisplayName(project), onForceStopResult: showError,
       send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
     });
     control.element.dataset.projectAutonomy = project.project_key;
@@ -401,7 +402,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     orphanSection.element.hidden = orphans.length === 0;
     renderList(orphanSection.list, orphans, "", (project) => {
       const row = node("div", "gwt-hub__orphan");
-      row.append(node("span", "gwt-hub__project", project.title || project.project_key));
+      row.append(node("span", "gwt-hub__project", projectDisplayName(project)));
       row.append(node("span", "gwt-hub__orphan-detail", project.detail));
       const retry = node("button", "text-button", "Retry shutdown");
       retry.type = "button";
@@ -419,7 +420,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       if (project.project_key) return projectRow(project);
       // The runtime resolves the key off-thread; until then the entry is
       // shown but not linkable (a link must never carry a path).
-      const pending = node("span", "gwt-hub__project is-pending", project.title);
+      const pending = node("span", "gwt-hub__project is-pending", projectDisplayName(project));
       pending.setAttribute("aria-disabled", "true");
       return pending;
     });
@@ -428,7 +429,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function showNotice(project) {
     const link = projectLink(project, "gwt-hub__notice-link");
     link.textContent = "Open in a new tab";
-    notice.replaceChildren(node("span", "", `Opened ${project.title || project.project_key}. `), link);
+    notice.replaceChildren(node("span", "", `Opened ${projectDisplayName(project)}. `), link);
     notice.hidden = false;
   }
 
@@ -584,8 +585,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   openResults.subscribe(state => state, result => {
     if (!result) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result" || result.kind === "issue_monitor_toast") showError(result.message);
-    else showError(result.message || "Could not open the project.");
+    else if (result.kind === "orphan_daemon_result") showError(result.message);
+    else if (result.kind === "issue_monitor_toast") {
+      showError("An Issues request failed. Issue information may be out of date. Open the project and check Issues.");
+    } else if (/not a git repository/i.test(result.message)) {
+      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+    } else {
+      showError("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+    }
   });
 
   function receive(event) {

@@ -220,7 +220,7 @@ test("Issue #5321: four states distinguish current failures, waiting and stopped
     assert.equal(pill.textContent, label);
     assert.equal(pill.dataset.tone, tone);
   }
-  assert.ok(reported.some(item => item.message === "old error"), "history remains in notifications");
+  assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
 
 // --- T-033 / AC-24 ---------------------------------------------------------
@@ -294,7 +294,8 @@ test("AC-24: a monitor error links the pill to its center item without adding a 
   assert.deepEqual(reported.at(-1), {
     key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
     title: "Issues",
-    message: "issue #3785: scan failed\nstack line",
+    message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+    details: "issue #3785: scan failed\nstack line",
   });
 });
 
@@ -311,7 +312,8 @@ test("AC-24: a fleet outage is announced through the pill and the center, not a 
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
     title: "Issues",
-    message: outage,
+    message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+    details: outage,
   });
 
   surface.applyIssueMonitorStatus(STATUS);
@@ -897,7 +899,7 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.equal(surface.issueMonitorModel.read().status.queue_len, 49);
   assert.equal(surface.issueMonitorModel.read().inboxByIssue[11].state, "launched");
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
-  assert.ok(reported.some(error => error.message === "Transient error"), "transient errors are not coalesced away");
+  assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
   assert.equal(body.querySelector('[data-metric="queue"]').textContent, "Queue 49", "independent controls stay current");
   assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active —", "inbox updates cannot prove local child liveness");

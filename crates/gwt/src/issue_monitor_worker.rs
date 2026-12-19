@@ -4905,7 +4905,13 @@ fn advance_one_autonomous_issue(
                 }
                 crate::issue_monitor_gate::GateAction::WaitForCi => {}
                 crate::issue_monitor_gate::GateAction::Remediate(reason) => {
-                    monitor.remediate_autonomous_gate(issue_number, reason, &body, now);
+                    monitor.remediate_autonomous_gate(
+                        issue_number,
+                        reason,
+                        &inputs.head_sha,
+                        &body,
+                        now,
+                    );
                 }
                 // Issues #3944 and #8526: keep the PR in flight and ask the
                 // PM to steer. A failed check cannot relaunch implementation.

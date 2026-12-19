@@ -2739,7 +2739,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "done":
             return "Done";
           default:
-            return "Unknown";
+            return "";
         }
       }
 
@@ -4788,6 +4788,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           element.dataset.id = windowData.id;
           element.innerHTML = `
             <div class="titlebar">
+              <button class="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden>⌂</button>
+              <button class="icon-button" data-action="pm-agents" aria-label="Back to Agents" title="Back to Agents" hidden>←</button>
               <div class="title">
                 <span class="title-text"></span>
                 <span class="window-worktree-badge"></span>
@@ -4798,8 +4800,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                 </span>
               </div>
               <div class="window-actions">
-                <button class="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden>⌂</button>
-                <button class="icon-button" data-action="pm-agents" aria-label="Back to Agents" title="Back to Agents" hidden>←</button>
                 <button class="icon-button" data-action="restart" aria-label="Restart agent" title="Restart agent" hidden>↻</button>
                 <button class="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden>⧉</button>
               </div>

@@ -6887,8 +6887,6 @@ impl OwnerState {
                     };
                     preparation.map_err(AgentLaunchError::from)?;
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
-                    let host_project_roots = super::installation::owner_host_project_roots(&root)
-                        .map_err(AgentLaunchError::from)?;
                     let mut admitted = super::installation::prepare_owner_agent_admission(
                         super::installation::OwnerAgentAdmissionInput {
                             project_root: &root,
@@ -6896,7 +6894,7 @@ impl OwnerState {
                             issue_link_cache_dir: &input.issue_link_cache_dir,
                             window_id: &id,
                             materializer_id: &input.materializer_id,
-                            host_project_roots: &host_project_roots,
+                            load_host_project_roots: &|| super::installation::owner_host_project_roots(&root),
                             snapshot,
                             snapshot_tabs,
                             runtime_handles: &runtime_handles,

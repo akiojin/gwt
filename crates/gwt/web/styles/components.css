@@ -965,6 +965,10 @@ body {
   text-align: center;
 }
 
+[data-destination="pm"] .app-head__count {
+  background: var(--color-state-needs-input);
+}
+
 .app-head__count[data-has-error="true"] {
   background: var(--color-state-blocked);
 }
@@ -5626,7 +5630,7 @@ button.workspace-board-ref:focus-visible {
 .task-progress[hidden] { display: none; }
 .home-tasks { max-width: 72rem; width: 100%; margin-inline: auto; }
 .home-tasks > * { flex-shrink: 0; }
-.home-tasks > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.home-tasks > header { display: flex; align-items: center; gap: var(--space-3); }
 .home-tasks > header h1 { margin: 0; font-size: var(--type-xl); }
 .home-tasks > button, .home-tasks__detail > button { align-self: flex-start; }
 .home-tasks > p:empty { display: none; }

@@ -275,7 +275,7 @@ test.describe("Project Hub and routes", () => {
       await expect(error).toBeHidden();
       await control.focus();
       await page.evaluate(message => (window as any).__gwtHubReply({ kind: "project_open_error", message }), message);
-      await expect(error).toHaveText(message || "Could not open the project.");
+      await expect(error).toHaveText("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
       await expect(error).toBeVisible();
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
