@@ -29,7 +29,8 @@ use std::{
 use uuid::Uuid;
 
 /// PC-only view of a paired device. Keep keys and storage fields out of the response.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeviceSummary {
     pub device_id: String,
     pub name: String,

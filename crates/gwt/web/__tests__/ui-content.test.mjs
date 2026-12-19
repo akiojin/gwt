@@ -5,12 +5,17 @@ import { readFileSync } from 'node:fs';
 import { markdownContent, renderUiContent } from '../ui-content.js';
 
 test('views render model-typed content without selecting Markdown or injecting a renderer', () => {
-  for (const [file, bindings] of [['pm-chat.js', 2], ['board-logs-surface.js', 1], ['knowledge-kanban-surface.js', 3], ['release-notes-window.js', 1]]) {
+  for (const [file, bindings] of [['pm-chat.js', 2], ['board-logs-surface.js', 1], ['knowledge-kanban-surface.js', 3]]) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /markdownContent|createKnowledgeMarkdownBody/, file);
     assert.equal([...source.matchAll(/renderUiContent\(document, \w+\.content\b/g)].length, bindings,
       `${file}: every body must use its model content type`);
   }
+  const notes = readFileSync(new URL('../../web-react/src/surfaces/ReleaseNotesWindow.jsx', import.meta.url), 'utf8');
+  const slot = readFileSync(new URL('../../web-react/src/hosts/ContentSlot.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(notes, /markdownContent|createKnowledgeMarkdownBody|renderUiContent/);
+  assert.match(notes, /<ContentSlot content=\{section\.content\}/);
+  assert.match(slot, /renderUiContent\(node\.ownerDocument, content\)/);
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /createKnowledgeMarkdownBody|markdownContent|renderUiContent/);
 });

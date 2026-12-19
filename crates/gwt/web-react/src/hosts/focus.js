@@ -10,3 +10,11 @@ export function focusFirstEnabledButton(element) {
   const button = [...element.querySelectorAll("button")].find(candidate => !candidate.disabled);
   button?.focus();
 }
+
+export function focusWithoutScroll(element) {
+  try {
+    element?.focus?.({ preventScroll: true });
+  } catch {
+    element?.focus?.();
+  }
+}

@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
 
+const originalWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = originalWindow; });
+
 function makeFixture({ entries = sampleEntries(), focusVersion = null,
   scheduleFrame = callback => { callback(); return () => {}; },
   sendReceipt,
@@ -12,6 +15,7 @@ function makeFixture({ entries = sampleEntries(), focusVersion = null,
   const { document } = parseHTML(
     '<!doctype html><html><body><button id="trigger">Version</button></body></html>',
   );
+  globalThis.window = document.defaultView;
   const sent = [];
   const send = (msg) => { sent.push(msg); return sendReceipt; };
   let requestSequence = 0;
@@ -328,6 +332,7 @@ test("sidebar click selects a different version", () => {
     ".release-notes-sidebar-item",
   )[1];
   second.click();
+  assert.equal(second.isConnected, true, "keep the clicked version mounted");
   assert.equal(controller.selectedVersion(), "9.37.0");
   const content = document.querySelector(".release-notes-content h2");
   assert.equal(content.textContent, "v9.37.0");
@@ -421,7 +426,7 @@ test("payload bursts keep synchronous lifecycle and render only the latest frame
   assert.equal(content.childNodes.length, 0, "body waits for the frame");
   let renders = 0;
   const append = content.appendChild.bind(content);
-  content.appendChild = node => { renders++; return append(node); };
+  content.appendChild = node => { if (node.localName === "header") renders++; return append(node); };
   for (let index = 1; index <= 50; index++) {
     controller.handlePayload({ entries: [{ version: `9.0.${index}`, sections: [] }] });
   }

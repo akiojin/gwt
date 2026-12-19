@@ -623,6 +623,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "mobile.list_devices",
+        aliases: &[],
+    },
+    Operation {
         name: "mobile.revoke",
         aliases: &[],
     },

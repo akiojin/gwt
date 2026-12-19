@@ -156,6 +156,7 @@ pub enum CliCommand {
     Build(BuildCommand),
     Register(RegisterCommand),
     MobileDisable,
+    MobileListDevices,
     MobileRevoke(uuid::Uuid),
     Update(UpdateCommand),
     PmAuthorization(pm_authorization::PmAuthorizationCommand),
@@ -700,6 +701,12 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::MobileListDevices => {
+            let devices = mobile::list_devices().map_err(SpecOpsError::Operation)?;
+            out.push_str(&serde_json::to_string(&devices).map_err(serde_as_api_error)?);
+            out.push('\n');
+            0
+        }
         CliCommand::MobileRevoke(device_id) => {
             mobile::revoke(device_id).map_err(SpecOpsError::Operation)?;
             out.push_str("Mobile device revoked.\n");

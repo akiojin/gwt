@@ -4082,10 +4082,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Issue #5016 AC-14: ends the pending Close Project intent; dropping it
+    // left the dialog waiting until the next reconnect.
     BackendEventPolicy::new(
         "project_closed",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "project_view_challenge",
