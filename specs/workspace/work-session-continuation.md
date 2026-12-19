@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -1383,6 +1383,10 @@ Direct owner #4669. A successful PR mutation may leave its own immutable kind:pr
 - AC-4669-3: #3661 is distinct: it owns pre-PR store admission; #4669 owns post-mutation Stop settlement.
 
 No store untracking, fingerprint change, general Stop removal, or UI change.
+
+### Issue #8121 / #6476: 後継 Work の正規の再割当
+
+過去に別の Work の参照として切り離された場所でも、現在の正規の後継 Work に対する新しい Host の割当が、同一の所有者、Session、ブランチ、作業場所を検証した場合は、その組だけを再接続する。再読込後も workspace.update が同じ Work を参照する。履歴取込、過去のイベントの再生、別の Work の参照では切り離しを解除しない。
 
 ### Issue #4703: persistent foreign-container detachment
 

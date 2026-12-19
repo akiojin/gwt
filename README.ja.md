@@ -200,6 +200,8 @@ Agents に案内を表示し、**Retry model catalog** で保存値や入力途�
 選択したメンバーの ID は改名後も表示されます。担当履歴には記録された役割と観測した終了時刻を表示し、
 取得できない過去の情報は不明のまま保持します。
 
+**Works** の PM 行では、次に動くきっかけを **Next** に、あなたへの依頼を **User action** に表示します。**None** は依頼がないことを、**—** は有効な報告がないことを示します。
+
 **Works** の一覧または全画面端末で PM の名前を選ぶと、**Agents** の PM 専用行に移動します。その行で PM の名前を選ぶと、**Works** の同じ端末に戻れます。**Open PM terminal** は PM 専用画面を開きます。
 
 独立レビューは担当メンバーの行に表示されます。実装に関わっていない空きメンバーを
@@ -404,6 +406,14 @@ iOS Safari / Android Chrome から安全に操作する接続機能を
 実機での検証はまだ提供・完了していません。`--bind` は待受アドレスを変更するだけで、
 これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
+
+稼働中の GUI でモバイル接続を無効にするには、同じ PC で次のコマンドを実行します。
+GUI の接続先は loopback HTTP に限ります。GUI が停止処理を完了すると成功を返します。
+保存済みの端末情報は残ります。
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
 
 計画中の自己ホスト接続には、次の前提があります。
 
@@ -1518,8 +1528,7 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 なしで読み直してください。ストアの読取不能はエラー、未初期化は `absent` です。
 原文・Task 詳細・操作履歴は `source` / `task` / `receipt` selector に対応する
 `id` / `operation_id` を指定して 1 件ずつ取得します。対象 project の登録済み PM
-だけが使用でき、Issue・Monitor・CI・承認の権限は付与しません。この参照 API に
-自動受付や Tasks UI は接続されていません。
+だけが使用でき、Issue・Monitor・CI・承認の権限は付与しません。
 
 生成される PM skill は、起動時・新しい人間の入力時・各 resident cycle に保存済みの
 依頼を照合します。概要の revision に両 ID 一覧を固定し、必要な詳細を読み、現在の
@@ -1527,8 +1536,28 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 `pm.request_tasks.apply` へ送ります。未初期化・読取不能・途中までの取得は degraded
 として保持し、依頼が残っていない根拠にはしません。一時復旧や Monitor の空キューで
 元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
-受付です。自動受付・過去の依頼の取込み・他のユーザー操作・Tasks UI は別の作業として
-残ります。追跡自体は Issue の起動や配信ゲートの変更を行いません。
+受付です。すべての依頼の自動受付、Issue の起動、配信ゲートの変更は行いません。
+
+登録済み PM は `search` に `scopes: ["memory"]` と依頼の目的に関する検索語を指定して、
+過去の依頼を探せます。`stale_scopes` に `memory` が含まれる場合は更新後に再検索します。
+検索結果は条件に合う履歴に限られます。見つからない依頼や読めない依頼は未確認のまま残します。
+各結果の `target.user_instruction` で元の目的を読み、関連 Issue で完了の根拠を確認します。
+その `id` を使い、`pm.request_tasks.read` に `selector: {kind: "source", id: "<id>"}`
+を指定して、出所が登録済みか調べます。
+
+登録済み PM は `pm.request_tasks.apply` の `import_history` で過去の依頼を 1 件ずつ
+取り込めます。`root` に元の目的・goal ID・Issue 番号を保持した Task 案を、
+`source` に元の `id`、`project_key`、`original`（伏字は維持し、本文欠損時は null）、
+`status`（`incomplete`、`unknown`、`completed`）、`completion_evidence` の一覧を
+指定します。空白以外の根拠がある完了済み依頼だけを除外し、残りは未完了で登録します。
+source の詳細で未検証の出所（`unverified_history`）と本文欠損（`body_missing`）を
+確認できます。履歴は承認や実行権限の根拠にはなりません。
+
+取込結果を受信できなかった場合は、`pm.request_tasks.read` に
+`selector: {kind: "receipt", operation_id: "<元の操作 ID>"}` を指定し、出所も再確認します。
+操作記録が見つからないだけでは失敗と判断できません。再試行が必要な場合は、
+出所の ID と内容を保ち、最新の revision と新しい操作 ID で再送します。
+同じ出所を再送しても Task は増えません。同じ ID で出所の内容を変えると拒否されます。
 
 project に紐づくブラウザ protocol の `load_pm_request_task` は、1 件の `task_id` と
 任意の `receipt_operation_id` を読み取ります。`reopen_pm_request_task` は
@@ -1560,8 +1589,21 @@ Reopen・Cancel・Complete は、選択 Task の projection から得た `task_k
 actor になるため、旧 operation の再実行は競合になります。現在の Task と receipt 内の
 過去状態は、それぞれの revision を保持します。欠測・読取不能は診断と回復用の参照を
 返します。receipt の参照は記録済みの結果の観測であり、新たな永続書込の成功確認では
-ありません。Tasks の詳細画面では取消と完了 Task の再開を利用できます。
-Task の編集と完了 checkbox 操作は引き続き未提供です。
+ありません。
+
+Home で **Tasks** を開き、**Project** で対象を選びます。各 Task のチェックボックスは
+完了状態の表示専用です。常設方針は **Standing instructions** にチェックボックスなしで
+表示され、Task を完了しても引き続き有効です。
+
+変更する際は **View task details** を押し、**Reason** に理由を入力します。
+
+- 編集用のデータがすべて揃っている場合は、タイトル・目的・完了条件を修正し、
+  **Save correction** で保存できます。
+- 完了にするには **Evidence** に根拠を入力し、**Mark complete** を押します。
+  PM の再評価が必要な場合は、再評価が済んでから **Reload details** で詳細を読み直します。
+- **Reopen task** で完了した Task を再開すると、PM の再評価待ちに戻ります。
+  PM は現在の完了条件を確認し、次の行動を記録します。以前の根拠だけで再び完了にはしません。
+- **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
 選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
 `selector:{kind:"native_turns"}` を読みます。現在の `provider`・`conversation_id` と、
@@ -2481,8 +2523,9 @@ provider の直接報告がある場合だけ表示します。Today はこの�
 （`null`）の場合は、該当する点を空白にします。最新点が空白なら **—**、
 5 分間すべてを計測しトークン使用量がゼロなら **0** と表示します。
 Today と Fleet には未取得・部分取得・取得エラー・実測済みの説明を表示します。
-不明な合計は **—**、実測ゼロは **0** として区別します。Cost と Landed PRs は
-データソースが未接続のため表示しません。
+不明な合計は **—**、実測ゼロは **0** として区別します。Landed PRs は、ホストの
+ローカル日付に実装先ブランチへマージされた PR 数を、新しく完全な観測がある場合に
+表示し、それ以外は **—** とします。Cost はデータソースが接続されるまで表示しません。
 
 Issues の **Verification slots** はホスト全体の実行中・容量・空き枠を表示します。
 `issue.monitor.status` では同じ観測値を `verification_capacity` から取得できます。

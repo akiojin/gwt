@@ -4984,7 +4984,9 @@ fn run_monitor_release_stranded_launch(
             );
         }
         let exited = observations.get(&number).is_some_and(|observation| {
-            monitor.retire_exited_completed_holder(number, observation, now)
+            observation.settlement
+                == crate::issue_monitor::IssueMonitorExecutionSettlement::Completed
+                && monitor.retire_exited_settled_holder(number, observation, now)
         });
         // The driver may still count a slot its durable prefs no longer hold.
         // That shape caused stop=unknown_issue plus requeue=not_held. Require

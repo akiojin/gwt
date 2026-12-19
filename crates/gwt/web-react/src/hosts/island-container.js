@@ -1,8 +1,8 @@
 // Own the imperative mount boundary between the legacy shell and a React root.
-export function createIslandContainer(parent) {
+export function createIslandContainer(parent, before = null) {
   const container = parent.ownerDocument.createElement("div");
   container.className = "react-island";
-  parent.appendChild(container);
+  parent.insertBefore(container, before);
   return container;
 }
 
@@ -12,4 +12,8 @@ export function createDetachedIslandContainer(document) {
   const container = document.createElement("div");
   container.className = "react-island";
   return container;
+}
+
+export function removeIslandContainer(container) {
+  container.remove();
 }

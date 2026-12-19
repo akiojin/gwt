@@ -187,7 +187,7 @@ const MONITOR_STATE_VIEWS = Object.freeze({
   blocked_by_claim: Object.freeze({ label: "Blocked by claim", tone: "needs-input" }),
   blocked_by_dependency: Object.freeze({ label: "Blocked by dependency", tone: "needs-input" }),
   skipped: Object.freeze({ label: "Skipped", tone: "idle" }),
-  needs_human: Object.freeze({ label: "Needs human", tone: "needs-input" }),
+  needs_human: Object.freeze({ label: "Needs your attention", tone: "needs-input" }),
 });
 
 export function monitorStateView(value) {
@@ -1128,7 +1128,9 @@ export function createKnowledgeKanbanSurface({
         if (blackout === reportedIssueMonitorBlackout) return;
         reportedIssueMonitorBlackout = blackout;
         if (blackout) {
-          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues", message: blackout });
+          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues",
+            message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+            details: blackout });
         } else {
           resolveSurfaceError(ISSUE_MONITOR_BLACKOUT_KEY);
         }
@@ -1139,7 +1141,7 @@ export function createKnowledgeKanbanSurface({
         syncIssueMonitorCapacityReport();
         const diagnostic = currentMonitorDiagnostic();
         const status = issueMonitorModel.read().status;
-        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.message,
+        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.stalled ? null : diagnostic.details,
           !diagnostic.stalled && status.last_error_source === "scan_failure"
             ? status.last_scan_error?.recorded_at || status.last_scan_at : ""]) : "";
         if (occurrence === reportedIssueMonitorError) return;
@@ -1150,7 +1152,7 @@ export function createKnowledgeKanbanSurface({
           ISSUE_MONITOR_ERROR_KEY = diagnostic.key;
           surfaceErrorSequence += 1;
           issueMonitorErrorSequence = surfaceErrorSequence;
-          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message };
+          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message, details: diagnostic.details };
           if (diagnostic.stalled) reportSurfaceNotice({ ...notice, level: "error" });
           else reportSurfaceError(notice);
         } else {

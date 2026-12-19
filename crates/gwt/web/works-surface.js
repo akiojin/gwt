@@ -81,15 +81,15 @@ function drawSpark(document, svg, input, maximum, minutes = 30, label = "Tokens 
   sparkStates.set(svg, { values, maximum: max });
 }
 
-const summaryCells = [["running", "RUNNING"], ["block", "BLOCK"], ["idle", "IDLE"], ["error", "ERROR"]];
+const summaryCells = [["running", "Running"], ["block", "Blocked"], ["idle", "Idle"], ["error", "Agent errors"]];
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
   summaryModel, workProjectionModel, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, getTelemetry = () => null }) {
   const element = document.createElement("section");
   element.className = "works-surface"; element.setAttribute("aria-label", "Works");
-  element.innerHTML = `<div class="works-overview"><header class="works-heading"><h2>Works</h2><div class="works-counts">
-    ${summaryCells.map(([key, label]) => `<span>${label} <b data-count="${key}">—</b></span>`).join("")}</div></header>
-    <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b>
+  element.innerHTML = `<div class="works-overview"><header class="works-heading"><h2>Works</h2><div class="works-counts" role="group" aria-label="Agent status">
+    ${summaryCells.map(([key, label]) => `<span class="work-count-card"><span class="work-count-label">${label}</span> <b data-count="${key}">—</b></span>`).join("")}</div></header>
+    <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
     <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
     <div class="works-list" role="list" aria-label="Current agent works"></div><p class="works-empty">No local agents are active.</p></div>
@@ -219,6 +219,23 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.querySelector(".work-purpose").textContent = purposeFor(work);
     row.querySelector(".work-purpose").title = windowDisplayTitle(work.data);
     row.querySelector(".work-identity").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`;
+    const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
+      ? work.assignment : null;
+    for (const [key, label, value] of [["next", "Next", report?.next_trigger], ["action", "User action", report && (report.user_action ?? "None")]]) {
+      let field = row.querySelector(`[data-stat="${key}"]`);
+      if (!work.assignment.is_pm) {
+        field?.parentElement.remove();
+        continue;
+      }
+      if (!field) {
+        const item = document.createElement("span");
+        field = document.createElement("b");
+        field.dataset.stat = key;
+        item.append(label + " ", field);
+        row.querySelector(".work-stats").append(item);
+      }
+      field.textContent = value ?? "—";
+    }
     row.querySelector(".work-state").textContent = labelFor(work.state);
     row.querySelector(".work-elapsed").textContent = seconds(t.elapsed_seconds);
     row.querySelector(".work-model").textContent = work.member?.model || t.model || "—";
@@ -372,6 +389,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     });
     renderSummary();
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
+    element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
       const note = element.querySelector(`[data-availability="${key}"]`);
       const status = telemetry.availability?.[key];

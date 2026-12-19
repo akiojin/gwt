@@ -1182,10 +1182,20 @@ fn request_tasks(
                 unreachable!("ID pages handled above")
             }
             RequestTaskSelector::Summary {} => {
-                value["counts"] = json!({"sources":state.sources.len(),"pending":state.pending.len(),"tasks":state.tasks.len(),"receipts":state.receipts.len()});
+                value["counts"] = json!({"sources":state.sources.len()+state.unverified_history.len(),"pending":state.pending.len(),"tasks":state.tasks.len(),"receipts":state.receipts.len()});
             }
             RequestTaskSelector::Source { id } => {
-                value["source"] = json!(state.sources.get(&id).ok_or(TaskError::MissingSource)?);
+                if let Some(history) = state.unverified_history.get(&id) {
+                    value["provenance"] = json!("unverified_history");
+                    value["body_missing"] = json!(history
+                        .original
+                        .as_deref()
+                        .is_none_or(|text| text.trim().is_empty()));
+                    value["source"] = json!(history);
+                } else {
+                    value["source"] =
+                        json!(state.sources.get(&id).ok_or(TaskError::MissingSource)?);
+                }
                 value["pending"] = json!(state.pending.contains(&id));
             }
             RequestTaskSelector::Task { id } => {
@@ -2420,6 +2430,26 @@ mod tests {
             .1["ids"],
             json!(["source-3"])
         );
+        let mut root = apply["action"]["root"].clone();
+        root["id"] = json!("legacy-task");
+        let imported = invoke(
+            &repo,
+            "pm.request_tasks.apply",
+            json!({
+                "operation_id":"history","expected_revision":revision+1,"reason":"Recover a missing request",
+                "action":{"kind":"import_history","source":{"project_key":store.read().unwrap().unwrap().project_key,
+                "id":"legacy","original":null,"status":"unknown","completion_evidence":[]},"root":root}
+            }),
+        );
+        assert_eq!(imported.0, 0, "{imported:?}");
+        let detail = invoke(
+            &repo,
+            "pm.request_tasks.read",
+            json!({"selector":{"kind":"source","id":"legacy"}}),
+        );
+        assert_eq!(detail.1["provenance"], "unverified_history");
+        assert_eq!(detail.1["body_missing"], true);
+        assert!(detail.1["source"].get("authority").is_none());
         let committed = fs::read(&state_path).unwrap();
         register("replacement-pm");
         assert_eq!(

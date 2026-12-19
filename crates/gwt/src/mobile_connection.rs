@@ -1761,6 +1761,15 @@ impl MobileAuthorization {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        Self::decode_snapshot(file).map(Some)
+    }
+
+    /// Restore an existing snapshot from the private file opened under the Host lock.
+    pub(crate) fn restore_bound_file(file: File, expected: &HostBinding) -> io::Result<Self> {
+        Self::restore_stored(Self::decode_snapshot(file)?, Some(expected))
+    }
+
+    fn decode_snapshot(file: File) -> io::Result<StoredDevices> {
         let mut bytes = Vec::new();
         file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
@@ -1770,7 +1779,6 @@ impl MobileAuthorization {
             ));
         }
         serde_json::from_slice(&bytes)
-            .map(Some)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 

@@ -726,22 +726,31 @@ impl AppRuntime {
     /// Restart path: that resumes the saved conversation when the agent still
     /// can, and starts a new one when it cannot.
     ///
-    /// Returns the released session id. Transient and retryable failures, and
-    /// anything that is not the current registration, are left alone.
-    pub(super) fn release_unresumable_pm_registration(
+    /// A stale automatic restore is not a failure of the current PM. Re-read
+    /// the current registration through the automatic gate, respecting opt-out.
+    pub(super) fn pm_ensure_after_restore_refusal(
         &mut self,
         context: &super::ProjectContext,
         window_id: &str,
         detail: &str,
         refusal: Option<&super::RemoteRestoreRefusal>,
         feedback: Option<&super::RestoreLaunchFeedback>,
-    ) -> Option<String> {
+    ) -> Option<PmEnsureTrigger> {
         let feedback = feedback
             .filter(|feedback| feedback.origin == super::startup::RestoreOrigin::Automatic)?;
         if pm_launch_refusal_is_transient(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
         {
             return None;
+        }
+        if refusal.is_some_and(|reason| {
+            reason.code == "unregistered_pm"
+                && reason.source_session_id == feedback.source_session_id
+        }) {
+            self.project_state_mut(context)?
+                .pending_pm_launches
+                .remove(window_id);
+            return Some(PmEnsureTrigger::Automatic);
         }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
         match pm_registry::deregister_pm(&prefs_path, &feedback.source_session_id) {
@@ -762,7 +771,9 @@ impl AppRuntime {
             error = %Self::user_facing_launch_error_detail(detail),
             "the registered Project Manager could not be resumed; restarting it"
         );
-        Some(feedback.source_session_id.clone())
+        Some(PmEnsureTrigger::Restart(Some(
+            feedback.source_session_id.clone(),
+        )))
     }
 
     pub(super) fn report_pm_launch_failure(
@@ -2687,6 +2698,14 @@ impl AppRuntime {
         self.live_pm_window_id(&registration.session_id).is_some()
     }
 
+    fn is_live_pm_window_candidate(&self, window_id: &str) -> bool {
+        self.window_lookup.contains_key(window_id)
+            && !matches!(
+                self.window_status(window_id),
+                Some(WindowProcessStatus::Stopped | WindowProcessStatus::Error)
+            )
+    }
+
     /// Window id of the live pane bound to `session_id`, if any: the session
     /// is in the active registry, its window is still in the catalog, and the
     /// composed window status is not terminal.
@@ -2694,13 +2713,8 @@ impl AppRuntime {
         self.active_agent_sessions
             .iter()
             .find_map(|(window_id, session)| {
-                if session.session_id != session_id || !self.window_lookup.contains_key(window_id) {
-                    return None;
-                }
-                match self.window_status(window_id) {
-                    Some(WindowProcessStatus::Stopped) | Some(WindowProcessStatus::Error) => None,
-                    _ => Some(window_id.clone()),
-                }
+                (session.session_id == session_id && self.is_live_pm_window_candidate(window_id))
+                    .then(|| window_id.clone())
             })
     }
 
@@ -2771,8 +2785,19 @@ impl AppRuntime {
     /// leave the repository without a PM — the gate exists to stop duplicates,
     /// not to stop recovery.
     pub(crate) fn live_pm_window_id_in_another_store(&self, project_root: &Path) -> Option<String> {
+        // At startup there may be thousands of project stores but no attached
+        // window that could match any registration (#8121).
+        if !self
+            .active_agent_sessions
+            .keys()
+            .any(|id| self.is_live_pm_window_candidate(id))
+        {
+            return None;
+        }
         let repository_key = pm_registry::pm_repository_key(project_root)?;
         let own_project_dir = gwt_core::paths::gwt_project_dir_for_repo_path(project_root);
+        #[cfg(test)]
+        test_gate::PM_STORE_SCANS.with(|count| count.set(count.get() + 1));
         pm_registry::pm_registrations_for_repository(&repository_key)
             .into_iter()
             .filter(|record| record.project_dir != own_project_dir)
@@ -3433,6 +3458,7 @@ pub(crate) mod test_gate {
 
     thread_local! {
         pub(crate) static PM_ENSURE_ENABLED: Cell<bool> = const { Cell::new(false) };
+        pub(crate) static PM_STORE_SCANS: Cell<usize> = const { Cell::new(0) };
     }
 
     /// RAII enable for PM ensure in a test; resets on drop.

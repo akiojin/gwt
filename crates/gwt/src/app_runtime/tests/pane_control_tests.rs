@@ -1479,6 +1479,7 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
         "automatic restore",
     );
     mutation.restore();
+    let shim = missing_fixture_shim(&saved.worktree_path);
     let mut restore_events = owner.subscribe();
     let receipt = owner_fixture_block_on(owner.command(
         gwt::project_runtime::events::OwnerCommand::RestoreSavedSession {
@@ -1507,6 +1508,10 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
     let restored =
         owner_fixture_block_on(owner.probe(&source.id, receipt["incarnation"].as_u64().unwrap()))
             .unwrap();
+    assert!(
+        shim.is_file(),
+        "automatic restore prepares its saved worktree"
+    );
     let restored_saved = gwt_agent::Session::load(
         &sessions.join(format!("{}.toml", restored.session.as_ref().unwrap().id)),
     )
@@ -1601,11 +1606,14 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
         gwt::project_runtime::test_support::ProjectOwnerHarness::start(&project),
     )
     .unwrap();
-    let source = control_owner_launch(
-        &previous,
-        "agent-source",
-        control_launch_config(&project, 4735),
-    );
+    let config = control_launch_config(&project, 4735);
+    let target = config.working_dir.clone().unwrap();
+    let shim = missing_fixture_shim(&target);
+    let unused = missing_fixture_shim(&project);
+    let source = control_owner_launch(&previous, "agent-source", config);
+    assert!(shim.is_file() && !unused.exists());
+    assert!(!target.join(".codex/hooks.json").exists());
+    fs::remove_file(&shim).unwrap();
     let source_id = source.session.as_ref().unwrap().id.clone();
     owner_fixture_block_on(previous.shutdown());
     assert!(source.pty.try_wait().unwrap().is_some());
@@ -1633,6 +1641,7 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
     )
     .unwrap();
     configure_owner_fixture_start_gate(&owner);
+    assert!(!shim.exists(), "attaching the owner alone must not repair");
     let restored_id = owner.pane_id("project-pane-restore");
     let receipt = owner_fixture_block_on(owner.command(
         gwt::project_runtime::events::OwnerCommand::RestoreSavedSession {
@@ -1649,6 +1658,10 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
     assert!(
         receipt.get("restore_refusal").is_none(),
         "actual restore must be admitted: {receipt:?}"
+    );
+    assert!(
+        shim.is_file() && !unused.exists(),
+        "UserRestart prepares only its own target"
     );
     let restored =
         owner_fixture_block_on(owner.probe(&restored_id, receipt["incarnation"].as_u64().unwrap()))

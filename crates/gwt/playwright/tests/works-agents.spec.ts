@@ -82,6 +82,16 @@ test.describe("Works and Agents approved baseline", () => {
     if (failures.length > 1) throw new AggregateError(failures, "Works assertions and source post proof failed");
   });
 
+  test("Landed PRs show measured zero and clear on disconnect at narrow width", async ({ page }, info) => {
+    await page.setViewportSize({ width: 400, height: 900 });
+    const landed = works(page).locator('[data-metric="today-landed"]');
+    await expect(landed).toHaveText("0");
+    await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+    await page.screenshot({ path: info.outputPath("landed-prs.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
+    await expect(landed).toHaveText("—");
+  });
+
   test("a workspace snapshot cannot roll back a later runtime status in the same burst", async ({ page }) => {
     await page.evaluate(() => {
       const fixture = (window as any).__worksAgentsFixture;
@@ -104,9 +114,12 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-count="running"]')).toHaveText("2");
     await expect(works(page).locator(".work-row")).toHaveCount(3);
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("30");
+    const cards = works(page).locator(".works-counts .work-count-card");
+    await expect(cards.locator(".work-count-label")).toHaveText(["Running", "Blocked", "Idle", "Agent errors"]);
+    await expect(cards.first()).not.toHaveCSS("border-radius", "0px");
     const needsHuman = page.locator("#op-strip-needs-human");
     await expect(needsHuman).toBeVisible();
-    await expect(needsHuman).toHaveText("Needs human 2");
+    await expect(needsHuman).toHaveText("Needs attention: 2");
     await expect(needsHuman).toHaveCSS("white-space", "nowrap");
     await info.attach("works-status", { body: await page.screenshot(), contentType: "image/png" });
     await page.evaluate(() => {
@@ -115,7 +128,7 @@ test.describe("Works and Agents approved baseline", () => {
       fixture.monitorActive(3, 0);
     });
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("—");
-    await expect(needsHuman).toHaveText("Needs human 0");
+    await expect(needsHuman).toHaveText("Needs attention: 0");
     await openRail(page, "agents");
     // Issue #8512: the running count is not repeated on Agents.
     await expect(roster(page).locator(".roster-active")).toHaveCount(0);
@@ -442,6 +455,20 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
   });
 
+  test("Works PM status shows the next trigger and requested action", async ({ page }, info) => {
+    const row = workRow(page, "pm-window");
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const next = row.getByText("Next Scan queue", { exact: true });
+      const action = row.getByText("User action Confirm scope", { exact: true });
+      await action.scrollIntoViewIfNeeded();
+      await expect(next).toBeInViewport({ ratio: 1 });
+      await expect(action).toBeInViewport({ ratio: 1 });
+      await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`works-pm-status-${width}.png`) });
+    }
+  });
+
   test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 1000 });
@@ -475,7 +502,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-metric="today-input"]')).toHaveText("—");
     await expect(works(page).locator('[data-metric="today-cache"]')).toHaveText("—");
     await expect(works(page).locator('[data-metric="today-output"]')).toHaveText("—");
-    await expect(works(page).locator('[data-metric="today-cost"], [data-metric="today-landed"]')).toHaveCount(0);
+    await expect(works(page).locator('[data-metric="today-cost"]')).toHaveCount(0);
+    await expect(works(page).locator('[data-metric="today-landed"]')).toHaveText("0");
     await expect(works(page).locator('[data-availability="today"]')).toContainText("No data");
     await expect(works(page).locator('[data-availability="fleet"]')).toContainText("No data");
     await expect(works(page).locator(".works-source-note")).toHaveCount(0);
@@ -753,7 +781,7 @@ test.describe("Works and Agents approved baseline", () => {
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
         await expect(surface.locator(".work-row")).toHaveCount(3);
         await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
-        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(4);
+        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
         await expect(surface.locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
       }
@@ -836,6 +864,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-detail-heading")).not.toContainText("Fixture model");
     await expect(roster(page).locator(".roster-saved-settings")).toHaveCount(0);
     await expect(roster(page).locator(".roster-detail")).not.toContainText("saved-manual-model");
+    await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00 UTC");
     await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringMatching(/Now.*#4777.*Current issue/), expect.stringContaining("Later slice"), expect.stringContaining("Earlier slice"),
@@ -1641,7 +1670,7 @@ async function installWorksAgentsBackend(page: Page) {
     let agents: any[] = [
       { window_id: "agent-two", session_id: "s-two", runtime_incarnation: 2, issue_number: 4001, is_pm: false },
       { window_id: "agent-one", session_id: "s-one", runtime_incarnation: 1, issue_number: 4777, is_pm: false },
-      { window_id: "pm-window", session_id: "s-pm", runtime_incarnation: 3, issue_number: null, is_pm: true },
+      { window_id: "pm-window", session_id: "s-pm", runtime_incarnation: 3, issue_number: null, is_pm: true, next_trigger: "Scan queue", user_action: "Confirm scope" },
     ];
     const sentMessages: any[] = [], rejectedRevisions: any[] = [];
     const rejectedScheduleRevisions: any[] = [];
@@ -1715,6 +1744,8 @@ async function installWorksAgentsBackend(page: Page) {
           windows.push(baseWindow("settings-window", { title: "Settings", preset: "settings", z_index: 101, surface_owner: message.surface_owner }));
           this.emit(workspace());
         }
+        if (message.kind === "load_landed_metric") this.emit({ kind: "landed_metric", project_key: projectKey,
+          request_id: message.request_id, count: 0, valid_for_ms: 120000 });
         if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto", works_preview_lines: worksPreviewLines });
         if (message.kind === "update_system_settings") {
           if (Number.isInteger(message.works_preview_lines) && message.works_preview_lines >= 3 && message.works_preview_lines <= 10) {

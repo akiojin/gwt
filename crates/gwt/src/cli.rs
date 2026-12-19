@@ -43,6 +43,7 @@ mod issue_spec;
 mod json_envelope;
 pub mod launch_packet;
 pub(crate) mod memory;
+mod mobile;
 pub mod open;
 pub mod operation_catalog;
 pub(crate) mod operation_warnings;
@@ -154,6 +155,7 @@ pub enum CliCommand {
     Plan(PlanCommand),
     Build(BuildCommand),
     Register(RegisterCommand),
+    MobileDisable,
     Update(UpdateCommand),
     PmAuthorization(pm_authorization::PmAuthorizationCommand),
     /// SPEC-3248 P8b: `verify.run` tool-generated verification records.
@@ -697,6 +699,11 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::MobileDisable => {
+            mobile::disable().map_err(SpecOpsError::Operation)?;
+            out.push_str("Mobile access disabled.\n");
+            0
+        }
         CliCommand::Update(UpdateCommand::SettingsStatus { project_root }) => {
             update::run_settings_status(env, project_root.as_deref(), &mut out)?
         }

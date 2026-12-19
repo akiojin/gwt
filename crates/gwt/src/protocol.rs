@@ -834,6 +834,10 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// Read the current project's bounded landed-PR observation.
+    LoadLandedMetric {
+        request_id: String,
+    },
     /// Issue #7643: delete one theme. The host closes the GitHub Issue as not
     /// planned, only when the number names a current theme; the screen
     /// confirms first.
@@ -2443,6 +2447,11 @@ pub struct LocalAgentActivityAgentView {
     pub is_pm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_task: Option<String>,
+    /// Present only with a fresh PM report. Without a trigger, action is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_action: Option<String>,
     /// Issue #7035 AC-1: an independent review window holds an Issues slot
     /// without a roster member, so the Agents surface lists it separately.
     #[serde(default)]
@@ -3013,6 +3022,12 @@ pub enum BackendEvent {
         /// SPEC #7347: every provider to list, in display order.
         #[serde(default)]
         providers: Vec<gwt_core::usage::UsageSourceDescriptor>,
+    },
+    LandedMetric {
+        project_key: String,
+        request_id: String,
+        count: Option<usize>,
+        valid_for_ms: u64,
     },
     RuntimeHealth {
         snapshot: RuntimeHealthSnapshotView,
@@ -4174,6 +4189,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
+        "landed_metric",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "runtime_health",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -4707,6 +4727,7 @@ impl BackendEvent {
             BackendEvent::AgentSwitch { .. } => "agent_switch",
             BackendEvent::AgentSwitchError { .. } => "agent_switch_error",
             BackendEvent::ProviderUsage { .. } => "provider_usage",
+            BackendEvent::LandedMetric { .. } => "landed_metric",
             BackendEvent::RuntimeHealth { .. } => "runtime_health",
             BackendEvent::TerminalOutput { .. } => "terminal_output",
             BackendEvent::TerminalPreview { .. } => "terminal_preview",

@@ -52,8 +52,8 @@ fn tray_event_loop_does_not_wait_for_project_bootstrap() {
         "project bootstrap must not block tray creation and the first native dispatch"
     );
     assert!(
-        !before_loop.contains("prepare_front_door_for_path("),
-        "managed hook preparation runs Git and must remain inside the bootstrap worker"
+        !MAIN_RS.contains("prepare_front_door_for_path("),
+        "GUI startup must leave its working directory untouched until launch"
     );
 }
 

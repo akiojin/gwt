@@ -153,7 +153,8 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
             | FrontendEvent::CheckKnowledgeRevision { .. } => AppEventPriority::Background,
             _ => AppEventPriority::Foreground,
         },
-        UserEvent::MobileInput(_)
+        UserEvent::MobileControl(..)
+        | UserEvent::MobileInput(_)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -2362,7 +2363,7 @@ pub struct AppRuntime {
     pub(crate) pending_startup_auto_resume_sessions: Vec<PendingStartupAutoResumeSession>,
     /// Issue #5379: a blocking worker holds the queued startup restores while
     /// it evaluates their Project admission off the GUI thread.
-    pub(crate) startup_auto_resume_admission_in_flight: bool,
+    pub(crate) startup_admission_session_ids: HashSet<String>,
     pub(crate) startup_auto_resume_ready_pending: bool,
     /// The startup restore drain phase, closed by the drain's tail.
     pub(crate) startup_restore_drain_phase: Option<gwt::perf::startup::PhaseTimer>,
@@ -5425,7 +5426,7 @@ impl AppRuntime {
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
             pending_startup_auto_resume_sessions: Vec::new(),
-            startup_auto_resume_admission_in_flight: false,
+            startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
             startup_restore_drain_phase: None,
             active_agent_sessions: HashMap::new(),
@@ -13668,6 +13669,9 @@ impl AppRuntime {
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)
             }
+            FrontendEvent::LoadLandedMetric { request_id } => {
+                self.landed_metric_events(context, request_id)
+            }
             FrontendEvent::GetProjectEnvironmentSet => {
                 self.project_environment_set_events(&client_id, &context.project_root, None)
             }
@@ -17166,7 +17170,7 @@ impl AppRuntime {
                 _ => None,
             });
         let mut pm_restart_retry = None;
-        let mut pm_unresumable_restart = None;
+        let mut pm_restore_retry = None;
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -17183,14 +17187,14 @@ impl AppRuntime {
                     state.pending_pm_launches.remove(&window_id);
                 }
                 pm_restart_retry = Some(Self::user_facing_launch_error_detail(detail));
-            } else if let Some(session_id) = self.release_unresumable_pm_registration(
+            } else if let Some(trigger) = self.pm_ensure_after_restore_refusal(
                 &context,
                 &window_id,
                 detail,
                 restore_refusal.as_ref(),
                 restore_feedback.as_ref(),
             ) {
-                pm_unresumable_restart = Some(session_id);
+                pm_restore_retry = Some(trigger);
             } else {
                 self.record_pm_launch_failure(&context, &window_id, detail);
             }
@@ -17629,11 +17633,8 @@ impl AppRuntime {
                 &context.tab_id,
                 pm::PmEnsureTrigger::RestartFallback(reason),
             ));
-        } else if let Some(session_id) = pm_unresumable_restart {
-            wizard_events.extend(self.ensure_pm_agent_for_tab(
-                &context.tab_id,
-                pm::PmEnsureTrigger::Restart(Some(session_id)),
-            ));
+        } else if let Some(trigger) = pm_restore_retry {
+            wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
         } else if pm_launch_failed {
             wizard_events.extend(self.pm_status_broadcast_events(&context));
         }

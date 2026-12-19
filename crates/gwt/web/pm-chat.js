@@ -25,6 +25,16 @@ function reportDisplayText(report) {
   return lines.join('\n');
 }
 
+// Only adapt diagnostics from the request-task protocol. Titles, history,
+// user input and transport keys are passed through unchanged.
+function themeError(message) {
+  if (typeof message !== 'string') return message;
+  return message.replace(/\bRequest task details\b/g, 'Theme details')
+    .replace(/\bRequest tasks\b/g, 'Themes')
+    .replace(/\brequest task\b/g, 'theme')
+    .replace(/\btask(?= (?:store|snapshot|changed)\b)/g, 'theme');
+}
+
 // One decision of the gwtd decision queue (Issue #7742), in the one shape
 // every surface that draws it reads: the Decide queue, this conversation and
 // the Home conversation. Options become numbered choices; a decision without
@@ -65,7 +75,13 @@ export function createPmWindowModel() {
   let paneResultSequence = 0;
   const requests = new Map();
   const validDecisions = decisions => Boolean(decisions) && Array.isArray(decisions.items)
-    && Number.isSafeInteger(decisions.waiting_count);
+    && Number.isSafeInteger(decisions.waiting_count) && decisions.waiting_count >= 0;
+  // Only accepted replies advance the display time, independently for each source.
+  function decisionSnapshot(previous, decisions) {
+    return validDecisions(decisions)
+      ? { decisions, decisionsUpdatedAt: Date.now(), decisionsStale: false }
+      : { decisionsStale: Boolean(previous.decisions) };
+  }
   const validVersion = version => version && typeof version.epoch === 'string' && version.epoch.length > 0
     && Number.isSafeInteger(version.revision) && version.revision > 0;
   function requestPmReports(windowId, resync = false) {
@@ -135,17 +151,19 @@ export function createPmWindowModel() {
         request.needsSnapshot = false;
         if (version?.epoch === event.version.epoch && version.revision === event.version.revision) return state;
         const taskOverview = event.current?.request_tasks;
-        const taskError = taskOverview?.state === 'error' ? taskOverview.message
-          : (!taskOverview ? event.error || 'Request tasks are unavailable. Reload this page to try again.' : null);
+        const taskError = taskOverview?.state === 'error' ? themeError(taskOverview.message)
+          : (!taskOverview ? event.error || 'Themes are unavailable. Reload this page to try again.' : null);
         // A Current-card failure fences only that card; saved reports still apply (#6950).
         const currentFailed = Boolean(event.error || event.current_error);
         next = { ...next, reportsVersion: event.version, error: event.error || event.current_error || null, loaded: true,
           requestTasks: taskError ? previous.requestTasks : (taskOverview || null),
           requestTasksError: taskError,
+          tasksUpdatedAt: taskError ? previous.tasksUpdatedAt : Date.now(),
+          currentUpdatedAt: currentFailed ? previous.currentUpdatedAt : event.current ? Date.now() : null,
           current: currentFailed ? previous.current : (event.current || null),
           // The gwtd decision queue (Issue #7742). An unreadable queue sends
           // none: the last applied queue stays.
-          decisions: validDecisions(event.decisions) ? event.decisions : previous.decisions,
+          ...decisionSnapshot(previous, event.decisions),
           reports: event.error || !reportsSent ? previous.reports : event.reports.map(report => ({ ...report,
             content: report.structured ? { type: 'text', body: reportDisplayText(report) }
               : { type: 'markdown', body: report.body || '', body_html: report.body_html || '' },
@@ -162,7 +180,7 @@ export function createPmWindowModel() {
         // A refusal carries the current queue too (a decision answered
         // elsewhere first is no longer in it), so it applies either way.
         next = { ...next,
-          decisions: validDecisions(event.decisions) ? event.decisions : previous.decisions,
+          ...decisionSnapshot(previous, event.decisions),
           decisionRequest: { ...request, status: event.ok ? 'ok' : 'failed',
             error: event.ok ? null : event.error || 'The decision queue refused the request.' } };
       } else if (event.kind === 'pm_request_task') {
@@ -175,7 +193,7 @@ export function createPmWindowModel() {
             && Number.isSafeInteger(result.receipt.revision) && result.receipt.revision > mutation.revision;
           if (!recorded && result?.state !== 'error') return state;
           next = { ...next, taskMutation: { ...mutation, status: recorded ? 'recorded' : 'error',
-            error: recorded ? null : result.message || 'The task change was not confirmed. Reload details before trying again.' },
+            error: recorded ? null : themeError(result.message) || 'The theme change was not confirmed. Reload details before trying again.' },
             taskDetail: selected?.key === mutation.key ? { ...selected, stale: true } : selected };
           return { ...state, windows: { ...state.windows, [event.id]: { ...next, revision: next.revision + 1 } }, changedWindowId: event.id };
         }
@@ -186,14 +204,14 @@ export function createPmWindowModel() {
           if (!Number.isSafeInteger(result.revision)
             || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0)) {
             next = { ...next, taskDetail: { ...selected, status: 'error', stale: true,
-              error: 'The task changed during this read. Reload details to get the current snapshot.' } };
+              error: 'The theme changed during this read. Reload details to get the current snapshot.' } };
           } else {
             next = { ...next, taskDetail: { ...selected, status: 'ready', stale: false,
-              revision: result.revision, data: result.detail, error: null } };
+              updatedAt: Date.now(), revision: result.revision, data: result.detail, error: null } };
           }
         } else if (result?.state === 'error') {
           next = { ...next, taskDetail: { ...selected, status: 'error', stale: Boolean(selected.data),
-            error: result.message || 'Task details could not be read. Reload details to try again.' } };
+            error: themeError(result.message) || 'Theme details could not be read. Reload details to try again.' } };
         } else return state;
       } else if (event.kind === 'pm_conversation') {
         // The host already resolved the session's native record and drops reads
@@ -294,7 +312,7 @@ export function createPmWindowModel() {
     const previous = model.read().windows[windowId], request = previous?.decisionRequest;
     if (request?.status !== 'pending' || (requestId !== null && requestId !== request.requestId)) return false;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
-      decisionRequest: { ...request, status: 'failed', error },
+      decisionRequest: { ...request, status: 'failed', error, unconfirmed: true },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
     return true;
   }
@@ -314,7 +332,7 @@ export function createPmWindowModel() {
     const retained = previous.taskDetail?.key === key ? previous.taskDetail : null;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
       taskDetail: key === null ? null : { key, title: task?.title || retained?.title, requestId, status: 'loading', data: retained?.data || null,
-        revision: retained?.revision ?? null, stale: Boolean(retained?.stale), error: null },
+        updatedAt: retained?.updatedAt, revision: retained?.revision ?? null, stale: Boolean(retained?.stale), error: null },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
     return key === null ? null : { kind: 'load_pm_request_task', id: windowId, request_id: requestId, task_key: key };
   }
@@ -359,7 +377,7 @@ export function createPmWindowModel() {
     const previous = model.read().windows[windowId], mutation = previous?.taskMutation;
     if (mutation?.status !== 'pending' || mutation.requestId !== requestId) return;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
-      taskMutation: { ...mutation, status: 'error', error: 'The task change was not confirmed. Reconnect, then reload details before trying again.' },
+      taskMutation: { ...mutation, status: 'error', error: 'The theme change was not confirmed. Reconnect, then reload details before trying again.' },
       taskDetail: previous.taskDetail?.key === mutation.key ? { ...previous.taskDetail, stale: true } : previous.taskDetail,
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }
@@ -414,7 +432,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   const decideButton = element('button', '', 'Decide');
   const progressButton = element('button', '', 'Progress');
   const chatButton = element('button', '', 'Chat');
-  const tasksButton = element('button', '', 'Tasks');
+  const tasksButton = element('button', '', 'Themes');
   const reportsButton = element('button', '', 'Reports');
   const logButton = element('button', '', 'Execution log');
   homeButton.type = decideButton.type = progressButton.type = chatButton.type = tasksButton.type
@@ -489,19 +507,19 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   targetNotice.hidden = true;
   chatBody.append(chatActions, chatNotice, targetNotice, chatLog, composer);
   const tasksBody = element('section', 'pm-chat__tasks');
-  tasksBody.setAttribute('aria-label', 'Request tasks');
+  tasksBody.setAttribute('aria-label', 'Themes');
   const tasksHeader = element('div', 'pm-chat__history-header');
   const completedButton = element('button', '', 'Include completed');
   completedButton.type = 'button';
   completedButton.setAttribute('aria-pressed', 'false');
-  tasksHeader.append(element('h2', '', 'Tasks'), completedButton);
+  tasksHeader.append(element('h2', '', 'Themes'), completedButton);
   const tasksNotice = element('p', 'pm-chat__notice');
   tasksNotice.setAttribute('role', 'status');
   const taskList = element('div', 'pm-chat__task-list');
   const taskDetail = element('section', 'pm-chat__task-detail');
-  taskDetail.setAttribute('aria-label', 'Selected task details');
+  taskDetail.setAttribute('aria-label', 'Selected theme details');
   taskDetail.hidden = true;
-  const detailHeading = element('h3', '', 'Selected task details');
+  const detailHeading = element('h3', '', 'Selected theme details');
   detailHeading.tabIndex = -1;
   const detailActions = element('div', 'pm-chat__toolbar');
   const reloadDetail = element('button', '', 'Reload details');
@@ -512,14 +530,14 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   detailNotice.setAttribute('aria-live', 'polite');
   const detailContent = element('div', '');
   const mutationControls = element('div', 'pm-chat__task-cancel');
-  const mutationLabel = element('label', '', 'Reason for this task change');
+  const mutationLabel = element('label', '', 'Reason for this theme change');
   const mutationReason = element('textarea', 'pm-chat__task-cancel-reason');
-  mutationReason.setAttribute('aria-label', 'Reason for this task change');
+  mutationReason.setAttribute('aria-label', 'Reason for this theme change');
   mutationReason.maxLength = 1000;
   mutationReason.rows = 2;
   mutationLabel.append(mutationReason);
-  const cancelTask = element('button', '', 'Cancel task');
-  const reopenTask = element('button', '', 'Reopen task');
+  const cancelTask = element('button', '', 'Cancel theme');
+  const reopenTask = element('button', '', 'Reopen theme');
   cancelTask.type = reopenTask.type = 'button';
   const mutationStatus = element('p', 'pm-chat__task-cancel-status');
   mutationStatus.setAttribute('aria-live', 'polite');
@@ -665,6 +683,8 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function renderHome(state, decisions) {
     const overview = state?.requestTasks ?? null;
     taskHome.receive({ overview, decisionsWaiting: decisions.waiting,
+      loaded: Boolean(state?.loaded), tasksUpdatedAt: state?.tasksUpdatedAt,
+      staleDecisionsAt: state?.decisionsStale ? state.decisionsUpdatedAt : null,
       stale: Boolean(state?.requestTasksError) && overview !== null });
   }
   // Progress reads the same snapshot: the request-task overview plus the
@@ -676,6 +696,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       loaded: Boolean(state?.loaded),
       overview: state?.requestTasks ?? null,
       error: state?.requestTasksError ?? null,
+      tasksUpdatedAt: state?.tasksUpdatedAt,
       activeWindows: facts ? (facts.active_windows || []).map(item => ({
         issueNumber: item.issue_number ?? null,
         title: item.title || null,
@@ -686,7 +707,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function receiveHumanAttention(count) {
     if (disposed) return;
     humanAttention = Number.isFinite(count) ? count : null;
-    renderCurrent(latestState?.current);
+    renderCurrent(latestState);
   }
   // Decide lists the gwtd decision queue in the order the backend returns
   // it (newest first, deferred decisions at the tail). Typed options become
@@ -717,11 +738,18 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     // can name the decision's identifier; the surfaces say what happened and
     // the next step instead.
     if (request.status !== 'ok') {
-      if (!items.some(item => item.id === request.decisionId)) {
+      const stillListed = items.some(item => item.id === request.decisionId);
+      if (request.unconfirmed) {
+        const message = 'Delivery was not confirmed. The decision may have changed. Reload the project before trying again.';
+        if (stillListed) decisionSendError = { id: request.decisionId, message };
+        else deferNotice = { id: null, message };
+        return null;
+      }
+      if (!stillListed) {
         decisionSendError = null;
         deferNotice = { id: null, message: request.action === 'defer'
-          ? 'This decision was already settled elsewhere. Nothing was deferred.'
-          : 'This decision was already settled elsewhere. Your answer was not recorded.' };
+          ? 'This decision was already settled elsewhere. Nothing was deferred. No further action is needed.'
+          : 'This decision was already settled elsewhere. Your answer was not recorded. No further action is needed.' };
         return null;
       }
       decisionSendError = { id: request.decisionId, message: request.action === 'defer'
@@ -787,8 +815,11 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function renderDecisions(state, { items, answered, waiting }) {
     taskDecisions.receive({
       loaded: Boolean(state?.loaded),
-      error: state?.error ?? null,
+      error: state?.error ? (items.length
+        ? 'Decisions could not be refreshed. Reload the project before answering.'
+        : 'The current list is unavailable. Reload the project to check for decisions.') : null,
       decisions: items,
+      staleDecisionsAt: state?.decisionsStale ? state.decisionsUpdatedAt : null,
       waiting,
       sending: pendingDecision != null,
       pendingId: pendingDecision?.action === 'answer' ? pendingDecision.id : null,
@@ -809,7 +840,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       // keep the decision actionable and say why on its card.
       draftAnswer = null;
       decisionSendError = { id: item.id,
-        message: 'The answer could not be sent. Reconnect, then try again.' };
+        message: 'The answer could not be sent. The decision may still be waiting. Check the connection and try again.' };
     }
     renderDecisionSurfaces(latestState);
     syncComposer();
@@ -848,7 +879,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     deferFromChat = fromChat;
     if (onDeferDecision(item.id) === false) {
       decisionSendError = { id: item.id,
-        message: 'The decision could not be deferred. Reconnect, then try again.' };
+        message: 'The request could not be sent. The decision was not deferred. Check the connection and try again.' };
     }
     renderDecisionSurfaces(latestState);
   }
@@ -931,6 +962,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
         row = decisionMessage(item);
         chatDecisionRows.set(item.id, row);
       }
+      row.toggleAttribute('data-decision-waiting', !answered[item.id]);
       const meta = answered[item.id] ? 'Decision answered' : item.deferred ? 'Decision waiting · Deferred' : 'Decision waiting';
       if (row.firstChild.textContent !== meta) row.firstChild.textContent = meta;
       const lines = decisionMessageLines(item);
@@ -989,9 +1021,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
           row.dataset.digest = digest;
           row.classList.toggle('pm-chat__task--child', !!task.parent_key);
           const title = element('h3', '', task.title);
-          const meta = element('p', 'pm-chat__task-meta', `${labels[task.status] || 'Unknown'} · ${task.assignee || 'Unassigned'}`);
+          const meta = element('p', 'pm-chat__task-meta', [labels[task.status], task.assignee || 'Unassigned'].filter(Boolean).join(' · '));
           const fields = [title, meta];
-          const detail = element('button', 'pm-chat__task-detail-button', 'View task details');
+          const detail = element('button', 'pm-chat__task-detail-button', 'View theme details');
           detail.type = 'button';
           detail.addEventListener('click', () => { if (!disposed) onTaskDetail(task.key); });
           fields.push(detail);
@@ -1048,10 +1080,10 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     }
     const pending = overview?.pending_intake || 0;
     const summary = overview?.state === 'ready'
-      ? `${visible.length} of ${overview.total} recorded tasks shown${overview.total > rows.length ? ' (preview limited to 50; unfinished first)' : ''}. ${pending} request${pending === 1 ? '' : 's'} await classification.${!visible.length ? ' No unfinished tasks in this preview.' : ''}`
-      : overview?.state === 'absent' ? 'No request tasks have been recorded yet.' : 'Loading request tasks…';
+      ? `${visible.length} of ${overview.total} recorded themes shown${overview.total > rows.length ? ' (preview limited to 50; unfinished first)' : ''}. ${pending} request${pending === 1 ? '' : 's'} await classification.${!visible.length ? ' No unfinished themes in this preview.' : ''}`
+      : overview?.state === 'absent' ? 'No themes have been recorded yet.' : 'Loading themes…';
     const noticeText = error
-      ? `Task data could not be refreshed.${overview ? ` Showing the last confirmed list. Last confirmed summary (stale): ${summary}` : ''} ${error} Reopen Tasks after the store is recovered.`
+      ? `Theme data could not be refreshed.${overview ? ` Showing the last confirmed list. Last updated: ${new Date(state.tasksUpdatedAt).toLocaleString()}. Last confirmed summary (stale): ${summary}` : ''} ${error} Reopen Themes after the store is recovered.`
       : summary;
     if (tasksNotice.textContent !== noticeText) tasksNotice.textContent = noticeText;
   }
@@ -1061,11 +1093,11 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     const changedKey = selected.key !== selectedDetailKey;
     if (changedKey) mutationReason.value = '';
     selectedDetailKey = selected.key;
-    detailHeading.textContent = selected.title || 'Selected task details';
+    detailHeading.textContent = selected.title || 'Selected theme details';
     // Retain keyboard focus while the read is pending.
     reloadDetail.setAttribute('aria-disabled', String(selected.status === 'loading'));
-    detailNotice.textContent = [selected.status === 'loading' ? 'Loading task details…' : '',
-      selected.stale ? 'Showing the last confirmed detail (stale). Reload details after recovering the task store.' : '',
+    detailNotice.textContent = [selected.status === 'loading' ? 'Loading theme details…' : '',
+      selected.stale ? `Showing the last confirmed detail (stale). Last updated: ${new Date(selected.updatedAt).toLocaleString()}. Reload details after recovering the theme store.` : '',
       selected.error || '', selected.data ? `Selected snapshot revision ${selected.revision}. Text below is a bounded preview.` : ''].filter(Boolean).join(' ');
     if (detailData !== selected.data) {
       detailData = selected.data;
@@ -1076,7 +1108,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       const data = selected.data;
       if (data) {
         nodes.push(element('h4', '', 'Original request'), data.original ? paragraph(data.original)
-          : element('p', '', 'The original request is missing from saved task data.'),
+          : element('p', '', 'The original request is missing from saved theme data.'),
         element('h4', '', 'Purpose'), paragraph(data.purpose));
         const list = (title, values, total, label) => {
           const items = element('ol', '');
@@ -1086,7 +1118,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
         list('Completion criteria', data.completion_conditions, data.completion_condition_total, 'completion criteria');
         list('Completion evidence', data.evidence, data.evidence_total, 'evidence references');
         nodes.push(element('h4', '', 'Recent recorded changes'),
-          element('p', 'pm-chat__task-meta', `Showing ${data.history.length} of ${data.history_total} recorded changes, newest first. Only changes with a saved task delta are included.`));
+          element('p', 'pm-chat__task-meta', `Showing ${data.history.length} of ${data.history_total} recorded changes, newest first. Only changes with a saved theme delta are included.`));
         for (const change of data.history) {
           nodes.push(element('p', 'pm-chat__task-meta', `Revision ${change.revision} · ${change.action} · ${change.actor_kind} · ${text(change.actor_id)} · ${change.at}`), paragraph(change.reason));
         }
@@ -1109,11 +1141,11 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     reopenTask.setAttribute('aria-disabled', String(!reopenable || disabled));
     mutationReason.readOnly = mutation?.status === 'pending';
     mutationStatus.textContent = mutation?.status === 'pending'
-      ? (current ? (mutation.action === 'reopen' ? 'Reopening task…' : 'Saving cancellation…')
-        : 'Another task change is awaiting confirmation. Reconnect and reload its details if confirmation does not arrive.')
+      ? (current ? (mutation.action === 'reopen' ? 'Reopening theme…' : 'Saving cancellation…')
+        : 'Another theme change is awaiting confirmation. Reconnect and reload its details if confirmation does not arrive.')
       : current?.status === 'recorded' ? (current.action === 'reopen' ? 'Reopen recorded. This action requests a fresh PM review.'
-        : `Cancellation recorded.${selected?.data?.status === 'cancelled' && !selected.stale ? ' This task is cancelled.' : ' Reload details to see the current state.'}`)
-      : current?.error || (selected?.data?.status === 'cancelled' ? 'This task is cancelled.' : '');
+        : `Cancellation recorded.${selected?.data?.status === 'cancelled' && !selected.stale ? ' This theme is cancelled.' : ' Reload details to see the current state.'}`)
+      : current?.error || (selected?.data?.status === 'cancelled' ? 'This theme is cancelled.' : '');
   }
   function renderChat(conversation) {
     const nextDigest = JSON.stringify(conversation);
@@ -1208,47 +1240,52 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     submitDraft(event);
   }
-  function renderCurrent(current) {
-    const nextDigest = JSON.stringify(current ? [current.status, current.facts, current.stale_minutes, humanAttention] : null);
+  function renderCurrent(state) {
+    const current = state?.current;
+    const staleAt = state?.error && state.currentUpdatedAt;
+    const nextDigest = JSON.stringify(current ? [current.status, current.facts, current.stale_minutes, staleAt, humanAttention] : null);
     if (currentDigest === nextDigest) return;
     currentDigest = nextDigest;
     const authored = element('section', 'pm-chat__current-authored');
     authored.setAttribute('aria-label', 'PM notes');
     authored.append(element('h3', '', 'PM notes'));
-    const time = value => {
-      const node = element('time', '', value ? new Date(value).toLocaleString() : 'Unknown');
+    const appendTime = (parent, label, value) => {
+      if (!value || !Number.isFinite(Date.parse(value))) return;
+      const node = element('time', '', new Date(value).toLocaleString());
       node.title = node.textContent;
-      if (value) node.setAttribute('datetime', value);
-      return node;
+      node.setAttribute('datetime', value);
+      parent.append(label, node);
     };
     const status = current?.status;
     const working = status?.items.filter(item => item.kind !== 'waiting').length || 0;
     const waiting = status?.items.filter(item => item.kind === 'waiting').length || 0;
     const heading = element('span', 'pm-chat__current-heading');
-    heading.append(element('strong', '', 'PM status'), element('span', '', `${working} working · ${waiting} waiting`));
+    heading.append(element('strong', '', 'PM status'), element('span', '', status ? `${working} working · ${waiting} waiting` : 'Status unavailable'));
     const next = element('span', 'pm-chat__current-next');
     const trigger = element('span', '', status ? `Next: ${status.next_trigger}` : 'No current status reported yet.');
     trigger.title = trigger.textContent;
     next.append(trigger);
     if (status) next.append(element('span', '', ` · User action: ${status.user_action ? 'Requested' : 'None'}`));
-    const meta = element('span', 'pm-chat__current-meta', 'Updated: ');
-    meta.append(time(status?.updated_at));
+    const meta = element('span', 'pm-chat__current-meta');
+    appendTime(meta, 'Updated: ', status?.updated_at);
     if (current?.stale_minutes != null) {
-      meta.append(element('span', 'pm-chat__current-stale', ` · PM has not updated for ${current.stale_minutes} minutes`));
+      meta.append(element('span', 'pm-chat__current-stale', `${meta.textContent ? ' · ' : ''}PM has not updated for ${current.stale_minutes} minutes`));
     }
-    currentSummary.replaceChildren(heading, next, meta);
+    if (staleAt) meta.append(element('span', 'pm-chat__current-stale', ` · Refresh failed. Last updated: ${new Date(staleAt).toLocaleString()}`));
+    currentSummary.replaceChildren(heading, next);
+    if (meta.textContent) currentSummary.append(meta);
     if (status) {
       const items = element('ul', '');
       for (const item of status.items) {
-        const row = element('li', '', `${item.kind === 'waiting' ? 'Waiting' : 'Working'}: ${item.text} — Started `);
-        row.append(time(item.started_at));
+        const row = element('li', '', `${item.kind === 'waiting' ? 'Waiting' : 'Working'}: ${item.text}`);
+        appendTime(row, ' — Started ', item.started_at);
         items.append(row);
       }
       authored.append(items, element('p', '', `Next: ${status.next_trigger}`),
         element('p', '', `User action: ${status.user_action || 'None'}`));
-      const updated = element('p', 'pm-chat__current-meta', 'Updated: ');
-      updated.append(time(status.updated_at));
-      authored.append(updated);
+      const updated = element('p', 'pm-chat__current-meta');
+      appendTime(updated, 'Updated: ', status.updated_at);
+      if (updated.textContent) authored.append(updated);
       if (current.stale_minutes != null) {
         const stale = element('p', 'pm-chat__current-stale', `PM has not updated for ${current.stale_minutes} minutes`);
         stale.setAttribute('role', 'status');
@@ -1261,24 +1298,35 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     const facts = current?.facts;
     if (!facts) automatic.append(element('p', '', 'Loading Issues facts…'));
     else {
-      const issueLabel = issue => `${issue.issue_number ? `#${issue.issue_number}` : 'Unassigned issue'} ${issue.title || 'Unknown title'}`;
-      automatic.append(element('p', 'pm-chat__current-meta', `Issues: ${facts.source === 'daemon' ? 'Connected' : facts.source === 'degraded_cache' ? 'Cached (Issues disconnected)' : 'Unavailable'}`));
-      if (facts.error) automatic.append(element('p', 'pm-chat__current-stale', facts.error));
-      const windows = element('ul', '');
-      for (const item of facts.active_windows || []) {
-        const row = element('li', '', `${issueLabel(item)} — Last activity `);
-        row.append(time(item.last_activity_at));
-        windows.append(row);
+      const issueLabel = issue => [issue.issue_number ? `#${issue.issue_number}` : '', issue.title].filter(Boolean).join(' ');
+      const fact = text => automatic.append(element('p', '', text));
+      if (facts.source === 'daemon' || facts.source === 'degraded_cache') {
+        automatic.append(element('p', 'pm-chat__current-meta', facts.source === 'daemon'
+          ? 'Issues: Connected' : 'Issues: Cached (Issues disconnected)'));
       }
-      automatic.append(element('p', '', `Active windows: ${(facts.active_windows || []).length}${facts.inventory_incomplete ? ' (incomplete observation)' : ''}`), windows,
-        element('p', '', `Queue head: ${facts.queue_head ? issueLabel(facts.queue_head) : facts.source === 'unavailable' ? 'Unknown' : 'None'}`),
-        element('p', '', `needs_human: ${humanAttention ?? 'Unknown'}`),
-        element('p', '', `Release: ${facts.release ? `#${facts.release.number} ${facts.release.title}` : facts.release_observed_at ? 'No active PR' : 'Unknown'}`),
-        element('p', '', `Pending update: ${facts.pending_update ? `v${facts.pending_update}` : facts.update_known ? 'None' : 'Unknown'}`));
+      if (facts.error) automatic.append(element('p', 'pm-chat__current-stale', facts.error));
+      const windows = facts.active_windows;
+      if (Array.isArray(windows) && (windows.length || (facts.source === 'daemon' && !facts.inventory_incomplete))) {
+        fact(`Active windows: ${windows.length}${facts.inventory_incomplete ? ' (partial list)' : ''}`);
+        const list = element('ul', '');
+        for (const item of windows) {
+          const row = element('li', '', issueLabel(item) || 'Agent window');
+          appendTime(row, ' — Last activity ', item.last_activity_at);
+          list.append(row);
+        }
+        if (windows.length) automatic.append(list);
+      }
+      if (facts.queue_head) fact(`Queue head: ${issueLabel(facts.queue_head) || 'Untitled issue'}`);
+      else if (facts.source === 'daemon' || facts.source === 'degraded_cache') fact('Queue head: None');
+      if (humanAttention != null) fact(`Needs your attention: ${humanAttention}`);
+      if (facts.release) fact(`Release: #${facts.release.number} ${facts.release.title}`);
+      else if (facts.release_observed_at) fact('Release: No active PR');
+      if (facts.pending_update) fact(`Pending update: v${facts.pending_update}`);
+      else if (facts.update_known) fact('Pending update: None');
       if (facts.release_observed_at) {
-        const observed = element('p', 'pm-chat__current-meta', 'Release PR observed: ');
-        observed.append(time(facts.release_observed_at));
-        automatic.append(observed);
+        const observed = element('p', 'pm-chat__current-meta');
+        appendTime(observed, 'Release PR observed: ', facts.release_observed_at);
+        if (observed.textContent) automatic.append(observed);
       }
     }
     currentContent.replaceChildren(authored, automatic);
@@ -1294,7 +1342,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     renderChat(state.conversation);
     renderComposer(state.chatSend);
     if (transcript.childElementCount) rememberScroll();
-    renderCurrent(state.current);
+    renderCurrent(state);
     publishReviewAttention(state.current?.facts);
     // Decisions are drawn only by Decide and the conversation (T-023); the
     // gwtd decision queue is their source, not these reports (Issue #7742).
@@ -1329,7 +1377,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
             }
           }
         });
-        header.append(element('span', '', qa ? 'Q&A' : report.kind), time, copy);
+        header.append(element('span', '', kindLabels[report.kind] || 'Report'), time, copy);
         row.append(header);
         const content = renderUiContent(document, report.content, 'pm-chat__text');
         if (qa) {

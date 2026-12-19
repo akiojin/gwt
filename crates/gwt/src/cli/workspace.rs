@@ -3671,6 +3671,9 @@ fn apply_session_bound_workspace_ensure_transition(
                     },
                 )?;
                 if materialize_worktree_anchor {
+                    // Carry the verified owner into the locked publication. A
+                    // replayed path alone cannot undo a previous detachment.
+                    event.owner.clone_from(&item.owner);
                     event.execution_container = Some(WorkspaceExecutionContainerRef {
                         branch: Some(recovery.branch_identity.clone()),
                         worktree_path: Some(recovery.worktree_identity.clone()),
@@ -9738,6 +9741,15 @@ pub(crate) mod tests {
 
     #[test]
     fn workspace_ensure_and_update_use_successor_of_discarded_work() {
+        verify_successor_anchor(false);
+    }
+
+    #[test]
+    fn issue_8121_bound_successor_reclaims_its_previously_detached_anchor() {
+        verify_successor_anchor(true);
+    }
+
+    fn verify_successor_anchor(detached: bool) {
         use sha2::Digest;
         let _guard = env_guard();
         let gwt_home = tempfile::tempdir().expect("gwt home");
@@ -9778,11 +9790,26 @@ pub(crate) mod tests {
         start.owner = predecessor.owner.clone();
         start.execution_container = predecessor.execution_containers.first().cloned();
         // Cross-host legacy snapshots may retain only the branch identity.
-        start.execution_container.as_mut().unwrap().worktree_path = None;
+        let original = start.execution_container.clone().unwrap();
+        start.execution_container.as_mut().unwrap().worktree_path =
+            detached.then(|| project_root.join(".intake-271"));
         start.related_work_item_id = Some(predecessor_id.clone());
         start.agent_session_id = Some(session_id.to_string());
         start.agent_id = Some("codex".to_string());
         record_recovery_work_event(&project_root, &worktree, start);
+        if detached {
+            let path = gwt_workspace_work_items_path_for_repo_path(&project_root)
+                .with_extension("detachments.json");
+            std::fs::write(
+                path,
+                serde_json::to_vec(&serde_json::json!({
+                    (successor_id.clone()): [original],
+                    "other": [original]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
         let input = WorkspaceEnsureInput {
             agent_session: session_id.to_string(),
             title_summary: "Resume successor Work".to_string(),
@@ -9841,7 +9868,24 @@ pub(crate) mod tests {
             .iter()
             .find(|work| work.id == successor_id)
             .unwrap();
-        let mut container = successor.execution_containers[0].clone();
+        if detached {
+            let path = gwt_workspace_work_items_path_for_repo_path(&project_root)
+                .with_extension("detachments.json");
+            let records: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert!(
+                records.get(&successor_id).is_none(),
+                "stale detachment masked a validated assignment"
+            );
+            assert_eq!(records["other"].as_array().unwrap().len(), 1);
+            assert!(successor.execution_containers.contains(&original));
+        }
+        let mut container = successor
+            .execution_containers
+            .iter()
+            .find(|candidate| candidate.worktree_path == original.worktree_path)
+            .expect("the assigned checkout must survive reload")
+            .clone();
         assert_eq!(
             container.worktree_path.as_deref(),
             Some(dunce::canonicalize(&worktree).unwrap().as_path())

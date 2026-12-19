@@ -238,13 +238,16 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail-heading").textContent, /GPT-6/);
   assert.equal(f.surface.element.querySelector(".roster-saved-settings"), null, "no saved tool, model or reasoning is shown for a member");
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: — · Tool: — · Recorded model: —");
+  const started = root => root.querySelector(".roster-current-start")?.textContent;
+  assert.equal(started(f.surface.element), "Started: —");
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id !== "m1" ? member : { ...member,
     saved_manual_profile: { agent_id: "codex", model: "saved-model", reasoning: "high", runtime_target: "Docker", docker_service: "worker", skip_permissions: false },
     saved_manual_revision: `manual-profile-v1:${"a".repeat(64)}`,
-    history: [...member.history, { session_id: "s1", role: "implementation", name: "Launch author", provider: "codex", model: "launch-model" }],
+    history: [...member.history, { session_id: "s1", started_at: "2026-10-23T09:15:00+09:00", role: "implementation", name: "Launch author", provider: "codex", model: "launch-model" }],
   }) })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+  assert.equal(started(f.surface.element), "Started: 2026-10-23 00:15 UTC");
   assert.equal(f.surface.element.querySelector('.roster-current-role').textContent, 'Role: Implementation');
   assert.deepEqual([...f.surface.element.querySelectorAll('.roster-history-role')].map(node => node.textContent), ['Role: —', 'Role: Project Manager']);
   const history = [...f.surface.element.querySelectorAll(".roster-history li")];
@@ -260,6 +263,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
     "Recorded name: — · Tool: — · Recorded model: —", "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
   ]);
   const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
+  assert.equal(started(preview), started(f.surface.element));
   assert.equal(preview.querySelector(".roster-current-config").textContent, f.surface.element.querySelector(".roster-current-config").textContent);
   assert.deepEqual([...preview.querySelectorAll(".roster-history-config")].map(node => node.textContent), [...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent));
   assert.equal(f.surface.selectMember("m2"), true);

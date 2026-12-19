@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on: []
@@ -979,6 +979,9 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 - AC-130: ユーザーシナリオ: 同じSource Session/incarnation/process/statusのStop A/Bが重なっても、古いAのdecision/output completionが後続BのSession/runtimeを変更しない。decision済みでも未出力のBをNormal完了と扱わず、実出力成功した本人の観測だけを記録する。historical timestamp/outcomeは別の履歴pairとして保持する。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」。元は ID なし、転記時に付番）
 - AC-131: 成功基準: 既hook_contractsのissue_3165_stop_completion_選択ケース、必要最小追加negative、既Session/runtime/agent-switch guard、正規base後のfull canonical/実headed/CIがPASS。plan/tasksへ対象SHAとrawを保存し、旧expected FAILは消去しない。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」。元は ID なし、転記時に付番）
 - AC-132: 受け入れシナリオは、Open のキャッシュと Closed のリモート、永続 launch がない稼働観測、Issue #7536 の外部確認待ちの回帰とする。（原典「Issue #7569 — Closed Issue の起動前照合と停止診断」。元は ID なし、転記時に付番）
+- AC-8121a: 終了済み担当と異なる Session の後続窓は、起動直後に Idle と観測しても旧担当の終了を根拠に閉じない。起動確定前後の双方で保護する。
+- AC-8121b: 実行台帳の担当 worktree が判明していれば、その照合で全 worktree を列挙しない。担当パスのない記録でも、同一 worktree の手動 Session を見落とさない。
+- AC-8121: 入れ子の bare リポジトリで一意の実行台帳を照合する。起動済みの担当が Blocked で終了し、子プロセスの終了も確認できたら、待機理由を保ったまま枠を返す。生存、不明、後続の起動は保護する。台帳のない旧形式の記録は、子の識別情報がなく、現在の同一 PID の開始が最終更新より後で、直下の子もない場合に限り、無関係な席の回収を妨げない。
 - AC-133: 受け入れシナリオは、永続 launch が消えた後に古い Open キャッシュ行と物理ランタイムが残る場合。回収した次の状態で occupied_slot_count が減り、working_without_active_row が空になる。リリース後の実機確認は Issue #7584 の AC-4 として PM が記録する。（原典「Issue #7584 — クローズ・精算済みのネイティブ稼働枠」。元は ID なし、転記時に付番）
 - AC-134: 受け入れシナリオは、検証 admission が deferred となり、過去の待機期限を過ぎた launch が再申告したとき、応答と `issue.monitor.status` が待機無効について一致すること。期限が有効な launch の待機と既存の clear / invalidation を回帰検証する。（原典「Issue #7365 — 待機上限を過ぎた再申告」。元は ID なし、転記時に付番）
 - AC-135: Windows の共有 HOME テストで暗色・明色とも起動順 [43, 45, 43] を観測する。共有上限と明示停止後の hold の検証を維持する。（原典「Issue #8088 — 起動前の delivery claim 拒否」。元は ID なし、転記時に付番）

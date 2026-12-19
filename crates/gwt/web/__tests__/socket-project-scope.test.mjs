@@ -517,6 +517,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     updateThemeConnection: connected => themeConnections.push(connected),
     knowledgeBridgeStateMap: knowledge.knowledgeBridgeStateMap,
     resyncKnowledge: knowledge.resyncKnowledge,
+    landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
     tuningController: { disconnectTuning() {} },
     handleLaunchWizardTransportChange() {}, branchListStateMap: new Map(),

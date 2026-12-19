@@ -105,6 +105,7 @@ futures-util.workspace = true
 dunce.workspace = true
 dirs.workspace = true
 time = { workspace = true, features = ["parsing"] }
+jiff = "1.1.1"
 semver.workspace = true
 toml.workspace = true
 which.workspace = true
@@ -193,6 +194,7 @@ gtk = "0.19"
 test-gh-guard = ["dep:ctor", "gwt-core/test-support"]
 
 [dev-dependencies]
+gwt-skills = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 # SPEC-3016 FR-003: shared test helpers live in gwt-core::test_support; the

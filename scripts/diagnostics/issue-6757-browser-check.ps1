@@ -126,7 +126,7 @@ try {
         $savedRunner[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $runner[$key])
     }
-    & node $cli test update-modal.spec.ts --grep "up_to_date removes" --config crates/gwt/playwright/playwright.config.ts --workers=1 --retries=0 --headed --output "$checkHome/playwright" @PlaywrightArguments
+    & node $cli test update-modal.spec.ts --grep "up_to_date removes" --config crates/gwt/playwright/playwright.config.ts --workers=1 --retries=0 --output "$checkHome/playwright" @PlaywrightArguments
     $exitCode = $LASTEXITCODE
 } finally {
     foreach ($key in $savedRunner.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunner[$key]) }

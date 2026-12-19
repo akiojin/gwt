@@ -66,7 +66,7 @@ async function setPreference(enabled: boolean, approvalId: string): Promise<void
     .toMatch(new RegExp(`^auto_apply_updates\\s*=\\s*${enabled}\\s*$`, "m"));
 }
 
-test.use({ headless: false, viewport: { width: 1440, height: 900 } });
+test.use({ viewport: { width: 1440, height: 900 } });
 
 test.describe("Issue #4249 PM update settings", () => {
   test.skip(!BASE || !CHECK_HOME || !REPO_ROOT || !GWTD || !PROJECT_HASH,

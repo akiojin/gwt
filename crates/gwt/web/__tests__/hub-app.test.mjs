@@ -206,6 +206,21 @@ test("Issue #8079: a project's states are separate items with space between them
   }
 });
 
+test("Issue #8706 the Hub footer follows its socket across views without project metrics", () => {
+  const { app, document, sockets } = fixture();
+  const strip = document.querySelector("footer.app-foot .op-status-strip");
+  assert.equal(strip?.textContent, "Connecting");
+  sockets[0].open();
+  for (const surface of ["home", "projects", "environments", "setup"]) {
+    app.showView(surface);
+    assert.equal(strip.textContent, "Connected");
+    assert.equal(document.querySelectorAll("footer.app-foot .op-status-strip").length, 1);
+    assert.equal(document.querySelectorAll("#op-strip-running").length, 0);
+  }
+  sockets[0].handlers.close();
+  assert.equal(strip.textContent, "Disconnected");
+});
+
 test("a disconnected force stop is reported and never replayed on reconnect", async () => {
   const { app, document, sockets, timers } = fixture();
   app.showView("projects");
@@ -269,7 +284,13 @@ test("a failed open is reported without a link", () => {
   const alert = document.querySelector(".gwt-hub__error");
   assert.equal(alert.hidden, false);
   assert.equal(alert.getAttribute("role"), "alert");
-  assert.equal(alert.textContent, "not a git repository");
+  assert.match(alert.textContent, /could not open.*not a Git repository.*Choose/i);
+  sockets[0].deliver({ kind: "project_open_error", message: "TypeError: repo_0x56" });
+  assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
+  assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
+  sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
+  assert.match(alert.textContent, /Issues.*failed.*out of date.*Open/i);
+  assert.doesNotMatch(alert.textContent, /raw_id/);
   sockets[0].deliver(hubState([projectA]));
   assert.equal(document.querySelector(".gwt-hub__notice").hidden, true);
 });
@@ -657,4 +678,19 @@ test("the Hub opens the execution environments screen and asks for its definitio
   sockets[0].deliver({ kind: "provider_usage", accounts: [], sessions: [], consumption: [] });
   app.showView("home");
   assert.equal(screen.hidden, true);
+});
+
+test("unnamed projects keep their links without displaying their keys", () => {
+  const { document, sockets } = fixture();
+  sockets[0].open();
+  const unnamed = { ...projectA, title: projectA.project_key };
+  sockets[0].deliver(hubState([unnamed], [{ ...projectB, title: "" }]));
+  for (const project of [projectA, projectB]) {
+    const link = document.querySelector(`a[data-project-key="${project.project_key}"]`);
+    assert.match(link.textContent, /Untitled project/);
+    assert.equal(link.getAttribute("href"), `/p/${project.project_key}`);
+  }
+  sockets[0].deliver({ ...unnamed, kind: "project_opened" });
+  assert.match(document.querySelector(".gwt-hub__notice").textContent, /Opened Untitled project/);
+  assert.doesNotMatch(document.body.textContent, /0123456789abcdef|fedcba9876543210/);
 });

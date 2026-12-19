@@ -2805,10 +2805,19 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn registered_launcher_answers_an_approved_reconnect_and_disables_on_stop() {
+        exercise_registered_revocation(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_host_disables_on_unsafe_device_store_without_undoing_revocation() {
+        exercise_registered_revocation(true).await;
+    }
+
+    async fn exercise_registered_revocation(break_lock: bool) {
         use crate::{
             agent_capability::AgentCapabilityRegistry,
-            mobile_host::MobileHost,
-            mobile_transport::{MobileSessionLauncher, ReconnectRegistration},
+            mobile_host::{credential::import_host_credential, MobileHost, MobileHostConfig},
+            mobile_transport::{ConfiguredReconnect, MobileSessionLauncher},
             project_transport::{ClientHub, TransportState},
         };
         use futures_util::SinkExt as _;
@@ -2820,8 +2829,42 @@ mod tests {
         let (credential, binding) = fixture.issue_credential(wall);
         let host_id = credential.identity().host_id;
         let (approved, device_id) = approved_phone(&fixture, &binding, wall);
-        let mut host = MobileHost::default();
-        *host.authorization().write().unwrap() = approved;
+        let directory = fixture.home.join(".gwt/mobile/host");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let source = fixture
+            .directory
+            .join(format!("host-{}.json", credential.identity().credential_id));
+        let imported =
+            import_host_credential(&fixture.home, &source, &binding, &project, || Ok(wall))
+                .unwrap();
+        let config = directory.join("config.json");
+        fs::write(&config, json!({
+            "schema_version":1, "binding":binding, "project":PROJECT, "identity":imported.identity
+        }).to_string()).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let home = fixture.home.clone();
+        let load = || MobileHostConfig::load(&home, &binding, &project, || Ok(wall)).unwrap();
+        let restore = || load().into_reconnect_host();
+        let devices = directory.join("devices.json");
+        assert!(restore().is_err());
+        fs::write(&devices, b"{").unwrap();
+        fs::set_permissions(&devices, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(restore().is_err());
+        let other =
+            HostBinding::new(&Uuid::new_v4().to_string(), "https://coordinator.example").unwrap();
+        MobileAuthorization::load_bound(&fixture.home.join("other.json"), &other)
+            .unwrap()
+            .save(&devices)
+            .unwrap();
+        assert!(restore().is_err());
+        approved.save(&devices).unwrap();
+        let (other_host, _) = restore().unwrap();
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        other_host.authorization().write().unwrap().enable();
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        assert!(matches!(restore(), Err(StoreError::Busy)));
         let server = fixture.start_at(wall).await;
         let addr = server.local_addr().unwrap();
         let sessions = Arc::clone(&server.sessions);
@@ -2844,14 +2887,34 @@ mod tests {
             stopping,
             real_wall,
         );
-        let registration = ReconnectRegistration {
-            credential,
+        let registration = |tcp| ConfiguredReconnect {
+            config: load(),
             tls: fixture.client_config(),
-            tcp: TcpStream::connect(addr).await.unwrap(),
+            tcp,
             bind_ip: [127, 0, 0, 1].into(),
             allows_pane: Arc::new(|_| false),
         };
-        let client = launcher.start_reconnects(&mut host, registration).unwrap();
+        let mut host = MobileHost::default();
+        let original = Arc::clone(host.authorization());
+        let connect = || async { registration(TcpStream::connect(addr).await.unwrap()) };
+        // Another PC runtime owns the device store. A failed start cannot
+        // replace the application's authority.
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut host, connect().await),
+            Err(RegistrationClientError::DeviceStore(StoreError::Busy))
+        ));
+        assert!(Arc::ptr_eq(&original, host.authorization()));
+        drop(other_host);
+        let client = launcher
+            .start_configured_reconnects(&mut host, connect().await)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&original, host.authorization()));
+        let active = Arc::clone(host.authorization());
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut host, connect().await),
+            Err(RegistrationClientError::AlreadyRunning)
+        ));
+        assert!(Arc::ptr_eq(&active, host.authorization()));
         assert!(host.begin_registration().is_none());
         bounded(async {
             while !host.authorization().read().unwrap().is_enabled() {
@@ -2887,10 +2950,35 @@ mod tests {
                 str0m::change::SdpAnswer::from_sdp_string(answer["sdp"].as_str().unwrap()).unwrap(),
             )
             .unwrap();
+        assert!(host.revoke_device(Uuid::new_v4()).is_err());
+        assert!(active.read().unwrap().is_enabled());
+        if break_lock {
+            let lock = directory.join("registry.lock");
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(
+                host.revoke_device(device_id),
+                Err(crate::mobile_connection::DeviceUpdateError::Storage(_))
+            ));
+            assert!(!active.read().unwrap().is_enabled());
+            assert!(active.read().unwrap().devices()[0].is_revoked());
+            let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            assert!(!saved.devices()[0].is_revoked());
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        host.revoke_device(device_id).unwrap();
+        assert!(active.read().unwrap().devices()[0].is_revoked());
+        assert_eq!(active.read().unwrap().is_enabled(), !break_lock);
+        let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+        assert!(saved.devices()[0].is_revoked());
+
         stop.send(true).unwrap();
         bounded(client).await.unwrap().unwrap();
         assert!(!host.authorization().read().unwrap().is_enabled());
         assert!(host.begin_registration().is_some());
+        assert!(matches!(restore(), Err(StoreError::Busy)));
+        drop(host);
+        let (restored, _) = restore().unwrap();
+        assert!(restored.authorization().read().unwrap().devices()[0].is_revoked());
         wait_until_closed(&sessions).await;
         shutdown.send(()).unwrap();
         bounded(task).await.unwrap().unwrap();

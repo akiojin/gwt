@@ -7,7 +7,7 @@ import { openWorks } from "./_helpers/works-entry";
 const base = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const home = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
 test.skip(!base || !home, "requires browser-check checkout and isolated HOME");
-test.use({ headless: false, viewport: { width: 1440, height: 900 } });
+test.use({ viewport: { width: 1440, height: 900 } });
 
 test("Issue #6806: ASCII, IME and paste reach the same real PTY once through three minutes of output", async ({ page }, info) => {
   test.setTimeout(300_000);

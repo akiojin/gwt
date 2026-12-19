@@ -252,8 +252,7 @@ pub struct AutonomousTuning {
     /// Max time to watch a PR toward merge before treating it as stuck
     /// (FR-018 merge-watch).
     pub merge_watch_timeout_secs: u64,
-    /// Max Deliver Fix-loop iterations within one attempt before the attempt
-    /// counts as a failure.
+    /// Max automatic correction rounds on a PR before asking the PM to steer.
     pub deliver_fix_loop_cap: u32,
     /// Base backoff seconds for transient-failure retry (FR-022/FR-024).
     pub retry_backoff_base_secs: u64,
@@ -5815,6 +5814,8 @@ fn attempt_count_is_zero(attempts: &u32) -> bool {
 pub struct AutonomousReviewFailure {
     pub reviewed_sha: String,
     pub criteria: Vec<crate::issue_monitor_review::FailedReviewCriterion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
 }
 
 /// SPEC #3200 T-048: status-view summary of one issue's autonomous lifecycle.
@@ -6579,6 +6580,10 @@ impl NeedsHumanKind {
     }
 }
 
+const FIX_LIMIT: &str = "Deliver fix limit reached";
+const FIX_SEAT_MISSING: &str =
+    "Review findings need a live implementation window; PM decision required";
+
 /// Issue #3944 AC-2: Issues' request that the PM steer a launch it
 /// will not tear down (a live but silent window) or has just requeued past
 /// its attempt cap. Read from `issue.monitor.status`; cleared by the agent's
@@ -6705,6 +6710,9 @@ pub struct AutonomousIssueRecord {
     /// `Delivering`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivering_since: Option<String>,
+    /// Automatic correction rounds for this PR, across reviewed heads.
+    #[serde(default, skip_serializing_if = "attempt_count_is_zero")]
+    pub deliver_fix_loops: u32,
     /// Issue #4815: failed independent-review dispatches for the current
     /// reviewed SHA. Kept apart from `attempts`: a review window that could
     /// not start or died without a verdict is not a failed implementation,
@@ -6756,6 +6764,10 @@ pub struct AutonomousReviewAttempts {
     pub verdict_failed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_criteria: Vec<crate::issue_monitor_review::FailedReviewCriterion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub findings_only: bool,
 }
 
 /// Issue #4815: what recording a failed review window did.
@@ -7386,6 +7398,16 @@ impl AutonomousIssueRecord {
         }
     }
 
+    /// The gate and the implementation hook must agree on both scope and SHA.
+    pub(crate) fn actionable_review_findings(&self) -> Option<&[String]> {
+        let attempts = self.review_attempts.as_ref()?;
+        (self.review_passed == Some(false)
+            && attempts.findings_only
+            && !attempts.findings.is_empty()
+            && self.reviewed_sha.as_deref() == Some(attempts.reviewed_sha.as_str()))
+        .then_some(attempts.findings.as_slice())
+    }
+
     /// The completed verdict remains attached while the live implementation
     /// corrects the reviewed head. `begin_review` ends this state.
     pub fn gate_remediation_reason(&self) -> Option<&str> {
@@ -7457,6 +7479,7 @@ impl AutonomousIssueRecord {
             last_failure_message: None,
             transient_retry_streak: 0,
             delivering_since: None,
+            deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
@@ -7670,6 +7693,7 @@ pub fn issue_monitor_launch_plan(issue: &IssueMonitorIssue) -> IssueMonitorLaunc
 
 #[cfg(test)]
 thread_local! {
+    static BEFORE_PREFS_SAVE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static PREFS_IO_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -8203,6 +8227,10 @@ fn save_issue_monitor_prefs_unlocked(
     registry: &mut crate::agent_registry::RegistryWrite,
     mutation: bool,
 ) -> io::Result<IssueMonitorPrefs> {
+    #[cfg(test)]
+    if let Some(observe) = BEFORE_PREFS_SAVE.take() {
+        observe();
+    }
     if let Some(saved) = registry.commit(path, prefs, mutation)? {
         return Ok(saved);
     }
@@ -10876,9 +10904,35 @@ impl IssueMonitorState {
         &mut self,
         issue_number: u64,
         reason: String,
+        current_head: &str,
         current_issue_body: &str,
         now: &str,
     ) {
+        let cap = self.autonomous_tuning.deliver_fix_loop_cap;
+        let record = self.autonomous_record_mut(issue_number);
+        let rounds = record.deliver_fix_loops;
+        let findings_only = record.actionable_review_findings().is_some();
+        // A pushed correction is a review opportunity, not another fix request.
+        // In particular, never send findings for the previous head to the seat.
+        if (findings_only || rounds >= cap)
+            && !current_head.is_empty()
+            && record
+                .reviewed_sha
+                .as_deref()
+                .is_some_and(|sha| sha != current_head)
+        {
+            record.last_failure_message = None;
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
+            return;
+        }
+        if rounds >= cap {
+            self.request_autonomous_steering(
+                issue_number,
+                format!("{FIX_LIMIT} ({rounds}/{cap}); PM decision required: {reason}"),
+                now,
+            );
+            return;
+        }
         let live = self
             .launched_windows
             .get(&issue_number)
@@ -10893,6 +10947,13 @@ impl IssueMonitorState {
                         })
                 })
             });
+        // A review finding may reach only the verified implementation seat.
+        // A missing seat is a PM decision, not authority to relaunch (#8526).
+        if findings_only && !live {
+            self.request_autonomous_steering(issue_number, FIX_SEAT_MISSING, now);
+            return;
+        }
+        self.autonomous_record_mut(issue_number).deliver_fix_loops = rounds + 1;
         if !live {
             self.record_autonomous_failure(issue_number, reason, now);
             return;
@@ -10908,7 +10969,7 @@ impl IssueMonitorState {
         self.autonomous_record_mut(issue_number)
             .last_failure_message = Some(reason.clone());
         self.push_autonomous_notice("warn", issue_number, reason.clone());
-        if attempt >= self.autonomous_tuning.max_attempts {
+        if !findings_only && attempt >= self.autonomous_tuning.max_attempts {
             self.request_autonomous_steering(issue_number, reason, now);
         }
     }
@@ -17165,11 +17226,13 @@ impl IssueMonitorState {
                                 record.review_passed == Some(false)
                                     && record.reviewed_sha.as_deref()
                                         == Some(attempts.reviewed_sha.as_str())
-                                    && !attempts.failed_criteria.is_empty()
+                                    && (!attempts.failed_criteria.is_empty()
+                                        || !attempts.findings.is_empty())
                             })
                             .map(|attempts| AutonomousReviewFailure {
                                 reviewed_sha: attempts.reviewed_sha.clone(),
                                 criteria: attempts.failed_criteria.clone(),
+                                findings: attempts.findings.clone(),
                             }),
                         gate_hold: record.gate_hold.clone(),
                         pending_question: handoff.map(|handoff| AutonomousPendingQuestion {
@@ -19661,6 +19724,14 @@ impl IssueMonitorState {
         let record = self.autonomous_record_mut(issue_number);
         record.phase = AutonomousPhase::Reviewing;
         record.delivering_since = None;
+        if record.steering.as_ref().is_some_and(|request| {
+            request.reason.starts_with(FIX_LIMIT) || request.reason == FIX_SEAT_MISSING
+        }) {
+            record.steering = None;
+        }
+        if record.pr_number != Some(pr_number) {
+            record.deliver_fix_loops = 0;
+        }
         record.pr_number = Some(pr_number);
         record.reviewed_sha = Some(reviewed_sha.into());
         record.review_passed = None;
@@ -19670,7 +19741,13 @@ impl IssueMonitorState {
     /// SPEC #3200 FR-015: record the independent-review verdict for the in-flight
     /// reviewed SHA. The gate is evaluated on the next tick.
     pub fn record_review_verdict(&mut self, issue_number: u64, passed: bool) {
-        self.record_review_verdict_with_failures(issue_number, passed, Vec::new());
+        self.record_review_verdict_with_failures(
+            issue_number,
+            passed,
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
     }
 
     fn record_review_verdict_with_failures(
@@ -19678,6 +19755,8 @@ impl IssueMonitorState {
         issue_number: u64,
         passed: bool,
         failed_criteria: Vec<crate::issue_monitor_review::FailedReviewCriterion>,
+        findings: Vec<String>,
+        findings_only: bool,
     ) {
         let max = self.autonomous_tuning.max_attempts;
         let record = self.autonomous_record_mut(issue_number);
@@ -19710,6 +19789,8 @@ impl IssueMonitorState {
                 not_before: None,
                 verdict_failed: true,
                 failed_criteria,
+                findings,
+                findings_only,
             });
             let pr = record
                 .pr_number
@@ -20270,6 +20351,8 @@ impl IssueMonitorState {
             not_before: not_before.clone(),
             verdict_failed: false,
             failed_criteria: Vec::new(),
+            findings: Vec::new(),
+            findings_only: false,
         });
         // The record returns to Implementing: the PR is still open and the
         // next scan re-detects it; the ladder decides when it is dispatched.
@@ -20891,12 +20974,20 @@ impl IssueMonitorState {
             outcome,
             crate::issue_monitor_review::ReviewGateOutcome::Pass
         );
-        let failed_criteria = if passed {
-            Vec::new()
+        let (failed_criteria, findings) = if passed {
+            Default::default()
         } else {
-            crate::issue_monitor_review::failed_review_criteria(verdict_raw)
+            crate::issue_monitor_review::failed_review_details(verdict_raw)
         };
-        self.record_review_verdict_with_failures(issue_number, passed, failed_criteria);
+        let findings_only =
+            defer_external && outcome == crate::issue_monitor_review::ReviewGateOutcome::Findings;
+        self.record_review_verdict_with_failures(
+            issue_number,
+            passed,
+            failed_criteria,
+            findings,
+            findings_only,
+        );
         Some(passed)
     }
 
@@ -21030,6 +21121,8 @@ impl IssueMonitorState {
             .unwrap_or(false);
         let review = if review_passed {
             ReviewGateOutcome::Pass
+        } else if record.actionable_review_findings().is_some() {
+            ReviewGateOutcome::Findings
         } else {
             ReviewGateOutcome::Fail("independent review rejected".to_string())
         };
@@ -28546,6 +28639,29 @@ impl IssueMonitorState {
                 .map(|idle| idle.idle_since.clone())
                 .unwrap_or_else(|| now.to_string())
         };
+        // The owner can publish a new pane before its launch ACK and ECR.
+        // A terminal predecessor cannot authorize closing this incarnation.
+        let settled_pane = |issue: u64, pane: &IssueMonitorWindowObservation| {
+            settlements.get(&issue).is_some_and(|execution| {
+                matches!(
+                    execution.settlement,
+                    IssueMonitorExecutionSettlement::Completed
+                        | IssueMonitorExecutionSettlement::Blocked
+                ) && !self
+                    .pending_launch_deliveries
+                    .iter()
+                    .any(|delivery| delivery.issue_number == issue)
+                    && !self
+                        .pending_launches
+                        .iter()
+                        .any(|launch| launch.issue_number == issue)
+                    && execution
+                        .held_holder_session_id
+                        .as_ref()
+                        .or(execution.exited_holder_session_id.as_ref())
+                        .is_none_or(|holder| pane.session_id.as_ref() == Some(holder))
+            })
+        };
         let follows_execution_holder = |issue: u64, pane: &IssueMonitorWindowObservation| {
             settlements.get(&issue).is_none_or(|execution| {
                 execution.held_holder_session_id.as_deref().map_or_else(
@@ -28651,15 +28767,7 @@ impl IssueMonitorState {
                                 true,
                                 rebind_to,
                             )
-                        } else if matches!(
-                            settlements
-                                .get(issue_number)
-                                .map(|observation| &observation.settlement),
-                            Some(
-                                IssueMonitorExecutionSettlement::Completed
-                                    | IssueMonitorExecutionSettlement::Blocked
-                            )
-                        ) {
+                        } else if settled_pane(*issue_number, observed) {
                             (IssueMonitorIdleKind::ExecutionSettled, true, None)
                         } else {
                             (IssueMonitorIdleKind::StuckUnknown, true, None)
@@ -28756,17 +28864,7 @@ impl IssueMonitorState {
                 IssueMonitorIdleKind::ReviewVerdictPublished
             } else if observed.monitor_owned && !observed.review_dispatch {
                 match observed.status {
-                    WindowState::Idle
-                        if matches!(
-                            settlements
-                                .get(&issue_number)
-                                .map(|observation| &observation.settlement),
-                            Some(
-                                IssueMonitorExecutionSettlement::Completed
-                                    | IssueMonitorExecutionSettlement::Blocked
-                            )
-                        ) =>
-                    {
+                    WindowState::Idle if settled_pane(issue_number, observed) => {
                         IssueMonitorIdleKind::ExecutionSettled
                     }
                     WindowState::Error
@@ -28807,9 +28905,9 @@ impl IssueMonitorState {
         classified
     }
 
-    /// Retire an exact completed child without declaring its entire GUI host dead.
+    /// Retire an exact settled child without declaring its entire GUI host dead.
     /// The caller decides whether remaining owner work warrants another slice.
-    pub(crate) fn retire_exited_completed_holder(
+    pub(crate) fn retire_exited_settled_holder(
         &mut self,
         number: u64,
         observation: &IssueMonitorExecutionObservation,
@@ -28829,7 +28927,11 @@ impl IssueMonitorState {
                 _ => snapshot.observed_at.as_str(),
             }
         });
-        if observation.settlement != IssueMonitorExecutionSettlement::Completed
+        let settled = observation.settlement == IssueMonitorExecutionSettlement::Completed
+            || (observation.settlement == IssueMonitorExecutionSettlement::Blocked
+                && bound.is_some()
+                && self.active_launches.contains(&number));
+        if !settled
             || observation.process_held
             || self
                 .pending_launches
@@ -28941,7 +29043,7 @@ impl IssueMonitorState {
             })
             .collect::<Vec<_>>();
         for (number, observation) in completed {
-            if self.retire_exited_completed_holder(number, observation, now) {
+            if self.retire_exited_settled_holder(number, observation, now) {
                 child_exits.released.push(number);
                 if self.finish_terminal_launch_release(number, observation.settlement, now) {
                     child_exits.requeued.push(number);
@@ -34188,6 +34290,7 @@ mod tests {
             last_failure_message: None,
             transient_retry_streak: 0,
             delivering_since: None,
+            deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
@@ -34319,6 +34422,7 @@ mod tests {
             last_failure_message: None,
             transient_retry_streak: 0,
             delivering_since: None,
+            deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
@@ -34396,6 +34500,7 @@ mod tests {
                 last_failure_message: None,
                 transient_retry_streak: 0,
                 delivering_since: None,
+                deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
@@ -34473,6 +34578,7 @@ mod tests {
             last_failure_message: None,
             transient_retry_streak: 0,
             delivering_since: None,
+            deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
@@ -34539,6 +34645,7 @@ mod tests {
             last_failure_message: None,
             transient_retry_streak: 0,
             delivering_since: None,
+            deliver_fix_loops: 0,
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
@@ -39252,6 +39359,125 @@ mod tests {
     }
 
     #[test]
+    fn issue_8640_findings_reach_live_implementation_and_stop_across_heads() {
+        use crate::issue_monitor_gate::{
+            classify_acceptance_criteria, route_autonomous_gate, GateAction,
+        };
+        let body = "## Acceptance Criteria\n- [ ] AC-1: original\n";
+        let window = "tab-1::agent-8640";
+        let mut monitor = launched_monitor_for_issue(auto_issue(8640, body), window);
+        monitor.set_autonomous_mode(true);
+        monitor.capture_acceptance_snapshot(8640, classify_acceptance_criteria(body).snapshot());
+        let mut verdict = serde_json::json!({
+            "schema": crate::issue_monitor_review::REVIEW_VERDICT_SCHEMA,
+            "overall": "fail", "criteria": [{"id":"AC-1","verdict":"pass"}],
+            "findings": ["Empty input crashes"]
+        });
+        for head in ["first", "second"] {
+            monitor.autonomous_tuning.deliver_fix_loop_cap = 1;
+            monitor.begin_review(8640, 99, head);
+            monitor.record_window_snapshot(idle_snapshot(
+                IDLE_NOW,
+                vec![idle_observation(
+                    window,
+                    Some(8640),
+                    WindowState::Running,
+                    false,
+                )],
+            ));
+            monitor.record_verified_live_launch_owners(
+                &BTreeMap::from([(window.into(), 8640)]),
+                IDLE_NOW,
+            );
+            assert_eq!(
+                monitor.apply_review_verdict(8640, head, &verdict.to_string()),
+                Some(false)
+            );
+            let status = serde_json::to_value(monitor.agent_status()).unwrap();
+            assert_eq!(
+                status["gui_status"]["autonomous_issues"][0]["review_failure"]["findings"],
+                verdict["findings"]
+            );
+            let inputs = monitor
+                .autonomous_gate_inputs(
+                    8640,
+                    gwt_git::branch_protection::BranchProtectionStatus::Verified {
+                        required_checks: vec!["ci".into()],
+                    },
+                    r#"[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]"#,
+                    head,
+                    body,
+                    gwt_git::pr_status::PrMergeability::Mergeable,
+                )
+                .unwrap();
+            let GateAction::Remediate(reason) = route_autonomous_gate(&inputs) else {
+                panic!("expected findings remediation");
+            };
+            let mut failed_ci = inputs.clone();
+            failed_ci.ci = crate::issue_monitor_gate::CiOutcome::Failed;
+            assert!(matches!(
+                route_autonomous_gate(&failed_ci),
+                GateAction::Hold(_)
+            ));
+            monitor.remediate_autonomous_gate(8640, reason, head, body, IDLE_NOW);
+            let record = monitor.autonomous_record(8640).unwrap();
+            if head == "first" {
+                assert!(record.gate_remediation_reason().is_some());
+                assert!(record.steering.is_none());
+                let prefs = serde_json::to_vec(&monitor.prefs()).unwrap();
+                monitor = test_monitor_with_prefs(
+                    IssueMonitorConfig::default(),
+                    serde_json::from_slice(&prefs).unwrap(),
+                );
+                monitor.record_candidate(auto_issue(8640, body));
+            } else {
+                assert!(record.gate_remediation_reason().is_none());
+                assert!(record.steering.as_ref().unwrap().reason.contains("1/1"));
+            }
+        }
+        // A manual correction after the cap still deserves a new review.
+        monitor.remediate_autonomous_gate(
+            8640,
+            "HEAD advanced".into(),
+            "corrected",
+            body,
+            IDLE_NOW,
+        );
+        let record = monitor.autonomous_record(8640).unwrap();
+        assert_eq!(record.phase, AutonomousPhase::Implementing);
+        assert!(record.gate_remediation_reason().is_none());
+        assert_eq!(record.deliver_fix_loops, 1);
+        monitor.begin_review(8640, 99, "corrected");
+        assert!(monitor.autonomous_record(8640).unwrap().steering.is_none());
+        verdict["overall"] = "pass".into();
+        verdict["findings"] = serde_json::json!([]);
+        assert_eq!(
+            monitor.apply_review_verdict(8640, "corrected", &verdict.to_string()),
+            Some(true)
+        );
+        monitor.begin_review(8640, 100, "other-pr");
+        assert_eq!(
+            monitor.autonomous_record(8640).unwrap().deliver_fix_loops,
+            0
+        );
+    }
+
+    #[test]
+    fn issue_8640_zero_cap_does_not_relaunch_a_missing_window() {
+        let mut monitor = autonomous_state();
+        monitor.autonomous_tuning.deliver_fix_loop_cap = 0;
+        monitor.begin_review(7, 99, "head");
+        monitor.record_review_verdict(7, true);
+        monitor.remediate_autonomous_gate(7, "update the branch".into(), "head", "", IDLE_NOW);
+        let record = monitor.autonomous_record(7).unwrap();
+        assert!(record
+            .steering
+            .as_ref()
+            .is_some_and(|request| request.reason.contains("0/0")));
+        assert!(record.retry_not_before.is_none());
+    }
+
+    #[test]
     fn issue_5248_gate_remediation_keeps_live_window_for_ci_review_and_acceptance_drift() {
         use crate::issue_monitor_gate::{AcceptanceSnapshot, GateAction};
         let body = "## Acceptance Criteria\n- [ ] AC-1: original\n";
@@ -39328,7 +39554,13 @@ mod tests {
                 panic!("expected remediation")
             };
             assert_eq!(actual_reason, reason);
-            monitor.remediate_autonomous_gate(5248, actual_reason, current_body, IDLE_NOW);
+            monitor.remediate_autonomous_gate(
+                5248,
+                actual_reason,
+                "reviewed-head",
+                current_body,
+                IDLE_NOW,
+            );
 
             let mut restored =
                 test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
@@ -39353,7 +39585,13 @@ mod tests {
                 .review_dispatch_hold(5248, 5260, Some("corrected-head"), IDLE_NOW)
                 .is_none());
             let mut unproven = restored;
-            unproven.remediate_autonomous_gate(5248, reason.into(), current_body, IDLE_NOW);
+            unproven.remediate_autonomous_gate(
+                5248,
+                reason.into(),
+                "reviewed-head",
+                current_body,
+                IDLE_NOW,
+            );
             assert_eq!(
                 unproven.active_count(),
                 0,
@@ -60257,6 +60495,25 @@ mod tests {
     }
 
     #[test]
+    fn issue_8121_exited_blocked_holder_returns_slot_without_relaunch() {
+        let mut monitor = launched_cohort(&[(42, "tab-1::stopped")]);
+        let mut observed = settlements(&[(42, IssueMonitorExecutionSettlement::Blocked)]);
+        let proof = observed.get_mut(&42).unwrap();
+        proof.exited_holder_session_id = Some("blocked-holder".into());
+        proof.process_held = true;
+        assert!(monitor
+            .reconcile_dead_terminal_launches(&observed, IDLE_NOW)
+            .released
+            .is_empty());
+        observed.get_mut(&42).unwrap().process_held = false;
+        let result = monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
+        assert_eq!(result.released, vec![42]);
+        assert_eq!(monitor.occupied_slot_count(), 0);
+        assert!(!monitor.queue.contains(&42));
+        assert!(result.requeued.is_empty());
+    }
+
+    #[test]
     fn issue_5876_completed_child_retirement_preserves_uncertain_and_successor_work() {
         let base = launched_cohort(&[(42, "tab-1::finished")]);
         let mut proof =
@@ -60297,7 +60554,7 @@ mod tests {
             }
             let before = monitor.prefs();
             assert!(
-                !monitor.retire_exited_completed_holder(42, &observed, IDLE_NOW),
+                !monitor.retire_exited_settled_holder(42, &observed, IDLE_NOW),
                 "{scenario}"
             );
             assert_eq!(
@@ -60337,7 +60594,7 @@ mod tests {
             BTreeMap::from([("tab-1::finished".into(), 42)]),
             IDLE_NOW,
         );
-        assert!(monitor.retire_exited_completed_holder(42, &proof, IDLE_NOW));
+        assert!(monitor.retire_exited_settled_holder(42, &proof, IDLE_NOW));
         assert_eq!(
             monitor.prefs().monitor_runtime_counts["102:1002"].counts,
             BTreeMap::from([(42, 1)]),
@@ -61588,6 +61845,43 @@ mod tests {
             idle_kind_of(&monitor, "tab-1::agent"),
             Some(IssueMonitorIdleKind::StuckUnknown)
         );
+    }
+
+    #[test]
+    fn issue_8121_predecessor_settlement_does_not_close_an_idle_successor() {
+        for (bound, pending) in [(false, false), (true, false), (false, true)] {
+            let mut monitor = acked_delivery_monitor();
+            monitor
+                .launch_confirmations
+                .get_mut(&42)
+                .unwrap()
+                .confirmed_at = "2026-09-01T22:43:45Z".into();
+            if !bound {
+                monitor.launched_windows.clear();
+            }
+            let mut pane = idle_observation("tab-1::agent-42", Some(42), WindowState::Idle, false);
+            pane.monitor_owned = true;
+            pane.session_id = Some("new".into());
+            monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, vec![pane]));
+            let mut observed = settlements(&[(42, IssueMonitorExecutionSettlement::Blocked)]);
+            let proof = observed.get_mut(&42).unwrap();
+            if pending {
+                monitor.pending_launch_deliveries.push_back(serde_json::from_value(serde_json::json!({
+                    "delivery_id": "new-delivery", "issue_number": 42, "branch_name": "work/issue-42",
+                    "linked_issue_kind": "issue", "claim_id": "new-claim", "created_at": IDLE_NOW
+                })).unwrap());
+            } else {
+                proof.exited_holder_session_id = Some("old".into());
+            }
+            proof.process_held = true;
+            proof.process_hold_proven = true;
+            let result = monitor.reconcile_idle_windows(&observed, IDLE_NOW);
+            assert!(
+                monitor.take_pending_idle_pane_closes().is_empty(),
+                "bound={bound}"
+            );
+            assert!(result.released.is_empty());
+        }
     }
 
     #[test]
@@ -63071,6 +63365,8 @@ mod tests {
             not_before: None,
             verdict_failed: false,
             failed_criteria: Vec::new(),
+            findings: Vec::new(),
+            findings_only: false,
         });
         let attempts = review_attempts_of(&monitor, 41);
         let bindings = monitor.prefs().launch_bindings;

@@ -103,7 +103,7 @@ try {
   throw error;
 }
 
-const browser = await chromium.launch({ headless: false,
+const browser = await chromium.launch({ headless: true,
   ...(process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL } : {}) });
 const page = await browser.newPage({ colorScheme: values.theme, viewport: { width: 1440, height: 1000 } });
 await page.addInitScript((theme) => localStorage.setItem("gwt:ui:theme", theme), values.theme);

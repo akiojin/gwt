@@ -156,7 +156,7 @@ Module._resolveFilename = function(request, parent, ...rest) {
     }
     Push-Location $repoRoot
     try {
-        & node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 --headed `
+        & node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 `
             --output (Join-Path $checkHome 'playwright') $Spec @PlaywrightArguments
         $exitCode = $LASTEXITCODE
     } finally { Pop-Location }

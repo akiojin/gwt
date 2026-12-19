@@ -145,7 +145,7 @@ test("Issues model snapshots are immutable and repeated events each reach histor
   // every event to the sink exactly once; rows are aggregated by the
   // notification center alone, so this stays unchanged.
   assert.equal(records.length, 2, "identical notifications must not be coalesced");
-  assert.deepEqual(records.map(record => record.message), ["retry", "retry"]);
+  assert.deepEqual(records.map(record => record.details), ["retry", "retry"]);
 });
 
 test("launch requested repeats share one Issue row until dismissed or cleared", () => {
@@ -169,16 +169,17 @@ test("launch requested repeats share one Issue row until dismissed or cleared", 
   receive({ ...launch, level: "error" });
   receive({ ...launch, notification_transition: "needs_human" });
   assert.equal(center.count(), 4, "errors and typed transitions remain independent events");
-  assert.match(document.body.textContent, /Needs human #3852/);
+  assert.match(document.body.textContent, /Needs your attention #3852/);
   const launchRow = document.querySelector('[data-error-key="issue-monitor:launch-requested:3852"]');
   assert.ok(launchRow);
   assert.match(launchRow.textContent, /Issues #3852/);
-  assert.equal(launchRow.querySelector(".notification-center__count"), null);
+  assert.equal(launchRow.querySelector(".notification-center__count").textContent, "×4");
   launchRow.querySelector(".notification-center__dismiss")
     .dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(center.count(), 3);
   receive(launch);
   assert.equal(center.count(), 4, "a later launch is visible after dismissal");
+  assert.equal(document.querySelector('[data-error-key="issue-monitor:launch-requested:3852"] .notification-center__count'), null);
   center.clearAll();
   receive(launch);
   assert.equal(center.count(), 1, "clear all also releases the keyed row");
@@ -228,6 +229,9 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
   const row = document.querySelector(".notification-center__item");
   assert.equal(row.querySelector(".notification-center__count").textContent, "×5");
   assert.equal(row.querySelector("time").dateTime, clock.toISOString());
+  const headline = row.querySelector(".notification-center__message").textContent;
+  assert.match(headline, /scan failed.*out of date.*Check/);
+  assert.doesNotMatch(headline, /open-pr-readback|34s/);
   assert.match(row.textContent, /GitHub connection failed after 34s/, "grouping preserves the latest diagnostic text");
   for (const disposition of ["stale_readback", "previous_candidates"]) {
     receive({ ...failure, message: `scan continued: candidate-load failed (continued_with_${disposition}): offline` });
@@ -237,6 +241,10 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
   assert.equal(center.count(), 2, "different stages remain distinct");
   receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:00:00Z; previous failure: issue #42: needs_human: decision needed" });
   const stalled = "Issues scan stalled; last scan at 2026-11-09T00:00:00Z; previous failure: issue #42: needs_human: decision needed";
+  assert.match(monitorDiagnostic({ kind: "needs_human", message: "needs_human: item_id" }).message,
+    /decision.*waiting.*Open/);
+  assert.match(monitorDiagnostic({ message: stalled }).message, /scan stalled.*out of date.*Check/);
+  assert.match(monitorDiagnostic({ message: "TypeError: raw_id" }).message, /Issues.*failed.*out of date.*Check/);
   assert.equal(monitorDiagnostic({ message: stalled, kind: "failed_issues", stage: "candidate-load" }).key,
     monitorDiagnostic({ message: stalled }).key, "toast and status share one stalled diagnosis");
   const recovery = "Issues authority recovery is blocked: unreadable authority";
@@ -245,6 +253,8 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
   receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:01:00Z; previous failure: issue #42: needs_human: decision needed" });
   assert.equal(center.count(), 3);
   assert.equal(center.unreadCount(), 0, "stable stalled cause must not rearm unread");
+  const stallRow = document.querySelector('[data-error-key*="scan_stall"]');
+  assert.equal(stallRow.querySelector(".notification-center__count").textContent, "×2");
   receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:02:00Z; previous failure: issue #43: needs_human: decision needed" });
   assert.equal(center.count(), 4, "changed human decision remains actionable");
 });
@@ -367,8 +377,8 @@ test("issue_monitor_toast is never coalesced by the receive dispatcher (history 
 test("app.js reports Issue-surface errors to the center and renders nothing in the surface (FR-017)", () => {
   const call = appSource.match(/createKnowledgeKanbanSurface\(\{[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(call, "createKnowledgeKanbanSurface call found");
-  assert.match(call, /reportSurfaceError:\s*\(error\)\s*=>\s*notificationCenter\.recordError\(error\)/);
-  assert.match(call, /resolveSurfaceError:\s*\(key\)\s*=>\s*notificationCenter\.resolveError\(key\)/);
+  assert.match(call, /reportSurfaceError:\s*\(error\)\s*=>\s*notificationCenter\.recordError\(\{ \.\.\.error, projectRoot: activeProjectTab\(\)\?\.project_root \}\)/);
+  assert.match(call, /resolveSurfaceError:\s*\(key\)\s*=>\s*notificationCenter\.resolveError\(key, activeProjectTab\(\)\?\.project_root\)/);
   // User ruling 2026-09-04: errors are read in ONE place. The Issue surface
   // gets no indicator and therefore no jump-to-center seam.
   assert.doesNotMatch(call, /openNotificationCenter/);

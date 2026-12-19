@@ -972,6 +972,7 @@ export function switchSettingsTab(body, target, focus = false) {
   const showCandidates = target === "agents";
   if (showCandidates) target = "issues";
   body.dataset.settingsSection = target;
+  body.toolNavigation?.show(target === "supported-agents" ? "tools" : target === "hooks" ? "hooks" : null);
   const tabs = body.querySelectorAll(".settings-tab");
   tabs.forEach((tab) => {
     const isSelected = tab.dataset.settingsTab === target;
@@ -1032,6 +1033,7 @@ export function installSettingsOpenHandler(options) {
 }
 
 export function createSettingsSurface({
+  mountToolNavigation,
   send,
   createNode,
   focusWindowLocally,
@@ -1736,6 +1738,8 @@ export function createSettingsSurface({
       function disposeSettingsBody(body) {
         if (!body) return;
         body.settingsExplanations?.dispose();
+        body.toolNavigation?.unmount();
+        body.toolNavigation = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         for (const panel of body.querySelectorAll("[data-settings-candidates]")) {
@@ -1988,6 +1992,7 @@ export function createSettingsSurface({
         const layout = createDiv("settings-layout");
         layout.appendChild(tabs);
         layout.appendChild(bodyEl);
+        body.toolNavigation = mountToolNavigation?.(root);
         root.appendChild(toolbar);
         root.appendChild(layout);
         body.appendChild(root);

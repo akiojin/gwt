@@ -1010,6 +1010,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 evidence_revision: required_string(params, "evidence_revision")?,
             })
         }
+        "mobile.disable" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::MobileDisable
+        }
         "update.settings.status" => CliCommand::Update(super::UpdateCommand::SettingsStatus {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -4124,6 +4128,61 @@ mod tests {
             .unwrap()
             .contains("CI: PENDING (1 unfinished)"));
         assert_eq!(env.pr_checks_call_log, vec![12]);
+    }
+
+    #[test]
+    fn mobile_disable_uses_only_the_resident_and_requires_completion() {
+        use crate::cli::tray::lock;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _force = ScopedEnvOverride::unset("GWT_FORCE_NEW_INSTANCE");
+        let mut env = TestEnv::new(home.path().into());
+        let mut disable = || crate::cli::run_collect(&mut env, ok("mobile.disable", json!({})));
+        let _ = err("mobile.disable", json!({"url": "http://127.0.0.1/"}));
+        assert!(disable().is_err());
+        let mut owner = lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        owner
+            .set_url(&format!("http://{}/", listener.local_addr().unwrap()))
+            .unwrap();
+        let token = owner.control_token().to_owned();
+        let server = std::thread::spawn(move || {
+            for status in [202, 204] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut lines = reader.by_ref().lines().map(Result::unwrap);
+                assert_eq!(
+                    lines.next().unwrap(),
+                    "POST /internal/mobile/control HTTP/1.1"
+                );
+                let headers: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+                assert!(headers
+                    .iter()
+                    .any(|line| line == &format!("authorization: Bearer {token}")));
+                let mut body = [0; br#"{"operation":"disable"}"#.len()];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(&body, br#"{"operation":"disable"}"#);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let error = disable().unwrap_err().to_string();
+        assert!(error.contains("202"), "{error}");
+        assert_eq!(disable().unwrap().0, 0);
+        server.join().unwrap();
     }
 
     fn ok(operation: &str, params: Value) -> CliCommand {

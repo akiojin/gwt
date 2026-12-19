@@ -88,11 +88,8 @@
   <body>
     <div id="app">
       <div class="project-shell">
-        <!-- Issue #7740 (SPEC #7007 F-1): the header every page shares. The
-             destinations are rendered into #app-head-nav from the one
-             definition in app-chrome.js; a page adds only its own actions
-             after it. Both live in one row that scrolls sideways instead of
-             wrapping. -->
+        <!-- Issue #8706: the shared navigation and project controls scroll
+             together. PM and Agents stay at the right edge. -->
         <header class="project-bar app-head" id="app-head">
           <span class="app-head__brand">gwt</span>
           <div class="app-head__row">
@@ -104,92 +101,13 @@
                  retired. Open Folder / Clone from GitHub now live inside the
                  consolidated `Projects ▾` switcher (and Cmd+O opens a folder),
                  so the top bar carries a single project control. -->
-            <div
-              class="op-theme-toggle"
-              id="op-theme-toggle"
-              role="radiogroup"
-              aria-label="Theme: auto"
-            >
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="auto"
-                aria-checked="true"
-                tabindex="0"
-              >
-                <span class="op-theme-toggle__label">AUTO</span>
-                <span
-                  class="op-theme-toggle__indicator"
-                  id="op-theme-effective-indicator"
-                  aria-hidden="true"
-                >▯</span>
-              </button>
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="dark"
-                aria-checked="false"
-                tabindex="-1"
-              >DARK</button>
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="light"
-                aria-checked="false"
-                tabindex="-1"
-              >LIGHT</button>
-            </div>
+            <div class="react-island" id="theme-toggle-island"></div>
           </div>
           </div>
+          <div class="react-island" id="app-head-team"></div>
         </header>
-        <!-- SPEC-3038 US-1: the Command Rail is the always-visible 64px home
-             for navigation, window operations, and system actions. Operation
-             IDs (#tile-button etc.) and data-cmd attributes are preserved so
-             app.js / operator-shell.js wiring stays intact. Icons are Unicode
-             symbols; hover flyouts carry the label + real shortcut. -->
-        <aside class="op-rail" id="op-rail" aria-label="Command rail">
-          <div class="op-rail__group" role="group" aria-label="Navigate">
-            <!-- The PM status dot remains visible. Open the agent ledger
-                 to use the PM terminal or manage the project's PM. -->
-            <div class="pm-launcher-shell">
-              <button
-                class="op-rail__item op-rail__item--pm"
-                type="button"
-                id="op-pm-entry"
-                data-pm-state="absent"
-                data-surface="pm"
-                aria-pressed="false"
-                aria-label="Project Manager"
-                title="Project Manager"
-              >
-                <svg class="op-rail__icon op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v10H10l-6 4z"/><path d="M8 9h8"/><path d="M8 12h5"/></svg>
-                <span class="op-rail__surface-label" aria-hidden="true">PM</span>
-                <span class="op-rail__pm-dot" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pm-launcher-gear"
-                type="button"
-                id="op-pm-settings-button"
-                aria-label="Project Manager settings"
-                title="Project Manager settings"
-              >
-                <span aria-hidden="true">⚙</span>
-              </button>
-            </div>
-          </div>
-          <div class="op-rail__divider" aria-hidden="true"></div>
-          <!-- Issue #4777 T-1: the rail picks a fixed workspace surface. Every
-               window preset folds into Issues / Agents / Board / Settings
-               (surface-rail.js), and the entry for the focused window's
-               surface is pressed. Issue #7880 (design item 137): Works has
-               no rail entry; a terminal opens from the Issue detail or the
-               Agents screen. The PM sits above them, cut off by the
-               rule, because it is the user's own window and not one of the
-               agents. SPEC-3885: Issues keeps the ⌘G entry id. -->
-          <div class="op-rail__group op-rail__group--surfaces" role="group" aria-label="Surfaces">
+        <aside class="workspace-tools" id="workspace-tools" aria-label="Workspace tools">
+          <nav class="op-rail op-rail__group op-rail__group--surfaces" id="op-rail" aria-label="Project screens">
             <button class="op-rail__item op-rail__surface" type="button" data-surface="themes" aria-pressed="false" title="Themes: groups of issues and how far each has come">
               <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 12v6"/></svg>
               <span class="op-rail__surface-label">Themes</span>
@@ -226,6 +144,40 @@
               <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H9l-5 4z"/></svg>
               <span class="op-rail__surface-label">Board</span>
             </button>
+            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-index" title="Index: search indexed project content">
+              <span class="op-rail__surface-icon" aria-hidden="true">⌕</span>
+              <span class="op-rail__surface-label">Index</span>
+            </button>
+          </nav>
+          <div class="app-tools op-rail__group" id="app-tools" role="group" aria-label="Application tools">
+            <span class="app-tools__label">App</span>
+            <!-- The PM status dot remains visible. Open the agent ledger
+                 to use the PM terminal or manage the project's PM. -->
+            <div class="pm-launcher-shell">
+              <button
+                class="op-rail__item op-rail__item--pm"
+                type="button"
+                id="op-pm-entry"
+                data-pm-state="absent"
+                data-surface="pm"
+                aria-pressed="false"
+                aria-label="Project Manager"
+                title="Project Manager"
+              >
+                <svg class="op-rail__icon op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v10H10l-6 4z"/><path d="M8 9h8"/><path d="M8 12h5"/></svg>
+                <span class="op-rail__surface-label" aria-hidden="true">PM</span>
+                <span class="op-rail__pm-dot" aria-hidden="true"></span>
+              </button>
+              <button
+                class="pm-launcher-gear"
+                type="button"
+                id="op-pm-settings-button"
+                aria-label="Project Manager settings"
+                title="Project Manager settings"
+              >
+                <span aria-hidden="true">⚙</span>
+              </button>
+            </div>
             <button
               class="op-rail__item op-rail__surface"
               type="button"
@@ -239,10 +191,6 @@
             <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-logs" title="Logs: application events and process activity">
               <span class="op-rail__surface-icon" aria-hidden="true">≡</span>
               <span class="op-rail__surface-label">Logs</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-index" title="Index: search indexed project content">
-              <span class="op-rail__surface-icon" aria-hidden="true">⌕</span>
-              <span class="op-rail__surface-label">Index</span>
             </button>
             <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-profile" aria-label="Environment variables" title="Manage environment variable sets">
               <span class="op-rail__surface-icon" aria-hidden="true">◑</span>
@@ -281,7 +229,8 @@
             </div>
           </div>
         </div>
-        <footer
+        <footer class="app-foot" id="app-foot">
+        <div
           class="op-status-strip"
           id="op-status-strip"
           role="status"
@@ -353,21 +302,20 @@
               class="op-status-strip__value"
               id="op-strip-runtime-health-value"
               aria-label="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-            >Warming -- --</span>
+            >Warming up</span>
           </div>
           <div class="op-status-strip__cell op-status-strip__cell--secondary" aria-hidden="true">
             <span class="op-status-strip__value" id="op-strip-clock">--:--:--</span>
           </div>
-        </footer>
-        <!-- Issue #7740: the shared footer carries the version (with its
-             update check) and the PM name only (design item 155). -->
-        <footer class="app-foot" id="app-foot">
+        </div>
+        <div class="app-foot__info">
           <span class="app-version" id="app-version" role="button" tabindex="0" hidden></span>
           <span class="update-check" id="update-check">
             <button class="arrange-button" id="update-check-button" type="button" title="Check for updates now">Check</button>
             <span class="update-check-status" id="update-check-status" role="status" aria-live="polite"></span>
           </span>
           <span class="react-island" id="app-foot-pm"></span>
+        </div>
         </footer>
       </div>
       <div

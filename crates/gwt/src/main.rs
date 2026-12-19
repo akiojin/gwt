@@ -2331,6 +2331,10 @@ fn browser_project_input_allowed(
 )]
 #[derive(Debug, Clone)]
 enum UserEvent {
+    MobileControl(
+        embedded_server::MobileControl,
+        tokio::sync::mpsc::Sender<()>,
+    ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
@@ -5555,7 +5559,7 @@ mod tests {
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
             pending_startup_auto_resume_sessions: Vec::new(),
-            startup_auto_resume_admission_in_flight: false,
+            startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
             startup_restore_drain_phase: None,
             update_resume_tab_ids: std::collections::HashSet::new(),
@@ -10800,17 +10804,11 @@ impl Drop for PendingApp {
 }
 
 fn bootstrap_app(
-    startup_dir: &Path,
     proxy: AppEventProxy,
     attachment_uploads: AttachmentUploadStore,
     blocking_tasks: BlockingTaskSpawner,
     log_router: Option<gwt_core::logging::ProjectLogRouter>,
 ) -> std::io::Result<PendingApp> {
-    // Hook preparation discovers the repository through Git. It must precede
-    // project/agent bootstrap, but must not hold up native tray dispatch.
-    if let Err(error) = gwt::cli::hook::prepare_front_door_for_path(startup_dir) {
-        eprintln!("gwt front door preparation: {error}");
-    }
     // Run shared config maintenance on this bootstrap worker, outside the
     // native event loop and under the same lock used by agent launches.
     match gwt::managed_assets::garbage_collect_shared_codex_hook_trust() {
@@ -11098,7 +11096,6 @@ fn main() -> std::io::Result<()> {
     let bootstrap_router = log_handles.as_ref().map(|handles| handles.router());
     let mut bootstrap_job = Some(move || {
         bootstrap_app(
-            &startup_dir,
             bootstrap_proxy,
             bootstrap_uploads,
             bootstrap_tasks,
@@ -11888,6 +11885,9 @@ fn main() -> std::io::Result<()> {
                     }
 
                 }
+            }
+            Event::UserEvent(UserEvent::MobileControl(command, reply)) => {
+                command.apply(&mut app.mobile_host, reply);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {

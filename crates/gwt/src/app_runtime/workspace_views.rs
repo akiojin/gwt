@@ -194,7 +194,7 @@ fn observe_local_agent_activity(
     {
         return Some(activity);
     }
-    let pm_current_task = candidates
+    let pm_status = candidates
         .iter()
         .any(|candidate| candidate.is_pm)
         .then(|| {
@@ -205,14 +205,6 @@ fn observe_local_agent_activity(
                     status
                         .stale_minutes(gwt_core::timestamp::UtcTimestamp::now())
                         .is_none()
-                })
-                .map(|status| {
-                    status
-                        .items
-                        .iter()
-                        .map(|item| item.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
                 })
         })
         .flatten();
@@ -262,13 +254,23 @@ fn observe_local_agent_activity(
         {
             continue;
         }
+        let status = pm_status.as_ref().filter(|_| candidate.is_pm);
         agents.push(gwt::LocalAgentActivityAgentView {
             window_id: candidate.window_id.clone(),
             session_id: candidate.session_id.clone(),
             runtime_incarnation: candidate.runtime_incarnation,
             issue_number: observed.issue_number,
             is_pm: candidate.is_pm,
-            current_task: candidate.is_pm.then(|| pm_current_task.clone()).flatten(),
+            current_task: status.map(|status| {
+                status
+                    .items
+                    .iter()
+                    .map(|item| item.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }),
+            next_trigger: status.map(|status| status.next_trigger.clone()),
+            user_action: status.and_then(|status| status.user_action.clone()),
             review_dispatch: session.review_dispatch,
             agent_name: session.agent_name.clone(),
         });
@@ -5665,6 +5667,45 @@ impl AppRuntime {
         false
     }
 
+    pub(super) fn landed_metric_events(
+        &self,
+        context: &ProjectContext,
+        request_id: String,
+    ) -> Vec<OutboundEvent> {
+        if uuid::Uuid::parse_str(&request_id).is_err() {
+            return Vec::new();
+        }
+        let root = context.project_root.clone();
+        let key = context.project_key.clone();
+        let response_key = key.clone();
+        let response_id = request_id.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        match self.blocking_tasks.try_spawn(move || {
+            let measurement = crate::usage_poller::landed_metric_for_project(&root);
+            let event = BackendEvent::LandedMetric {
+                project_key: response_key.to_string(),
+                request_id: response_id,
+                count: measurement.map(|(count, _)| count),
+                valid_for_ms: measurement.map_or(0, |(_, remaining)| remaining),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::project(
+                response_key,
+                event,
+            )]));
+        }) {
+            Ok(()) => Vec::new(),
+            Err(_) => vec![OutboundEvent::project(
+                key.clone(),
+                BackendEvent::LandedMetric {
+                    project_key: key.to_string(),
+                    request_id,
+                    count: None,
+                    valid_for_ms: 0,
+                },
+            )],
+        }
+    }
+
     pub(super) fn active_work_projection_reply(
         &self,
         client_id: &str,
@@ -8017,6 +8058,8 @@ mod bounded_cache_merge_tests {
                 issue_number: Some(4777),
                 is_pm: false,
                 current_task: None,
+                next_trigger: None,
+                user_action: None,
                 review_dispatch: false,
                 agent_name: None,
             }]),
@@ -8589,7 +8632,7 @@ mod bounded_cache_merge_tests {
                 started_at: now,
             }],
             next_trigger: "Next scan".into(),
-            user_action: None,
+            user_action: Some("Confirm scope".into()),
             stale_after_minutes: 15,
             updated_at: now,
             monitor_fingerprint: None,
@@ -8601,21 +8644,20 @@ mod bounded_cache_merge_tests {
             format!("{}\n", serde_json::to_string(&status).unwrap()),
         )
         .unwrap();
-        assert_eq!(
-            observe(&candidate).agents.unwrap()[0]
-                .current_task
-                .as_deref(),
-            Some("Inspect the queue")
-        );
+        let fresh = serde_json::to_value(&observe(&candidate).agents.unwrap()[0]).unwrap();
+        assert_eq!(fresh["current_task"], "Inspect the queue");
+        assert_eq!(fresh["next_trigger"], "Next scan");
+        assert_eq!(fresh["user_action"], "Confirm scope");
         status.updated_at = now - time::Duration::minutes(16);
         std::fs::write(
             status_path,
             format!("{}\n", serde_json::to_string(&status).unwrap()),
         )
         .unwrap();
-        assert!(observe(&candidate).agents.unwrap()[0]
-            .current_task
-            .is_none());
+        let stale = observe(&candidate).agents.unwrap().remove(0);
+        assert!(stale.current_task.is_none());
+        assert!(stale.next_trigger.is_none());
+        assert!(stale.user_action.is_none());
         candidate.runtime_incarnation = 8;
         assert!(
             observe(&candidate).agents.as_ref().unwrap().is_empty(),

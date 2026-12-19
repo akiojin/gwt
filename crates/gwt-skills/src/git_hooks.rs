@@ -70,6 +70,7 @@ pub struct GitHookPlan {
 /// shape. A repository on the Git default resolves to `.git/hooks`, whose
 /// neighbouring directory holds no hook script, so it plans nothing.
 pub fn plan_managed_git_hooks(worktree: &Path) -> Option<GitHookPlan> {
+    crate::observe_hook_operation("plan", worktree);
     let hooks_dir = effective_hooks_dir(worktree)?;
     let source_dir = hooks_dir.parent()?;
     if !is_inside(worktree, &hooks_dir) || !is_inside(worktree, source_dir) {
@@ -144,6 +145,7 @@ pub fn materialize_managed_git_hooks(worktree: &Path) -> io::Result<Vec<PathBuf>
         }
         crate::asset_io::write(&hook.target, shim)?;
         make_executable(&hook.target)?;
+        crate::observe_hook_operation("shim", &hook.target);
         written.push(hook.target);
     }
     Ok(written)

@@ -215,6 +215,8 @@ difference to PM Reports once.
 The selected member's ID stays visible while names change. The project's **Agents**
 surface shows recorded sessions under **Agent history**.
 
+In **Works**, the PM row shows what triggers the next step under **Next** and any request for you under **User action**. **None** means the PM reported no request. **—** means no current report is available.
+
 Select the PM’s name in the **Works** list or full-screen terminal to go to the PM row in **Agents**. Select the PM’s name there to return to the same live terminal in **Works**. **Open PM terminal** opens the dedicated PM view.
 
 An independent review appears on the assigned reviewer’s row. If gwt cannot
@@ -428,6 +430,14 @@ not connected to the running server. Mobile pairing, encrypted remote transport,
 automatic Direct/Relay selection, and validation on physical phones are not available yet.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
+
+To disable mobile access in the running GUI, run this on the same PC.
+The command requires a loopback HTTP address and reports success only after
+the GUI confirms shutdown. Saved device records are preserved.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
 
 The planned self-hosted connection has these prerequisites:
 
@@ -1663,8 +1673,7 @@ as `expected_revision`. A revision conflict requires restarting without `after`;
 an unreadable store is an error, while an uninitialized store reports `absent`.
 Use `source`, `task`, or `receipt` selectors with the corresponding `id` or
 `operation_id` to read one detail. These operations require the current project's
-registered PM and grant no Issue, Monitor, CI or approval authority. Automatic
-intake and the Tasks UI are not connected by this read API.
+registered PM and grant no Issue, Monitor, CI or approval authority.
 
 The generated PM skill reconciles saved requests at startup, on each new human
 turn and in every resident cycle. It pins both ID lists to the summary revision,
@@ -1673,9 +1682,32 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake; automatic intake, legacy import, other user
-mutations and the Tasks UI remain separate work. Tracking itself does not launch
-Issues or change delivery gates.
+tracking and selected native intake. It does not automatically capture every
+request, launch Issues or change delivery gates.
+
+To find a past request, the registered PM can run `search` with
+`scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
+`memory`, wait for the refresh and search again. Search results cover only
+matches. Leave missing or unreadable requests unresolved. For each match,
+review the original purpose in `target.user_instruction` and check the linked
+Issues for evidence of completion. Use the record’s `id` to check for an existing source with
+`pm.request_tasks.read` and `selector: {kind: "source", id: "<id>"}`.
+
+The registered PM can import one historical request with the `import_history`
+action of `pm.request_tasks.apply`. Supply a `root` task draft with the original
+purpose, goal IDs and Issue numbers, and a `source` containing the original `id`,
+`project_key`, `original` (preserve redactions, use null for missing text),
+`status` (`incomplete`, `unknown`, or `completed`) and a `completion_evidence`
+list. Only completed requests with nonblank evidence are skipped. Other requests
+start pending. The source selector reports `unverified_history` and
+`body_missing`. Historical text never grants approval or execution authority.
+
+If the import response is lost, use `pm.request_tasks.read` with
+`selector: {kind: "receipt", operation_id: "<original operation ID>"}` and
+check the source again. A missing receipt alone does not prove failure.
+If a retry is needed, keep the same source ID and contents and use the latest
+revision and a new operation ID. An identical source keeps its existing task.
+Changing the source under the same ID is rejected.
 
 The project-scoped browser protocol supports `load_pm_request_task` for one
 saved `task_id` and an optional `receipt_operation_id`, and
@@ -1713,8 +1745,23 @@ The current task and the receipt's historical task state retain their own
 revisions. Missing or unreadable data returns a diagnostic and recovery read.
 Reading a receipt observes its recorded outcome; it does not acknowledge a new
 durable write.
-The Tasks detail supports cancellation and reopening completed tasks. Task
-editing and completion checkbox controls are still pending.
+
+On Home, open **Tasks** and choose a **Project**. The checkbox on each task
+shows its completion status. **Standing instructions** appear separately,
+without checkboxes. Completing a task leaves those instructions in effect.
+
+Select **View task details** and enter a **Reason** before making a change.
+
+- When the full draft is available, edit the title, purpose or completion
+  criteria and choose **Save correction**.
+- To finish a task, add **Evidence** and choose **Mark complete**.
+  If the task requires PM reassessment, wait for the PM to review it and
+  choose **Reload details** before trying again.
+- **Reopen task** returns a completed task to the PM for reassessment.
+  The PM checks the current criteria and records the next action. Previous
+  evidence alone cannot close the task again.
+- **Cancel task** cancels tracking without stopping agents or changing Issues
+  or pull requests.
 
 For selected native intake, the registered PM reads
 `selector:{kind:"native_turns"}` through `pm.request_tasks.read`. The result gives
@@ -2711,8 +2758,10 @@ each session's in-progress minute. A missing session, missing or unmeasured buck
 (`null`), or unavailable usage makes the affected point a gap and shows **—** when it is
 the latest point. A fully measured window with no tokens shows **0**.
 Today and Fleet explain whether measurements are missing, partial, unavailable, or complete;
-unknown totals stay **—**, while measured zero stays **0**. Cost and Landed PRs are omitted
-because their data sources are not connected.
+unknown totals stay **—**, while measured zero stays **0**. Landed PRs counts PRs merged
+into the implementation base branch during the host's local day when a fresh, complete
+observation is available; otherwise it shows **—**. Cost is omitted until its data source
+is connected.
 
 Issues shows host-wide **Verification slots** as running, capacity, and available counts.
 `issue.monitor.status` exposes the same observation as `verification_capacity`.

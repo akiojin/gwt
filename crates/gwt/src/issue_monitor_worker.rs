@@ -1459,9 +1459,20 @@ fn project_execution_observations(
         diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
     };
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
-    let worktrees = gwt_git::worktree::WorktreeManager::new(project_root)
-        .list()
-        .unwrap_or_default();
+    // The execution ledger is keyed by the repository, not the layout
+    // directory containing it. Never pick a child of an ambiguous layout.
+    let identity = gwt_core::repo_hash::detect_repo_identity(project_root);
+    let project_root = match identity.as_ref().map(|value| &value.source) {
+        Some(gwt_core::repo_hash::RepoIdentitySource::NestedBareRepository(path)) => path.as_path(),
+        _ => project_root,
+    };
+    // Listing checks every linked worktree's metadata and can contend
+    // with other observers. Only owners without an exact path need it.
+    let worktrees = std::cell::LazyCell::new(|| {
+        gwt_git::worktree::WorktreeManager::new(project_root)
+            .list()
+            .unwrap_or_default()
+    });
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     issue_numbers
         .iter()
@@ -1493,12 +1504,17 @@ fn project_execution_observations(
                 .as_deref()
                 .map(Path::new)
                 .or_else(|| {
+                    if inventory.sessions.is_empty()
+                        && inventory.uncertainties.is_empty()
+                        && diagnosis.ecr_status != Some(ExecutionControlStatus::Active)
+                        && !diagnosis.ecr_settled_by_host_reaper
+                    {
+                        return None;
+                    }
+                    let branch = format!("work/issue-{issue_number}");
                     worktrees
                         .iter()
-                        .find(|worktree| {
-                            worktree.branch.as_deref()
-                                == Some(&format!("work/issue-{issue_number}"))
-                        })
+                        .find(|worktree| worktree.branch.as_deref() == Some(branch.as_str()))
                         .map(|worktree| worktree.path.as_path())
                 });
             // A bound row can retain its slot before launch admission runs.
@@ -4889,7 +4905,13 @@ fn advance_one_autonomous_issue(
                 }
                 crate::issue_monitor_gate::GateAction::WaitForCi => {}
                 crate::issue_monitor_gate::GateAction::Remediate(reason) => {
-                    monitor.remediate_autonomous_gate(issue_number, reason, &body, now);
+                    monitor.remediate_autonomous_gate(
+                        issue_number,
+                        reason,
+                        &inputs.head_sha,
+                        &body,
+                        now,
+                    );
                 }
                 // Issues #3944 and #8526: keep the PR in flight and ask the
                 // PM to steer. A failed check cannot relaunch implementation.
@@ -8357,8 +8379,8 @@ pub(crate) mod tests {
         let live_observations = read_execution_observations(worktree.path(), &[owner.number]);
         assert_eq!(
             gwt_core::process::thread_git_spawn_count() - git_spawns_before,
-            1,
-            "an exact live process must skip recovery-gate Git validation; only worktree listing is needed"
+            0,
+            "an exact live holder needs neither worktree listing nor recovery-gate Git validation"
         );
         assert_eq!(
             live_observations
@@ -8629,6 +8651,41 @@ pub(crate) mod tests {
         .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
         .unwrap();
         (owner, session_id.to_string(), host_started)
+    }
+
+    #[test]
+    fn issue_8121_layout_observes_the_same_execution_as_its_bare_repository() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let checkout = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(checkout.path());
+        completed_child_exit_fixture(checkout.path());
+        let layout = tempfile::tempdir().unwrap();
+        let bare = layout.path().join("project.git");
+        assert!(gwt_core::test_support::fixture_git_command(layout.path())
+            .args(["init", "--bare", "project.git"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(gwt_core::test_support::fixture_git_command(&bare)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://example.com/t/trusted-store.git"
+            ])
+            .status()
+            .unwrap()
+            .success());
+        let direct = read_execution_observations(&bare, &[42]);
+        assert_eq!(
+            direct[&42].settlement,
+            IssueMonitorExecutionSettlement::Completed
+        );
+        assert_eq!(read_execution_observations(layout.path(), &[42]), direct);
     }
 
     #[test]

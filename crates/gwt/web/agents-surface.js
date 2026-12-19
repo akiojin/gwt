@@ -59,7 +59,7 @@ const traitsSummary = member => {
 };
 const date = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "—";
 
-export function createAgentsSurface({ document, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
+export function createAgentsSurface({ document, mountToolNavigation, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
   tuningController, pmSettingsPanel, scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
   onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
   const element = document.createElement("section"); element.className = "agents-surface"; element.setAttribute("aria-label", "Agents");
@@ -113,6 +113,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   // "project" is the project's agents screen, which adds every member's
   // history and the assignment plan. "ledger" is the machine-wide ledger,
   // which shows no history, current work or planned assignment.
+  const toolNavigation = mountToolNavigation?.(element);
   let view = "project";
   const historyPlansStore = createUiStateStore({ members: [], pmMemberIds: [], rosterRevision: null, schedule: {} });
   const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore });
@@ -405,15 +406,19 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
         currentWork.innerHTML = "<h4>Current work</h4><ol></ol>";
         const li = document.createElement("li"); li.className = "roster-now";
         const label = document.createElement("small"), button = document.createElement("button"), config = document.createElement("small"), role = document.createElement("small"), result = document.createElement("span");
+        const start = document.createElement("small"); start.className = "roster-current-start";
         config.className = "roster-current-config";
         role.className = "roster-current-role";
         label.textContent = "Now"; button.type = "button";
-        button.addEventListener("click", () => openCurrent(member.member_id, target)); result.textContent = "Current work"; li.append(label, button, config, role, result);
+        button.addEventListener("click", () => openCurrent(member.member_id, target)); result.textContent = "Current work"; li.append(label, button, start, config, role, result);
         currentWork.querySelector("ol").append(li); panel.insertBefore(currentWork, plans);
       }
       currentWork.querySelector("button").textContent = `${current.issue_number ? `#${current.issue_number}` : "—"} ${workTitle(current)}`;
-      currentWork.querySelector(".roster-current-config").textContent = recordedConfig((member.history || []).find(item => item.session_id === current.session_id));
-      currentWork.querySelector(".roster-current-role").textContent = recordedRole((member.history || []).find(item => item.session_id === current.session_id));
+      const record = member.history?.find(item => item.session_id === current.session_id);
+      const started = date(record?.started_at);
+      currentWork.querySelector(".roster-current-start").textContent = started === "—" ? "Started: —" : `Started: ${started} UTC`;
+      currentWork.querySelector(".roster-current-config").textContent = recordedConfig(record);
+      currentWork.querySelector(".roster-current-role").textContent = recordedRole(record);
     }
     const historyEntries = [...(member.history || [])].filter(item => !current || item.session_id !== current.session_id).sort((a, b) => (Date.parse(b.ended_at || b.started_at) || 0) - (Date.parse(a.ended_at || a.started_at) || 0));
     for (const item of historyEntries) {
@@ -709,7 +714,9 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   }
   function setView(next) {
     if (next === view || !["ledger", "project"].includes(next)) return;
-    view = next; sync();
+    view = next;
+    toolNavigation?.show(view === "ledger" ? "agents" : null);
+    sync();
   }
   function syncPreview() {
     if (!previewElement) return;
@@ -960,5 +967,5 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

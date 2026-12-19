@@ -235,7 +235,7 @@ Module._resolveFilename = function(request, parent, ...rest) {
     }
     Push-Location $checkout
     try {
-        & node $cli test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 --headed knowledge-load-live.spec.ts @PlaywrightArguments
+        & node $cli test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 knowledge-load-live.spec.ts @PlaywrightArguments
         $exitCode = $LASTEXITCODE
     } finally { Pop-Location }
 } finally {

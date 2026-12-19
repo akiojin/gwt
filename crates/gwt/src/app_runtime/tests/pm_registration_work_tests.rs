@@ -1,5 +1,17 @@
 use super::*;
 
+#[test]
+fn pm_ensure_skips_cross_store_scan_without_live_windows() {
+    use super::super::pm::test_gate::PM_STORE_SCANS;
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = split_store_repo(temp.path());
+    let runtime = sample_runtime(temp.path(), vec![], None);
+    let before = PM_STORE_SCANS.get();
+    assert_eq!(runtime.live_pm_window_id_in_another_store(&repo.main), None);
+    assert_eq!(PM_STORE_SCANS.get(), before);
+}
+
 fn pm_restore_owner_fixture(
     runtime: &mut AppRuntime,
 ) -> (
@@ -449,6 +461,8 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         "the registered PM owns no implementation Work despite its stale Issue link"
     );
 
+    let shim = missing_fixture_shim(&own_pm_worktree);
+    let unused = missing_fixture_shim(&repo);
     runtime.restore_open_project_windows("tab-current");
     runtime.ensure_pm_agent_for_tab("tab-current", super::super::pm::PmEnsureTrigger::Automatic);
 
@@ -464,6 +478,10 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         "exactly one real PM runtime; details={:?}; actual inventory={:?}",
         runtime.window_details,
         executor.block_on(owner.command(gwt::project_runtime::events::OwnerCommand::ListPanes)),
+    );
+    assert!(
+        shim.is_file() && !unused.exists(),
+        "PM restore must prepare only its checkout"
     );
     let id = runtime.runtimes.keys().next().unwrap().clone();
     let projection = &runtime.runtimes[&id];

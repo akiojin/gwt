@@ -21,7 +21,7 @@ pub mod transport;
 mod config;
 pub use config::{HostConfigError, MobileHostConfig};
 
-use crate::mobile_connection::MobileAuthorization;
+use crate::mobile_connection::{AuthorizationError, DeviceUpdateError, MobileAuthorization};
 use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
@@ -36,11 +36,42 @@ pub struct MobileHost {
     // The sole receiver lives for one registration. Dropping the Host closes it.
     registration: tokio::sync::watch::Sender<()>,
     authorization: Arc<RwLock<MobileAuthorization>>,
+    // Keep the private device store exclusive across registration restarts.
+    device_store: Option<crate::mobile_coordinator::storage::LockedDirectory>,
 }
 
 impl MobileHost {
+    pub(crate) fn has_registration(&self) -> bool {
+        self.registration.receiver_count() != 0
+    }
+
     pub(crate) fn begin_registration(&mut self) -> Option<tokio::sync::watch::Receiver<()>> {
-        (self.registration.receiver_count() == 0).then(|| self.registration.subscribe())
+        (!self.has_registration()).then(|| self.registration.subscribe())
+    }
+
+    /// Trusted PC only. Keep the revocation even if the private store fails.
+    /// A successful return requires a durable snapshot under the original lock.
+    pub fn revoke_device(&mut self, device_id: Uuid) -> Result<(), DeviceUpdateError> {
+        let store = self
+            .device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let mut authority = self
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        authority.revoke(&device_id.to_string())?;
+        let persist = || -> std::io::Result<()> {
+            let directory = store.checked_path().map_err(std::io::Error::other)?;
+            authority.save(&directory.join("devices.json"))?;
+            store.checked_path().map_err(std::io::Error::other)?;
+            Ok(())
+        };
+        if let Err(error) = persist() {
+            authority.disable();
+            return Err(DeviceUpdateError::Storage(error));
+        }
+        Ok(())
     }
 
     pub fn authorization(&self) -> &Arc<RwLock<MobileAuthorization>> {
