@@ -193,6 +193,7 @@ gtk = "0.19"
 test-gh-guard = ["dep:ctor", "gwt-core/test-support"]
 
 [dev-dependencies]
+gwt-skills = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 # SPEC-3016 FR-003: shared test helpers live in gwt-core::test_support; the

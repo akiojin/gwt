@@ -158,6 +158,7 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
         crate::asset_io::create_dir_all(parent)?;
     }
 
+    crate::observe_hook_operation("config", settings_path);
     let mut root = read_existing_settings(settings_path, target)?;
     let shell = managed_hook_shell(target);
     let bin = managed_hook_bin_for_config_path(settings_path);
@@ -188,7 +189,9 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
     if hook_config_is_current(settings_path, &root)? {
         return Ok(());
     }
-    write_settings_atomically(settings_path, &root)
+    write_settings_atomically(settings_path, &root)?;
+    crate::observe_hook_operation("write", settings_path);
+    Ok(())
 }
 
 /// Whether `path` already holds exactly what [`write_settings_atomically`]
