@@ -83,7 +83,7 @@ function DowngradeConfirm({ version, cancel, apply, createFocusTrap }) {
   );
 }
 
-function Entry({ snapshot, renderUiContent, apply, confirm }) {
+function Entry({ snapshot, apply, confirm }) {
   const entry = snapshot.entries.find(item => item.version === snapshot.selectedVersion) || snapshot.entries[0];
   if (!entry) return (
     <div className="release-notes-empty" role="alert">
@@ -105,7 +105,7 @@ function Entry({ snapshot, renderUiContent, apply, confirm }) {
           <section key={index} className="release-notes-section">
             {section.heading && <h3>{section.heading}</h3>}
             {section.content
-              ? <ContentSlot content={section.content} renderUiContent={renderUiContent} />
+              ? <ContentSlot content={section.content} />
               : section.items?.length > 0 && <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul>}
           </section>
         ))}
@@ -114,7 +114,7 @@ function Entry({ snapshot, renderUiContent, apply, confirm }) {
   );
 }
 
-export function ReleaseNotesWindow({ snapshot, title, select, close, apply, renderUiContent, createFocusTrap }) {
+export function ReleaseNotesWindow({ snapshot, title, select, close, apply, createFocusTrap }) {
   const [pending, setPending] = useState(null);
   // Confirmation must be visible before another action can be dispatched.
   const confirm = version => flushSync(() => setPending(version));
@@ -145,7 +145,7 @@ export function ReleaseNotesWindow({ snapshot, title, select, close, apply, rend
           })}
         </aside>
         <main className="release-notes-content" tabIndex={-1}>
-          {snapshot && <Entry key={snapshot.selectedVersion} snapshot={snapshot} renderUiContent={renderUiContent} apply={apply} confirm={confirm} />}
+          {snapshot && <Entry key={snapshot.selectedVersion} snapshot={snapshot} apply={apply} confirm={confirm} />}
         </main>
       </div>
       {pending && <DowngradeConfirm version={pending} cancel={() => confirm(null)}
