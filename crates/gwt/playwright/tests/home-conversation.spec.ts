@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { HUB_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { HUB_URL, installEmbeddedRoutes, serveEmbeddedFrontend } from "./_helpers/embedded-frontend";
 
 const key = (index: number) => index.toString(16).padStart(16, "0");
 const project = (index: number, title: string) => ({ id: `tab-${index}`, project_key: key(index), title, kind: "git" });
@@ -96,7 +96,7 @@ async function installHomeBackend(page: Page, backend: Backend) {
       }
       send(raw: string) {
         const message = JSON.parse(raw);
-        if (message.kind === "load_pm_reports") {
+        if (["load_pm_reports", "load_pm_request_task", "cancel_pm_request_task"].includes(message.kind)) {
           state.sent.push(message);
         } else if (message.kind === "frontend_ready") {
           this.reply({ kind: "hub_state", hub: { app_version: "9.9.9", projects: backend.projects, recent_projects: backend.recent || [] } });
@@ -149,9 +149,8 @@ async function installHomeBackend(page: Page, backend: Backend) {
   }, backend);
 }
 
-async function openHome(page: Page, theme: string, backend: Backend, beforeNavigation?: () => Promise<void>) {
+async function openHome(page: Page, theme: string, backend: Backend, beforeNavigation?: () => Promise<void>, baseUrl = process.env.GWT_PLAYWRIGHT_BASE_URL) {
   await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
-  const baseUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
   if (!baseUrl) await installEmbeddedRoutes(page);
   await installHomeBackend(page, backend);
   await beforeNavigation?.();
@@ -707,6 +706,53 @@ test("Issue #8086 two tabs show both sides of the PM conversation and the PM nam
   }
   await other.screenshot({ path: testInfo.outputPath(`home-two-tabs-${theme}.png`) });
   expect(errors.flat()).toEqual([]);
+});
+
+test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
+  // Task operations use the browser's secure-context crypto.randomUUID.
+  const server = await serveEmbeddedFrontend();
+  try {
+    await openHome(page, themeOf(info.project.name), twoProjects, undefined, server.origin);
+    await page.locator("[data-home-tasks]").click();
+    await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
+      tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
+    } }), alpha.project_key);
+    const snapshot = async (revision: number) => {
+      await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length >= n, revision);
+      await page.evaluate(revision => {
+        const win = window as any;
+        const request = win.__homeSent.filter((m: any) => m.kind === "load_pm_reports")[revision - 1];
+        const tasks = revision === 1 ? [{ key: "one", title: "Prepare report", status: "pending" }] : [];
+        win.__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
+          version: { epoch: "tasks", revision }, snapshot: true, reports: [],
+          current: { request_tasks: { state: "ready", revision, total: tasks.length, tasks } } });
+      }, revision);
+    };
+    await snapshot(1);
+    await page.getByRole("button", { name: "View theme details" }).click();
+    await page.evaluate(() => {
+      const win = window as any;
+      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: win.__homeSent.at(-1).request_id,
+        result: { state: "detail", key: "one", revision: 1, detail: { status: "pending" } } });
+    });
+    await page.getByRole("textbox", { name: "Reason", exact: true }).fill("Withdraw request");
+    await page.getByRole("button", { name: "Cancel theme" }).click();
+    await page.evaluate(() => {
+      const win = window as any;
+      const mutation = win.__homeSent.find((m: any) => m.kind === "cancel_pm_request_task");
+      const reply = { kind: "pm_request_task", id: "pm", request_id: mutation.request_id,
+        result: { state: "ready", receipt: { action: "cancel", operation_id: mutation.request.operation_id, revision: 2 } } };
+      win.__homeEvent(reply);
+      win.__homeEvent(reply);
+    });
+    await snapshot(2);
+    await expect(page.getByText("No themes yet.")).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue("Withdraw request");
+  } finally {
+    await server.close();
+  }
+  expect(errors).toEqual([]);
 });
 
 test("#8715 Home Tasks dates a retained zero and clears the warning on recovery", async ({ page }, info) => {
