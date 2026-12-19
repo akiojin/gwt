@@ -28546,6 +28546,29 @@ impl IssueMonitorState {
                 .map(|idle| idle.idle_since.clone())
                 .unwrap_or_else(|| now.to_string())
         };
+        // The owner can publish a new pane before its launch ACK and ECR.
+        // A terminal predecessor cannot authorize closing this incarnation.
+        let settled_pane = |issue: u64, pane: &IssueMonitorWindowObservation| {
+            settlements.get(&issue).is_some_and(|execution| {
+                matches!(
+                    execution.settlement,
+                    IssueMonitorExecutionSettlement::Completed
+                        | IssueMonitorExecutionSettlement::Blocked
+                ) && !self
+                    .pending_launch_deliveries
+                    .iter()
+                    .any(|delivery| delivery.issue_number == issue)
+                    && !self
+                        .pending_launches
+                        .iter()
+                        .any(|launch| launch.issue_number == issue)
+                    && execution
+                        .held_holder_session_id
+                        .as_ref()
+                        .or(execution.exited_holder_session_id.as_ref())
+                        .is_none_or(|holder| pane.session_id.as_ref() == Some(holder))
+            })
+        };
         let follows_execution_holder = |issue: u64, pane: &IssueMonitorWindowObservation| {
             settlements.get(&issue).is_none_or(|execution| {
                 execution.held_holder_session_id.as_deref().map_or_else(
@@ -28651,15 +28674,7 @@ impl IssueMonitorState {
                                 true,
                                 rebind_to,
                             )
-                        } else if matches!(
-                            settlements
-                                .get(issue_number)
-                                .map(|observation| &observation.settlement),
-                            Some(
-                                IssueMonitorExecutionSettlement::Completed
-                                    | IssueMonitorExecutionSettlement::Blocked
-                            )
-                        ) {
+                        } else if settled_pane(*issue_number, observed) {
                             (IssueMonitorIdleKind::ExecutionSettled, true, None)
                         } else {
                             (IssueMonitorIdleKind::StuckUnknown, true, None)
@@ -28756,17 +28771,7 @@ impl IssueMonitorState {
                 IssueMonitorIdleKind::ReviewVerdictPublished
             } else if observed.monitor_owned && !observed.review_dispatch {
                 match observed.status {
-                    WindowState::Idle
-                        if matches!(
-                            settlements
-                                .get(&issue_number)
-                                .map(|observation| &observation.settlement),
-                            Some(
-                                IssueMonitorExecutionSettlement::Completed
-                                    | IssueMonitorExecutionSettlement::Blocked
-                            )
-                        ) =>
-                    {
+                    WindowState::Idle if settled_pane(issue_number, observed) => {
                         IssueMonitorIdleKind::ExecutionSettled
                     }
                     WindowState::Error
@@ -61611,6 +61616,43 @@ mod tests {
             idle_kind_of(&monitor, "tab-1::agent"),
             Some(IssueMonitorIdleKind::StuckUnknown)
         );
+    }
+
+    #[test]
+    fn issue_8121_predecessor_settlement_does_not_close_an_idle_successor() {
+        for (bound, pending) in [(false, false), (true, false), (false, true)] {
+            let mut monitor = acked_delivery_monitor();
+            monitor
+                .launch_confirmations
+                .get_mut(&42)
+                .unwrap()
+                .confirmed_at = "2026-09-01T22:43:45Z".into();
+            if !bound {
+                monitor.launched_windows.clear();
+            }
+            let mut pane = idle_observation("tab-1::agent-42", Some(42), WindowState::Idle, false);
+            pane.monitor_owned = true;
+            pane.session_id = Some("new".into());
+            monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, vec![pane]));
+            let mut observed = settlements(&[(42, IssueMonitorExecutionSettlement::Blocked)]);
+            let proof = observed.get_mut(&42).unwrap();
+            if pending {
+                monitor.pending_launch_deliveries.push_back(serde_json::from_value(serde_json::json!({
+                    "delivery_id": "new-delivery", "issue_number": 42, "branch_name": "work/issue-42",
+                    "linked_issue_kind": "issue", "claim_id": "new-claim", "created_at": IDLE_NOW
+                })).unwrap());
+            } else {
+                proof.exited_holder_session_id = Some("old".into());
+            }
+            proof.process_held = true;
+            proof.process_hold_proven = true;
+            let result = monitor.reconcile_idle_windows(&observed, IDLE_NOW);
+            assert!(
+                monitor.take_pending_idle_pane_closes().is_empty(),
+                "bound={bound}"
+            );
+            assert!(result.released.is_empty());
+        }
     }
 
     #[test]
