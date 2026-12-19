@@ -157,7 +157,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/branch-list-state.js";
 
 
-      // Issue #4777 T-1: the rail picks Issues / Agents / Board / Settings.
+      // The project rail and App tools share window selection state.
       import {
         applySurfaceSelection,
         installSurfaceRail,
@@ -222,13 +222,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       };
 
       const uiTraceProfiler = createUiTraceProfiler();
-      const rail = document.getElementById("op-rail");
+      const rail = document.getElementById("workspace-tools");
       for (const control of rail.querySelectorAll("button[title]")) {
         setControlExplanation(control, control.title);
       }
       const railExplanations = bindControlExplanations({ document, root: rail, id: "rail-control-explanation", placement: "right", passThrough: true });
 
-      // The project rail leads to the agent ledger for PM operations.
+      // The application shortcut leads to the agent ledger for PM operations.
       for (const id of ["op-pm-entry"]) {
         document.getElementById(id)?.addEventListener("click", (event) => {
           event.preventDefault();
@@ -6314,6 +6314,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         getElement: (id) => windowMap.get(id),
         onWorksHost: setWorksHost,
         onAgentsHost: setRosterHost,
+        isAgentLedger: () => agentsSurface?.view === "ledger",
+        selectProjectAgents: () => agentsSurface.setView("project"),
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
 
