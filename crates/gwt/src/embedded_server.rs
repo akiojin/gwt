@@ -45,7 +45,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use gwt::mobile_host::registration_client::RegistrationClientError;
-use gwt::mobile_transport::{MobileSessionLauncher, ReconnectRegistration, RegistrationTask};
+use gwt::mobile_transport::{ConfiguredReconnect, MobileSessionLauncher, RegistrationTask};
 use gwt::FrontendEvent;
 #[cfg(test)]
 use gwt::RuntimeHookEvent;
@@ -502,10 +502,10 @@ impl EmbeddedServer {
     pub(crate) fn start_mobile_reconnects(
         &self,
         app: &mut crate::app_runtime::AppRuntime,
-        registration: ReconnectRegistration,
+        registration: ConfiguredReconnect,
     ) -> Result<RegistrationTask, RegistrationClientError> {
         self.mobile_sessions
-            .start_reconnects(&mut app.mobile_host, registration)
+            .start_configured_reconnects(&mut app.mobile_host, registration)
     }
 
     /// Starts authenticated mobile sessions whose terminal input reaches the
