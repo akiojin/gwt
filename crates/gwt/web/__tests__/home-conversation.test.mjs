@@ -470,9 +470,9 @@ test('Home opens request tasks in one action without replacing the conversation'
   const { document, home, load } = fixture();
   load([alpha], [project(alpha, [])]);
   const button = home().querySelector('[data-home-tasks]');
-  assert.ok(button, 'Home exposes a Tasks action');
+  assert.equal(button.textContent, 'Themes');
   await click(button);
-  assert.ok(document.querySelector('[aria-label="Request tasks"]'));
+  assert.ok(document.querySelector('[aria-label="Themes"]'));
   assert.ok(home().querySelector('[role="log"]'), 'conversation remains mounted');
 });
 
@@ -507,11 +507,13 @@ test("Home Tasks loads project details and submits completion with fresh evidenc
   const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
   projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
     version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
-      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Prepare report', status: 'in_progress' }] } } });
+      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Prepare Task report', status: 'in_progress' }] } } });
   await settle();
-  const panel = document.querySelector('[aria-label="Request tasks"]');
-  assert.match(panel.textContent, /Prepare report/);
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View task details'));
+  const panel = document.querySelector('[aria-label="Themes"]');
+  assert.match(panel.textContent, /Prepare Task report/);
+  assert.equal(panel.querySelector('h1').textContent, 'Themes');
+  assert.match(panel.textContent, /1 theme ·/);
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View theme details'));
   const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
   projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: {
     state: 'detail', key: 'one', revision: 4, detail: { status: 'in_progress', review_required: false,
@@ -585,14 +587,14 @@ test('Home Tasks sends a bounded title correction through the selected key', asy
     version: { epoch: 'a', revision: 1 }, snapshot: true, reports: [], current: { request_tasks: {
       state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Original', status: 'pending' }] } } });
   await settle();
-  const panel = document.querySelector('[aria-label="Request tasks"]');
-  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View task details'));
+  const panel = document.querySelector('[aria-label="Themes"]');
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View theme details'));
   const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
   projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: { state: 'detail', key: 'one', revision: 4,
     detail: { status: 'pending', editable_draft: { id: '', title: 'Original', purpose: 'Purpose', completion_conditions: ['Done'],
       issue_numbers: [], goal_ids: [], assignee: null }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
   await settle();
-  const title = panel.querySelector('[aria-label="Task title"]');
+  const title = panel.querySelector('[aria-label="Theme title"]');
   assert.ok(title);
   title.value = 'Corrected'; title.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
   const reason = panel.querySelector('textarea'); reason.value = 'Correct title'; reason.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
@@ -610,5 +612,5 @@ test('Home Tasks sends a bounded title correction through the selected key', asy
   projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: reload.request_id, result: { state: 'detail', key: 'one', revision: 5,
     detail: { status: 'pending', editable_draft: { ...updated.request.task, title: 'Current title' }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
   await settle();
-  assert.equal(panel.querySelector('[aria-label="Task title"]').value, 'Current title');
+  assert.equal(panel.querySelector('[aria-label="Theme title"]').value, 'Current title');
 });

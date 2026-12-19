@@ -77,7 +77,7 @@ test("loading state names progress without inventing a zero count", async () => 
 
 test("absent overview says no request tasks have been recorded yet", async () => {
   const { document } = await mount(feed([], { overview: { state: "absent" } }));
-  assert.match(document.body.textContent, /No request tasks have been recorded yet/);
+  assert.match(document.body.textContent, /No themes have been recorded yet/);
   assert.equal(cards(document).length, 0);
 });
 
@@ -127,7 +127,7 @@ test("counts come from the snapshot totals, not the displayed rows", async () =>
   state.overview.pending_intake = 3;
   const { document } = await mount(state);
   assert.equal(cards(document).length, 2);
-  assert.match(document.body.textContent, /57 tasks/);
+  assert.match(document.body.textContent, /57 themes/);
   assert.match(document.body.textContent, /3 awaiting classification/);
   assert.match(document.body.textContent, /Showing 2 of 57/);
 });
@@ -184,7 +184,7 @@ test("review actions route to Decide and to the task details", async () => {
   assert.ok(review, "a decision task offers the Decide route");
   await click(review);
   assert.equal(calls.reviews, 1);
-  const detailsButton = buttonsIn(card).find(button => button.textContent === "View task details");
+  const detailsButton = buttonsIn(card).find(button => button.textContent === "View theme details");
   assert.ok(detailsButton, "the existing task detail read is offered");
   await click(detailsButton);
   assert.deepEqual(calls.details, ["two"]);
@@ -214,8 +214,8 @@ test("completed tasks leave the card list and point at the full Tasks view", asy
   const done = task("done", { status: "completed" });
   const { document, click, calls } = await mount(feed([task("one"), done]));
   assert.equal(cards(document).length, 1);
-  assert.match(document.body.textContent, /1 completed or cancelled task/);
-  const all = [...document.querySelectorAll("button")].find(button => button.textContent === "View all tasks");
+  assert.match(document.body.textContent, /1 completed or cancelled theme/);
+  const all = [...document.querySelectorAll("button")].find(button => button.textContent === "View all themes");
   assert.ok(all, "the full list stays reachable");
   await click(all);
   assert.equal(calls.allTasks, 1);
@@ -229,7 +229,7 @@ test("live-fact agent windows render in a separate Other work frame", async () =
   const frame = document.querySelector(".task-progress__other");
   assert.ok(frame, "unlinked work is framed separately");
   assert.match(frame.textContent, /Other active work/);
-  assert.match(frame.textContent, /separate from the request tasks/i);
+  assert.match(frame.textContent, /separate from the themes/i);
   assert.match(frame.textContent, /#42 Repair the login redirect/);
   assert.match(frame.textContent, /Last activity 5 minutes ago/);
   assert.equal(frame.querySelector(".task-card"), null, "live facts never become task cards");
@@ -243,9 +243,9 @@ test("the Other work frame is omitted when live facts are unavailable or empty",
   assert.equal(empty.document.querySelector(".task-progress__other"), null);
 });
 
-test("Create task routes through the caller", async () => {
+test("Create theme routes through the caller", async () => {
   const { document, click, calls } = await mount(feed([]));
-  const create = [...document.querySelectorAll("button")].find(button => button.textContent === "+ Create task");
+  const create = [...document.querySelectorAll("button")].find(button => button.textContent === "+ Create theme");
   assert.ok(create, "the create action is offered like Home");
   await click(create);
   assert.equal(calls.created, 1);
