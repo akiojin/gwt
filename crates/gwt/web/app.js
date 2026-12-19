@@ -513,6 +513,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const { model: switchModel, beginAgentSwitchRequest, applyAgentSwitchSnapshot, applyAgentSwitchError, clearAgentSwitch } = createAgentSwitchModel(routeProjectKey);
       const worksTelemetryModel = createUiStateStore({ sessions: [] });
       const sessionUsageModel = createUiStateStore([]);
+      const landedReplyModel = createUiStateStore(null);
       const landedMetric = createLandedMetricModel({ projectKey: () => activeProjectKey(), send });
       // Issue #7741: the execution environment definitions and the last refusal.
       const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null });
@@ -5470,7 +5471,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "provider_usage":
             sessionUsageModel.update(() => event.sessions || []);
-            if (worksHost) landedMetric.request();
             applyProviderUsageUi({
               accounts: event.accounts || [],
               sessions: (event.sessions || []).filter(session => session.active !== false),
@@ -5479,7 +5479,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             });
             break;
           case "landed_metric":
-            landedMetric.apply(event);
+            landedReplyModel.update(() => event);
             break;
           case "runtime_health":
             runtimeHealthModel.update(() => event.snapshot || {});
@@ -6057,6 +6057,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       worksSurface.element.hidden = true;
       document.querySelector(".surface-area").appendChild(worksSurface.element);
+      // Correlate each reply before frame batching can coalesce it with a stale one.
+      landedReplyModel.subscribe(reply => reply, reply => {
+        if (reply) landedMetric.apply(reply);
+      });
       landedMetric.model.subscribeFrame(state => state.count, () => worksSurface.sync(false));
       let latestSessionUsage = [];
       function updateWorksTelemetry(sessions = latestSessionUsage) {
@@ -6069,6 +6073,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         })));
       }
       sessionUsageModel.subscribe(state => state, sessions => {
+        if (worksHost) landedMetric.request();
         applyAgentRosterUsage(sessions, activeProjectTab()?.project_root);
         updateWorksTelemetry(sessions);
       });
