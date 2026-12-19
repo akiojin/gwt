@@ -93,6 +93,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationClientError {
+    #[error("cannot restore the private mobile device store; check storage and stop any other Host before retrying")]
+    DeviceStore(#[from] crate::mobile_coordinator::storage::StoreError),
     #[error("the Host already has a registration in progress")]
     AlreadyRunning,
     #[error(transparent)]
