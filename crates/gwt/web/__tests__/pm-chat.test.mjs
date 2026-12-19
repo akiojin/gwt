@@ -1816,6 +1816,7 @@ test('Decide and the PM conversation share answer pending, failure, retry and co
     'the decision is drawn exactly twice: Decide and the conversation');
   const message = chatDecision(root);
   assert.ok(message.classList.contains('pm-chat__bubble--assistant'), 'the decision reads as a PM message');
+  assert.ok(message.hasAttribute('data-decision-waiting'));
   assert.match(message.querySelector('.pm-chat__decision-meta').textContent, /Decision waiting/);
   assert.deepEqual([...message.querySelectorAll('.pm-chat__decision-text p')].map(node => node.textContent), [
     'The launch error task is waiting for a wording choice.',

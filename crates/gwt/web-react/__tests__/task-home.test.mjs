@@ -36,6 +36,7 @@ const readyState = {
 test("home leads with the decisions waiting and a plain-language summary", () => {
   const { container, root } = mount(readyState);
   const text = container.textContent;
+  assert.ok(container.querySelector(".task-home__hero").hasAttribute("data-decision-waiting"));
   assert.match(text, /2 decisions need your attention/);
   assert.match(text, /Create task/);
   assert.match(text, /Tasks in progress/);
@@ -78,6 +79,7 @@ test("unknown state is never rendered as zero decisions", () => {
 
 test("no decisions waiting is stated plainly when the count is known zero", () => {
   const { container, root } = mount({ ...readyState, decisionsWaiting: 0 });
+  assert.equal(container.querySelector(".task-home__hero").hasAttribute("data-decision-waiting"), false);
   assert.match(container.textContent, /No decisions waiting/);
   root.unmount();
 });

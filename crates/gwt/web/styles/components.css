@@ -956,6 +956,10 @@ body {
   text-align: center;
 }
 
+[data-destination="pm"] .app-head__count {
+  background: var(--color-state-needs-input);
+}
+
 .app-head__count[data-has-error="true"] {
   background: var(--color-state-blocked);
 }

@@ -3,6 +3,7 @@ import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
+import { HUB_DECISIONS_URL_PATH } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
@@ -282,6 +283,7 @@ function homeConversationView(state, route) {
     topics,
     hasOlder: state.projects.some(project => project.hasOlder),
     decisionsOnly: route.decisions,
+    decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
     composer: {
