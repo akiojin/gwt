@@ -28,7 +28,7 @@ const MAX_CREDENTIAL_BYTES: usize = 128 * 1024;
 pub enum StoreError {
     #[error("mobile storage requires owned 0700 directories and owned, single-link regular 0600 files, with no extended ACL entries on macOS; repair storage before reopening")]
     UnsafeStorage,
-    #[error("mobile coordinator storage is locked; stop the coordinator before administration")]
+    #[error("mobile storage is locked; stop the owning process before reopening")]
     Busy,
     #[error("private mobile storage is unsupported on this platform")]
     UnsupportedPrivateStorage,
@@ -77,7 +77,7 @@ pub struct IssuedCredential {
     pub path: PathBuf,
 }
 
-struct LockedDirectory {
+pub(crate) struct LockedDirectory {
     path: PathBuf,
     directory: File,
     lock: File,
@@ -92,7 +92,13 @@ impl Drop for LockedDirectory {
 
 impl LockedDirectory {
     fn acquire(path: &Path) -> Result<Self, StoreError> {
-        let directory = open_directory(path)?;
+        Self::lock_directory(path, open_directory(path)?)
+    }
+
+    pub(crate) fn lock_directory(path: &Path, directory: File) -> Result<Self, StoreError> {
+        if !same_file(&open_directory(path)?, &directory)? {
+            return Err(StoreError::UnsafeStorage);
+        }
         let lock = open_private_file(&path.join("registry.lock"), true)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock {
@@ -112,7 +118,7 @@ impl LockedDirectory {
         Ok(guard)
     }
 
-    fn check(&self) -> Result<(), StoreError> {
+    pub(crate) fn check(&self) -> Result<(), StoreError> {
         let directory = open_directory(&self.path)?;
         let lock = open_private_file(&self.path.join("registry.lock"), false)?;
         if !same_file(&directory, &self.directory)? || !same_file(&lock, &self.lock)? {
@@ -410,7 +416,7 @@ pub(crate) fn open_directory(path: &Path) -> Result<File, StoreError> {
 }
 
 #[cfg(unix)]
-pub(super) fn open_private_file(path: &Path, create: bool) -> Result<File, StoreError> {
+pub(crate) fn open_private_file(path: &Path, create: bool) -> Result<File, StoreError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = OpenOptions::new()
         .read(true)
@@ -503,7 +509,7 @@ pub(crate) fn open_directory(_: &Path) -> Result<File, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 #[cfg(not(unix))]
-pub(super) fn open_private_file(_: &Path, _: bool) -> Result<File, StoreError> {
+pub(crate) fn open_private_file(_: &Path, _: bool) -> Result<File, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 #[cfg(not(unix))]
