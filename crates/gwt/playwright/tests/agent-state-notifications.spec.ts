@@ -97,7 +97,7 @@ test("windowless NeedsHuman uses one notification history entry, never the inbox
   await bell.click();
   const rows = page.locator("#notification-center .notification-center__item");
   await expect(rows).toHaveCount(1);
-  await expect(rows.first().locator(".notification-center__title")).toContainText("Needs human");
+  await expect(rows.first().locator(".notification-center__title")).toContainText("Needs your attention");
   await expect(rows.first()).toContainText("#4665");
   await expect(rows.first()).not.toContainText(/completed|finished/i);
   await inject({ kind: "issue_monitor_inbox", items: [{
