@@ -949,7 +949,7 @@ fn augment_and_publish_knowledge_bridge_related_works(
     related_snapshot: &KnowledgeRelatedSnapshot,
     generation: Option<u64>,
 ) {
-    let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load(sessions_dir);
+    let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(sessions_dir);
     let work_items = gwt_core::workspace_projection::load_workspace_work_items(project_root)
         .ok()
         .flatten()
@@ -1031,7 +1031,7 @@ fn augment_knowledge_bridge_related_works(
     project_root: &Path,
     view: &mut gwt::KnowledgeBridgeView,
     work_items: &[gwt_core::workspace_projection::WorkItem],
-    sessions: &[gwt_agent::Session],
+    sessions: &[Arc<gwt_agent::Session>],
     issue_by_branch: &HashMap<String, u64>,
 ) -> HashMap<u64, Vec<gwt::KnowledgeRelatedWorkView>> {
     let relevant_numbers = view
@@ -1044,7 +1044,7 @@ fn augment_knowledge_bridge_related_works(
         return HashMap::new();
     }
 
-    let session_index = work_session_index(sessions);
+    let session_index = work_session_index(sessions.iter().map(Arc::as_ref));
     // Issue #3611: the Knowledge augmentation runs on a blocking task, so one
     // bulk ref snapshot is affordable — a per-Session Git probe inside the
     // Work loop is not, at any repository size.
