@@ -1736,9 +1736,11 @@ revisions. Missing or unreadable data returns a diagnostic and recovery read.
 Reading a receipt observes its recorded outcome; it does not acknowledge a new
 durable write.
 
-On Home, open **Tasks**, choose a **Project** and select **View task details**.
-The checkbox in the list shows completion status. Enter a **Reason** in the
-details before making a change.
+On Home, open **Tasks** and choose a **Project**. The checkbox on each task
+shows its completion status. **Standing instructions** appear separately,
+without checkboxes. Completing a task leaves those instructions in effect.
+
+Select **View task details** and enter a **Reason** before making a change.
 
 - When the full draft is available, edit the title, purpose or completion
   criteria and choose **Save correction**.
@@ -1746,7 +1748,9 @@ details before making a change.
   If the task requires PM reassessment, wait for the PM to review it and
   choose **Reload details** before trying again.
 - **Reopen task** returns a completed task to the PM for reassessment.
-  **Cancel task** cancels tracking without stopping agents or changing Issues
+  The PM checks the current criteria and records the next action. Previous
+  evidence alone cannot close the task again.
+- **Cancel task** cancels tracking without stopping agents or changing Issues
   or pull requests.
 
 For selected native intake, the registered PM reads

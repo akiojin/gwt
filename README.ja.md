@@ -1581,16 +1581,19 @@ actor になるため、旧 operation の再実行は競合になります。現
 返します。receipt の参照は記録済みの結果の観測であり、新たな永続書込の成功確認では
 ありません。
 
-Home で **Tasks** を開き、**Project** で対象を選んで **View task details** を押します。
-一覧のチェックボックスは完了状態の表示専用です。変更する際は、詳細画面の
-**Reason** に理由を入力します。
+Home で **Tasks** を開き、**Project** で対象を選びます。各 Task のチェックボックスは
+完了状態の表示専用です。常設方針は **Standing instructions** にチェックボックスなしで
+表示され、Task を完了しても引き続き有効です。
+
+変更する際は **View task details** を押し、**Reason** に理由を入力します。
 
 - 編集用のデータがすべて揃っている場合は、タイトル・目的・完了条件を修正し、
   **Save correction** で保存できます。
 - 完了にするには **Evidence** に根拠を入力し、**Mark complete** を押します。
   PM の再評価が必要な場合は、再評価が済んでから **Reload details** で詳細を読み直します。
 - **Reopen task** で完了した Task を再開すると、PM の再評価待ちに戻ります。
-  **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
+  PM は現在の完了条件を確認し、次の行動を記録します。以前の根拠だけで再び完了にはしません。
+- **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
 選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
 `selector:{kind:"native_turns"}` を読みます。現在の `provider`・`conversation_id` と、
