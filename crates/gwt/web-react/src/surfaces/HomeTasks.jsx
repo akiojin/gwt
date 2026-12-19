@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { projectDisplayName } from '../../../web/project-page-metadata.js';
+import { TASK_STATUS_LABELS } from '../components/TaskCard.jsx';
 import { useStoreSelector } from '../store/useStoreSelector.js';
 
 const selectState = state => state;
-const statusLabels = { pending: 'Queued', in_progress: 'In progress', waiting: 'Waiting', completed: 'Completed', cancelled: 'Cancelled' };
 
 export function HomeTasks({ store, projects, actions, epoch }) {
   const state = useStoreSelector(store, selectState);
@@ -53,9 +54,12 @@ export function HomeTasks({ store, projects, actions, epoch }) {
   const status = !projects.length ? 'Open a project to view its tasks.' : state.error || current?.requestTasksError || (!current?.loaded ? 'Loading tasks…' : '');
 
   return <section className="task-progress home-tasks" aria-label="Request tasks">
-    <header><h1>Tasks</h1><button type="button" className="wizard-button" onClick={actions.back}>Back to Home</button></header>
+    <header>
+      <button type="button" className="wizard-button" onClick={actions.back}>Back to Home</button>
+      <h1>Tasks</h1>
+    </header>
     <label>Project <select aria-label="Project" value={state.projectKey || ''} onChange={event => chooseProject(event.target.value)}>
-      {projects.map(project => <option key={project.project_key} value={project.project_key}>{project.title || project.project_key}</option>)}
+      {projects.map((project, index) => <option key={project.project_key} value={project.project_key}>{projectDisplayName(project, `Untitled project ${index + 1}`)}</option>)}
     </select></label>
     <button type="button" className="wizard-button" onClick={() => actions.refresh(true)}>Reload tasks</button>
     <p role="status">{status}</p>
@@ -68,7 +72,7 @@ export function HomeTasks({ store, projects, actions, epoch }) {
       {item.parent_key ? <p>{`Part of: ${parents.get(item.parent_key) || 'a task outside this preview'}`}</p> : null}
       <input type="checkbox" disabled checked={item.status === 'completed'} aria-label={`Completed: ${item.title || 'Untitled task'}`} />
       <h2>{item.title || 'Untitled task'}</h2>
-      <p>{[statusLabels[item.status] || item.status, item.assignee || 'Unassigned', item.wait_reason || item.next_action].filter(Boolean).join(' · ')}</p>
+      <p>{[TASK_STATUS_LABELS[item.status], item.assignee || 'Unassigned', item.wait_reason || item.next_action].filter(Boolean).join(' · ')}</p>
       {item.child_progress ? <p>{`Subtasks: ${item.child_progress.completed} of ${item.child_progress.total} completed${item.child_progress.cancelled ? ` · ${item.child_progress.cancelled} cancelled` : ''}`}</p> : null}
       {item.review_required ? <p>PM reassessment required</p> : null}
       <button type="button" className="wizard-button" onClick={() => chooseTask(item.key)}>View task details</button>

@@ -824,6 +824,12 @@ impl IssueMonitorState {
             })
     }
 
+    pub(crate) fn schedule_history_publication(&self) -> Option<history::Publication> {
+        self.agent_history_source
+            .as_ref()
+            .map(|(root, revision)| history::Publication::new(root, *revision))
+    }
+
     pub(crate) fn schedule_history_current(&self) -> bool {
         self.agent_history_source
             .as_ref()

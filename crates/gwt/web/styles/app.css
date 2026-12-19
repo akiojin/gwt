@@ -6903,6 +6903,10 @@ body.route-body--chat {
   color: var(--color-text);
 }
 
+.gwt-setup__head [data-setup-back] {
+  margin-bottom: var(--space-2);
+}
+
 .gwt-setup__heading,
 .gwt-setup__title {
   margin: 0;

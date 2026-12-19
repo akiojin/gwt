@@ -279,9 +279,36 @@ test.describe("Home conversation with the Project Manager", () => {
     }
     await page.evaluate(() => (window as any).__setHomePm(undefined));
     await page.clock.runFor(5_100);
-    await expect(page.locator("[data-home]").getByRole("alert")).toHaveCount(2);
+    const alerts = page.locator("[data-home]").getByRole("alert");
+    await expect(alerts).toHaveCount(2);
+    for (const alert of await alerts.all()) {
+      await expect(alert).toBeVisible();
+      await expect(alert).toContainText(/could not be read.*incomplete.*Open/);
+      await expect(alert).not.toContainText("Home read deferred");
+    }
     await expect(faces.locator("img")).toHaveCount(3);
     expect(errors).toEqual([]);
+  });
+
+  test("Issue #8704 Tasks and Decisions lead with Back to Home at phone width", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, themeOf(testInfo.project.name), twoProjects);
+    const home = page.locator("[data-home]");
+    await home.locator("[data-home-tasks]").click();
+    const tasks = page.locator(".home-tasks");
+    const back = tasks.getByRole("button", { name: "Back to Home" });
+    await expect(back).toBeInViewport();
+    expect((await back.boundingBox())!.x).toBeLessThan((await tasks.locator("h1").boundingBox())!.x);
+    await back.click();
+    await expect(home).toBeVisible();
+    await page.goto(new URL("/?view=decisions", page.url()).href);
+    const link = home.getByRole("link", { name: "Back to Home" });
+    await expect(link).toBeInViewport();
+    expect((await link.boundingBox())!.x).toBeLessThan((await home.locator("h1").boundingBox())!.x);
+    expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath("decisions-back.png") });
+    await link.click();
+    await expect(home.locator("[data-home-greeting]")).toBeVisible();
   });
 
   test("AC-1: Home is the conversation and carries no project status or count", async ({ page }, testInfo) => {
@@ -423,7 +450,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await home.locator("[data-home-project]").selectOption(alpha.project_key);
     await draft.fill("And tell me when it is done");
     await send.click();
-    await expect(home.locator(".gwt-home__composer-status")).toContainText("Not sent: No Project Manager is running for this project.");
+    await expect(home.locator(".gwt-home__composer-status")).toContainText(/Not sent: No Project Manager is running for this project.*Open the project.*try again/);
     await expect(draft).toHaveValue("And tell me when it is done");
     const sent = await page.evaluate(() => (window as any).__homeSent.map((message: any) => message.project_key));
     expect(sent).toEqual([beta.project_key, alpha.project_key]);
@@ -662,4 +689,25 @@ test("Issue #8086 two tabs show both sides of the PM conversation and the PM nam
   }
   await other.screenshot({ path: testInfo.outputPath(`home-two-tabs-${theme}.png`) });
   expect(errors.flat()).toEqual([]);
+});
+
+test("Issue #8694 unnamed projects hide the key while decisions reach the right project", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
+  await openHome(page, themeOf(info.project.name), {
+    projects: [{ ...alpha, title: "" }, beta],
+    conversation: [{ ...twoProjects.conversation[0], title: alpha.project_key }, twoProjects.conversation[1]],
+  });
+  const home = page.locator("[data-home]");
+  const topic = home.locator("[data-home-topic]").filter({ hasText: "Approve the plan for the refresh?" });
+  await expect(topic).toBeVisible();
+  await expect(topic).toContainText("Untitled project");
+  await expect(home).not.toContainText(alpha.project_key);
+  const draft = home.getByRole("textbox", { name: "Message to the Project Manager" });
+  const label = await home.locator("[data-home-project] option").filter({ hasText: "Untitled project" }).innerText();
+  await draft.fill(`@${label} Check this`);
+  await expect(home.locator("[data-home-send]")).toBeDisabled();
+  await draft.clear();
+  await topic.locator('[data-home-option="0"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__homeSent.find((m: any) => m.kind === "home_answer_decision")?.project_key)).toBe(alpha.project_key);
+  expect(errors).toEqual([]);
 });

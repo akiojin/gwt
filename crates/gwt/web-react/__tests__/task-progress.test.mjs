@@ -250,3 +250,14 @@ test("Create task routes through the caller", async () => {
   await click(create);
   assert.equal(calls.created, 1);
 });
+
+test("other active work shows only known labels and activity times", async () => {
+  const { document } = await mount(feed([], { activeWindows: [
+    { issueNumber: 42, title: null, lastActivityAt: null },
+    { issueNumber: null, title: "Review", lastActivityAt: "bad-date" },
+  ] }));
+  const frame = document.querySelector(".task-progress__other");
+  assert.match(frame.textContent, /#42/);
+  assert.match(frame.textContent, /Review/);
+  assert.doesNotMatch(frame.textContent, /Unknown|Last activity|Invalid Date/);
+});
