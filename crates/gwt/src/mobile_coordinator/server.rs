@@ -2856,6 +2856,8 @@ mod tests {
         approved.save(&devices).unwrap();
         let (mut host, credential) = restore().unwrap();
         assert!(!host.authorization().read().unwrap().is_enabled());
+        host.authorization().write().unwrap().enable();
+        assert!(!host.authorization().read().unwrap().is_enabled());
         assert!(matches!(restore(), Err(StoreError::Busy)));
         let server = fixture.start_at(wall).await;
         let addr = server.local_addr().unwrap();
