@@ -59,6 +59,7 @@ function fixture(search = "") {
     addEventListener(kind, handler) { this.handlers[kind] = handler; }
     send(raw) { this.sent.push(JSON.parse(raw)); }
     open() { this.readyState = 1; this.handlers.open(); }
+    close() { this.readyState = 3; }
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const timers = [];
@@ -453,6 +454,25 @@ test('Home opens request tasks in one action without replacing the conversation'
   assert.ok(home().querySelector('[role="log"]'), 'conversation remains mounted');
 });
 
+
+test("Issue #8704 Tasks puts the existing Home action before the heading", async () => {
+  const { document, home, load } = fixture();
+  load([alpha, beta], twoProjects);
+  assert.equal(home().querySelectorAll("header a[href='/']").length, 0);
+  await click(home().querySelector("[data-home-tasks]"));
+  const back = document.querySelector(".home-tasks > header").firstElementChild;
+  assert.equal(back.textContent, "Back to Home");
+  await click(back);
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
+});
+
+test("Issue #8704 Decisions starts with the Home link", () => {
+  const { home, load } = fixture("?view=decisions");
+  load([alpha, beta], twoProjects);
+  const back = home().querySelector(".gwt-home__head").firstElementChild;
+  assert.equal(back.getAttribute("href"), "/");
+  assert.equal(back.textContent, "Back to Home");
+});
 
 test("Home Tasks loads project details and submits completion with fresh evidence", async () => {
   const { document, home, load, sockets } = fixture();

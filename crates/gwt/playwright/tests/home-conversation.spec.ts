@@ -290,6 +290,27 @@ test.describe("Home conversation with the Project Manager", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Issue #8704 Tasks and Decisions lead with Back to Home at phone width", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, themeOf(testInfo.project.name), twoProjects);
+    const home = page.locator("[data-home]");
+    await home.locator("[data-home-tasks]").click();
+    const tasks = page.locator(".home-tasks");
+    const back = tasks.getByRole("button", { name: "Back to Home" });
+    await expect(back).toBeInViewport();
+    expect((await back.boundingBox())!.x).toBeLessThan((await tasks.locator("h1").boundingBox())!.x);
+    await back.click();
+    await expect(home).toBeVisible();
+    await page.goto(new URL("/?view=decisions", page.url()).href);
+    const link = home.getByRole("link", { name: "Back to Home" });
+    await expect(link).toBeInViewport();
+    expect((await link.boundingBox())!.x).toBeLessThan((await home.locator("h1").boundingBox())!.x);
+    expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath("decisions-back.png") });
+    await link.click();
+    await expect(home.locator("[data-home-greeting]")).toBeVisible();
+  });
+
   test("AC-1: Home is the conversation and carries no project status or count", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await openHome(page, themeOf(testInfo.project.name), twoProjects);
