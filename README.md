@@ -1663,8 +1663,7 @@ as `expected_revision`. A revision conflict requires restarting without `after`;
 an unreadable store is an error, while an uninitialized store reports `absent`.
 Use `source`, `task`, or `receipt` selectors with the corresponding `id` or
 `operation_id` to read one detail. These operations require the current project's
-registered PM and grant no Issue, Monitor, CI or approval authority. Automatic
-intake and the Tasks UI are not connected by this read API.
+registered PM and grant no Issue, Monitor, CI or approval authority.
 
 The generated PM skill reconciles saved requests at startup, on each new human
 turn and in every resident cycle. It pins both ID lists to the summary revision,
@@ -1673,9 +1672,8 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake; automatic intake, other user
-mutations and the Tasks UI remain separate work. Tracking itself does not launch
-Issues or change delivery gates.
+tracking and selected native intake. It does not automatically capture every
+request, launch Issues or change delivery gates.
 
 To find a past request, the registered PM can run `search` with
 `scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
@@ -1737,8 +1735,19 @@ The current task and the receipt's historical task state retain their own
 revisions. Missing or unreadable data returns a diagnostic and recovery read.
 Reading a receipt observes its recorded outcome; it does not acknowledge a new
 durable write.
-The Tasks detail supports cancellation and reopening completed tasks. Task
-editing and completion checkbox controls are still pending.
+
+On Home, open **Tasks**, choose a **Project** and select **View task details**.
+The checkbox in the list shows completion status. Enter a **Reason** in the
+details before making a change.
+
+- When the full draft is available, edit the title, purpose or completion
+  criteria and choose **Save correction**.
+- To finish a task, add **Evidence** and choose **Mark complete**.
+  If the task requires PM reassessment, wait for the PM to review it and
+  choose **Reload details** before trying again.
+- **Reopen task** returns a completed task to the PM for reassessment.
+  **Cancel task** cancels tracking without stopping agents or changing Issues
+  or pull requests.
 
 For selected native intake, the registered PM reads
 `selector:{kind:"native_turns"}` through `pm.request_tasks.read`. The result gives
