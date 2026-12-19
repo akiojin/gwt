@@ -78,7 +78,9 @@ export function HomeTasks({ store, projects, actions, epoch }) {
       <p>{[TASK_STATUS_LABELS[item.status], item.assignee || 'Unassigned', item.wait_reason || item.next_action].filter(Boolean).join(' · ')}</p>
       {item.child_progress ? <p>{`Subtasks: ${item.child_progress.completed} of ${item.child_progress.total} completed${item.child_progress.cancelled ? ` · ${item.child_progress.cancelled} cancelled` : ''}`}</p> : null}
       {item.review_required ? <p>PM reassessment required</p> : null}
-      <button type="button" className="wizard-button" onClick={() => chooseTask(item.key)}>View theme details</button>
+      <button type="button" className="wizard-button"
+        aria-label={`View theme details: ${item.title || 'Untitled theme'}`}
+        onClick={() => chooseTask(item.key)}>View theme details</button>
     </article>)}
     {overview?.state === 'ready' && !overview.tasks?.length ? <p>No themes yet.</p> : null}</div>
     {selected ? <section className="home-tasks__detail" aria-label="Theme details">
