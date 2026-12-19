@@ -718,6 +718,7 @@ async function openThemePanel(page: Page, theme: string, origin: string) {
 }
 
 test("#3431 a late correction receipt preserves another theme's draft", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const errors = collectBrowserErrors(page);
   const server = await serveEmbeddedFrontend();
   try {
@@ -733,7 +734,13 @@ test("#3431 a late correction receipt preserves another theme's draft", async ({
     const title = page.getByRole("textbox", { name: "Theme title" });
     const save = page.getByRole("button", { name: "Save correction" });
     const edit = async (key: string, revision: number) => {
-      await page.getByRole("article").filter({ hasText: key }).getByText("View theme details").click();
+      const details = page.getByRole("button", { name: `View theme details: ${key}`, exact: true });
+      await details.focus();
+      await expect(details).toBeFocused();
+      await details.press("Enter");
+      expect(await page.evaluate(() => (window as any).__homeSent.at(-1))).toMatchObject({
+        kind: "load_pm_request_task", task_key: key,
+      });
       await page.evaluate(({ key, revision }) => {
         const win = window as any;
         win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: win.__homeSent.at(-1).request_id,
@@ -794,12 +801,21 @@ test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ pa
       const win = window as any;
       const mutation = win.__homeSent.find((m: any) => m.kind === "cancel_pm_request_task");
       const reply = { kind: "pm_request_task", id: "pm", request_id: mutation.request_id,
-        result: { state: "ready", receipt: { action: "cancel", operation_id: mutation.request.operation_id, revision: 2 } } };
+        result: { state: "ready", receipt: { action: "cancel", operation_id: mutation.request.operation_id, revision: 3 } } };
       win.__homeEvent(reply);
       win.__homeEvent(reply);
     });
+    await page.getByRole("button", { name: "Reload details" }).click();
+    await page.evaluate(() => {
+      const win = window as any;
+      const read = win.__homeSent.findLast((m: any) => m.kind === "load_pm_request_task");
+      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: read.request_id,
+        result: { state: "detail", key: "one", revision: 2, detail: { status: "pending" } } });
+    });
     await snapshot(2);
     await expect(page.getByText("No themes yet.")).toBeVisible();
+    await expect(page.getByText(/Details may be stale/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cancel theme" })).toBeDisabled();
     await expect(page.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue("Withdraw request");
   } finally {
     await server.close();
@@ -808,30 +824,36 @@ test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ pa
 });
 
 test("#8715 Home Tasks dates a retained zero and clears the warning on recovery", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
   await openHome(page, themeOf(info.project.name), twoProjects);
   await page.locator("[data-home-tasks]").click();
   await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
     tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
   } }), alpha.project_key);
   const panel = page.getByRole("region", { name: "Themes" });
-  const reply = async (revision: number, failed = false) => {
+  const reload = panel.getByRole("button", { name: "Reload themes" });
+  const reply = async (revision: number, taskRevision: number | null) => {
     await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length === n, revision);
-    await page.evaluate(({ revision, failed }) => {
+    await page.evaluate(({ revision, taskRevision }) => {
       const request = (window as any).__homeSent.at(-1);
       (window as any).__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
         version: { epoch: "tasks", revision }, snapshot: true, reports: [],
-        current: { request_tasks: failed ? { state: "error", message: "Offline" } : { state: "ready", total: 0, tasks: [] } } });
-    }, { revision, failed });
+        current: { request_tasks: taskRevision === null ? { state: "error", message: "Offline" } : { state: "ready", revision: taskRevision, total: 0, tasks: [] } } });
+    }, { revision, taskRevision });
   };
   await expect(panel).toContainText("Loading themes");
-  await reply(1);
+  await reply(1, 5);
   await expect(panel).toContainText("0 themes");
-  await panel.getByText("Reload themes").click();
-  await reply(2, true);
+  await reload.click();
+  await reply(2, null);
   await expect(panel).toContainText(/Offline.*Last updated: .*\d+:\d+.*0 themes/);
-  await panel.getByText("Reload themes").click();
-  await reply(3);
+  await reload.click();
+  await reply(3, 4);
+  await expect(panel).toContainText(/older.*Last updated: .*0 themes/);
+  await reload.click();
+  await reply(4, 5);
   await expect(panel).not.toContainText("Last updated");
+  expect(errors).toEqual([]);
 });
 
 test("Issue #8694 unnamed projects hide the key while decisions reach the right project", async ({ page }, info) => {

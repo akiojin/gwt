@@ -2333,7 +2333,7 @@ fn browser_project_input_allowed(
 enum UserEvent {
     MobileControl(
         embedded_server::MobileControl,
-        tokio::sync::mpsc::Sender<()>,
+        tokio::sync::mpsc::Sender<embedded_server::MobileControlReply>,
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),

@@ -128,6 +128,9 @@ test('Task Reopen requires fresh completed details and matches its own action re
   assert.equal(model.readPmWindowState().windows.pm.taskMutation.status, 'recorded');
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true);
   assert.equal(model.requestPmTaskReopen('pm', 'Old detail'), null);
+  model.applyPmWindowReceiveEvent(detailReply(model.requestPmTaskDetail('pm', 'one'), { revision: 4, detail: completed }));
+  assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true, 'a read behind the receipt stays stale');
+  assert.equal(model.requestPmTaskReopen('pm', 'Retry from old snapshot'), null);
   model.applyPmWindowReceiveEvent(detailReply(model.requestPmTaskDetail('pm', 'one'), { revision: 5, detail: completed }));
   const retry = model.requestPmTaskReopen('pm', 'Reread before retrying');
   model.markPmTaskMutationUnavailable('pm', retry.request_id);
@@ -258,6 +261,14 @@ test('selected Task reads correlate key, request and Session and retain confirme
   assert.equal(confirmed.original.text, 'Exact <original>\nrequest');
   update([], null, { request_tasks: { ...taskOverview([]), revision: 5 } });
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true);
+  const latest = model.readPmWindowState().windows.pm;
+  for (const revision of [4, undefined]) {
+    update([], null, { request_tasks: { ...taskOverview([trackedTask('two')]), revision } });
+    const retained = model.readPmWindowState().windows.pm;
+    assert.equal(retained.requestTasks, latest.requestTasks);
+    assert.equal(retained.tasksUpdatedAt, latest.tasksUpdatedAt);
+    assert.match(retained.requestTasksError, /Reload themes/);
+  }
   const reload = model.requestPmTaskDetail('pm', 'two');
   model.applyPmWindowReceiveEvent(detailReply(reload));
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.status, 'error', 'older revision cannot refresh detail');

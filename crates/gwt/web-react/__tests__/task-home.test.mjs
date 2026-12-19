@@ -142,6 +142,7 @@ test("Home Tasks keeps the selection key private and omits unrecognized status c
   const root = createRoot(document.body);
   flushSync(() => root.render(createElement(HomeTasks, { store, projects: [{ project_key: key, title: key }], actions: {} })));
   assert.equal(document.querySelector("option").value, key);
+  assert.equal(document.querySelector("article button").getAttribute("aria-label"), "View theme details: Check release");
   assert.match(document.body.textContent, /Untitled project.*Check release/);
   assert.doesNotMatch(document.body.textContent, /0123456789abcdef|pending_external_check/);
   root.unmount();

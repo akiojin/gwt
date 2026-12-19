@@ -9,6 +9,14 @@ pub(crate) fn post(
     path: &'static str,
     body: &impl serde::Serialize,
 ) -> Result<reqwest::StatusCode, String> {
+    post_response(owner, path, body).map(|response| response.status())
+}
+
+pub(crate) fn post_response(
+    owner: &TrayLockFile,
+    path: &'static str,
+    body: &impl serde::Serialize,
+) -> Result<reqwest::blocking::Response, String> {
     let token = owner
         .control_token
         .as_deref()
@@ -43,6 +51,5 @@ pub(crate) fn post(
         .bearer_auth(token)
         .json(body)
         .send()
-        .map(|response| response.status())
         .map_err(|_| "the running GUI did not accept the local control request".to_string())
 }

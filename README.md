@@ -439,6 +439,14 @@ the GUI confirms shutdown. Saved device records are preserved.
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
 ```
 
+To find the device ID on the same PC, list the devices restored by the
+running GUI. Each entry includes the ID, name, project, expiry and revocation
+status. If the store has not been restored, the command returns an error.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.list_devices","params":{}}' | gwtd
+```
+
 To revoke one device, replace the example UUID with its device ID and run
 this on the same PC. The GUI must have restored its device store. The command
 reports success only after the GUI saves the revocation. Startup restoration

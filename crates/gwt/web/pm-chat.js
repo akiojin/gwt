@@ -151,8 +151,14 @@ export function createPmWindowModel() {
         request.needsSnapshot = false;
         if (version?.epoch === event.version.epoch && version.revision === event.version.revision) return state;
         const taskOverview = event.current?.request_tasks;
-        const taskError = taskOverview?.state === 'error' ? themeError(taskOverview.message)
-          : (!taskOverview ? event.error || 'Themes are unavailable. Reload this page to try again.' : null);
+        // A newer reports envelope can carry an older TaskStore snapshot.
+        let taskError = null;
+        if (!taskOverview) taskError = event.error || 'Themes are unavailable. Reload this page to try again.';
+        else if (taskOverview.state === 'error') taskError = themeError(taskOverview.message);
+        else if (taskOverview.state === 'ready' && (!Number.isSafeInteger(taskOverview.revision)
+          || taskOverview.revision < (previous.requestTasks?.revision ?? 0))) {
+          taskError = 'The theme list is older than expected or has an invalid revision. Reload themes to try again.';
+        }
         // A Current-card failure fences only that card; saved reports still apply (#6950).
         const currentFailed = Boolean(event.error || event.current_error);
         next = { ...next, reportsVersion: event.version, error: event.error || event.current_error || null, loaded: true,
@@ -193,6 +199,7 @@ export function createPmWindowModel() {
             && Number.isSafeInteger(result.receipt.revision) && result.receipt.revision > mutation.revision;
           if (!recorded && result?.state !== 'error') return state;
           next = { ...next, taskMutation: { ...mutation, status: recorded ? 'recorded' : 'error',
+            receiptRevision: recorded ? result.receipt.revision : null,
             error: recorded ? null : themeError(result.message) || 'The theme change was not confirmed. Reload details before trying again.' },
             taskDetail: selected?.key === mutation.key ? { ...selected, stale: true } : selected };
           return { ...state, windows: { ...state.windows, [event.id]: { ...next, revision: next.revision + 1 } }, changedWindowId: event.id };
@@ -201,8 +208,10 @@ export function createPmWindowModel() {
         const result = event.result;
         if (result?.state === 'detail') {
           if (result.key !== selected.key) return state;
+          // The acknowledgement can arrive before the refreshed overview.
+          const receiptRevision = mutation?.key === selected.key ? mutation.receiptRevision : null;
           if (!Number.isSafeInteger(result.revision)
-            || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0)) {
+            || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0, receiptRevision || 0)) {
             next = { ...next, taskDetail: { ...selected, status: 'error', stale: true,
               error: 'The theme changed during this read. Reload details to get the current snapshot.' } };
           } else {
