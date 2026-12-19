@@ -38,11 +38,11 @@ test("Issues strip reads shared attention summaries on model-only updates", asyn
     status: { ...state.status, needs_human_count: 2 } }));
   const count = document.getElementById("op-strip-needs-human");
   assert.equal(count.hidden, false);
-  assert.equal(count.textContent, "Needs human 2");
-  assert.match(cell.getAttribute("aria-label"), /Needs human 2/);
+  assert.equal(count.textContent, "Needs attention: 2");
+  assert.match(cell.getAttribute("aria-label"), /Needs attention: 2/);
   model.update(state => ({ ...state, status: { ...state.status, needs_human_count: 0 } }));
   assert.equal(count.hidden, false);
-  assert.equal(count.textContent, "Needs human 0");
+  assert.equal(count.textContent, "Needs attention: 0");
   model.update(state => ({ ...state, status: { enabled: false } }));
   assert.equal(count.hidden, true);
   unsubscribe();
@@ -114,14 +114,14 @@ test("runtime health batches a frame into the same latest immutable cell and det
   flush();
   const detail = document.getElementById("op-runtime-health-detail");
   detail.querySelector('[data-sort="cpu"]')?.dispatchEvent(new window.Event("click"));
-  assert.equal(cell.textContent, "High 80% 1.0G");
+  assert.equal(cell.textContent, "High · CPU 80% · Memory 1.0 GiB");
   assert.match(detail.textContent, /original/);
   assert.doesNotMatch(detail.textContent, /mutated/);
   assert.equal(previous.processes[0].name, "original");
   model.update(() => ({ state: "ok", cpu_percent: 5, processes: [] }));
-  assert.equal(cell.textContent, "High 80% 1.0G");
+  assert.equal(cell.textContent, "High · CPU 80% · Memory 1.0 GiB");
   flush();
-  assert.match(cell.textContent, /^OK 5%/);
+  assert.match(cell.textContent, /^Normal · CPU 5%/);
   assert.doesNotMatch(detail.textContent, /original/);
   assert.equal(previous.cpu_percent, 80);
   const last = cell.textContent;
@@ -307,6 +307,17 @@ test("Issue #3340 AS-03: runtime counts never render MISSION completion", async 
   assert.ok(document.getElementById("op-briefing"), "Mission Briefing remains available");
 });
 
+test("Load names available readings and distinguishes zero CPU from no sample", async () => {
+  const { applyRuntimeHealth } = await importOperatorShell();
+  const { document } = parseHTML(html);
+  const value = document.getElementById("op-strip-runtime-health-value");
+  assert.equal(value.textContent.trim(), "Warming up");
+  applyRuntimeHealth(document, { state: "warming" });
+  assert.equal(value.textContent, "Warming up");
+  applyRuntimeHealth(document, { state: "ok", cpu_percent: 0 });
+  assert.equal(value.textContent, "Normal · CPU 0%");
+});
+
 test("Runtime health renderer updates severity-first compact PERF values", async () => {
   const { applyRuntimeHealth } = await importOperatorShell();
   assert.equal(typeof applyRuntimeHealth, "function");
@@ -330,11 +341,11 @@ test("Runtime health renderer updates severity-first compact PERF values", async
   const cell = document.getElementById("op-strip-runtime-health");
   const value = document.getElementById("op-strip-runtime-health-value");
   assert.equal(cell?.dataset.state, "warn");
-  assert.equal(value?.textContent, "Elevated 42% 768M");
+  assert.equal(value?.textContent, "Elevated · CPU 42% · Memory 768 MiB");
   assert.match(cell?.getAttribute("title") ?? "", /Processes: 3/);
   assert.match(cell?.getAttribute("title") ?? "", /Dropped events: \+2/);
   assert.match(cell?.getAttribute("title") ?? "", runtimeCpuUnitsPattern);
-  assert.match(cell?.getAttribute("aria-label") ?? "", /Elevated.*42%.*768M/);
+  assert.match(cell?.getAttribute("aria-label") ?? "", /Elevated.*42%.*768 MiB/);
   assert.match(cell?.getAttribute("aria-label") ?? "", runtimeCpuUnitsPattern);
 
   cell?.dispatchEvent(new window.Event("focus", { bubbles: true }));
@@ -395,7 +406,7 @@ test("Runtime health renderer shows structured diagnostic hover detail", async (
   assert.equal(processRows.length, 2);
   assert.equal(
     document.getElementById("op-strip-runtime-health-value")?.textContent,
-    "High 100% 2.0G",
+    "High · CPU 100% · Memory 2.0 GiB",
     "legacy aggregate payloads must clamp to the host-share ceiling",
   );
   assert.match(summary?.textContent ?? "", /StateHigh/);

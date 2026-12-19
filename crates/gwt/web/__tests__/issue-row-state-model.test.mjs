@@ -243,7 +243,7 @@ test("Issue #5491 judgment holds outrank stale Work activity but preserve live a
   assert.equal(issueQueueColumn(knowledgeEntry(5491), workRow({ status_category: "blocked" })), "backlog");
   assert.equal(issueQueueColumn(knowledgeEntry(5491, { monitor_state: "launching" }), workRow({ status_category: "blocked" })), "backlog");
   const model = issueRowStateModel({ entry: knowledgeEntry(5491, { monitor_state: "needs_human", error_message: reason }) });
-  assert.equal(model.primary.label, "Needs human");
+  assert.equal(model.primary.label, "Needs your attention");
   assert.equal(model.secondary[0].label, reason);
 });
 
@@ -612,7 +612,7 @@ test("issueRowStateModel derives one primary badge, bounded secondary info, and 
   });
   assert.deepEqual(needsHuman.primary, {
     key: "monitor:needs_human",
-    label: "Needs human",
+    label: "Needs your attention",
     tone: "needs-input",
   });
   assert.deepEqual(needsHuman.actions, ["continue-work", "resume-work"]);
@@ -951,7 +951,7 @@ test("every rendered Issue row has one primary badge, at most two secondary item
   assert.equal(cleanup3671.dataset.blockedReason, "live_agent");
 
   const row47 = fixture.body.querySelector('[data-issue-number="47"]');
-  assert.equal(row47.querySelector(".knowledge-row-badge").textContent, "Needs human");
+  assert.equal(row47.querySelector(".knowledge-row-badge").textContent, "Needs your attention");
   assert.deepEqual(secondaryItems(row47), [{ kind: "reason", text: "Resolve blocker" }, { kind: "chip", text: "Recorded work" }]);
   assert.deepEqual(visibleActions(row47), ["continue-work", "resume-work"]);
 
