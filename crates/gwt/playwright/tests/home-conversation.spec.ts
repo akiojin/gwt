@@ -279,7 +279,13 @@ test.describe("Home conversation with the Project Manager", () => {
     }
     await page.evaluate(() => (window as any).__setHomePm(undefined));
     await page.clock.runFor(5_100);
-    await expect(page.locator("[data-home]").getByRole("alert")).toHaveCount(2);
+    const alerts = page.locator("[data-home]").getByRole("alert");
+    await expect(alerts).toHaveCount(2);
+    for (const alert of await alerts.all()) {
+      await expect(alert).toBeVisible();
+      await expect(alert).toContainText(/could not be read.*incomplete.*Open/);
+      await expect(alert).not.toContainText("Home read deferred");
+    }
     await expect(faces.locator("img")).toHaveCount(3);
     expect(errors).toEqual([]);
   });
@@ -419,7 +425,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await home.locator("[data-home-project]").selectOption(alpha.project_key);
     await draft.fill("And tell me when it is done");
     await send.click();
-    await expect(home.locator(".gwt-home__composer-status")).toContainText("Not sent: No Project Manager is running for this project.");
+    await expect(home.locator(".gwt-home__composer-status")).toContainText(/Not sent: No Project Manager is running for this project.*Open the project.*try again/);
     await expect(draft).toHaveValue("And tell me when it is done");
     const sent = await page.evaluate(() => (window as any).__homeSent.map((message: any) => message.project_key));
     expect(sent).toEqual([beta.project_key, alpha.project_key]);

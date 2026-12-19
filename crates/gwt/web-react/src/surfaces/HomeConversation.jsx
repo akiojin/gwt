@@ -503,7 +503,7 @@ export function HomeConversation({ store, actions }) {
           </button>
         </div>
         <p className="gwt-home__composer-status" aria-live="polite">
-          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || (composer.error ? `Not sent: ${composer.error} Your message is kept.` : needsProject ? COPY.needProject : noPm)}
+          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : noPm)}
         </p>
       </form>
 

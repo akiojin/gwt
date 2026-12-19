@@ -1278,7 +1278,9 @@ test("FR-017 / #5284: current Issues error is read in the center through the lab
 
   surface.applyIssueMonitorStatus({ enabled: true, state: "error", queue_len: 0, active_count: 0, max_active_agents: 1, last_error: "issue #3785: scan failed" });
   assert.deepEqual(spies.reported, [
-    { key: monitorDiagnostic({ message: "issue #3785: scan failed" }).key, title: "Issues", message: "issue #3785: scan failed" },
+    { key: monitorDiagnostic({ message: "issue #3785: scan failed" }).key, title: "Issues",
+      message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+      details: "issue #3785: scan failed" },
   ]);
   assert.equal(body.querySelector(".surface-error-indicator"), null, "still nothing in the surface");
   body.querySelector('[data-action="monitor-diagnostics"]').click();
@@ -1361,13 +1363,15 @@ test("A fleet outage is shown even while a per-issue error occupies the error li
   });
 
   assert.equal(pill.textContent, "⚠ Error");
+  assert.match(spies.reported[0].message, /No implementation agent.*waiting.*Check/);
+  assert.doesNotMatch(spies.reported[0].message, /2026-08-17T/);
   assert.equal(pill.dataset.notificationKey, "issue-monitor:agent_blackout", "the outage outranks the per-issue error");
   assert.equal(pill.title, "Details in notifications");
   // FR-017 (user ruling 2026-09-04): errors are read in the notification
   // center. The outage reports under its own key, so it never competes for the
   // single `last_error` slot the per-issue failure already holds.
   assert.deepEqual(
-    spies.reported.map((entry) => [entry.key, entry.message]),
+    spies.reported.map((entry) => [entry.key, entry.details]),
     [
       [
         "issue-monitor:agent_blackout",

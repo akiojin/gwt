@@ -294,7 +294,7 @@ export function createPmWindowModel() {
     const previous = model.read().windows[windowId], request = previous?.decisionRequest;
     if (request?.status !== 'pending' || (requestId !== null && requestId !== request.requestId)) return false;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
-      decisionRequest: { ...request, status: 'failed', error },
+      decisionRequest: { ...request, status: 'failed', error, unconfirmed: true },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
     return true;
   }
@@ -717,11 +717,18 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     // can name the decision's identifier; the surfaces say what happened and
     // the next step instead.
     if (request.status !== 'ok') {
-      if (!items.some(item => item.id === request.decisionId)) {
+      const stillListed = items.some(item => item.id === request.decisionId);
+      if (request.unconfirmed) {
+        const message = 'Delivery was not confirmed. The decision may have changed. Reload the project before trying again.';
+        if (stillListed) decisionSendError = { id: request.decisionId, message };
+        else deferNotice = { id: null, message };
+        return null;
+      }
+      if (!stillListed) {
         decisionSendError = null;
         deferNotice = { id: null, message: request.action === 'defer'
-          ? 'This decision was already settled elsewhere. Nothing was deferred.'
-          : 'This decision was already settled elsewhere. Your answer was not recorded.' };
+          ? 'This decision was already settled elsewhere. Nothing was deferred. No further action is needed.'
+          : 'This decision was already settled elsewhere. Your answer was not recorded. No further action is needed.' };
         return null;
       }
       decisionSendError = { id: request.decisionId, message: request.action === 'defer'
@@ -787,7 +794,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function renderDecisions(state, { items, answered, waiting }) {
     taskDecisions.receive({
       loaded: Boolean(state?.loaded),
-      error: state?.error ?? null,
+      error: state?.error ? (items.length
+        ? 'Decisions could not be refreshed. Reload the project before answering.'
+        : 'The current list is unavailable. Reload the project to check for decisions.') : null,
       decisions: items,
       waiting,
       sending: pendingDecision != null,
@@ -809,7 +818,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       // keep the decision actionable and say why on its card.
       draftAnswer = null;
       decisionSendError = { id: item.id,
-        message: 'The answer could not be sent. Reconnect, then try again.' };
+        message: 'The answer could not be sent. The decision may still be waiting. Check the connection and try again.' };
     }
     renderDecisionSurfaces(latestState);
     syncComposer();
@@ -848,7 +857,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     deferFromChat = fromChat;
     if (onDeferDecision(item.id) === false) {
       decisionSendError = { id: item.id,
-        message: 'The decision could not be deferred. Reconnect, then try again.' };
+        message: 'The request could not be sent. The decision was not deferred. Check the connection and try again.' };
     }
     renderDecisionSurfaces(latestState);
   }
