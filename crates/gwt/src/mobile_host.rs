@@ -36,6 +36,8 @@ pub struct MobileHost {
     // The sole receiver lives for one registration. Dropping the Host closes it.
     registration: tokio::sync::watch::Sender<()>,
     authorization: Arc<RwLock<MobileAuthorization>>,
+    // Keep the private device store exclusive across registration restarts.
+    _device_store: Option<crate::mobile_coordinator::storage::LockedDirectory>,
 }
 
 impl MobileHost {
