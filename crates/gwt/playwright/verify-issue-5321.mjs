@@ -1,4 +1,4 @@
-// Issue #5321: checkout assets, fresh HOME, real headed Chromium.
+// Issue #5321: checkout assets, fresh HOME, real Chromium.
 // Fixtures: [--suites queue,preview,kanban,rail] [--before] [Playwright arguments]
 // Backend: --live --suites <candidates|labels|tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
 // Both modes accept --skip-build after the checkout binaries are freshly built.
@@ -312,7 +312,6 @@ try {
     ...(before && !playwrightArgs.some(argument => argument === "--grep" || argument.startsWith("--grep=")) ? ["--grep", "Issue #5321"] : []),
     ...(!playwrightArgs.some(argument => argument === "--trace" || argument.startsWith("--trace=")) ? ["--trace=on"] : []),
     ...playwrightArgs, "--workers=1"];
-  if (!testArgs.includes("--headed")) testArgs.push("--headed");
   await finish(start(process.execPath, testArgs, testEnv, root, "", true), live ? 3_600_000 : 1_200_000);
 } catch (error) {
   console.error(error);

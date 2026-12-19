@@ -28,7 +28,8 @@ and #7791).
 bash scripts/run-visual-tests.sh
 ```
 
-The default embedded run is headless. The native-hide cases in
+Local embedded and live tests default to headless. Suites and verification
+wrappers inherit the runner’s display mode. The native-hide cases in
 `pm-terminal-rendering.spec.ts` and the native attention branch of
 `kanban.spec.ts` need a real foreground and background Chromium. They run in
 WebView CI on Xvfb and skip in the local headless run.

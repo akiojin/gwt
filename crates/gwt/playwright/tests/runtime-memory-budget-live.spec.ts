@@ -25,7 +25,6 @@ const AGENT = "runtime-memory-workload";
 type Receipt = { pid: number; started_at: number; session: string; tick: number; observed_at: string };
 type Sample = { timestamp: string; rss_bytes: number; private_bytes: number; cpu_seconds: number; elapsed_ms: number };
 type Surface = { page: Page; id: string };
-test.use({ headless: false });
 
 test.describe("runtime memory budget (live backend)", () => {
   test.skip(!BASE, "requires scripts/verify-runtime-memory-budget.ps1");

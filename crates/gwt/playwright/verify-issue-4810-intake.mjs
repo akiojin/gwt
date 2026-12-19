@@ -201,7 +201,6 @@ try {
   if (process.env.GWT_HEADED_E2E_REPORT) testEnv.GWT_HEADED_E2E_REPORT = process.env.GWT_HEADED_E2E_REPORT;
   const args = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "issue-monitor-feedback-live.spec.ts",
     "--workers=1", "--retries=0", "--trace=on", "--output", join(evidence, "playwright"), ...process.argv.slice(2)];
-  if (!args.includes("--headed")) args.push("--headed");
   await finish(start(process.execPath, args, testEnv, root, "", true), 600_000);
 } catch (error) { console.error(error); process.exitCode = 1; }
 finally { try { await cleanup(); } catch (error) { console.error(error); process.exitCode = 1; } }

@@ -183,7 +183,7 @@ def main():
                               GWT_PLAYWRIGHT_ISSUE_6997="1")
             runner = subprocess.Popen([
                 "bash", "scripts/run-visual-tests.sh", "issue-6997-preflight-live.spec.ts",
-                "--workers=1", "--retries=0", "--headed", *playwright_args,
+                "--workers=1", "--retries=0", *playwright_args,
             ], cwd=ROOT, env=runner_env)
             exit_code = runner.wait(timeout=300)
             if anchor.poll() is not None:

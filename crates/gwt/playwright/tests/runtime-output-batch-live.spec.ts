@@ -16,7 +16,7 @@ type Dispatch = { event: string; count: number; stalls: number; max_ms: number }
 type NativeTiming = { samples: number; stalls: number; max_ms: number; events: Dispatch[]; slow_rows: unknown[]; summaries: any[];
   output_batches: { count: number; stalls: number; max_ms: number } };
 
-test.use({ headless: false, viewport: { width: 1280, height: 900 }, actionTimeout: 30_000, navigationTimeout: 60_000 });
+test.use({ viewport: { width: 1280, height: 900 }, actionTimeout: 30_000, navigationTimeout: 60_000 });
 test.describe("Runtime output batching (live backend)", () => {
   test.skip(!BASE || !HOME || process.platform !== "win32", "requires scripts/diagnostics/issue-5379-browser-check.ps1");
   test("five Agent PTYs complete fixed output while native dispatch is measured", async ({ page }, info) => {

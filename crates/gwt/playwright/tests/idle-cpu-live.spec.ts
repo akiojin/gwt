@@ -59,7 +59,7 @@ const readyPeriodMs = 120000 / 11;
 const readyRequestsPerMinute = paneCount * 60_000 / readyPeriodMs;
 const intakeProjectionVersion = "source-context-v11-source-relative-event-containers";
 const idleReadinessTimeoutMs = 1_800_000;
-test.use({ viewport: { width: 1720, height: 1080 }, headless: false });
+test.use({ viewport: { width: 1720, height: 1080 } });
 
 test.describe("Issue #5658 idle GUI CPU", () => {
   test.skip(!base || !checkout || !targetPid || !process.env.GWT_PLAYWRIGHT_CHECK_HOME || !process.env.GWT_IDLE_PROJECT_STATE || process.platform !== "win32",
