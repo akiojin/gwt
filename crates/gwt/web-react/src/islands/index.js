@@ -1,3 +1,4 @@
+import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
@@ -47,6 +48,7 @@ const islands = Object.freeze({
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
   "project-autonomy": ProjectAutonomy,
+  "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "migration-modal": MigrationModal,
   "close-project-modal": CloseProjectModal,
