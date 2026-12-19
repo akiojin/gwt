@@ -23,6 +23,25 @@ pub enum ActorKind {
     User,
 }
 
+/// PM-supplied tracking data. Never evidence of an authenticated turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalSource {
+    pub id: String,
+    pub project_key: String,
+    pub original: Option<String>,
+    pub status: HistoricalStatus,
+    pub completion_evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalStatus {
+    Unknown,
+    Incomplete,
+    Completed,
+}
+
 /// Capture only after the adapter has authenticated this exact human turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +107,10 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    ImportHistory {
+        source: HistoricalSource,
+        root: TaskDraft,
+    },
     Capture {
         source: IntakeSource,
     },
@@ -152,6 +175,8 @@ pub struct Snapshot {
     pub project_key: String,
     pub revision: u64,
     pub sources: BTreeMap<String, IntakeSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unverified_history: BTreeMap<String, HistoricalSource>,
     pub pending: BTreeSet<String>,
     pub tasks: BTreeMap<String, Task>,
     pub receipts: Vec<Receipt>,
@@ -251,9 +276,15 @@ impl TaskStore {
                 .sources
                 .iter()
                 .any(|(id, source)| id != &source.id || source.project_key != self.project_key)
+            || snapshot.unverified_history.iter().any(|(id, source)| {
+                id != &source.id
+                    || source.project_key != self.project_key
+                    || snapshot.sources.contains_key(id)
+            })
             || snapshot.tasks.iter().any(|(id, task)| {
                 id != &task.draft.id
-                    || !snapshot.sources.contains_key(&task.source_id)
+                    || (!snapshot.sources.contains_key(&task.source_id)
+                        && !snapshot.unverified_history.contains_key(&task.source_id))
                     || task.parent_id.as_ref().is_some_and(|parent| {
                         snapshot
                             .tasks
@@ -288,7 +319,8 @@ impl TaskStore {
             || (actor.kind == ActorKind::User
                 && matches!(
                     request.action,
-                    Action::Reassess { .. }
+                    Action::ImportHistory { .. }
+                        | Action::Reassess { .. }
                         | Action::Decompose { .. }
                         | Action::ClassifyNonTask { .. }
                         | Action::AddChild { .. }
@@ -346,6 +378,7 @@ impl TaskStore {
             project_key: self.project_key.clone(),
             revision: 0,
             sources: BTreeMap::new(),
+            unverified_history: BTreeMap::new(),
             pending: BTreeSet::new(),
             tasks: BTreeMap::new(),
             receipts: Vec::new(),
@@ -518,7 +551,39 @@ impl Snapshot {
 
     fn transition(&mut self, action: &Action) -> Result<(&'static str, Option<String>), TaskError> {
         match action {
+            Action::ImportHistory { source, root } => {
+                require_text(&source.id)?;
+                if source.project_key != self.project_key {
+                    return Err(TaskError::ForeignProject);
+                }
+                if self.sources.contains_key(&source.id) {
+                    return Err(TaskError::Invalid("source already captured".into()));
+                }
+                if let Some(existing) = self.unverified_history.get(&source.id) {
+                    if existing != source {
+                        return Err(TaskError::Invalid("historical source is immutable".into()));
+                    }
+                    return Ok(("history_already_imported", Some(source.id.clone())));
+                }
+                if source.status == HistoricalStatus::Completed
+                    && source
+                        .completion_evidence
+                        .iter()
+                        .any(|item| !item.trim().is_empty())
+                {
+                    return Ok(("history_skipped_completed", Some(source.id.clone())));
+                }
+                self.insert_task(root, &source.id, None)?;
+                self.unverified_history
+                    .insert(source.id.clone(), source.clone());
+                Ok(("import_history", Some(source.id.clone())))
+            }
             Action::Capture { source } => {
+                if self.unverified_history.contains_key(&source.id) {
+                    return Err(TaskError::Invalid(
+                        "source already imported as unverified history".into(),
+                    ));
+                }
                 if let Some(existing) = self.sources.get(&source.id) {
                     if existing != source {
                         return Err(TaskError::Invalid("captured source is immutable".into()));
@@ -762,6 +827,56 @@ mod tests {
 
     fn complete(id: &str, condition: u64, generation: u64) -> Value {
         json!({"kind":"complete","task_id":id,"condition_revision":condition,"review_generation":generation,"evidence":["verified:original-outcome"]})
+    }
+
+    #[test]
+    fn history_import_is_unverified_and_stable_across_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = |id: &str, status: &str, evidence: Vec<&str>| {
+            json!({
+                "kind":"import_history","source":{"id":id,"project_key":"project-a",
+                "original":"[redacted]","status":status,"completion_evidence":evidence},
+                "root":draft(id)
+            })
+        };
+        let cases = [
+            import("unknown", "unknown", vec![]),
+            import("open", "incomplete", vec![]),
+            import("done", "completed", vec!["PR 42 merged"]),
+        ];
+        for revision in 0..6 {
+            apply(
+                &db,
+                &format!("retry-{revision}"),
+                revision,
+                cases[revision as usize % 3].clone(),
+            )
+            .unwrap();
+        }
+        let saved = store(&dir).read().unwrap().unwrap();
+        assert!(saved.sources.is_empty());
+        assert_eq!(saved.tasks.len(), 2);
+        for id in ["open", "unknown"] {
+            assert_eq!(saved.tasks[id].status, TaskStatus::Pending);
+            assert_eq!(saved.tasks[id].source_id, id);
+            assert_eq!(saved.tasks[id].draft.issue_numbers, vec![3431]);
+            assert_eq!(
+                json!(saved)["unverified_history"][id]["original"],
+                "[redacted]"
+            );
+        }
+        assert!(matches!(
+            apply(
+                &db,
+                "collision",
+                6,
+                json!({"kind":"import_history","source":{
+            "id":"open","project_key":"project-a","original":"changed","status":"unknown",
+            "completion_evidence":[]},"root":draft("other")})
+            ),
+            Err(TaskError::Invalid(_))
+        ));
     }
 
     #[test]

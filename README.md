@@ -1673,9 +1673,19 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake; automatic intake, legacy import, other user
+tracking and selected native intake; automatic intake, other user
 mutations and the Tasks UI remain separate work. Tracking itself does not launch
 Issues or change delivery gates.
+
+The registered PM can import one historical request with the `import_history`
+action of `pm.request_tasks.apply`. Supply a `root` task draft with the original
+purpose, goal IDs and Issue numbers, and a `source` containing the original `id`,
+`project_key`, `original` (preserve redactions, use null for missing text),
+`status` (`incomplete`, `unknown`, or `completed`) and a `completion_evidence`
+list. Only completed requests with nonblank evidence are skipped. Other requests
+start pending. Retrying the same source with a fresh revision and operation ID
+keeps the existing task. The source selector reports `unverified_history` and
+`body_missing`. Historical text never grants approval or execution authority.
 
 The project-scoped browser protocol supports `load_pm_request_task` for one
 saved `task_id` and an optional `receipt_operation_id`, and
