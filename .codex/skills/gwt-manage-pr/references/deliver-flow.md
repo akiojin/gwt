@@ -12,12 +12,14 @@ Response steps. Deliver only adds "make it merge, then watch until it does."
 
 ## Who merges: gwtd has no merge operation
 
-gwtd has no merge operation, and the agent never merges a PR itself. The merge
-is performed by the repository's merge automation — GitHub auto-merge enabled
-on the PR, or a repository workflow that merges non-Draft PRs once their checks
-pass — or by a human. `pr.ready` hands the PR to that automation (arms the merge).
-Draft PRs are prohibited; creation and demotion are unavailable. Recover an
-inherited Draft through `pr.ready` after its automated gates pass.
+Across projects, the agent creating a PR as `akiojin` must open it Ready by
+default and enable auto-merge at creation. Confirm that GitHub reports it
+enabled, including when a repository workflow enables it on opening.
+Keep it enabled. Required checks and review rules still govern merging.
+
+Use Draft only to pause merging. Wait for an explicit instruction to resume
+before returning a paused PR to Ready, even if every check passes.
+gwtd has no merge operation. The agent never merges the PR itself.
 
 ## Preserve enabled auto-merge
 
@@ -107,8 +109,10 @@ auto-merge enabled while resolving blockers; CI remains the delivery gate.
 
 ## Step 4: Confirm the PR has merge automation
 
-gwtd cannot merge, so Deliver only reaches `[MERGED]` when something else
-merges. Confirm that one of these applies to the PR:
+For `akiojin`, verify the PR's actual `autoMergeRequest` at creation. A
+workflow definition alone does not confirm activation. If activation fails,
+report the blocker and keep the existing protection rules.
+For other PRs, confirm that one of these applies:
 
 - GitHub auto-merge is enabled on it (read-only `gh pr view --json
   autoMergeRequest`), or
@@ -123,17 +127,15 @@ automation.
 These read-only queries are allowed and recorded on the shared GitHub budget
 ledger.
 
-## Step 5: Hand a clear snapshot to merge automation
+## Step 5: Check for a merge hold
 
-Only once Step 3 leaves the PR fully clear (no blocking CI, no conflict/BEHIND,
-no unresolved thread, no open CHANGES_REQUESTED) and the only thing left is
-required checks still running, hand it over: if the PR is Draft, use JSON
-operation `pr.ready`. The automation merges the PR once all **required**
-status checks pass.
+If a Draft is holding a merge, leave it in Draft until explicitly instructed
+to resume. A green CI run never releases a hold. After release, or for an
+inherited Draft without a hold, recheck the Ready PR Gate on the current
+head and resolve Step 3 blockers before calling `pr.ready`.
 
-Merge automation follows the repository's required checks and review rules.
-Resolve review blockers through Fix and preserve the existing protection
-settings and enabled auto-merge. Draft creation and demotion are unavailable.
+For a Ready PR, keep auto-merge enabled while required checks run.
+Resolve review blockers through Fix and preserve repository protections.
 
 ## Step 6: Watch for merge, re-gate on any new blocker
 
@@ -272,7 +274,7 @@ Report using the skill's Final Report Contract. When the PR reached the
 |---|---|
 | Treat a missing or legacy `pending` field as an owner request | Require fresh automated PASS and honor only explicit owner requests (Step 1) |
 | Require disabling auto-merge before routine pushes | Keep auto-merge enabled and verify before each code-changing push |
-| Arm auto-merge while a blocker still exists | Resolve all blockers first, arm from a clear snapshot (Step 5) |
+| Turn off auto-merge to pause merging | Convert to Draft and wait for explicit release (Step 5) |
 | Leave review blockers unresolved | Resolve threads through Fix and preserve repository protection settings |
 | Auto-route a manual launch into Deliver without an explicit request | Manual Deliver is opt-in; autonomous delivery follows its launch contract |
 

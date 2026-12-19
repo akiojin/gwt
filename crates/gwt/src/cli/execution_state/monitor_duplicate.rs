@@ -329,7 +329,6 @@ fn seed_monitor_pair_with_owner(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
     use std::{cell::Cell, process::Child};
 
     struct ChildGuard(Child);
@@ -354,8 +353,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _session_env = super::super::tests::unset_live_session_env();
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
@@ -566,7 +564,7 @@ mod tests {
                 session_binding_id: "second-binding".into(),
                 initial_session_id: "nonholder".into(),
                 entrypoint: "gwt-execute".into(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             };
             prepare_concurrent_linked_owner_launch_successor(project, owner, &request).unwrap();
             activate_successor(project, owner, &request).unwrap();

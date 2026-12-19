@@ -326,8 +326,7 @@ fn issue_5404_unchanged_projection_inputs_skip_rebuild_and_changed_work_refreshe
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     // Hook discovery is fingerprinted from HOME as well as GWT HOME.
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
@@ -389,6 +388,46 @@ fn issue_5404_unchanged_projection_inputs_skip_rebuild_and_changed_work_refreshe
     assert!(
         refresh(&mut runtime).prepared_dispatch.is_some(),
         "pending goal changes invalidate the projection memo"
+    );
+}
+
+#[test]
+fn issue_8121_a_run_a_newer_request_overtook_builds_nothing() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".gwt")).expect("fixture settings");
+    fs::write(repo.join(".gwt/external-skill-roots.json"), "[]").expect("isolated skill roots");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    super::super::workspace_views::reset_full_active_work_projection_builds();
+
+    // The first request's run is queued; the second arrives before it starts.
+    runtime.refresh_active_work_projection_for_project_root(&repo);
+    runtime.refresh_active_work_projection_for_project_root(&repo);
+    let overtaken = run_queued_projection_prepare(&tasks, &events);
+    assert_eq!(
+        super::super::workspace_views::full_active_work_projection_builds(),
+        0,
+        "the result of an overtaken run is discarded, so it must not be built",
+    );
+    let commit = runtime.handle_active_work_projection_prepared(*overtaken);
+    assert!(commit.prepared_dispatch.is_none());
+
+    let latest = run_queued_projection_prepare(&tasks, &events);
+    let commit = runtime.handle_active_work_projection_prepared(*latest);
+    assert!(
+        commit.prepared_dispatch.is_some(),
+        "the newest request still builds and publishes",
+    );
+    assert_eq!(
+        super::super::workspace_views::full_active_work_projection_builds(),
+        1
     );
 }
 
@@ -530,7 +569,9 @@ fn issue_3777_close_project_tab_discards_cached_and_pending_projection_work() {
         .expect("project state dir");
     gwt_core::workspace_projection::save_workspace_work_items_projection_to_path(
         &work_items_path,
-        &gwt_core::workspace_projection::WorkItemsProjection::empty(Utc::now()),
+        &gwt_core::workspace_projection::WorkItemsProjection::empty(
+            gwt_core::timestamp::UtcTimestamp::now(),
+        ),
     )
     .expect("seed cached Work projection");
     let cached_work_items = runtime
@@ -596,7 +637,7 @@ fn issue_3777_first_authoritative_projection_refuses_legacy_only_work() {
     let legacy_root = gwt_core::paths::gwt_project_dir_for_repo_path(&repo).join("workspace");
     let legacy_current = legacy_root.join("current.json");
     let legacy_works = legacy_root.join("work_items.json");
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let current_bytes = serde_json::to_vec(
         &gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo),
     )
@@ -763,7 +804,7 @@ fn issue_3777_runtime_hook_profiles_work_lease_wait_separately_from_parse() {
     let work_items_path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&repo);
     fs::create_dir_all(work_items_path.parent().expect("project-state dir"))
         .expect("project-state dir");
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut work_items = gwt_core::workspace_projection::WorkItemsProjection::empty(now);
     work_items.apply_event(gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,

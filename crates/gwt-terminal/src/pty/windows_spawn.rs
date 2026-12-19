@@ -679,8 +679,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn pty_spawns_a_real_cmd_shim_from_a_spaced_path_with_quoted_arguments() {
-        use std::time::Duration;
-
         use crate::test_util::{answer_cursor_position_query, lock_pty_test, read_until_contains};
 
         let _lock = lock_pty_test();
@@ -716,8 +714,7 @@ mod tests {
         .expect("spawn real cmd shim through PTY");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("PTY reader");
-        let output = read_until_contains(reader, Duration::from_secs(5), "GWT_ARG3")
-            .expect("read cmd shim output");
+        let output = read_until_contains(reader, "GWT_ARG3").expect("read cmd shim output");
         let output = String::from_utf8_lossy(&output);
 
         assert!(output.contains("GWT_ARG1:\"a&b\""), "{output:?}");

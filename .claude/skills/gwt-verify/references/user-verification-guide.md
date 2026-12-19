@@ -151,7 +151,7 @@ When the user selects `Rejected`:
 
 1. Preserve the user's free-text reason in the evidence bundle's
    `User Verification Result: rejected(<reason>)` line.
-2. The caller (`gwt-build-spec` Phase 3 / `gwt-manage-pr` Pre-PR) treats
+2. The caller (`gwt-execute` Phase 3 / `gwt-manage-pr` Pre-PR) treats
    this as `Overall: FAIL` and does not advance.
 3. If the rejection points at a spec / design gap rather than an
    implementation bug, route to `gwt-discussion` to renegotiate scope.

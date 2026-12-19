@@ -62,6 +62,10 @@ use super::transport::{
 mod issue_monitor_admission;
 
 #[cfg(test)]
+#[path = "issue_monitor_scan_frequency_tests.rs"]
+mod issue_monitor_scan_frequency_tests;
+
+#[cfg(test)]
 fn test_monitor(config: crate::IssueMonitorConfig) -> crate::IssueMonitorState {
     let mut monitor = crate::IssueMonitorState::new(config);
     monitor.set_source_repository(Some(("example", "repo")));
@@ -90,6 +94,24 @@ const ISSUE_MONITOR_PREFS_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
         Duration::from_millis(250),
     );
 const ISSUE_MONITOR_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// What one startup authority retry may spend (Issue #7483).
+///
+/// The first attempt runs before the endpoint binds and keeps the short prefs
+/// budget. A retry runs off the async worker, so it can wait out the other
+/// daemons a GUI start launches at the same moment: they all serialize on the
+/// shared Agent registry lock, and an attempt that gives up mid-way only
+/// spends that lock without leaving progress behind. The startup-wide timeout
+/// above still bounds every attempt.
+const ISSUE_MONITOR_STARTUP_ATTEMPT_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "ISSUE_MONITOR_STARTUP_ATTEMPT",
+        Duration::from_secs(5),
+    );
+/// Issue #7483: once the startup budget is spent the worker keeps retrying
+/// at this pace, doubling up to the ceiling, instead of staying blocked until
+/// someone restarts the daemon.
+const ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY: Duration = Duration::from_secs(5);
+const ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_CEILING: Duration = Duration::from_secs(60);
 /// Issue #6877 AC-2: how old a GitHub read may be for a timer-only scan. A
 /// test that drives the fake `gh` through consecutive timer scans pins it to
 /// zero (`GWT_TEST_BUDGET_ISSUE_MONITOR_PERIODIC_READ_MAX_AGE_MS=0`) so every
@@ -106,11 +128,15 @@ fn issue_monitor_periodic_read_max_age() -> Option<Duration> {
     (!max_age.is_zero()).then_some(max_age)
 }
 const ISSUE_MONITOR_AUTHORITY_RETRY_DELAY: Duration = Duration::from_millis(50);
+const ISSUE_MONITOR_AUTHORITY_RETRY_LIMIT: u32 = 8;
 const DAEMON_RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE: &str =
     "Recovery: preserve the prefs and authority marker, resolve the reported lock or invalid \
      durable state with the PM, then restart only this project's daemon. Do not delete the \
      authority marker or pending effects.";
+const ISSUE_MONITOR_AUTHORITY_RETRY_GUIDANCE: &str =
+    "Recovery: the daemon retries automatically with backoff and resumes without a restart \
+     once the lock is free. Do not delete the authority marker or pending effects.";
 
 /// Pin the prefs budget for the current test thread until dropped.
 ///
@@ -121,6 +147,7 @@ const ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE: &str =
 #[cfg(test)]
 pub(super) struct ScopedIssueMonitorPrefsTimeout(
     // Retain the guard until scope exit so Drop restores the budget; no field read is needed.
+    #[allow(dead_code)] gwt_core::deadline_budget::ScopedDeadlineBudget,
     #[allow(dead_code)] gwt_core::deadline_budget::ScopedDeadlineBudget,
     #[allow(dead_code)] gwt_core::deadline_budget::ScopedDeadlineBudget,
 );
@@ -135,6 +162,10 @@ impl ScopedIssueMonitorPrefsTimeout {
             ),
             gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
                 &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                timeout,
+            ),
+            gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                &ISSUE_MONITOR_STARTUP_ATTEMPT_BUDGET,
                 timeout,
             ),
         )
@@ -441,6 +472,7 @@ pub(crate) struct OwnerDaemonFixture {
     pub(crate) scan: Arc<OwnerMonitorScanGate>,
     pub(crate) monitor_snapshot:
         tokio::sync::watch::Receiver<Option<crate::IssueMonitorWindowSnapshot>>,
+    pub(crate) hub: BroadcastHub,
     endpoint_path: PathBuf,
     socket_path: PathBuf,
     shutdown: Arc<DaemonShutdown>,
@@ -449,6 +481,21 @@ pub(crate) struct OwnerDaemonFixture {
 
 #[cfg(any(test, feature = "test-gh-guard"))]
 impl OwnerDaemonFixture {
+    /// SPEC #4740: an outcome fixture is not about how fast the prefs lock is
+    /// granted, so that deadline only guards a wedged lock. It is read on the
+    /// fixture owner's threads, where a test thread's pin cannot reach, so
+    /// each of those threads takes this pin. A test that is about the
+    /// deadline sets the process-wide override, which is left to win.
+    pub(crate) fn prefs_budget_pin() -> Option<gwt_core::deadline_budget::ScopedDeadlineBudget> {
+        gwt_core::env::var_os(&ISSUE_MONITOR_PREFS_BUDGET.env_var())
+            .is_none()
+            .then(|| {
+                gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+                    &ISSUE_MONITOR_PREFS_BUDGET,
+                )
+            })
+    }
+
     pub(crate) fn bind(root: &Path, endpoint_path: &Path) -> Result<Self, String> {
         let scope = RuntimeScope::from_project_root(root, gwt_core::daemon::RuntimeTarget::Host)
             .map_err(|error| error.to_string())?;
@@ -464,6 +511,9 @@ impl OwnerDaemonFixture {
             uuid::Uuid::new_v4().to_string(),
             env!("CARGO_PKG_VERSION").into(),
         );
+        // The startup lease and the first authority attempt read the prefs
+        // budget on this thread, before the fixture owner's threads exist.
+        let _prefs_budget = Self::prefs_budget_pin();
         let lease =
             acquire_daemon_startup_lease(&endpoint.scope).map_err(|error| error.to_string())?;
         let bound = bind_daemon(&endpoint, &socket_path, endpoint_path, lease)
@@ -504,11 +554,14 @@ impl OwnerDaemonFixture {
             })),
             admission_override: Some(Arc::new(Ok)),
             hold_effects: true,
+            working_set_reader: false,
             scan_idle_observer: Some(Arc::new(move |idle| idle_hook.publish_idle(idle))),
             state_observer: Some(Arc::new(move |monitor| {
                 snapshot_sender.send_replace(
                     monitor
-                        .fresh_window_snapshot(&chrono::Utc::now().to_rfc3339())
+                        .fresh_window_snapshot(
+                            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                        )
                         .cloned(),
                 );
             })),
@@ -528,13 +581,15 @@ impl OwnerDaemonFixture {
             startup_retry_submitted: None,
             #[cfg(all(test, unix))]
             startup_retry_started: None,
+            #[cfg(all(test, unix))]
+            recovery_retry_delay: None,
         };
         let hub = BroadcastHub::new();
         let initial_scan = hub.clone();
         let server = run_bound_server(
             endpoint.clone(),
             endpoint_path.into(),
-            hub,
+            hub.clone(),
             shutdown.clone(),
             crate::IssueMonitorConfig {
                 poll_interval_secs: 3600,
@@ -566,6 +621,7 @@ impl OwnerDaemonFixture {
             owner,
             scan,
             monitor_snapshot,
+            hub,
             endpoint_path: endpoint_path.into(),
             socket_path,
             shutdown,
@@ -691,6 +747,7 @@ async fn monitor_fixture_idle_waits_for_initial_scan() {
 #[cfg(test)]
 #[tokio::test]
 async fn disabled_empty_monitor_skips_periodic_scans_but_keeps_explicit_scan_now() {
+    let _prefs_budget = pin_prefs_hang_guard();
     let temp = tempfile::tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let root = temp.path().join("project");
@@ -785,6 +842,14 @@ async fn automatic_scan_retry_reuses_periodic_reads_but_explicit_scan_stays_fres
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let root = temp.path().join("project");
     fs::create_dir_all(&root).unwrap();
+    crate::save_issue_monitor_prefs(
+        &crate::issue_monitor_prefs_path_for_repo_path(&root),
+        &crate::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let scope = RuntimeScope::new(
         "abcdef0123456789",
         "feedfacecafebeef",
@@ -802,7 +867,11 @@ async fn automatic_scan_retry_reuses_periodic_reads_but_explicit_scan_stays_fres
         scope,
         hub.clone(),
         shutdown.clone(),
-        crate::IssueMonitorConfig::default(),
+        crate::IssueMonitorConfig {
+            enabled: true,
+            poll_interval_secs: 1,
+            ..Default::default()
+        },
         gwt_core::deadline_budget::HANG_GUARD,
         IssueMonitorWorkerTestHooks {
             scan_override: Some(Arc::new(move |monitor| {
@@ -810,10 +879,10 @@ async fn automatic_scan_retry_reuses_periodic_reads_but_explicit_scan_stays_fres
                 observed
                     .send(gwt_git::gh_rest::monitor_read_max_age_secs())
                     .unwrap();
-                if index == 0 {
+                if index <= 1 {
                     gwt_core::test_support::recv_event(
                         &release_rx.lock().unwrap(),
-                        "release first scan",
+                        "release scan after its ordered control",
                     );
                 }
                 Ok(monitor)
@@ -836,7 +905,6 @@ async fn automatic_scan_retry_reuses_periodic_reads_but_explicit_scan_stays_fres
     };
     // test-hygiene: allow-wall-clock-deadline Channels order the real driver; this timeout only bounds a broken fixture.
     let result = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
-        publish(serde_json::json!({"scan_now": {}})).await.ok()?;
         let first = observations.recv().await?;
         // Change the revision while the first scan is blocked, without asking
         // for a fresh remote read. Its proposal must be rejected and retried.
@@ -848,6 +916,7 @@ async fn automatic_scan_retry_reuses_periodic_reads_but_explicit_scan_stays_fres
         release_tx.send(()).ok()?;
         let retry = observations.recv().await?;
         publish(serde_json::json!({"scan_now": {}})).await.ok()?;
+        release_tx.send(()).ok()?;
         let explicit = observations.recv().await?;
         Some((first, retry, explicit))
     })
@@ -855,7 +924,7 @@ async fn automatic_scan_retry_reuses_periodic_reads_but_explicit_scan_stays_fres
     let _ = release_tx.send(());
     shutdown.request();
     worker.await.unwrap();
-    assert_eq!(result.unwrap(), Some((None, Some(600), None)));
+    assert_eq!(result.unwrap(), Some((Some(600), Some(600), None)));
 }
 
 /// A failed effect must not make its rejected concurrent scan retry it again.
@@ -1076,8 +1145,9 @@ async fn renewed_claim_scan_reuses_periodic_reads_but_lost_claim_and_explicit_sc
                                 issue_number: 42,
                                 status: ClaimStatus::Active,
                                 heartbeat_at: now.into(),
-                                expires_at: (chrono::Utc::now() + chrono::Duration::minutes(30))
-                                    .to_rfc3339(),
+                                expires_at: (gwt_core::timestamp::UtcTimestamp::now()
+                                    + time::Duration::minutes(30))
+                                .to_rfc3339(),
                                 launched_work_id: Some("work/issue-42".into()),
                             },
                             conflicting_claims: vec![],
@@ -1115,6 +1185,41 @@ async fn renewed_claim_scan_reuses_periodic_reads_but_lost_claim_and_explicit_sc
         worker.await.unwrap();
         assert_eq!(result.unwrap(), Some((renewed.then_some(600), None)));
     }
+}
+
+/// Issue #8559: a claim acquisition blocked by another holder leaves nothing a
+/// fresh scan could act on, so it must not ask for one; every other settled
+/// outcome still does.
+#[cfg(test)]
+#[test]
+fn blocked_claim_acquisition_does_not_request_an_immediate_scan() {
+    use gwt_github::issue_auto_claim::{ClaimAcquireOutcome, ClaimComment, ClaimStatus};
+
+    let claim = |claim_id: &str| ClaimComment {
+        comment_id: Some(gwt_github::CommentId(99)),
+        claim_id: claim_id.into(),
+        owner: "host/session".into(),
+        issue_number: 42,
+        status: ClaimStatus::Active,
+        heartbeat_at: "2026-12-12T00:00:00Z".into(),
+        expires_at: "2026-12-12T00:30:00Z".into(),
+        launched_work_id: None,
+    };
+    assert!(!settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::Claim(Ok(ClaimAcquireOutcome::Blocked(claim("other"))))
+    ));
+    assert!(settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::Claim(Ok(ClaimAcquireOutcome::Acquired(claim("own"))))
+    ));
+    assert!(settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::Claim(Ok(ClaimAcquireOutcome::Lost {
+            own_claim: claim("own"),
+            winning_claim: claim("other"),
+        }))
+    ));
+    assert!(settled_effect_requests_scan(
+        &IssueMonitorEffectOutcome::VolatileDenied
+    ));
 }
 
 /// Issue #6877 AC-1: a disabled monitor whose prefs hold only ledger residue
@@ -1167,6 +1272,10 @@ fn periodic_scan_guard_ignores_ledger_residue_on_a_disabled_monitor() {
 #[cfg(test)]
 #[test]
 fn periodic_read_max_age_defaults_to_the_production_budget_and_zero_means_fresh() {
+    // SPEC #4740: this reads the production default itself, so load mode's
+    // spent budget is not the value under test.
+    let _load_mode =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_core::deadline_budget::LOAD_MODE_ENV);
     assert_eq!(
         issue_monitor_periodic_read_max_age(),
         Some(crate::issue_monitor_worker::ISSUE_MONITOR_PERIODIC_READ_MAX_AGE)
@@ -1180,7 +1289,7 @@ fn periodic_read_max_age_defaults_to_the_production_budget_and_zero_means_fresh(
 
 #[cfg(test)]
 #[test]
-fn periodic_scan_guard_keeps_late_cleanup_and_unknown_disk_state() {
+fn periodic_scan_guard_keeps_late_cleanup_but_skips_idle_unknown_disk_state() {
     let temp = tempfile::tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(temp.path());
@@ -1225,7 +1334,7 @@ fn periodic_scan_guard_keeps_late_cleanup_and_unknown_disk_state() {
     assert!(issue_monitor_needs_periodic_scan(&monitor, &prefs_path));
 
     fs::write(&prefs_path, "invalid preferences").unwrap();
-    assert!(issue_monitor_needs_periodic_scan(&monitor, &prefs_path));
+    assert!(!issue_monitor_needs_periodic_scan(&monitor, &prefs_path));
 }
 
 fn acquire_daemon_startup_lease(
@@ -1297,6 +1406,7 @@ async fn run_bound_server(
         mut listener,
         authority_lease,
     } = bound;
+    let native_owner = project_transport.owner.clone();
     let project_transport = project_transport
         .serve()
         .map_err(|error| config_error(format!("project transport startup failed: {error}")))?;
@@ -1308,7 +1418,22 @@ async fn run_bound_server(
     // Keep one handle through listener and worker shutdown: a failed worker
     // must not admit a second daemon while this server still answers IPC.
     let authority_lease = Arc::new(authority_lease);
-    let mut issue_monitor_worker = spawn_issue_monitor_worker_with_lease(
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let working_set_reader_enabled = test_hooks.working_set_reader;
+    #[cfg(not(any(test, feature = "test-gh-guard")))]
+    let working_set_reader_enabled = true;
+    // Issue #8651 (FR-8651-5): the project's resident Issues reader. It runs
+    // apart from the scan and never takes the scan's locks.
+    let schedule_reader = working_set_reader_enabled.then(|| {
+        let root = endpoint.scope.project_root.clone();
+        let wake = issue_monitor_working_set_wake(&root);
+        let reader = crate::issue_monitor::ScheduleHistoryReader::install(&root);
+        tokio::spawn(reader.run(root, wake))
+    });
+    let working_set_reader = working_set_reader_enabled.then(|| {
+        spawn_issue_monitor_working_set_reader(endpoint.scope.clone(), Arc::clone(&shutdown))
+    });
+    let mut issue_monitor_worker = spawn_issue_monitor_worker(
         endpoint.scope.clone(),
         hub.clone(),
         Arc::clone(&shutdown),
@@ -1316,6 +1441,7 @@ async fn run_bound_server(
         operation_timeout,
         test_hooks,
         Some(Arc::clone(&authority_lease)),
+        Some(native_owner),
     );
 
     let endpoint = Arc::new(endpoint);
@@ -1380,6 +1506,13 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
+    if let Some(reader) = schedule_reader {
+        reader.abort();
+    }
+    if let Some(reader) = working_set_reader {
+        // A started pass is bounded by its own deadline; stop the loop.
+        reader.abort();
+    }
     project_transport.shutdown().await;
 
     // The worker owns authority revocation, durable compensations, and child
@@ -1541,10 +1674,17 @@ struct IssueMonitorWorkerTestHooks {
     scan_concurrency_probe: Option<Arc<IssueMonitorScanConcurrencyProbe>>,
     #[cfg(all(test, unix))]
     startup_timeout: Option<Duration>,
+    /// Issue #8651: start the Issues working-set reader. Off in tests so a
+    /// test daemon never reads GitHub behind its fake `gh`.
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    working_set_reader: bool,
     #[cfg(all(test, unix))]
     startup_retry_submitted: Option<Arc<tokio::sync::Notify>>,
     #[cfg(all(test, unix))]
     startup_retry_started: Option<Arc<tokio::sync::Notify>>,
+    /// Pace of the retries that follow an exhausted startup budget.
+    #[cfg(all(test, unix))]
+    recovery_retry_delay: Option<Duration>,
 }
 
 #[cfg(any(test, feature = "test-gh-guard"))]
@@ -1689,12 +1829,119 @@ fn issue_monitor_needs_periodic_scan(
         return true;
     }
     // Hooks and sibling processes can add cleanup after our last rebase.
-    // Unknown disk state must retain the normal scan and its diagnostics.
+    // An unreadable snapshot cannot grant background work to an otherwise
+    // idle disabled monitor. Explicit controls retain their own diagnostics.
     crate::load_issue_monitor_prefs(prefs_path)
         .map(|prefs| prefs_have_driver_work(&prefs))
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
+/// The pause before the next background authority attempt: doubled, and
+/// never longer than the ceiling, so a freed lock is noticed within a minute.
+fn next_issue_monitor_authority_recovery_delay(current: Duration) -> Duration {
+    current
+        .saturating_mul(2)
+        .min(ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_CEILING)
+}
+
+enum IssueMonitorAuthorityRetry {
+    Loaded(Box<LoadedDaemonIssueMonitorState>),
+    /// `deadline` passed before the attempt produced a state.
+    Expired,
+    /// Shutdown was requested, or the attempt's thread failed.
+    Stopped,
+}
+
+/// Run one authority attempt off the async worker.
+///
+/// `deadline` bounds both the wait for a blocking-pool thread and the attempt
+/// itself; `None` leaves the attempt bounded by its own budget only.
+async fn run_issue_monitor_authority_retry(
+    prefs_path: &Path,
+    config: &crate::IssueMonitorConfig,
+    // A cancelled blocking-pool task must not release the pre-bind lease
+    // while this worker continues serving read-only diagnostics.
+    authority_lease: Option<Arc<crate::IssueMonitorAuthorityLease>>,
+    authority_fence: &crate::IssueMonitorAuthorityFence,
+    deadline: Option<Instant>,
+    shutdown: &DaemonShutdown,
+    #[cfg_attr(not(all(test, unix)), allow(unused_variables))]
+    test_hooks: &IssueMonitorWorkerTestHooks,
+) -> IssueMonitorAuthorityRetry {
+    let retry_prefs_path = prefs_path.to_path_buf();
+    let retry_config = config.clone();
+    let retry_fence = authority_fence.clone();
+    // The first claimant either starts the synchronous attempt or cancels it
+    // before it can touch authority. A queued abort alone is not joinable
+    // until a blocking-pool thread becomes available.
+    let retry_claimed = Arc::new(AtomicBool::new(false));
+    let run_claim = Arc::clone(&retry_claimed);
+    #[cfg(all(test, unix))]
+    let retry_started = test_hooks.startup_retry_started.clone();
+    let mut retry = spawn_blocking_with_caller_env(move || {
+        if run_claim.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        #[cfg(all(test, unix))]
+        if let Some(started) = retry_started {
+            started.notify_one();
+        }
+        let _deadline = deadline.map(gwt_core::operation_deadline::ScopedOperationDeadline::enter);
+        Some(load_issue_monitor_state_for_daemon_attempt(
+            &retry_prefs_path,
+            retry_config,
+            authority_lease,
+            retry_fence,
+            ISSUE_MONITOR_STARTUP_ATTEMPT_BUDGET.resolve(),
+        ))
+    });
+    #[cfg(all(test, unix))]
+    if let Some(submitted) = &test_hooks.startup_retry_submitted {
+        submitted.notify_one();
+    }
+    let expired = async {
+        match deadline {
+            Some(deadline) => {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await
+            }
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = shutdown.notified() => {
+            let running = retry_claimed.swap(true, Ordering::AcqRel);
+            retry.abort();
+            if running {
+                // Started blocking tasks cannot be aborted. Drain the bounded
+                // attempt before reporting worker termination.
+                let _ = retry.await;
+            }
+            return IssueMonitorAuthorityRetry::Stopped;
+        }
+        _ = expired => {
+            let running = retry_claimed.swap(true, Ordering::AcqRel);
+            retry.abort();
+            if !running {
+                return IssueMonitorAuthorityRetry::Expired;
+            }
+            // It inherits this same absolute deadline. No running attempt may
+            // outlive the caller's terminal transition.
+            retry.await
+        }
+        result = &mut retry => result,
+    };
+    match result {
+        Ok(Some(loaded)) => IssueMonitorAuthorityRetry::Loaded(Box::new(loaded)),
+        Ok(None) => IssueMonitorAuthorityRetry::Stopped,
+        Err(error) => {
+            tracing::error!(%error, "Issues authority retry worker failed");
+            IssueMonitorAuthorityRetry::Stopped
+        }
+    }
+}
+
+#[cfg(test)]
 fn spawn_issue_monitor_worker_with_lease(
     scope: RuntimeScope,
     hub: BroadcastHub,
@@ -1703,6 +1950,143 @@ fn spawn_issue_monitor_worker_with_lease(
     operation_timeout: Duration,
     test_hooks: IssueMonitorWorkerTestHooks,
     authority_lease: Option<Arc<crate::IssueMonitorAuthorityLease>>,
+) -> tokio::task::JoinHandle<()> {
+    spawn_issue_monitor_worker(
+        scope,
+        hub,
+        shutdown,
+        config,
+        operation_timeout,
+        test_hooks,
+        authority_lease,
+        None,
+    )
+}
+
+/// Issue #8651 (FR-8651-5): how often the working-set reader looks for
+/// changes when nothing else wakes it.
+const ISSUE_MONITOR_WORKING_SET_INTERVAL: Duration = Duration::from_secs(60);
+/// One reader pass, independent of the scan deadline.
+const ISSUE_MONITOR_WORKING_SET_PASS_BUDGET: Duration = Duration::from_secs(120);
+
+/// Issue #8651 (FR-8651-8): the per-project signal a published working-set
+/// change sends to that project's Issues scan.
+fn issue_monitor_working_set_wake(project_root: &Path) -> Arc<Notify> {
+    static WAKES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<PathBuf, Arc<Notify>>>,
+    > = std::sync::OnceLock::new();
+    WAKES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(project_root.to_path_buf())
+        .or_insert_with(|| Arc::new(Notify::new()))
+        .clone()
+}
+
+fn spawn_issue_monitor_working_set_reader(
+    scope: RuntimeScope,
+    shutdown: Arc<DaemonShutdown>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let project_root = scope.project_root.clone();
+            match spawn_blocking_with_caller_env(move || {
+                run_issue_monitor_working_set_pass(&project_root)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        target: "gwt.issue_monitor.working_set",
+                        %error,
+                        "Issues working set pass failed"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "gwt.issue_monitor.working_set",
+                        %error,
+                        "Issues working set pass did not join"
+                    );
+                }
+            }
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                _ = tokio::time::sleep(ISSUE_MONITOR_WORKING_SET_INTERVAL) => {}
+            }
+        }
+    })
+}
+
+/// One working-set pass for the project, or `None` when another reader holds
+/// the pass or the Monitor is off (FR-8651-5/9/11).
+fn run_issue_monitor_working_set_pass(
+    project_root: &Path,
+) -> Result<Option<crate::issue_cache::MonitorWorkingSetPass>, String> {
+    let started = Instant::now();
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + ISSUE_MONITOR_WORKING_SET_PASS_BUDGET,
+    );
+    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+        project_root,
+    ))
+    .map_err(|error| format!("Issues prefs: {error}"))?;
+    if !prefs.enabled {
+        return Ok(None);
+    }
+    let (owner, repo) = crate::issue_monitor_worker::github_remote_owner_and_repo(project_root)
+        .map_err(|error| error.to_string())?;
+    let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
+        .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo));
+    fs::create_dir_all(crate::issue_cache::monitor_working_set_dir(&cache_root))
+        .map_err(|error| error.to_string())?;
+    let _lock = match gwt_core::operation_deadline::NamedFileLock::try_acquire(
+        &crate::issue_cache::monitor_working_set_lock_path(&cache_root),
+        "Issues working set reader",
+    ) {
+        Ok(lock) => lock,
+        Err(error) if gwt_core::operation_deadline::is_lock_contended(&error) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut state =
+        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+    state.refresh_agent_capacity(project_root);
+    let targets = state.monitor_working_set_targets(&crate::process::current_hostname());
+    let pass = crate::issue_cache::refresh_monitor_working_set(
+        project_root,
+        &cache_root,
+        &format!("{owner}/{repo}"),
+        &state.prefs(),
+        &targets,
+        &mut |_| issue_monitor_working_set_wake(project_root).notify_one(),
+    )?;
+    tracing::info!(
+        target: "gwt.issue_monitor.working_set",
+        duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
+        delta_requests = pass.delta_requests,
+        delta_rows = pass.delta_rows,
+        filled = ?pass.filled,
+        failures = ?pass.failures,
+        generation = ?pass.published_generation,
+        rows_changed = pass.rows_changed,
+        head = ?targets.head,
+        "Issues working set pass"
+    );
+    Ok(Some(pass))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_issue_monitor_worker(
+    scope: RuntimeScope,
+    hub: BroadcastHub,
+    shutdown: Arc<DaemonShutdown>,
+    config: crate::IssueMonitorConfig,
+    operation_timeout: Duration,
+    test_hooks: IssueMonitorWorkerTestHooks,
+    authority_lease: Option<Arc<crate::IssueMonitorAuthorityLease>>,
+    native_owner: Option<crate::project_runtime::owner::OwnerHandle>,
 ) -> tokio::task::JoinHandle<()> {
     // Establish the control-lane state from the durable snapshot before the
     // server can accept a publisher connection. Starting publishers wait on
@@ -1715,25 +2099,31 @@ fn spawn_issue_monitor_worker_with_lease(
     #[cfg(all(test, unix))]
     let startup_timeout = test_hooks.startup_timeout.unwrap_or(startup_timeout);
     let startup_deadline = Instant::now() + startup_timeout;
+    let recovery_retry_delay = ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY;
+    #[cfg(all(test, unix))]
+    let recovery_retry_delay = test_hooks
+        .recovery_retry_delay
+        .unwrap_or(recovery_retry_delay);
+    // One identity for every attempt of this startup, so a retry recognizes
+    // the fence an exhausted attempt already persisted (Issue #7483).
+    let authority_fence = crate::IssueMonitorAuthorityFence::current_process();
     let loaded = {
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(startup_deadline);
-        load_issue_monitor_state_for_daemon_with_lease(&prefs_path, config.clone(), authority_lease)
+        load_issue_monitor_state_for_daemon_attempt(
+            &prefs_path,
+            config.clone(),
+            authority_lease,
+            authority_fence.clone(),
+            issue_monitor_prefs_timeout(),
+        )
     };
     tokio::spawn(async move {
         let mut loaded = loaded;
+        let mut startup_budget_spent = false;
         while loaded.authority_retry_pending {
             if Instant::now() >= startup_deadline {
-                loaded.authority_retry_pending = false;
-                loaded.recovery_blocked = true;
-                loaded.monitor.record_authority_recovery_blocked(
-                    format!(
-                        "Issues authority recovery is blocked: startup retry budget exhausted; prefs={} authority_marker={}; automation disabled and durable state preserved. {}",
-                        prefs_path.display(),
-                        issue_monitor_shutdown_revoke_marker_path(&prefs_path).display(),
-                        ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE,
-                    ),
-                );
+                startup_budget_spent = true;
                 break;
             }
             tokio::select! {
@@ -1748,75 +2138,90 @@ fn spawn_issue_monitor_worker_with_lease(
             if Instant::now() >= startup_deadline {
                 continue;
             }
-            let retry_prefs_path = prefs_path.clone();
-            let retry_config = config.clone();
-            // A cancelled blocking-pool task must not release the pre-bind
-            // lease while this worker continues serving read-only diagnostics.
-            let retry_lease = loaded.authority_lease.clone();
-            // The first claimant either starts the synchronous attempt or
-            // cancels it before it can touch authority. A queued abort alone
-            // is not joinable until a blocking-pool thread becomes available.
-            let retry_claimed = Arc::new(AtomicBool::new(false));
-            let run_claim = Arc::clone(&retry_claimed);
-            #[cfg(all(test, unix))]
-            let retry_started = test_hooks.startup_retry_started.clone();
-            let mut retry = tokio::task::spawn_blocking(move || {
-                if run_claim.swap(true, Ordering::AcqRel) {
-                    return None;
+            match run_issue_monitor_authority_retry(
+                &prefs_path,
+                &config,
+                loaded.authority_lease.clone(),
+                &authority_fence,
+                Some(startup_deadline),
+                &shutdown,
+                &test_hooks,
+            )
+            .await
+            {
+                IssueMonitorAuthorityRetry::Loaded(next) => loaded = *next,
+                IssueMonitorAuthorityRetry::Expired => {}
+                IssueMonitorAuthorityRetry::Stopped => {
+                    hub.close_issue_monitor_controls();
+                    return;
                 }
-                #[cfg(all(test, unix))]
-                if let Some(started) = retry_started {
-                    started.notify_one();
-                }
-                let _deadline =
-                    gwt_core::operation_deadline::ScopedOperationDeadline::enter(startup_deadline);
-                Some(load_issue_monitor_state_for_daemon_with_lease(
-                    &retry_prefs_path,
-                    retry_config,
-                    retry_lease,
-                ))
-            });
-            #[cfg(all(test, unix))]
-            if let Some(submitted) = &test_hooks.startup_retry_submitted {
-                submitted.notify_one();
             }
-            let result = tokio::select! {
-                biased;
-                _ = shutdown.notified() => {
-                    let running = retry_claimed.swap(true, Ordering::AcqRel);
-                    retry.abort();
-                    if running {
-                        // Started blocking tasks cannot be aborted. Drain the
-                        // bounded attempt before reporting worker termination.
-                        let _ = retry.await;
+        }
+        if startup_budget_spent {
+            // Issue #7483: an exhausted budget proves only that the locks
+            // stayed busy. Refuse controls and keep the diagnosis readable,
+            // but keep retrying so the lane opens without a daemon restart.
+            loaded.monitor.record_authority_recovery_blocked(format!(
+                "Issues authority recovery is blocked: startup retry budget exhausted; prefs={} authority_marker={}; automation disabled and durable state preserved. {}",
+                prefs_path.display(),
+                issue_monitor_shutdown_revoke_marker_path(&prefs_path).display(),
+                ISSUE_MONITOR_AUTHORITY_RETRY_GUIDANCE,
+            ));
+            loaded.monitor.set_wait_project_root(&scope.project_root);
+            refresh_issue_monitor_agent_status(&hub, &loaded.monitor);
+            hub.mark_issue_monitor_control_recovery_retrying();
+            publish_issue_monitor_read_only_payloads(&hub, &loaded.monitor, &project_store);
+            let mut retry_delay = recovery_retry_delay;
+            let mut next_attempt = tokio::time::Instant::now() + retry_delay;
+            // BroadcastHub has no replay buffer: keep the diagnosis visible
+            // to clients that connect between attempts.
+            let mut recovery_status_tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.notified() => {
+                        hub.close_issue_monitor_controls();
+                        return;
                     }
-                    hub.close_issue_monitor_controls();
-                    return;
-                }
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(startup_deadline)) => {
-                    let running = retry_claimed.swap(true, Ordering::AcqRel);
-                    retry.abort();
-                    if running {
-                        // It inherits this same absolute deadline. No running
-                        // attempt may outlive the terminal startup transition.
-                        let _ = retry.await;
+                    _ = tokio::time::sleep_until(next_attempt) => {}
+                    _ = recovery_status_tick.tick() => {
+                        publish_issue_monitor_read_only_payloads(
+                            &hub,
+                            &loaded.monitor,
+                            &project_store,
+                        );
+                        continue;
                     }
-                    continue;
                 }
-                result = &mut retry => result,
-            };
-            loaded = match result {
-                Ok(Some(loaded)) => loaded,
-                Ok(None) => {
-                    hub.close_issue_monitor_controls();
-                    return;
+                match run_issue_monitor_authority_retry(
+                    &prefs_path,
+                    &config,
+                    loaded.authority_lease.clone(),
+                    &authority_fence,
+                    None,
+                    &shutdown,
+                    &test_hooks,
+                )
+                .await
+                {
+                    IssueMonitorAuthorityRetry::Loaded(next) if next.authority_retry_pending => {
+                        // Keep the blocked projection; only carry a lease the
+                        // attempt may have reserved.
+                        loaded.authority_lease = next.authority_lease;
+                    }
+                    IssueMonitorAuthorityRetry::Loaded(next) => {
+                        loaded = *next;
+                        break;
+                    }
+                    IssueMonitorAuthorityRetry::Expired => {}
+                    IssueMonitorAuthorityRetry::Stopped => {
+                        hub.close_issue_monitor_controls();
+                        return;
+                    }
                 }
-                Err(error) => {
-                    tracing::error!(%error, "Issues authority retry worker failed");
-                    hub.close_issue_monitor_controls();
-                    return;
-                }
-            };
+                retry_delay = next_issue_monitor_authority_recovery_delay(retry_delay);
+                next_attempt = tokio::time::Instant::now() + retry_delay;
+            }
         }
         loaded.monitor.set_wait_project_root(&scope.project_root);
         // Publish the initial projection before Ready becomes observable.
@@ -1905,12 +2310,16 @@ fn spawn_issue_monitor_worker_with_lease(
             tokio::time::interval(Duration::from_secs(monitor.claim_heartbeat_interval_secs()));
         claim_heartbeat_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut capacity_interval = tokio::time::interval(Duration::from_secs(5));
+        let mut launch_stall = crate::issue_monitor::IssueMonitorLaunchStallTracker::default();
         let mut revision = 0_u64;
         let mut scan_requested = false;
         // Issue #6877 AC-2: timers, automatic retries and successful current
         // claim heartbeats accept cached reads; controls and other effect
         // completion still request fresh reads.
         let mut periodic_scan_requested = false;
+        // Issue #8651 (FR-8651-8): a published working-set change asks for a
+        // scan like the timer does, so cached reads remain acceptable.
+        let working_set_wake = issue_monitor_working_set_wake(&scope.project_root);
         let mut in_flight_scan: Option<InFlightIssueMonitorScan> = None;
         let mut scan_retry_at: Option<Instant> = None;
         let mut admission_requested = false;
@@ -2026,12 +2435,30 @@ fn spawn_issue_monitor_worker_with_lease(
                     if let Some(observe) = &test_hooks.scan_idle_observer { observe(false); }
                     match control {
                         Some(request) => {
+                            // Issue #7758: where a control's time to ACK goes.
+                            let control_queued = request.accepted_at().elapsed();
                             let (frame, completion) = request.into_parts();
                             let DaemonFrame::Event { payload, .. } = frame else {
                                 completion.reject(IssueMonitorControlQueueError::Rejected);
                                 continue;
                             };
                             if let Some(control) = decode_issue_monitor_control_in_repo(payload, Some(&scope.project_root)) {
+                                if let IssueMonitorControl::MergedEvidenceReview {
+                                    dispatch, authorization_comment_id, evidence_revision, resident_pm_session, ..
+                                } = &control {
+                                    let scope = scope.clone();
+                                    let dispatch = dispatch.clone();
+                                    let comment_id = *authorization_comment_id;
+                                    let revision = evidence_revision.clone();
+                                    let pm = resident_pm_session.clone();
+                                    let verified = spawn_blocking_with_caller_env(move || {
+                                        verify_merged_evidence_grant(&scope, &dispatch, comment_id, &revision, &pm)
+                                    }).await;
+                                    if !matches!(verified, Ok(true)) {
+                                        completion.reject(IssueMonitorControlQueueError::Rejected);
+                                        continue;
+                                    }
+                                }
                                 let strict_scan = matches!(&control, IssueMonitorControl::ScanNowIfIdle);
                                 if strict_scan && (scan_requested || periodic_scan_requested || in_flight_scan.is_some()) {
                                     completion.reject(IssueMonitorControlQueueError::ScanAlreadyInFlight);
@@ -2057,13 +2484,15 @@ fn spawn_issue_monitor_worker_with_lease(
                                     completion.commit();
                                     // Fall through to the ordinary scan start below in this same driver pass.
                                 } else {
-                                    let immediate_admission = matches!(&control, IssueMonitorControl::ScanNow);
+                                    let immediate_admission = matches!(&control, IssueMonitorControl::ScanNow | IssueMonitorControl::LaunchNow(_));
                                     let review_deferred = matches!(&control, IssueMonitorControl::ReviewDispatchDeferred(_));
                                     let launch_ack = matches!(&control, IssueMonitorControl::Launched { .. });
                                     let window_snapshot = matches!(&control, IssueMonitorControl::WindowSnapshot { .. });
                                     let observation_kind = control.observation_kind();
                                     let previous_policy = monitor.max_active_agents_policy();
+                                    let capacity_started = Instant::now();
                                     monitor.refresh_agent_capacity(&scope.project_root);
+                                    let control_capacity = capacity_started.elapsed();
                                     #[cfg(test)]
                                     if let Some(refresh) = &test_hooks.capacity_override {
                                         refresh(&mut monitor);
@@ -2087,6 +2516,7 @@ fn spawn_issue_monitor_worker_with_lease(
                                         }),
                                         _ => None,
                                     };
+                                    let apply_started = Instant::now();
                                     let outcome = apply_or_queue_issue_monitor_control(
                                         &hub,
                                         &prefs_path,
@@ -2096,11 +2526,12 @@ fn spawn_issue_monitor_worker_with_lease(
                                         &mut pending_authority_controls,
                                         Some(completion),
                                     );
+                                    let control_apply = apply_started.elapsed();
                                     if window_snapshot {
-                                        if let Some(snapshot) = monitor.fresh_window_snapshot(&chrono::Utc::now().to_rfc3339()) {
+                                        if let Some(snapshot) = monitor.fresh_window_snapshot(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()) {
                                             let observed_at = snapshot.observed_at.clone();
                                             let owners = crate::issue_monitor_worker::verified_live_launch_owners(
-                                                &scope.project_root, snapshot, &chrono::Utc::now().to_rfc3339(),
+                                                &scope.project_root, snapshot, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                                             );
                                             monitor.record_verified_live_launch_owners(&owners, &observed_at);
                                         }
@@ -2116,9 +2547,10 @@ fn spawn_issue_monitor_worker_with_lease(
                                         });
                                     let coalesced_observation = matches!(outcome, IssueMonitorControlCommit::Committed { authority_changed: false, .. })
                                         && observation_baseline.as_ref().is_some_and(|before| {
-                                            monitor.scan_observations_compatible_with(before, &chrono::Utc::now().to_rfc3339())
+                                            monitor.scan_observations_compatible_with(before, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339())
                                         });
-                                    let launch_authority_unchanged = refused_launch_ack || unchanged_delivery_stage || coalesced_observation;
+                                    let profile_rejected = matches!(outcome, IssueMonitorControlCommit::ProfileRejected { .. });
+                                    let launch_authority_unchanged = refused_launch_ack || unchanged_delivery_stage || coalesced_observation || profile_rejected;
                                     tracing::info!(
                                         target: "gwt.issue_monitor.scan",
                                         project_root = %scope.project_root.display(),
@@ -2126,6 +2558,9 @@ fn spawn_issue_monitor_worker_with_lease(
                                         captured_revision = revision,
                                         invalidates_scan = !launch_authority_unchanged || capacity_policy_changed,
                                         capacity_policy_changed,
+                                        control_queued_ms = control_queued.as_millis() as u64,
+                                        control_capacity_ms = control_capacity.as_millis() as u64,
+                                        control_apply_ms = control_apply.as_millis() as u64,
                                         "Issues control scan fence"
                                     );
                                     if !launch_authority_unchanged || capacity_policy_changed {
@@ -2146,7 +2581,9 @@ fn spawn_issue_monitor_worker_with_lease(
                                     if review_deferred || launch_authority_unchanged {
                                         // Publish the row diagnostic without immediately
                                         // redelivering an unchanged launch notification.
-                                        publish_issue_monitor_read_only_payloads(&hub, &monitor, &project_store);
+                                        if !matches!(outcome, IssueMonitorControlCommit::ProfileRejected { diagnostic_changed: false }) || capacity_policy_changed {
+                                            publish_issue_monitor_read_only_payloads(&hub, &monitor, &project_store);
+                                        }
                                     } else {
                                         publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
                                     }
@@ -2180,9 +2617,8 @@ fn spawn_issue_monitor_worker_with_lease(
                     #[cfg(test)]
                     let revision_before_retry = revision;
                     let Some(accepted) = pending_authority_controls
-                        .as_ref()
-                        .and_then(PendingIssueMonitorAuthorityControls::front_accepted)
-                        .cloned()
+                        .as_mut()
+                        .and_then(PendingIssueMonitorAuthorityControls::front_accepted_mut)
                     else {
                         continue;
                     };
@@ -2199,14 +2635,25 @@ fn spawn_issue_monitor_worker_with_lease(
                         break;
                     };
                     let review_deferred = matches!(&accepted.control, IssueMonitorControl::ReviewDispatchDeferred(_));
-                    let immediate_admission = matches!(&accepted.control, IssueMonitorControl::ScanNow);
+                    let immediate_admission = matches!(&accepted.control, IssueMonitorControl::ScanNow | IssueMonitorControl::LaunchNow(_));
                     let authority_epoch_before_retry = monitor.effect_authority_epoch();
                     let retry_baseline = monitor.clone();
-                    let retry_result = try_apply_accepted_issue_monitor_control_with_disk_migration(
+                    let mut retry_result = try_apply_accepted_issue_monitor_control_with_disk_migration(
                         &prefs_path,
                         &mut monitor,
                         accepted,
                     );
+                    let mut retry_exhausted = false;
+                    if retry_result == IssueMonitorControlCommit::RetryableFailure {
+                        let pending = pending_authority_controls
+                            .as_mut()
+                            .expect("authority barrier exists during retry");
+                        pending.retry_failed(Instant::now());
+                        retry_exhausted = pending.is_terminal();
+                        if retry_exhausted {
+                            retry_result = IssueMonitorControlCommit::TerminalFailure;
+                        }
+                    }
                     match retry_result {
                         IssueMonitorControlCommit::Committed {
                             should_scan,
@@ -2243,8 +2690,10 @@ fn spawn_issue_monitor_worker_with_lease(
                             effect_execution_requested = !monitor.pending_effects().is_empty();
                         }
                         rejection @ (IssueMonitorControlCommit::Rejected
+                        | IssueMonitorControlCommit::ProfileRejected { .. }
                         | IssueMonitorControlCommit::ConfigConflict
-                        | IssueMonitorControlCommit::WaitNotLaunched) => {
+                        | IssueMonitorControlCommit::WaitNotLaunched
+                        | IssueMonitorControlCommit::WaitCapExpired) => {
                             let (drained, completion, authorizing) = pending_authority_controls
                                 .as_mut()
                                 .expect("authority barrier exists during retry")
@@ -2253,6 +2702,7 @@ fn spawn_issue_monitor_worker_with_lease(
                                 completion.reject(match rejection {
                                     IssueMonitorControlCommit::ConfigConflict => IssueMonitorControlQueueError::ConfigConflict,
                                     IssueMonitorControlCommit::WaitNotLaunched => IssueMonitorControlQueueError::WaitNotLaunched,
+                                    IssueMonitorControlCommit::WaitCapExpired => IssueMonitorControlQueueError::WaitCapExpired,
                                     _ => IssueMonitorControlQueueError::Rejected,
                                 });
                             }
@@ -2274,13 +2724,9 @@ fn spawn_issue_monitor_worker_with_lease(
                             }
                             effect_execution_requested = !monitor.pending_effects().is_empty();
                         }
-                        IssueMonitorControlCommit::RetryableFailure => {
-                            pending_authority_controls
-                                .as_mut()
-                                .expect("authority barrier exists during retry")
-                                .retry_failed();
-                        }
+                        IssueMonitorControlCommit::RetryableFailure => {}
                         IssueMonitorControlCommit::TerminalFailure => {
+                            effect_permit.close_lane();
                             let pending = pending_authority_controls
                                 .as_ref()
                                 .expect("authority barrier exists during retry");
@@ -2288,6 +2734,7 @@ fn spawn_issue_monitor_worker_with_lease(
                                 &prefs_path,
                                 &mut monitor,
                                 &pending.front_accepted().expect("pending control").control,
+                                retry_exhausted,
                             );
                             pending_authority_controls
                                 .as_mut()
@@ -2314,7 +2761,7 @@ fn spawn_issue_monitor_worker_with_lease(
                     if let Some(observe) = &test_hooks.control_retry_observer {
                         observe(revision_before_retry, revision);
                     }
-                    if review_deferred {
+                    if review_deferred || matches!(retry_result, IssueMonitorControlCommit::ProfileRejected { .. }) {
                         publish_issue_monitor_read_only_payloads(&hub, &monitor, &project_store);
                     } else {
                         publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
@@ -2322,7 +2769,7 @@ fn spawn_issue_monitor_worker_with_lease(
                 }
                 _ = wait_for_issue_monitor_deadline(scan_retry_at) => {
                     scan_retry_at = None;
-                    periodic_scan_requested = true;
+                    periodic_scan_requested = issue_monitor_needs_periodic_scan(&monitor, &prefs_path);
                 }
                 _ = wait_for_issue_monitor_deadline(admission_watchdog_deadline) => {
                     if let Some(admission) = in_flight_admission.as_mut() {
@@ -2379,8 +2826,8 @@ fn spawn_issue_monitor_worker_with_lease(
                     if expire_issue_monitor_scan_at_watchdog(
                         &mut in_flight_scan,
                         &mut monitor,
-                        chrono::Utc::now()
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        gwt_core::timestamp::UtcTimestamp::now()
+                            .to_rfc3339_seconds(),
                         &scope.project_root,
                     ) {
                         let Some(next_revision) = revision.checked_add(1) else {
@@ -2400,13 +2847,7 @@ fn spawn_issue_monitor_worker_with_lease(
                     in_flight_scan = None;
                     match scan_result {
                         Ok(Ok(scanned_monitor)) => {
-                            let accepted = {
-                                let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
-                                crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
-                                    &mut monitor,
-                                    &scope.project_root,
-                                );
-                                accept_completed_issue_monitor_scan(
+                            let accepted = accept_completed_full_issue_monitor_scan(
                                     &scope.project_root,
                                     &prefs_path,
                                     &mut monitor,
@@ -2415,8 +2856,7 @@ fn spawn_issue_monitor_worker_with_lease(
                                     revision,
                                     captured_authority_epoch,
                                     captured_deadline,
-                                )
-                            };
+                            );
                             if accepted {
                                 let Some(next_revision) = revision.checked_add(1) else {
                                     tracing::error!("Issues revision exhausted; stopping worker");
@@ -2431,8 +2871,8 @@ fn spawn_issue_monitor_worker_with_lease(
                             {
                                 record_scan_abort(
                                     &mut monitor,
-                                    chrono::Utc::now()
-                                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                    gwt_core::timestamp::UtcTimestamp::now()
+                                        .to_rfc3339_seconds(),
                                     "outer-watchdog",
                                     "Issues scan completed at or after the outer watchdog boundary".into(),
                                     &scope.project_root,
@@ -2462,7 +2902,9 @@ fn spawn_issue_monitor_worker_with_lease(
                                 // Preserve deliveries until a fresh scan commits. In particular,
                                 // a host-drain deferral must not immediately emit itself again.
                                 publish_issue_monitor_read_only_payloads(&hub, &monitor, &project_store);
-                                periodic_scan_requested = true;
+                                // Rejection does not create new work. The existing poll timer
+                                // rechecks eligibility, so contention cannot sustain its own
+                                // scan loop or keep an idle disabled project scanning.
                                 #[cfg(test)]
                                 if let Some(observe) = &test_hooks.rejected_scan_observer {
                                     observe(effect_execution_requested);
@@ -2474,8 +2916,8 @@ fn spawn_issue_monitor_worker_with_lease(
                             monitor = scan_failure_fallback(
                                 monitor.clone(),
                                 failure,
-                                chrono::Utc::now()
-                                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                gwt_core::timestamp::UtcTimestamp::now()
+                                    .to_rfc3339_seconds(),
                                 &scope.project_root,
                             );
                             let Some(next_revision) = revision.checked_add(1) else {
@@ -2491,8 +2933,8 @@ fn spawn_issue_monitor_worker_with_lease(
                             monitor = scan_join_failure_fallback(
                                 monitor.clone(),
                                 error.to_string(),
-                                chrono::Utc::now()
-                                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                gwt_core::timestamp::UtcTimestamp::now()
+                                    .to_rfc3339_seconds(),
                                 &scope.project_root,
                             );
                             let Some(next_revision) = revision.checked_add(1) else {
@@ -2529,6 +2971,7 @@ fn spawn_issue_monitor_worker_with_lease(
                                         IssueMonitorEffectOutcome::Renew(Ok(
                                             gwt_github::issue_auto_claim::ClaimRenewOutcome::Renewed { .. }
                                         )));
+                                let requests_scan = settled_effect_requests_scan(&completed.outcome);
                                 let transition = try_commit_issue_monitor_effect_result(
                                     &prefs_path,
                                     &mut monitor,
@@ -2553,7 +2996,7 @@ fn spawn_issue_monitor_worker_with_lease(
                                     effect_execution_requested =
                                         !monitor.pending_effects().is_empty();
                                 }
-                                if settled {
+                                if settled && requests_scan {
                                     if renewed_current_claim
                                         && completed_epoch == monitor.effect_authority_epoch()
                                     {
@@ -2592,8 +3035,8 @@ fn spawn_issue_monitor_worker_with_lease(
                                             ),
                                         ),
                                     )),
-                                    completed_at: chrono::Utc::now()
-                                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                    completed_at: gwt_core::timestamp::UtcTimestamp::now()
+                                        .to_rfc3339_seconds(),
                                 },
                             );
                         }
@@ -2612,8 +3055,8 @@ fn spawn_issue_monitor_worker_with_lease(
                     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                         gwt_core::operation_deadline::now() + ISSUE_MONITOR_ADMISSION_TIMEOUT,
                     );
-                    let now = chrono::Utc::now()
-                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                    let now = gwt_core::timestamp::UtcTimestamp::now()
+                        .to_rfc3339_seconds();
                     let active_generations =
                         crate::issue_monitor_worker::live_claim_renewal_generations(
                             &scope.project_root, &monitor, &now,
@@ -2671,6 +3114,9 @@ fn spawn_issue_monitor_worker_with_lease(
                     }
                     publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
                 }
+                _ = working_set_wake.notified() => {
+                    periodic_scan_requested = true;
+                }
                 _ = interval.tick() => {
                     if !pending_authority_controls
                         .as_ref()
@@ -2692,6 +3138,12 @@ fn spawn_issue_monitor_worker_with_lease(
                         admission_requested |= in_flight_scan.as_ref().is_some_and(|scan| scan.watchdog_fired);
                     }
                     effect_execution_requested = !monitor.pending_effects().is_empty();
+                    // Issue #7922 AC-1: a sustained empty queue recovers
+                    // itself with the fresh scan and admission a ScanNow runs.
+                    if log_issue_monitor_launch_stall(&mut launch_stall, &monitor) {
+                        scan_requested = true;
+                        admission_requested = true;
+                    }
                     if in_flight_scan.is_some() {
                         // Re-project the canonical state while the scan is
                         // blocked so current-time stalled status remains
@@ -2707,7 +3159,8 @@ fn spawn_issue_monitor_worker_with_lease(
                 &mut deferred_restart_reviews,
             );
 
-            if admission_requested
+            if control_open
+                && admission_requested
                 && in_flight_admission.is_none()
                 && !pending_authority_controls
                     .as_ref()
@@ -2731,7 +3184,8 @@ fn spawn_issue_monitor_worker_with_lease(
                 });
             }
 
-            if (scan_requested || periodic_scan_requested)
+            if control_open
+                && (scan_requested || periodic_scan_requested)
                 && scan_retry_at.is_none()
                 && in_flight_scan.is_none()
                 && !pending_authority_controls
@@ -2759,6 +3213,7 @@ fn spawn_issue_monitor_worker_with_lease(
                         deadline,
                         read_max_age,
                         test_hooks.clone(),
+                        native_owner.clone(),
                     ),
                     deadline,
                     watchdog_fired: false,
@@ -2771,8 +3226,7 @@ fn spawn_issue_monitor_worker_with_lease(
             if execute_effects && in_flight_effect.is_none() {
                 effect_execution_requested = false;
                 let current_permit = effect_permit.capture_for_project(&scope.project_root);
-                let selection_now =
-                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                let selection_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                 let effect = select_issue_monitor_effect(
                     &prefs_path,
                     &mut monitor,
@@ -2958,15 +3412,36 @@ fn load_issue_monitor_state_for_daemon(
     load_issue_monitor_state_for_daemon_with_lease(prefs_path, config, None)
 }
 
+#[cfg(test)]
 fn load_issue_monitor_state_for_daemon_with_lease(
     prefs_path: &Path,
     config: crate::IssueMonitorConfig,
+    authority_lease: Option<Arc<crate::IssueMonitorAuthorityLease>>,
+) -> LoadedDaemonIssueMonitorState {
+    load_issue_monitor_state_for_daemon_attempt(
+        prefs_path,
+        config,
+        authority_lease,
+        crate::IssueMonitorAuthorityFence::current_process(),
+        issue_monitor_prefs_timeout(),
+    )
+}
+
+/// One bounded attempt to establish this daemon's authority.
+///
+/// Issue #7483: every attempt of one startup passes the same
+/// `authority_fence`, so an attempt that persisted the fence and then ran out
+/// of budget is recognized by its retry instead of being revoked again.
+fn load_issue_monitor_state_for_daemon_attempt(
+    prefs_path: &Path,
+    config: crate::IssueMonitorConfig,
     mut authority_lease: Option<Arc<crate::IssueMonitorAuthorityLease>>,
+    authority_fence: crate::IssueMonitorAuthorityFence,
+    attempt_budget: Duration,
 ) -> LoadedDaemonIssueMonitorState {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
+        gwt_core::operation_deadline::now() + attempt_budget,
     );
-    let authority_fence = crate::IssueMonitorAuthorityFence::current_process();
     let result = (|| {
         if authority_lease.is_none() {
             authority_lease = Some(Arc::new(
@@ -3256,6 +3731,7 @@ async fn wait_for_issue_monitor_scan(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum IssueMonitorControl {
     Enabled(bool),
+    ProjectDrain,
     IssueState {
         issue_number: u64,
         state: crate::IssueMonitorIssueState,
@@ -3271,6 +3747,14 @@ enum IssueMonitorControl {
         issue_number: u64,
         reviewed_sha: String,
         verdict_raw: String,
+        evidence_review_token: Option<String>,
+    },
+    MergedEvidenceReview {
+        dispatch: crate::AutonomousReviewDispatch,
+        authorization_comment_id: u64,
+        evidence_revision: String,
+        verdict_token: String,
+        resident_pm_session: String,
     },
     /// SPEC #3200 T-045/FR-025: a monitored autonomous agent showed liveness;
     /// refresh the stuck-detection window for the issue.
@@ -3336,17 +3820,19 @@ enum IssueMonitorControl {
         enabled: bool,
         limit: usize,
     },
+    /// Issue #7741: replace the project's available execution environments.
+    ExecutionEnvironments(Vec<crate::issue_monitor::ProjectExecutionEnvironment>),
     TierSet {
         issue_number: u64,
         tier: u8,
         expected_config_token: String,
     },
     /// SPEC-3431 FR-006: request one immediate scan without changing any
-    /// state. The PM's `launch_now` writes the new priority order to prefs
-    /// (the SOT the driver re-reads each scan) and then sends this so the
-    /// order takes effect now instead of at the next interval tick. The
-    /// launch itself still goes through the ordinary claim/slot path.
+    /// state. This cannot authorize a second implementation session.
     ScanNow,
+    /// PM instruction, consumed once. A new Issue uses the regular scan,
+    /// while a running Issue keeps the original claim and window.
+    LaunchNow(u64),
     /// Internal receipt for a registered PM: only the sole driver can admit it.
     ScanNowIfIdle,
     /// Issue #3961 AC-4: release one provider's quota hold on the operator's
@@ -3490,6 +3976,9 @@ struct AcceptedIssueMonitorControl {
     // recovery; recomputing it changes persisted failure/backoff state.
     processed_at: String,
     control: IssueMonitorControl,
+    // Exact-CAS evidence survives a lost commit confirmation without retaining
+    // an old model that could overwrite newer runtime observations.
+    terminal_delivery_outcome: Option<(crate::IssueMonitorStopTarget, bool)>,
     // Captured once from native authority before the first attempt; pending
     // retries and receipt convergence must never resolve a replacement holder.
     wait_subject: Option<crate::issue_monitor::IssueMonitorWaitSubject>,
@@ -3507,18 +3996,23 @@ impl AcceptedIssueMonitorControl {
                 control_id,
                 processed_at: changed_at,
                 control: IssueMonitorControl::MaxActiveAgents(max_active_agents),
+                terminal_delivery_outcome: None,
                 wait_subject: None,
             };
         }
         Self {
             control_id: uuid::Uuid::new_v4().to_string(),
-            // A measured child sample may arrive within this same second.
-            processed_at: if matches!(&control, IssueMonitorControl::ChildProgress { .. }) {
-                chrono::Utc::now().to_rfc3339()
+            // Samples and launch boundaries retain their subsecond ordering.
+            processed_at: if matches!(
+                &control,
+                IssueMonitorControl::ChildProgress { .. } | IssueMonitorControl::Launched { .. }
+            ) {
+                gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()
             } else {
-                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()
             },
             control,
+            terminal_delivery_outcome: None,
             wait_subject: None,
         }
     }
@@ -3598,11 +4092,10 @@ fn try_mutate_daemon_prefs_with_wait_subjects<T>(
     if let Some(subject) = extra_subject {
         subjects.push(subject.clone());
     }
-    match crate::load_issue_monitor_prefs(prefs_path) {
-        Ok(prefs) => subjects.extend(subjects_in(&prefs)),
-        Err(error) if recover && error.kind() == io::ErrorKind::InvalidData => {}
-        Err(error) => return Err(error),
-    }
+    // The committed prefs are read under the lock only. A subject they hold
+    // and the baseline lacks is found there and leased on the next pass, so a
+    // read before the lock would decode the whole record once more for every
+    // transaction to save a rare second pass (Issue #7550).
     let mut mutation = Some(mutation);
     loop {
         gwt_core::operation_deadline::ensure_remaining("wait subject discovery")?;
@@ -3726,8 +4219,12 @@ enum IssueMonitorControlCommit {
         authority_changed: bool,
     },
     Rejected,
+    ProfileRejected {
+        diagnostic_changed: bool,
+    },
     ConfigConflict,
     WaitNotLaunched,
+    WaitCapExpired,
     RetryableFailure,
     TerminalFailure,
 }
@@ -3753,6 +4250,7 @@ struct PendingIssueMonitorAuthorityControl {
 struct PendingIssueMonitorAuthorityControls {
     controls: VecDeque<PendingIssueMonitorAuthorityControl>,
     retry_at: Option<Instant>,
+    retries_attempted: u32,
 }
 
 impl PendingIssueMonitorAuthorityControls {
@@ -3772,6 +4270,7 @@ impl PendingIssueMonitorAuthorityControls {
                 completion,
             }]),
             retry_at: Some(Instant::now() + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY),
+            retries_attempted: 0,
         }
     }
 
@@ -3786,6 +4285,7 @@ impl PendingIssueMonitorAuthorityControls {
                 completion,
             }]),
             retry_at: None,
+            retries_attempted: 0,
         }
     }
 
@@ -3819,6 +4319,10 @@ impl PendingIssueMonitorAuthorityControls {
         self.controls.front().map(|entry| &entry.accepted)
     }
 
+    fn front_accepted_mut(&mut self) -> Option<&mut AcceptedIssueMonitorControl> {
+        self.controls.front_mut().map(|entry| &mut entry.accepted)
+    }
+
     fn front_is_authorizing(&self) -> bool {
         self.controls.front().is_some_and(|entry| entry.authorizing)
     }
@@ -3829,6 +4333,7 @@ impl PendingIssueMonitorAuthorityControls {
 
     fn committed_front(&mut self) -> (bool, Option<IssueMonitorControlCompletion>, bool) {
         let entry = self.controls.pop_front();
+        self.retries_attempted = 0;
         let authorizing = entry.as_ref().is_some_and(|entry| entry.authorizing);
         let completion = entry.and_then(|entry| entry.completion);
         if self.controls.is_empty() {
@@ -3840,8 +4345,10 @@ impl PendingIssueMonitorAuthorityControls {
         }
     }
 
-    fn retry_failed(&mut self) {
-        self.retry_at = Some(Instant::now() + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY);
+    fn retry_failed(&mut self, now: Instant) {
+        self.retries_attempted += 1;
+        self.retry_at = (self.retries_attempted < ISSUE_MONITOR_AUTHORITY_RETRY_LIMIT)
+            .then(|| now + ISSUE_MONITOR_AUTHORITY_RETRY_DELAY * (1 << self.retries_attempted));
     }
 
     fn terminal_failure(&mut self) {
@@ -3889,7 +4396,9 @@ fn close_issue_monitor_control_lane(
 fn issue_monitor_control_is_authorizing(control: &IssueMonitorControl) -> bool {
     matches!(
         control,
-        IssueMonitorControl::Enabled(_) | IssueMonitorControl::AutonomousMode(_)
+        IssueMonitorControl::Enabled(_)
+            | IssueMonitorControl::ProjectDrain
+            | IssueMonitorControl::AutonomousMode(_)
     ) || matches!(
         control,
         IssueMonitorControl::ConfigSet {
@@ -3924,7 +4433,11 @@ fn apply_or_queue_issue_monitor_control(
     completion: Option<IssueMonitorControlCompletion>,
 ) -> IssueMonitorControlCommit {
     let mut accepted = AcceptedIssueMonitorControl::new(control);
-    match capture_wait_control_subject(monitor.wait_project_root(), prefs_path, &accepted.control) {
+    let wait_subject_started = Instant::now();
+    let wait_subject =
+        capture_wait_control_subject(monitor.wait_project_root(), prefs_path, &accepted.control);
+    let control_wait_subject = wait_subject_started.elapsed();
+    match wait_subject {
         Ok(subject) => accepted.wait_subject = subject,
         Err(error) => {
             monitor.record_control_commit_error(format!(
@@ -3948,23 +4461,36 @@ fn apply_or_queue_issue_monitor_control(
         }
     }
 
+    let commit_started = Instant::now();
     let outcome = try_apply_accepted_issue_monitor_control_with_disk_migration(
         prefs_path,
         monitor,
-        accepted.clone(),
+        &mut accepted,
     );
+    let control_prefs_commit = commit_started.elapsed();
     match outcome {
         IssueMonitorControlCommit::Committed { .. } => {
             if authorizing {
                 effect_permit.reopen();
             }
             if let Some(completion) = completion {
+                let ack_started = Instant::now();
                 commit_issue_monitor_control_completion(hub, monitor, completion);
+                // Issue #7758: the ACK a caller waits for covers these three steps.
+                tracing::info!(
+                    target: "gwt.issue_monitor.scan",
+                    control_wait_subject_ms = control_wait_subject.as_millis() as u64,
+                    control_prefs_commit_ms = control_prefs_commit.as_millis() as u64,
+                    control_ack_ms = ack_started.elapsed().as_millis() as u64,
+                    "Issues control commit timing"
+                );
             }
         }
         rejection @ (IssueMonitorControlCommit::Rejected
+        | IssueMonitorControlCommit::ProfileRejected { .. }
         | IssueMonitorControlCommit::ConfigConflict
-        | IssueMonitorControlCommit::WaitNotLaunched) => {
+        | IssueMonitorControlCommit::WaitNotLaunched
+        | IssueMonitorControlCommit::WaitCapExpired) => {
             if authorizing {
                 effect_permit.reopen();
             }
@@ -3976,6 +4502,9 @@ fn apply_or_queue_issue_monitor_control(
                     IssueMonitorControlCommit::WaitNotLaunched => {
                         IssueMonitorControlQueueError::WaitNotLaunched
                     }
+                    IssueMonitorControlCommit::WaitCapExpired => {
+                        IssueMonitorControlQueueError::WaitCapExpired
+                    }
                     _ => IssueMonitorControlQueueError::Rejected,
                 });
             }
@@ -3986,7 +4515,13 @@ fn apply_or_queue_issue_monitor_control(
             );
         }
         IssueMonitorControlCommit::TerminalFailure => {
-            record_issue_monitor_control_recovery_blocked(prefs_path, monitor, &accepted.control);
+            effect_permit.close_lane();
+            record_issue_monitor_control_recovery_blocked(
+                prefs_path,
+                monitor,
+                &accepted.control,
+                false,
+            );
             *pending_authority_controls = Some(PendingIssueMonitorAuthorityControls::terminal(
                 accepted, completion,
             ));
@@ -3999,12 +4534,15 @@ fn record_issue_monitor_control_recovery_blocked(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     control: &IssueMonitorControl,
+    retry_exhausted: bool,
 ) {
     let epoch = crate::load_issue_monitor_prefs(prefs_path)
         .map(|prefs| prefs.effect_authority_epoch)
         .unwrap_or_else(|_| monitor.effect_authority_epoch());
     let cause = if epoch == u64::MAX {
         "authority epoch exhausted"
+    } else if retry_exhausted {
+        "control commit retry limit exhausted"
     } else {
         "accepted control could not be applied"
     };
@@ -4015,6 +4553,25 @@ fn record_issue_monitor_control_recovery_blocked(
         issue_monitor_shutdown_revoke_marker_path(prefs_path).display(),
         ISSUE_MONITOR_AUTHORITY_RECOVERY_GUIDANCE,
     ));
+}
+
+fn record_issue_monitor_profile_error(
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    error: &io::Error,
+) -> Option<bool> {
+    let error = error
+        .get_ref()?
+        .downcast_ref::<crate::agent_names::RegisteredProfileError>()?;
+    let changed = monitor.record_registered_profile_error(error.to_string());
+    if changed {
+        tracing::warn!(
+            path = %prefs_path.display(),
+            %error,
+            "Issues Agent profile configuration is invalid"
+        );
+    }
+    Some(changed)
 }
 
 fn reconcile_deferred_grant_after_authority_commit(
@@ -4058,6 +4615,7 @@ fn try_apply_issue_monitor_control(
         return Some(false);
     }
     match control {
+        IssueMonitorControl::ProjectDrain => monitor.begin_project_drain().map(|_| true),
         IssueMonitorControl::Enabled(enabled) => monitor
             .set_enabled_with_effect_revocation(enabled)
             .map(|_| true),
@@ -4078,6 +4636,9 @@ fn try_apply_issue_monitor_control(
             // The decoder already verified the resident PM's authority to
             // enable monitoring. Rejecting ON again here closes the whole lane.
             if max_active_agents == Some(0)
+                || max_active_agents.is_some_and(|size| {
+                    crate::agent_names::validate_requested_roster_size(size).is_err()
+                })
                 || (allowed_labels.is_none()
                     && enabled.is_none()
                     && autonomous_mode.is_none()
@@ -4156,6 +4717,30 @@ fn try_apply_issue_monitor_control(
             crate::AutonomousWaitOutcome::Declared { .. }
         )
         .then_some(false),
+        IssueMonitorControl::MergedEvidenceReview {
+            dispatch,
+            authorization_comment_id,
+            evidence_revision,
+            verdict_token,
+            resident_pm_session: _,
+        } => monitor
+            .dispatch_merged_evidence_review(
+                dispatch,
+                authorization_comment_id,
+                &evidence_revision,
+                verdict_token,
+                now,
+            )
+            .ok()
+            .map(|()| true),
+        IssueMonitorControl::ReviewVerdict {
+            issue_number,
+            reviewed_sha,
+            verdict_raw,
+            evidence_review_token: Some(token),
+        } => monitor
+            .apply_merged_evidence_review_verdict(issue_number, &reviewed_sha, &token, &verdict_raw)
+            .map(|_| true),
         control @ (IssueMonitorControl::LaunchFailed {
             failure: Some(_), ..
         }
@@ -4314,7 +4899,7 @@ fn apply_issue_monitor_control(
     monitor: &mut crate::IssueMonitorState,
     control: IssueMonitorControl,
 ) -> bool {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     try_apply_issue_monitor_control(monitor, control, &now).unwrap_or(false)
 }
 
@@ -4325,6 +4910,7 @@ fn apply_routine_issue_monitor_control(
 ) -> bool {
     match control {
         IssueMonitorControl::Enabled(_)
+        | IssueMonitorControl::ProjectDrain
         | IssueMonitorControl::AutonomousMode(_)
         | IssueMonitorControl::ConfigSet { .. }
         | IssueMonitorControl::ProfilesSet { .. }
@@ -4334,6 +4920,10 @@ fn apply_routine_issue_monitor_control(
         | IssueMonitorControl::WaitDeclared { .. } => false,
         // SPEC-3431 FR-006: scan-only; mutating nothing is the contract.
         IssueMonitorControl::ScanNow | IssueMonitorControl::ScanNowIfIdle => true,
+        IssueMonitorControl::LaunchNow(number) => {
+            monitor.request_explicit_issue_launch(number, now);
+            true
+        }
         IssueMonitorControl::IssueState {
             issue_number,
             state,
@@ -4402,11 +4992,13 @@ fn apply_routine_issue_monitor_control(
             issue_number,
             reviewed_sha,
             verdict_raw,
+            evidence_review_token: _,
         } => {
             // The daemon (trusted) judges the raw verdict; agents cannot self-pass.
             monitor.apply_review_verdict(issue_number, &reviewed_sha, &verdict_raw);
             true
         }
+        IssueMonitorControl::MergedEvidenceReview { .. } => false,
         IssueMonitorControl::Heartbeat {
             issue_number,
             at,
@@ -4467,6 +5059,9 @@ fn apply_routine_issue_monitor_control(
             changed_at,
             ..
         } => {
+            if max_active_agents.is_some_and(|size| size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()) {
+                return false;
+            }
             monitor.set_max_active_agents_override_with_source(
                 max_active_agents,
                 crate::issue_monitor::IssueMonitorMaxActiveChangeSource::Gui,
@@ -4475,6 +5070,9 @@ fn apply_routine_issue_monitor_control(
             true
         }
         IssueMonitorControl::MaxActiveAgents(max_active_agents) => {
+            if max_active_agents.is_some_and(|size| size == 0 || crate::agent_names::validate_requested_roster_size(size).is_err()) {
+                return false;
+            }
             monitor.set_max_active_agents_override_with_source(
                 max_active_agents,
                 crate::issue_monitor::IssueMonitorMaxActiveChangeSource::Gui,
@@ -4490,20 +5088,24 @@ fn apply_routine_issue_monitor_control(
             monitor.terminal_queue_push(
                 &issue_numbers,
                 "operator",
-                &chrono::Utc::now().to_rfc3339(),
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             );
             true
         }
         IssueMonitorControl::TerminalQueueMove {
             issue_number,
             position,
-        } => monitor.terminal_queue_move(issue_number, position, &chrono::Utc::now().to_rfc3339()),
+        } => monitor.terminal_queue_move(issue_number, position, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
         IssueMonitorControl::TerminalQueueAutoRefill { enabled, limit } => {
             monitor.set_terminal_queue_auto_refill(enabled, limit);
             true
         }
+        IssueMonitorControl::ExecutionEnvironments(list) => {
+            monitor.set_execution_environments(list);
+            true
+        }
         IssueMonitorControl::TerminalQueueRemove(issue_numbers) => {
-            monitor.terminal_queue_remove(&issue_numbers, &chrono::Utc::now().to_rfc3339());
+            monitor.terminal_queue_remove(&issue_numbers, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
             true
         }
         IssueMonitorControl::Launched {
@@ -4511,7 +5113,12 @@ fn apply_routine_issue_monitor_control(
             window_id,
             delivery_id,
         } => {
-            monitor.complete_active_launch_delivery(issue_number, window_id, delivery_id.as_deref())
+            monitor.complete_active_launch_delivery_at(
+                issue_number,
+                window_id,
+                delivery_id.as_deref(),
+                Some(now),
+            )
         }
         IssueMonitorControl::LaunchFailed {
             issue_number,
@@ -4684,7 +5291,7 @@ fn apply_routine_issue_monitor_control(
                 issue_number, claim_id: monitor.live_claim_id(issue_number),
                 delivery_id: monitor.pending_launch_delivery_id(issue_number), window_id: Some(window_id),
             };
-            monitor.requeue_exact_window_classified(&target, classification).is_some()
+            monitor.requeue_exact_window_classified_at(&target, classification, now).is_some()
         }
         IssueMonitorControl::WindowClosed {
             target,
@@ -4692,7 +5299,7 @@ fn apply_routine_issue_monitor_control(
             ..
         } => match target {
             Some(target) => monitor
-                .requeue_exact_window_classified(&target, classification.unwrap_or_default())
+                .requeue_exact_window_classified_at(&target, classification.unwrap_or_default(), now)
                 .is_some(),
             // Pre-generation publishers can still be decoded for wire
             // compatibility, but a window id alone is not authority to revoke
@@ -4722,7 +5329,7 @@ fn apply_routine_issue_monitor_control(
             issue_number,
             reason,
         } => {
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             // A refusal asks for no scan: nothing changed, and claiming
             // otherwise is how a caller learns to trust a no-op.
             matches!(
@@ -4780,8 +5387,10 @@ fn apply_issue_monitor_control_with_disk_migration(
     match try_apply_issue_monitor_control_with_disk_migration(prefs_path, monitor, control) {
         IssueMonitorControlCommit::Committed { should_scan, .. } => should_scan,
         IssueMonitorControlCommit::Rejected
+        | IssueMonitorControlCommit::ProfileRejected { .. }
         | IssueMonitorControlCommit::ConfigConflict
         | IssueMonitorControlCommit::WaitNotLaunched
+        | IssueMonitorControlCommit::WaitCapExpired
         | IssueMonitorControlCommit::RetryableFailure
         | IssueMonitorControlCommit::TerminalFailure => false,
     }
@@ -4796,7 +5405,7 @@ fn try_apply_issue_monitor_control_with_disk_migration(
     try_apply_accepted_issue_monitor_control_with_disk_migration(
         prefs_path,
         monitor,
-        AcceptedIssueMonitorControl::new(control),
+        &mut AcceptedIssueMonitorControl::new(control),
     )
 }
 
@@ -4811,16 +5420,17 @@ fn try_apply_issue_monitor_control_with_disk_migration_observed(
     try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
         prefs_path,
         monitor,
-        AcceptedIssueMonitorControl::new(control),
+        &mut AcceptedIssueMonitorControl::new(control),
         prefs_timeout,
         on_first_contention,
+        || gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     )
 }
 
 fn try_apply_accepted_issue_monitor_control_with_disk_migration(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
-    accepted: AcceptedIssueMonitorControl,
+    accepted: &mut AcceptedIssueMonitorControl,
 ) -> IssueMonitorControlCommit {
     try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
         prefs_path,
@@ -4831,15 +5441,17 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration(
         // starve the entire control lane before any launch claim commits.
         crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
         || {},
+        || gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     )
 }
 
 fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
-    accepted: AcceptedIssueMonitorControl,
+    accepted: &mut AcceptedIssueMonitorControl,
     prefs_timeout: Duration,
     on_first_contention: impl FnMut(),
+    current_time: impl FnOnce() -> String,
 ) -> IssueMonitorControlCommit {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + prefs_timeout,
@@ -4855,9 +5467,13 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
         }
     );
     let wait_declaration = matches!(accepted.control, IssueMonitorControl::WaitDeclared { .. });
-    let failure_control = matches!(
+    let source_consuming_control = matches!(
         accepted.control,
-        IssueMonitorControl::LaunchFailed { .. } | IssueMonitorControl::AgentFailed { .. }
+        IssueMonitorControl::Launched { .. }
+            | IssueMonitorControl::LaunchFailed { .. }
+            | IssueMonitorControl::AgentFailed { .. }
+            | IssueMonitorControl::WindowClosed { .. }
+            | IssueMonitorControl::WindowClosedFromLaunch { .. }
     );
     let replacement_control = matches!(
         accepted.control,
@@ -4924,7 +5540,20 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                     // then require its complete prefs snapshot to equal the
                     // durable receipt snapshot before ACKing.
                     let mut converged = monitor.clone();
-                    if !failure_control {
+                    if !source_consuming_control {
+                        if matches!(
+                            &accepted.control,
+                            IssueMonitorControl::Enabled(false)
+                                | IssueMonitorControl::ConfigSet {
+                                    enabled: Some(false),
+                                    ..
+                                }
+                        ) {
+                            // The OFF receipt consumed this volatile tracking.
+                            // Reset it before disk OFF makes the revoking setter
+                            // a no-op; full mixed settings are still applied below.
+                            converged.set_enabled(false);
+                        }
                         rebase_daemon_waits(&mut converged, disk, live, retired)?;
                         rebase_issue_monitor_control_candidate(
                             &mut converged,
@@ -4932,18 +5561,70 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                             &accepted.control,
                         );
                     }
-                    let converged_result = try_apply_issue_monitor_control(
-                        &mut converged,
-                        accepted.control.clone(),
+                    let converged_result = converged.with_control_event_context(
+                        &accepted.control_id,
                         &accepted.processed_at,
+                        |monitor| match &accepted.control {
+                            IssueMonitorControl::QuotaHoldClear {
+                                provider,
+                                reason,
+                                released_at,
+                            } if crate::issue_monitor::normalize_issue_monitor_provider(
+                                provider,
+                            )
+                            .is_some_and(|provider| {
+                                !disk.provider_quota_holds.contains_key(&provider)
+                                    && disk
+                                        .provider_quota_hold_releases
+                                        .get(&provider)
+                                        .is_some_and(|release| {
+                                            release.reason == *reason
+                                                && release.released_at == *released_at
+                                        })
+                            }) =>
+                            {
+                                // Reapplying an exact committed clear would erase its
+                                // released reset. Preserve that canonical provenance;
+                                // the current projection must still equal disk below.
+                                Some(true)
+                            }
+                            _ => try_apply_issue_monitor_control(
+                                monitor,
+                                accepted.control.clone(),
+                                receipt
+                                    .window_close_applied_at
+                                    .as_deref()
+                                    .filter(|_| {
+                                        matches!(
+                                            &accepted.control,
+                                            IssueMonitorControl::WindowClosed { .. }
+                                                | IssueMonitorControl::WindowClosedFromLaunch { .. }
+                                        )
+                                    })
+                                    .unwrap_or(&accepted.processed_at),
+                            ),
+                        },
                     );
-                    if failure_control {
-                        // Failure fences restore the committed retry snapshot,
-                        // and exact-source failures consume their source. Apply
-                        // to the pre-commit projection first so receipt recovery
-                        // neither counts a failure twice nor loses its source.
+                    if source_consuming_control {
+                        // Completion and failure consume the accepted launch
+                        // source. Apply to the pre-commit projection before
+                        // rebasing so receipt replay preserves that outcome.
                         rebase_daemon_waits(&mut converged, disk, live, retired)?;
                     }
+                    let converged_result =
+                        match (&accepted.control, &accepted.terminal_delivery_outcome) {
+                            (
+                                IssueMonitorControl::TerminalDelivered { target },
+                                Some((applied_target, result)),
+                            ) => {
+                                // The first exact apply may have learned and consumed
+                                // its source entirely under the prefs lock. Bind its
+                                // historical outcome to that complete accepted target;
+                                // the current projection must still match disk below.
+                                (target == applied_target).then_some(*result)
+                            }
+                            _ => converged_result,
+                        };
                     converged.set_last_control_receipt(receipt.clone());
                     // Authority change is historical receipt evidence; compare
                     // project-owned fields independently of the shared policy.
@@ -4975,12 +5656,19 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                         // Project comparisons omit machine-owned fields. Bind
                         // those fields to the original durable change as well.
                         let mut intent = candidate.clone();
-                        if try_apply_issue_monitor_control(
-                            &mut intent,
-                            accepted.control.clone(),
-                            &accepted.processed_at,
-                        )
-                        .is_none()
+                        if intent
+                            .with_control_event_context(
+                                &accepted.control_id,
+                                &accepted.processed_at,
+                                |monitor| {
+                                    try_apply_issue_monitor_control(
+                                        monitor,
+                                        accepted.control.clone(),
+                                        &accepted.processed_at,
+                                    )
+                                },
+                            )
+                            .is_none()
                         {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidInput,
@@ -5105,6 +5793,27 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 }
                 control => control.clone(),
             };
+            // A failed pre-commit attempt must not freeze a retry deadline. Sample
+            // only after acquiring the transaction locks; a committed receipt owns
+            // this timestamp for every later replay.
+            let window_close_applied_at = match &control {
+                IssueMonitorControl::WaitDeclared { issue_number, .. } => {
+                    if candidate
+                        .autonomous_wait(*issue_number)
+                        .is_some_and(|wait| {
+                            !crate::issue_monitor::wait_cap_has_time(wait, &current_time())
+                        })
+                        && candidate.active_issue_numbers().contains(issue_number)
+                    {
+                        rejected = Some(IssueMonitorControlCommit::WaitCapExpired);
+                        return Ok(());
+                    }
+                    None
+                }
+                IssueMonitorControl::WindowClosed { .. }
+                | IssueMonitorControl::WindowClosedFromLaunch { .. } => Some(current_time()),
+                _ => None,
+            };
             let authority_epoch_before = candidate.effect_authority_epoch();
             applied = Some(
                 if let IssueMonitorControl::TierSet {
@@ -5136,9 +5845,27 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                         }
                     }
                 } else {
-                    try_apply_issue_monitor_control(&mut candidate, control, &accepted.processed_at)
+                    candidate.with_control_event_context(
+                        &accepted.control_id,
+                        &accepted.processed_at,
+                        |monitor| {
+                            try_apply_issue_monitor_control(
+                                monitor,
+                                control,
+                                window_close_applied_at
+                                    .as_deref()
+                                    .unwrap_or(&accepted.processed_at),
+                            )
+                        },
+                    )
                 },
             );
+            if let IssueMonitorControl::TerminalDelivered { target } = &accepted.control {
+                // Refresh on every fresh attempt: a failed transaction does not
+                // freeze the canonical source used by a later admission retry.
+                accepted.terminal_delivery_outcome =
+                    applied.flatten().map(|result| (target.clone(), result));
+            }
             authority_changed = candidate.effect_authority_epoch() != authority_epoch_before;
             let refused_launch_binding = match &accepted.control {
                 IssueMonitorControl::Launched {
@@ -5172,6 +5899,23 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 return Ok(());
             }
             if applied.is_some_and(|result| result.is_some()) {
+                // Membership changes require an explicit roster control;
+                // cached state and machine-budget updates cannot resize it.
+                let requested_roster_size = match &accepted.control {
+                    IssueMonitorControl::MaxActiveAgents(Some(size)) => Some(*size),
+                    IssueMonitorControl::ConfigSet {
+                        max_active_agents: Some(size),
+                        ..
+                    } => Some(*size),
+                    _ => None,
+                };
+                if let Some(size) = requested_roster_size {
+                    let mut resized = candidate.prefs();
+                    crate::agent_names::resize_shared_roster(&mut resized, size)
+                        .map_err(io::Error::other)?;
+                    candidate.rebase_gui_observer_prefs(&resized);
+                }
+                candidate.synchronize_agent_roster_capacity(prefs_path)?;
                 let explicit_max_active =
                     matches!(&accepted.control, IssueMonitorControl::MaxActiveAgents(_))
                         || matches!(&accepted.control,
@@ -5214,11 +5958,11 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                         candidate.persist_machine_max_active_change(&accepted.control_id)?;
                     }
                 }
-                candidate.synchronize_agent_roster_capacity(prefs_path)?;
                 candidate.set_last_control_receipt(crate::IssueMonitorControlReceipt {
                     control_id: accepted.control_id.clone(),
                     should_scan: applied.flatten().unwrap_or(false),
                     authority_changed,
+                    window_close_applied_at,
                 });
                 *disk = candidate.prefs();
             }
@@ -5226,7 +5970,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
         },
     );
     match transaction {
-        Ok(_) => {
+        Ok((committed, ())) => {
             if let Some(rejection) = rejected {
                 *monitor = candidate;
                 return rejection;
@@ -5240,6 +5984,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
             let Some(should_scan) = applied.flatten() else {
                 return IssueMonitorControlCommit::TerminalFailure;
             };
+            candidate.clear_registered_profile_error_if_valid(&committed);
             *monitor = candidate;
             IssueMonitorControlCommit::Committed {
                 should_scan,
@@ -5253,6 +5998,11 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
             IssueMonitorControlCommit::ConfigConflict
         }
         Err(error) => {
+            if let Some(diagnostic_changed) =
+                record_issue_monitor_profile_error(prefs_path, monitor, &error)
+            {
+                return IssueMonitorControlCommit::ProfileRejected { diagnostic_changed };
+            }
             tracing::warn!(
                 error = %error,
                 "Issues control prefs transaction failed; volatile mutation revoked"
@@ -5323,6 +6073,105 @@ mod profiles_patch_contract_tests {
     }
 
     #[test]
+    fn fixed_tool_profile_conflict_does_not_queue_control_retry() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let path = temp.path().join("issue-monitor.json");
+        let mut prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            max_active_agents: 2,
+            agent_roster: Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 2, "revision": 1, "members": [
+                        {"agent_member_id": "sato", "agent_id": "codex", "name": "Sato", "enabled": true, "created_at": "2026-11-18T00:00:00Z"},
+                        {"agent_member_id": "hotaru", "agent_id": "claude", "name": "Hotaru", "enabled": true, "created_at": "2026-11-18T00:00:00Z"}
+                    ]
+                }))
+                .expect("parse roster"),
+            ),
+            ..Default::default()
+        };
+        prefs.set_launch_profile_pool(vec![serde_json::from_value(serde_json::json!({
+            "agent_member_id": "sato", "agent_id": "claude", "skip_permissions": false,
+        }))
+        .expect("parse profile")]);
+        let before = serde_json::to_vec(&prefs).expect("encode stored prefs");
+        std::fs::write(&path, &before).expect("seed an existing mismatch");
+        let mut monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            prefs.clone(),
+        );
+        let hub = BroadcastHub::new();
+        let mut permit = IssueMonitorEffectPermit::new();
+        let mut pending = None;
+        for diagnostic_changed in [true, false] {
+            let outcome = apply_or_queue_issue_monitor_control(
+                &hub,
+                &path,
+                &mut monitor,
+                IssueMonitorControl::PriorityOrder(vec![42]),
+                &mut permit,
+                &mut pending,
+                None,
+            );
+            assert_eq!(
+                outcome,
+                IssueMonitorControlCommit::ProfileRejected { diagnostic_changed }
+            );
+            assert!(
+                pending.is_none(),
+                "configuration errors must not be retried"
+            );
+        }
+        assert_eq!(std::fs::read(&path).expect("read prefs"), before);
+        crate::scan_issue_monitor_candidates(&mut monitor, &[], "2026-11-18T00:00:00Z");
+        assert!(!monitor.allows_delivery_publication());
+        assert_eq!(monitor.status_view().state, "error");
+        let status = monitor.agent_status();
+        assert_eq!(status.last_error_source.as_deref(), Some("monitor"));
+        assert_eq!(
+            status.last_error.as_deref(),
+            Some("Agent Sato has a fixed tool. In Settings → Issues → Candidates, select “Use registered profiles” to apply Sato (codex).")
+        );
+
+        let repair = patch_control(
+            &prefs,
+            serde_json::json!([{"agent_member_id": "sato", "agent_id": "codex"}]),
+        );
+        let outcome = apply_or_queue_issue_monitor_control(
+            &hub,
+            &path,
+            &mut monitor,
+            repair,
+            &mut permit,
+            &mut pending,
+            None,
+        );
+        assert!(outcome.should_scan(), "a valid profile must still commit");
+        assert!(monitor.allows_delivery_publication());
+        assert!(monitor.agent_status().last_error.is_none());
+        let saved = crate::load_issue_monitor_prefs(&path).expect("read repaired prefs");
+        assert_eq!(saved.launch_profile_pool()[0].agent_id, "codex");
+    }
+
+    #[test]
+    fn transient_control_retries_back_off_and_stop_at_the_limit() {
+        let mut pending = PendingIssueMonitorAuthorityControls::after_accepted_failure(
+            AcceptedIssueMonitorControl::new(IssueMonitorControl::Enabled(false)),
+            None,
+        );
+        let now = Instant::now();
+        let mut delay = ISSUE_MONITOR_AUTHORITY_RETRY_DELAY;
+        for _ in 1..ISSUE_MONITOR_AUTHORITY_RETRY_LIMIT {
+            delay *= 2;
+            pending.retry_failed(now);
+            assert_eq!(pending.retry_at(), Some(now + delay));
+        }
+        pending.retry_failed(now);
+        assert!(pending.is_terminal());
+    }
+
+    #[test]
     fn profiles_patch_serializes_concurrent_writers_and_retries_from_latest_pool() {
         let temp = tempfile::TempDir::new().expect("tempdir");
         let path = temp.path().join("issue-monitor.json");
@@ -5348,7 +6197,7 @@ mod profiles_patch_contract_tests {
                 let result = try_apply_accepted_issue_monitor_control_with_disk_migration(
                     &path,
                     &mut monitor,
-                    AcceptedIssueMonitorControl::new(control),
+                    &mut AcceptedIssueMonitorControl::new(control),
                 );
                 (result, patches)
             })
@@ -5377,7 +6226,7 @@ mod profiles_patch_contract_tests {
             try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &path,
                 &mut monitor,
-                AcceptedIssueMonitorControl::new(patch_control(&latest, rejected)),
+                &mut AcceptedIssueMonitorControl::new(patch_control(&latest, rejected)),
             ),
             IssueMonitorControlCommit::Committed { .. }
         ));
@@ -5422,10 +6271,10 @@ mod profiles_patch_contract_tests {
                 initial.clone(),
             );
             let mut monitor = stale.clone();
-            let accepted = AcceptedIssueMonitorControl::new(control);
+            let mut accepted = AcceptedIssueMonitorControl::new(control);
             fs::write(path.with_extension("parent-sync-fail-once"), b"fail once")
                 .expect("sync failure trigger");
-            let _failure = gwt_core::test_support::ScopedEnvVar::set(
+            let _failure = gwt_core::test_support::ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &path,
             );
@@ -5433,7 +6282,7 @@ mod profiles_patch_contract_tests {
                 try_apply_accepted_issue_monitor_control_with_disk_migration(
                     &path,
                     &mut monitor,
-                    accepted.clone(),
+                    &mut accepted.clone(),
                 ),
                 IssueMonitorControlCommit::RetryableFailure
             );
@@ -5475,7 +6324,7 @@ mod profiles_patch_contract_tests {
                 try_apply_accepted_issue_monitor_control_with_disk_migration(
                     &path,
                     &mut monitor,
-                    accepted,
+                    &mut accepted,
                 ),
                 IssueMonitorControlCommit::Committed { .. }
             ));
@@ -5513,7 +6362,7 @@ mod max_active_mode_contract_tests {
         let outcome = try_apply_accepted_issue_monitor_control_with_disk_migration(
             &path,
             &mut monitor,
-            AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
+            &mut AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
                 issue_number: Some(6732),
                 window_id: "tab-1::agent".to_string(),
                 message: "active writer".to_string(),
@@ -5568,7 +6417,7 @@ mod max_active_mode_contract_tests {
                 try_apply_accepted_issue_monitor_control_with_disk_migration(
                     &path,
                     &mut monitor,
-                    AcceptedIssueMonitorControl::new(control),
+                    &mut AcceptedIssueMonitorControl::new(control),
                 ),
                 IssueMonitorControlCommit::Committed { .. }
             ));
@@ -5596,7 +6445,7 @@ mod max_active_mode_contract_tests {
             try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &path,
                 &mut monitor,
-                AcceptedIssueMonitorControl::new(invalid),
+                &mut AcceptedIssueMonitorControl::new(invalid),
             ),
             IssueMonitorControlCommit::Rejected
         ));
@@ -5802,6 +6651,90 @@ fn decode_issue_monitor_control(payload: serde_json::Value) -> Option<IssueMonit
 
 #[cfg(test)]
 #[test]
+fn explicit_launch_now_adds_one_session_without_rebinding_the_running_issue() {
+    let now = "2026-12-12T00:00:00Z";
+    let mut monitor = crate::IssueMonitorState::with_prefs(
+        Default::default(),
+        crate::IssueMonitorPrefs {
+            enabled: true,
+            max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents: 3,
+            launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                issue_number: 42,
+                window_id: "tab-1::agent-live".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    monitor.set_source_repository(Some(("example", "project")));
+    monitor.set_gui_connected(true);
+    monitor.record_monitor_runtime_counts(1, 1, [(42, 1)].into(), now);
+    let scan = |monitor: &mut crate::IssueMonitorState, payload| {
+        let control = decode_issue_monitor_control(serde_json::json!({
+            "event": "control", "source_pid": u32::MAX, "payload": payload
+        }))
+        .expect("launch control");
+        assert_eq!(
+            try_apply_issue_monitor_control(monitor, control, now),
+            Some(true)
+        );
+        monitor.take_pending_launch_requests()
+    };
+    assert!(scan(&mut monitor, serde_json::json!({"scan_now": {}})).is_empty());
+    let requests = scan(
+        &mut monitor,
+        serde_json::json!({"launch_now": {"issue_number": 42}}),
+    );
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].issue_number, 42);
+    assert_eq!(
+        serde_json::to_value(requests[0].launch_session_strategy).unwrap(),
+        "explicit_alongside"
+    );
+    assert!(requests[0].delivery_id.is_none());
+    assert!(scan(&mut monitor, serde_json::json!({"scan_now": {}})).is_empty());
+    assert_eq!(monitor.launched_window_issue("tab-1::agent-live"), Some(42));
+}
+
+#[cfg(test)]
+#[test]
+fn project_autonomy_drain_control_keeps_started_work_across_retries() {
+    let mut monitor = crate::IssueMonitorState::with_prefs(
+        Default::default(),
+        crate::IssueMonitorPrefs {
+            enabled: true,
+            launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                issue_number: 42,
+                window_id: "tab-1::agent-live".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    let control = decode_issue_monitor_control(serde_json::json!({
+        "event": "control", "source_pid": u32::MAX,
+        "payload": { "enabled": false, "project_drain": true },
+    }))
+    .unwrap();
+    assert!(issue_monitor_control_is_authorizing(&control));
+    let apply = |monitor: &mut crate::IssueMonitorState| {
+        assert_eq!(
+            try_apply_issue_monitor_control(monitor, control.clone(), "2026-12-12T00:00:00Z"),
+            Some(true)
+        );
+        monitor.project_drain().unwrap()
+    };
+    monitor.record_monitor_runtime_counts(1, 1, [(43, 1)].into(), "2026-12-12T00:00:00Z");
+    let first = apply(&mut monitor);
+    assert_eq!(first.targets[0].issue_number, 42);
+    assert_eq!(first.unbound_issues, vec![43]);
+    assert!(!monitor.prefs().enabled);
+    assert_eq!(apply(&mut monitor), first);
+    monitor.set_enabled_with_effect_revocation(true).unwrap();
+    assert!(monitor.project_drain().is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
     let payload = serde_json::json!({
         "event": "control", "source_pid": u32::MAX,
@@ -5817,12 +6750,14 @@ fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn issue_5524_wait_rejection_preserves_the_not_launched_reason() {
+async fn wait_control_receipt_reports_refusals_and_accepts_a_live_wait() {
     let _prefs_budget = pin_prefs_hang_guard();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    for launched in [false, true] {
-        let prefs_path = temp.path().join(format!("monitor-{launched}.json"));
-        let before = crate::IssueMonitorPrefs {
+    for (launched, expired) in [(false, false), (true, false), (true, true)] {
+        let prefs_path = temp
+            .path()
+            .join(format!("monitor-{launched}-{expired}.json"));
+        let prefs = crate::IssueMonitorPrefs {
             launched_issues: if launched {
                 vec![crate::IssueMonitorLaunchedIssue {
                     issue_number: 5524,
@@ -5833,17 +6768,30 @@ async fn issue_5524_wait_rejection_preserves_the_not_launched_reason() {
             },
             ..crate::IssueMonitorPrefs::default()
         };
+        let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        if expired {
+            monitor.declare_autonomous_wait(
+                5524,
+                "previous verification",
+                "lease available",
+                "2000-01-01T00:00:00Z",
+            );
+        }
+        let before = monitor.prefs();
         crate::save_issue_monitor_prefs(&prefs_path, &before).expect("seed prefs");
-        let mut monitor =
-            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), before.clone());
         let hub = BroadcastHub::new();
         let mut receiver = hub
             .take_issue_monitor_control_receiver()
             .expect("claim control receiver");
+        let receipt_id = uuid::Uuid::new_v4().to_string();
         let receipt = hub
-            .enqueue_issue_monitor_control(DaemonFrame::Ack)
+            .enqueue_issue_monitor_control(DaemonFrame::Event {
+                channel: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL.to_string(),
+                payload: serde_json::json!({ "ack_receipt_id": receipt_id }),
+            })
             .await
             .expect("admit control");
+        assert!(!hub.has_issue_monitor_control_receipt(&receipt_id));
         let (_, completion) = receiver.recv().await.expect("receive control").into_parts();
         let mut pending = None;
         assert!(!apply_or_queue_issue_monitor_control(
@@ -5854,7 +6802,11 @@ async fn issue_5524_wait_rejection_preserves_the_not_launched_reason() {
                 issue_number: 5524,
                 reason: "verification".to_string(),
                 resume_condition: "lease available".to_string(),
-                at: "2026-10-15T00:00:00Z".to_string(),
+                at: if expired {
+                    "2000-01-01T00:10:00Z".to_string()
+                } else {
+                    gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()
+                },
             },
             &mut IssueMonitorEffectPermit::new(),
             &mut pending,
@@ -5864,7 +6816,18 @@ async fn issue_5524_wait_rejection_preserves_the_not_launched_reason() {
         assert!(pending.is_none(), "a settled wait is not a retry barrier");
         let completion = receipt.await.expect("completion is settled");
         let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
-        if launched {
+        assert_eq!(
+            hub.has_issue_monitor_control_receipt(&receipt_id),
+            launched && !expired
+        );
+        if expired {
+            let message = completion
+                .expect_err("expired cap must reject renewal")
+                .message();
+            assert!(message.contains("reason=wait_cap_expired"), "{message}");
+            assert_eq!(monitor.prefs(), before);
+            assert_eq!(persisted, before);
+        } else if launched {
             assert_eq!(completion, Ok(()), "a durable live launch is accepted");
             assert!(monitor.autonomous_wait(5524).is_some());
             assert!(monitor.last_control_receipt().is_some());
@@ -5906,7 +6869,7 @@ fn wait_refresh_preserves_an_accepted_idle_release() {
         try_apply_accepted_issue_monitor_control_with_disk_migration(
             &path,
             &mut monitor,
-            AcceptedIssueMonitorControl::new(IssueMonitorControl::IdleRelease {
+            &mut AcceptedIssueMonitorControl::new(IssueMonitorControl::IdleRelease {
                 number: Some(42),
                 reason: "operator release".into(),
             }),
@@ -5976,7 +6939,7 @@ fn issue_5876_committed_wait_survives_a_stale_daemon_writer() {
             try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 monitor,
-                AcceptedIssueMonitorControl::new(control),
+                &mut AcceptedIssueMonitorControl::new(control),
             ),
             IssueMonitorControlCommit::Committed { .. }
         ));
@@ -6103,7 +7066,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
     let mut permit = IssueMonitorEffectPermit::new();
     let mut pending = None;
     let mut unbound_end = monitor.clone();
-    let legacy_clear = AcceptedIssueMonitorControl::new(IssueMonitorControl::WaitCleared {
+    let mut legacy_clear = AcceptedIssueMonitorControl::new(IssueMonitorControl::WaitCleared {
         issue_number: 3809,
         at: now.clone(),
     });
@@ -6162,13 +7125,13 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
         crate::save_issue_monitor_prefs(&receipt_path, &committed).unwrap();
         let stale_before_control = stale.clone();
         let mut receipt_monitor = stale_before_control.clone();
-        let accepted = AcceptedIssueMonitorControl::new(control);
+        let mut accepted = AcceptedIssueMonitorControl::new(control);
         fs::write(
             receipt_path.with_extension("parent-sync-fail-once"),
             b"fail once",
         )
         .unwrap();
-        let _failure = gwt_core::test_support::ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &receipt_path,
         );
@@ -6176,7 +7139,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
             try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &receipt_path,
                 &mut receipt_monitor,
-                accepted.clone(),
+                &mut accepted.clone(),
             ),
             IssueMonitorControlCommit::RetryableFailure
         );
@@ -6220,7 +7183,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
         let mut retry = try_apply_accepted_issue_monitor_control_with_disk_migration(
             &receipt_path,
             &mut receipt_monitor,
-            accepted.clone(),
+            &mut accepted.clone(),
         );
         if is_failure {
             assert_eq!(retry, IssueMonitorControlCommit::RetryableFailure);
@@ -6229,7 +7192,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
             retry = try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &receipt_path,
                 &mut receipt_monitor,
-                accepted,
+                &mut accepted,
             );
         }
         assert!(
@@ -6282,7 +7245,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
         try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut stale,
-            legacy_clear
+            &mut legacy_clear
         ),
         IssueMonitorControlCommit::WaitNotLaunched
     );
@@ -6293,7 +7256,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
     );
 
     let receipt = committed.last_control_receipt.clone().unwrap();
-    let replay = AcceptedIssueMonitorControl {
+    let mut replay = AcceptedIssueMonitorControl {
         control_id: receipt.control_id,
         processed_at: now.clone(),
         control: IssueMonitorControl::WaitDeclared {
@@ -6303,13 +7266,14 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
             at: now.clone(),
         },
         wait_subject: Some(subject.clone()),
+        terminal_delivery_outcome: None,
     };
     stale.set_autonomous_phase(3809, crate::AutonomousPhase::Implementing);
     assert!(matches!(
         try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut stale,
-            replay
+            &mut replay
         ),
         IssueMonitorControlCommit::Committed { .. }
     ));
@@ -6434,7 +7398,7 @@ fn issue_5616_wait_control_persists_for_an_untracked_active_runtime() {
     crate::save_issue_monitor_prefs(&prefs_path, &before).expect("seed prefs");
 
     let mut stale = monitor.clone();
-    let accepted = AcceptedIssueMonitorControl::new(IssueMonitorControl::WaitDeclared {
+    let mut accepted = AcceptedIssueMonitorControl::new(IssueMonitorControl::WaitDeclared {
         issue_number: 42,
         reason: "verification".to_string(),
         resume_condition: "lease available".to_string(),
@@ -6444,7 +7408,7 @@ fn issue_5616_wait_control_persists_for_an_untracked_active_runtime() {
         try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
-            accepted.clone(),
+            &mut accepted.clone(),
         ),
         IssueMonitorControlCommit::Committed {
             should_scan: false,
@@ -6464,7 +7428,7 @@ fn issue_5616_wait_control_persists_for_an_untracked_active_runtime() {
         try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut stale,
-            accepted
+            &mut accepted
         ),
         IssueMonitorControlCommit::Committed { .. }
     ));
@@ -6482,6 +7446,29 @@ fn issue_5616_wait_control_persists_for_an_untracked_active_runtime() {
     assert_eq!(waiting.resume_condition, "lease available");
     assert_eq!(waiting.since, "2026-06-29T01:00:00Z");
     assert!(waiting.in_force);
+}
+
+fn monitor_control_is_from_resident_pm(
+    session: Option<&serde_json::Value>,
+    repo_path: Option<&std::path::Path>,
+) -> bool {
+    let Some(session) = session
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|session| !session.is_empty())
+    else {
+        return false;
+    };
+    repo_path.is_some_and(|repo| {
+        crate::pm_registry::session_is_registered_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(repo),
+            session,
+        ) || crate::pm_registry::pm_repository_key(repo).is_some_and(|key| {
+            crate::pm_registry::pm_registrations_for_repository(&key)
+                .iter()
+                .any(|record| record.registration.session_id == session)
+        })
+    })
 }
 
 fn decode_issue_monitor_control_in_repo(
@@ -6502,6 +7489,13 @@ fn decode_issue_monitor_control_in_repo(
                 return None;
             }
             let payload = event.get("payload")?;
+            if let Some(launch) = payload.get("launch_now") {
+                let number = launch.get("issue_number")?.as_u64()?;
+                return (number > 0
+                    && payload.as_object()?.len() == 1
+                    && launch.as_object()?.len() == 1)
+                    .then_some(IssueMonitorControl::LaunchNow(number));
+            }
             if let Some(strict) = payload.get("scan_now_if_idle") {
                 return (payload.as_object()?.len() == 1 && strict.as_object()?.is_empty())
                     .then_some(IssueMonitorControl::ScanNowIfIdle);
@@ -6512,7 +7506,7 @@ fn decode_issue_monitor_control_in_repo(
                     return None;
                 }
                 let updated_at = state.get("updated_at")?.as_str()?;
-                chrono::DateTime::parse_from_rfc3339(updated_at).ok()?;
+                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(updated_at).ok()?;
                 let state = match state.get("state")?.as_str()? {
                     "closed" => crate::IssueMonitorIssueState::Closed,
                     "open" => crate::IssueMonitorIssueState::Open,
@@ -6598,25 +7592,15 @@ fn decode_issue_monitor_control_in_repo(
                         .ok()?,
                     ),
                 };
-                let resident_pm = config
-                    .get("resident_pm_session")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|session| !session.is_empty())
-                    .is_some_and(|session| {
-                        repo_path.is_some_and(|repo| {
-                            crate::pm_registry::session_is_registered_pm(
-                                &crate::pm_registry::pm_prefs_path_for_repo_path(repo),
-                                session,
-                            ) || crate::pm_registry::pm_repository_key(repo).is_some_and(|key| {
-                                crate::pm_registry::pm_registrations_for_repository(&key)
-                                    .iter()
-                                    .any(|record| record.registration.session_id == session)
-                            })
-                        })
-                    });
+                let resident_pm = monitor_control_is_from_resident_pm(
+                    config.get("resident_pm_session"),
+                    repo_path,
+                );
                 if (!resident_pm && (enabled == Some(true) || autonomous_mode == Some(true)))
                     || max_active_agents == Some(0)
+                    || max_active_agents.is_some_and(|size| {
+                        crate::agent_names::validate_requested_roster_size(size).is_err()
+                    })
                     || (allowed_labels.is_none()
                         && enabled.is_none()
                         && autonomous_mode.is_none()
@@ -6713,6 +7697,14 @@ fn decode_issue_monitor_control_in_repo(
                 });
             }
             if let Some(enabled) = payload.get("enabled").and_then(serde_json::Value::as_bool) {
+                if !enabled
+                    && payload
+                        .get("project_drain")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                {
+                    return Some(IssueMonitorControl::ProjectDrain);
+                }
                 return Some(IssueMonitorControl::Enabled(enabled));
             }
             if let Some(autonomous_mode) = payload
@@ -6748,7 +7740,7 @@ fn decode_issue_monitor_control_in_repo(
                 let command_pid = u32::try_from(progress.get("command_pid")?.as_u64()?).ok()?;
                 let command_started_at = progress.get("command_started_at")?.as_u64()?;
                 let at = progress.get("at")?.as_str()?;
-                chrono::DateTime::parse_from_rfc3339(at).ok()?;
+                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(at).ok()?;
                 if session_id.is_empty()
                     || session_id != execution_identity.session_id
                     || command_pid == 0
@@ -6835,6 +7827,26 @@ fn decode_issue_monitor_control_in_repo(
                 }
                 return Some(IssueMonitorControl::ReviewDispatchDeferred(dispatch));
             }
+            if let Some(review) = payload.get("merged_evidence_review") {
+                if !monitor_control_is_from_resident_pm(
+                    review.get("resident_pm_session"),
+                    repo_path,
+                ) {
+                    return None;
+                }
+                let dispatch = serde_json::from_value(review.get("dispatch")?.clone()).ok()?;
+                return Some(IssueMonitorControl::MergedEvidenceReview {
+                    dispatch,
+                    authorization_comment_id: review.get("authorization_comment_id")?.as_u64()?,
+                    evidence_revision: review.get("evidence_revision")?.as_str()?.to_string(),
+                    verdict_token: uuid::Uuid::new_v4().to_string(),
+                    resident_pm_session: review
+                        .get("resident_pm_session")?
+                        .as_str()?
+                        .trim()
+                        .to_string(),
+                });
+            }
             if let Some(review_verdict) = payload.get("review_verdict") {
                 let issue_number = review_verdict.get("issue_number")?.as_u64()?;
                 let reviewed_sha = review_verdict
@@ -6850,23 +7862,26 @@ fn decode_issue_monitor_control_in_repo(
                     issue_number,
                     reviewed_sha,
                     verdict_raw,
+                    evidence_review_token: review_verdict
+                        .get("evidence_review_token")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
                 });
             }
             if let Some(value) = payload.get("max_active_agents") {
                 let max_active_agents = if value.is_null() {
                     None
                 } else {
-                    Some(
-                        usize::try_from(value.as_u64()?)
-                            .ok()
-                            .filter(|value| *value > 0)?,
-                    )
+                    Some(usize::try_from(value.as_u64()?).ok().filter(|value| {
+                        *value > 0
+                            && crate::agent_names::validate_requested_roster_size(*value).is_ok()
+                    })?)
                 };
                 if payload.get("control_id").is_some() || payload.get("changed_at").is_some() {
                     let control_id = payload.get("control_id")?.as_str()?;
                     uuid::Uuid::parse_str(control_id).ok()?;
                     let changed_at = payload.get("changed_at")?.as_str()?;
-                    chrono::DateTime::parse_from_rfc3339(changed_at).ok()?;
+                    gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(changed_at).ok()?;
                     return Some(IssueMonitorControl::IdentifiedMaxActiveAgents {
                         max_active_agents,
                         control_id: control_id.to_string(),
@@ -7161,6 +8176,11 @@ fn decode_issue_monitor_control_in_repo(
                     limit: usize::try_from(refill.get("limit")?.as_u64()?).ok()?,
                 });
             }
+            if let Some(list) = payload.get("execution_environments") {
+                return serde_json::from_value(list.clone())
+                    .ok()
+                    .map(IssueMonitorControl::ExecutionEnvironments);
+            }
             if let Some(tier) = payload.get("tier_set") {
                 let issue_number = tier.get("number")?.as_u64()?;
                 if issue_number == 0 {
@@ -7223,13 +8243,13 @@ async fn scan_issue_monitor_once(
         Ok(Err(failure)) => scan_failure_fallback(
             preserved,
             failure,
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             &project_root,
         ),
         Err(error) => scan_join_failure_fallback(
             preserved,
             error.to_string(),
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             &project_root,
         ),
     }
@@ -7251,6 +8271,7 @@ fn spawn_issue_monitor_scan(
         deadline,
         None,
         IssueMonitorWorkerTestHooks::default(),
+        None,
     )
 }
 
@@ -7267,10 +8288,11 @@ fn spawn_issue_monitor_scan_with_deadline(
     deadline: Instant,
     read_max_age: Option<Duration>,
     test_hooks: IssueMonitorWorkerTestHooks,
+    native_owner: Option<crate::project_runtime::owner::OwnerHandle>,
 ) -> tokio::task::JoinHandle<
     Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure>,
 > {
-    tokio::task::spawn_blocking(move || {
+    spawn_blocking_with_caller_env(move || {
         // Automatic scans and their retries share the bounded Monitor cache.
         let _read_max_age = read_max_age.map(gwt_git::gh_rest::ScopedMonitorReadMaxAge::enter);
         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -7292,7 +8314,22 @@ fn spawn_issue_monitor_scan_with_deadline(
         // must not start a host-wide sweep on a CI runner that is low on disk.
         #[cfg(not(test))]
         crate::worktree::gc::maybe_spawn(&scope.project_root);
-        scan_issue_monitor_once_blocking(scope, monitor, gui_connected)
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        if !test_hooks.working_set_reader {
+            return scan_issue_monitor_from_source(
+                scope,
+                monitor,
+                gui_connected,
+                native_owner.as_ref(),
+                false,
+            );
+        }
+        scan_issue_monitor_with_runtime_reconciliation(
+            scope,
+            monitor,
+            gui_connected,
+            native_owner.as_ref(),
+        )
     })
 }
 
@@ -7423,7 +8460,7 @@ fn expire_daemon_windowless_launches(
         |disk, live, retired| {
             rebase_daemon_waits(&mut current, disk, live, retired)?;
             let expired = current.expire_stale_unbound_launches(
-                &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             );
             *disk = current.prefs();
             Ok(!expired.is_empty())
@@ -7434,8 +8471,10 @@ fn expire_daemon_windowless_launches(
             expired
         }
         Err(error) => {
-            refresh_monitor_after_wait_error(monitor, &error);
-            tracing::warn!(%error, "Issues launch deadline transaction failed");
+            if record_issue_monitor_profile_error(prefs_path, monitor, &error).is_none() {
+                refresh_monitor_after_wait_error(monitor, &error);
+                tracing::warn!(%error, "Issues launch deadline transaction failed");
+            }
             false
         }
     }
@@ -7467,11 +8506,13 @@ fn persist_daemon_issue_monitor_state_observed(
     ) {
         Ok((_persisted, ())) => true,
         Err(error) => {
-            refresh_monitor_after_wait_error(monitor, &error);
-            tracing::warn!(
-                error = %error,
-                "Issues daemon prefs transaction failed"
-            );
+            if record_issue_monitor_profile_error(prefs_path, monitor, &error).is_none() {
+                refresh_monitor_after_wait_error(monitor, &error);
+                tracing::warn!(
+                    error = %error,
+                    "Issues daemon prefs transaction failed"
+                );
+            }
             false
         }
     }
@@ -7485,7 +8526,7 @@ fn resume_deferred_restart_reviews(
     if deferred_restart_reviews.is_empty() || !monitor.pending_effects().is_empty() {
         return;
     }
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let mut candidate = monitor.clone();
     let resumed =
         candidate.resume_inflight_reviews_after_restart_for(deferred_restart_reviews, &now);
@@ -7512,8 +8553,34 @@ fn commit_issue_monitor_scan_if_current(
     project_root: &Path,
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
+    scanned: crate::IssueMonitorState,
+    captured_authority_epoch: u64,
+) -> bool {
+    commit_issue_monitor_scan_observed(
+        project_root,
+        prefs_path,
+        monitor,
+        scanned,
+        captured_authority_epoch,
+        None,
+    )
+}
+
+/// Execution observations and the moment they were read.
+type ObservedExecutions = (
+    std::collections::BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation>,
+    String,
+);
+
+/// `observed` stands in for the commit's own read when it answers for every
+/// owner the commit asks about.
+fn commit_issue_monitor_scan_observed(
+    project_root: &Path,
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
     mut scanned: crate::IssueMonitorState,
     captured_authority_epoch: u64,
+    observed: Option<ObservedExecutions>,
 ) -> bool {
     let _timing = crate::issue_monitor_worker::IssueMonitorScanTiming::start("durable-commit");
     if monitor.effect_authority_epoch() != captured_authority_epoch {
@@ -7528,7 +8595,10 @@ fn commit_issue_monitor_scan_if_current(
     // cap did not change (and therefore did not fence the scan by revision).
     scanned.config.max_active = monitor.effective_max_active_agents();
     scanned.set_agent_capacity(monitor.status_view().agent_capacity);
-    scanned.set_process_held_issues(monitor.process_held_issues().clone());
+    scanned.set_process_holds(
+        monitor.process_held_issues().clone(),
+        monitor.process_hold_unproven_issues().clone(),
+    );
     let proposed_effects = scanned.pending_effects().to_vec();
     let proposed_launch_session_strategies = scanned.prefs().queued_launch_session_strategies;
     // Read trusted runtime evidence before the prefs transaction. Its rebase
@@ -7540,9 +8610,21 @@ fn commit_issue_monitor_scan_if_current(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let execution_observations =
-        crate::issue_monitor_worker::read_execution_observations(project_root, &execution_owners);
-    let execution_observed_at = chrono::Utc::now().to_rfc3339();
+    let (execution_observations, execution_observed_at) = observed
+        .filter(|(observations, _)| {
+            execution_owners
+                .iter()
+                .all(|owner| observations.contains_key(owner))
+        })
+        .unwrap_or_else(|| {
+            (
+                crate::issue_monitor_worker::read_execution_observations(
+                    project_root,
+                    &execution_owners,
+                ),
+                gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            )
+        });
     // Session and execution-ledger reads belong to the scan observation budget,
     // not the short prefs writer budget. The observation/ACK ordering fence is
     // still applied after the latest disk state is adopted under the lock.
@@ -7564,6 +8646,10 @@ fn commit_issue_monitor_scan_if_current(
         None,
         || {},
         |disk, live, retired| {
+            if !scanned.schedule_history_current() {
+                issue_monitor_working_set_wake(project_root).notify_one();
+                return Ok(false);
+            }
             if disk.effect_authority_epoch != captured_authority_epoch {
                 return Ok(false);
             }
@@ -7575,9 +8661,67 @@ fn commit_issue_monitor_scan_if_current(
             scanned.reconcile_observed_launch_bindings(
                 &live_launch_owners,
                 &live_observed_at,
-                &chrono::Utc::now().to_rfc3339(),
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             );
             scanned.reconcile_unowned_excluded_launches(disk.last_scan_at.as_deref());
+            let snapshot = scanned.candidate_snapshot.take();
+            let claims = proposed_effects
+                .iter()
+                .filter(|effect| {
+                    !disk
+                        .pending_effects
+                        .iter()
+                        .any(|old| old.effect_id == effect.effect_id)
+                })
+                .filter_map(|effect| match effect.payload {
+                    crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+                        Some(issue_number)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if !claims.is_empty() {
+                // Only the legacy, reader-disabled test driver has no snapshot.
+                if let Some(snapshot) = snapshot {
+                    let Some((owner, repo)) = snapshot.repository.split_once('/') else {
+                        return Ok(false);
+                    };
+                    let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
+                        .unwrap_or_else(|| {
+                            crate::issue_cache::issue_cache_root_for_repo_slug(owner, repo)
+                        });
+                    let Some(set) =
+                        crate::issue_cache::load_monitor_working_set(&root, &snapshot.repository)
+                    else {
+                        return Ok(false);
+                    };
+                    let now = gwt_core::timestamp::UtcTimestamp::now();
+                    let targets =
+                        scanned.monitor_working_set_targets(&crate::process::current_hostname());
+                    let current = crate::issue_monitor_worker::CandidateSnapshot::select(
+                        Some(&set),
+                        &targets,
+                        disk,
+                        now,
+                    );
+                    if !scanned.claims_fit_current_slots(
+                        &current.confirmed,
+                        &claims,
+                        &now.to_rfc3339_seconds(),
+                    ) || claims
+                        .iter()
+                        .any(|n| !snapshot.current_for(&set, disk, *n, now))
+                    {
+                        return Ok(false);
+                    }
+                } else if scanned.candidate_snapshot_required {
+                    return Ok(false);
+                }
+            }
+            if !scanned.schedule_history_current() {
+                issue_monitor_working_set_wake(project_root).notify_one();
+                return Ok(false);
+            }
             for effect in proposed_effects.iter().cloned() {
                 if !scanned
                     .pending_effects()
@@ -7600,14 +8744,15 @@ fn commit_issue_monitor_scan_if_current(
             // Expire the latest committed launch, after rebase: otherwise the
             // disk-owned launching rows resurrect a slot the scan just freed.
             scanned.expire_stale_unbound_launches(
-                &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             );
             *disk = scanned.prefs();
             Ok(true)
         },
     );
     match transaction {
-        Ok((_, true)) => {
+        Ok((committed, true)) => {
+            scanned.clear_registered_profile_error_if_valid(&committed);
             *monitor = scanned;
             true
         }
@@ -7620,14 +8765,80 @@ fn commit_issue_monitor_scan_if_current(
             false
         }
         Err(error) => {
-            refresh_monitor_after_wait_error(monitor, &error);
-            tracing::warn!(
-                error = %error,
-                "Issues scan proposal commit failed"
-            );
+            if record_issue_monitor_profile_error(prefs_path, monitor, &error).is_none() {
+                refresh_monitor_after_wait_error(monitor, &error);
+                tracing::warn!(
+                    error = %error,
+                    "Issues scan proposal commit failed"
+                );
+            }
             false
         }
     }
+}
+
+/// Accept a completed full scan against the live monitor.
+#[allow(clippy::too_many_arguments)]
+fn accept_completed_full_issue_monitor_scan(
+    project_root: &Path,
+    prefs_path: &Path,
+    monitor: &mut crate::IssueMonitorState,
+    scanned: crate::IssueMonitorState,
+    captured_revision: u64,
+    current_revision: u64,
+    captured_authority_epoch: u64,
+    captured_deadline: Instant,
+) -> bool {
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
+    // The live refresh and the commit read the same evidence moments apart:
+    // observe every owner either of them asks about once, for both.
+    let live = monitor.execution_settlement_issue_numbers();
+    let owners = live
+        .iter()
+        .copied()
+        .chain(scanned.execution_settlement_issue_numbers())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let observations =
+        crate::issue_monitor_worker::read_execution_observations(project_root, &owners);
+    let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let live_observations = observations
+        .iter()
+        .filter(|(owner, _)| live.contains(owner))
+        .map(|(owner, observation)| (*owner, observation.clone()))
+        .collect();
+    crate::issue_monitor_worker::apply_process_holds(monitor, &live_observations);
+    let expired = gwt_core::operation_deadline::now() >= captured_deadline;
+    if expired || captured_revision != current_revision {
+        return reject_completed_issue_monitor_scan(
+            project_root,
+            captured_revision,
+            current_revision,
+            expired,
+        );
+    }
+    commit_issue_monitor_scan_observed(
+        project_root,
+        prefs_path,
+        monitor,
+        scanned,
+        captured_authority_epoch,
+        Some((observations, observed_at)),
+    )
+}
+
+fn reject_completed_issue_monitor_scan(
+    project_root: &Path,
+    captured_revision: u64,
+    current_revision: u64,
+    expired: bool,
+) -> bool {
+    tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
+        captured_revision, current_revision,
+        reason = if expired { "deadline-expired" } else { "revision-changed" },
+        "Issues scan proposal rejected");
+    false
 }
 
 // Keep the captured scan fences explicit alongside the canonical commit paths.
@@ -7650,11 +8861,12 @@ fn accept_completed_issue_monitor_scan(
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
     let expired = gwt_core::operation_deadline::now() >= captured_deadline;
     if expired || captured_revision != current_revision {
-        tracing::info!(target: "gwt.issue_monitor.scan", project_root = %project_root.display(),
-            captured_revision, current_revision,
-            reason = if expired { "deadline-expired" } else { "revision-changed" },
-            "Issues scan proposal rejected");
-        return false;
+        return reject_completed_issue_monitor_scan(
+            project_root,
+            captured_revision,
+            current_revision,
+            expired,
+        );
     }
     commit_issue_monitor_scan_if_current(
         project_root,
@@ -7678,7 +8890,7 @@ fn fence_next_issue_monitor_effect(
         prefs_path,
         monitor,
         &IssueMonitorEffectPermitToken::always_open(),
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     )
 }
 
@@ -7748,6 +8960,7 @@ fn fence_next_issue_monitor_effect_with_permit(
 #[derive(Debug)]
 enum IssueMonitorEffectOutcome {
     VolatileDenied,
+    RetiredReviewMutation,
     Claim(
         gwt_github::client::OwnerMutationResult<gwt_github::issue_auto_claim::ClaimAcquireOutcome>,
     ),
@@ -7767,6 +8980,20 @@ enum IssueMonitorEffectOutcome {
             crate::issue_monitor_settlement::MergedIssueSettlementOutcome,
         >,
     ),
+}
+
+/// Whether a settled effect asks the worker for a scan right away. A claim
+/// acquisition blocked by another holder changes nothing a scan could act on:
+/// the scan would only prepare the same acquisition again, and that loop ran
+/// every few seconds until the blocking claim expired (Issue #8559). The poll
+/// interval retries it instead.
+fn settled_effect_requests_scan(outcome: &IssueMonitorEffectOutcome) -> bool {
+    !matches!(
+        outcome,
+        IssueMonitorEffectOutcome::Claim(Ok(
+            gwt_github::issue_auto_claim::ClaimAcquireOutcome::Blocked(_)
+        ))
+    )
 }
 
 #[derive(Debug)]
@@ -7908,12 +9135,50 @@ fn issue_monitor_project_submission_permitted(
     }
 }
 
+/// Issue #7665 AC-5: a claim the Project policy withholds is skipped on every
+/// executor pass. Log each hold once, and again only when its reason changes.
+fn log_claim_project_policy_holds(monitor: &crate::IssueMonitorState) {
+    type Logged = std::sync::Mutex<std::collections::HashMap<(PathBuf, u64), String>>;
+    static LOGGED: std::sync::OnceLock<Logged> = std::sync::OnceLock::new();
+    let Some(root) = monitor.wait_project_root() else {
+        return;
+    };
+    let mut logged = LOGGED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    logged.retain(|(project, issue), _| {
+        project != root
+            || monitor.pending_effects().iter().any(|effect| {
+                matches!(effect.payload, crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } if issue_number == *issue)
+            })
+    });
+    for effect in monitor.pending_effects() {
+        let crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } = effect.payload
+        else {
+            continue;
+        };
+        let key = (root.to_path_buf(), issue_number);
+        match monitor.claim_project_policy_hold(issue_number) {
+            Some(reason) if logged.get(&key) != Some(&reason) => {
+                tracing::warn!(issue_number, %reason, "Issues claim withheld by Project execution policy");
+                logged.insert(key, reason);
+            }
+            Some(_) => {}
+            None => {
+                logged.remove(&key);
+            }
+        }
+    }
+}
+
 fn select_issue_monitor_effect(
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
     permit: &IssueMonitorEffectPermitToken,
     now: &str,
 ) -> Option<(crate::PendingIssueMonitorEffect, bool)> {
+    log_claim_project_policy_holds(monitor);
     let effect = monitor
         .pending_effects()
         .iter()
@@ -7990,7 +9255,7 @@ fn spawn_issue_monitor_effect(
     #[cfg(test)] effect_override: Option<Arc<IssueMonitorEffectOverride>>,
 ) -> InFlightIssueMonitorEffect {
     let receipt = effect.clone();
-    let handle = tokio::task::spawn_blocking(move || {
+    let handle = spawn_blocking_with_caller_env(move || {
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _timing =
             crate::issue_monitor_worker::IssueMonitorScanTiming::start(match &effect.payload {
@@ -8000,30 +9265,28 @@ fn spawn_issue_monitor_effect(
             });
         #[cfg(all(test, unix))]
         if let (Some(started), Some(release)) = (
-            std::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED"),
-            std::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE"),
+            gwt_core::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED"),
+            gwt_core::env::var_os("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE"),
         ) {
             let _ = fs::write(started, b"started");
             while !Path::new(&release).exists() && Instant::now() < deadline {
+                // test-hygiene: allow-short-duration Polling interval while the test holds the effect; the release file decides.
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        let execution_now = chrono::Utc::now();
+        let execution_now = gwt_core::timestamp::UtcTimestamp::now();
         let execute = || {
             execute_issue_monitor_effect(
                 &scope,
                 &effect,
                 authority_current,
                 allow_submit && issue_monitor_project_submission_permitted(&effect, &permit),
-                &execution_now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                &execution_now.to_rfc3339_seconds(),
             )
         };
         #[cfg(test)]
         let execute = || match &effect_override {
-            Some(override_effect) => override_effect(
-                &effect,
-                &execution_now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            ),
+            Some(override_effect) => override_effect(&effect, &execution_now.to_rfc3339_seconds()),
             None => execute(),
         };
         let outcome = if issue_monitor_effect_permitted(&effect, &permit) {
@@ -8042,9 +9305,9 @@ fn spawn_issue_monitor_effect(
                 effect.payload,
                 crate::IssueMonitorEffectPayload::RenewClaim { .. }
             ) {
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()
         } else {
-            execution_now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            execution_now.to_rfc3339_seconds()
         };
         CompletedIssueMonitorEffect {
             effect,
@@ -8124,10 +9387,11 @@ fn execute_issue_monitor_effect(
                 });
             }
             let ttl_secs = claim_ttl_secs(heartbeat_at, expires_at);
-            let expires_at = (chrono::DateTime::parse_from_rfc3339(execution_now)
-                .map(|now| now + chrono::Duration::seconds(ttl_secs as i64)))
-            .map(|expires| expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-            .unwrap_or_else(|_| expires_at.clone());
+            let expires_at = gwt_core::timestamp::shift_rfc3339_seconds(
+                execution_now,
+                time::Duration::seconds(ttl_secs as i64),
+            )
+            .unwrap_or_else(|| expires_at.clone());
             IssueMonitorEffectOutcome::Claim(match client {
                 Ok(client) => {
                     let claim = ClaimComment {
@@ -8235,40 +9499,17 @@ fn execute_issue_monitor_effect(
                 Err(error) => Err(OwnerMutationError::PreSubmit(ApiError::Network(error))),
             })
         }
-        crate::IssueMonitorEffectPayload::ArmAutoMerge {
-            pr_number,
-            reviewed_sha,
+        // Issue #8630: drain legacy intents without touching GitHub, even after restart.
+        crate::IssueMonitorEffectPayload::ArmAutoMerge { .. } => {
+            IssueMonitorEffectOutcome::RetiredReviewMutation
+        }
+        crate::IssueMonitorEffectPayload::DisarmAutoMerge {
+            compensates_effect_id,
             ..
-        } => {
-            let Some(remote) = gwt_git::pr_status::fetch_pr_auto_merge_remote_state(
-                &scope.project_root,
-                *pr_number,
-            ) else {
-                return IssueMonitorEffectOutcome::AutoMerge(
-                    gwt_git::pr_status::AutoMergeMutationOutcome::RemoteOutcomeUnknown(
-                        "auto-merge readback unavailable".to_string(),
-                    ),
-                );
-            };
-            if authority_current && allow_submit {
-                IssueMonitorEffectOutcome::AutoMerge(gwt_git::pr_status::arm_pr_auto_merge(
-                    &scope.project_root,
-                    *pr_number,
-                    reviewed_sha,
-                    &remote,
-                ))
-            } else {
-                let outcome = match remote {
-                    gwt_git::pr_status::PrAutoMergeRemoteState::Open {
-                        auto_merge_requested: true,
-                        ..
-                    } => gwt_git::pr_status::AutoMergeMutationOutcome::AlreadyTargetState,
-                    _ => gwt_git::pr_status::AutoMergeMutationOutcome::PreSubmit(
-                        "auto-merge submission is not currently permitted".to_string(),
-                    ),
-                };
-                IssueMonitorEffectOutcome::AutoMerge(outcome)
-            }
+        } if compensates_effect_id.starts_with("review-hold:")
+            || compensates_effect_id.starts_with("review-fail:") =>
+        {
+            IssueMonitorEffectOutcome::RetiredReviewMutation
         }
         crate::IssueMonitorEffectPayload::SettleMergedIssue { .. } => {
             if !authority_current {
@@ -8361,7 +9602,7 @@ fn execute_merged_issue_settlement<
                     .auto_close_merged_issues
                     .unwrap_or(prefs.autonomous_mode)
                 && !prefs.autonomous_records.iter().any(|record| {
-                    record.issue_number == *issue_number && record.review_passed == Some(false)
+                    record.issue_number == *issue_number && record.failed_review_veto()
                 })
             {
                 Ok(())
@@ -8375,12 +9616,12 @@ fn execute_merged_issue_settlement<
 }
 
 fn claim_ttl_secs(heartbeat_at: &str, expires_at: &str) -> u64 {
-    let heartbeat = chrono::DateTime::parse_from_rfc3339(heartbeat_at);
-    let expires = chrono::DateTime::parse_from_rfc3339(expires_at);
+    let heartbeat = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(heartbeat_at);
+    let expires = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(expires_at);
     heartbeat
         .ok()
         .zip(expires.ok())
-        .and_then(|(heartbeat, expires)| (expires - heartbeat).num_seconds().try_into().ok())
+        .and_then(|(heartbeat, expires)| (expires - heartbeat).whole_seconds().try_into().ok())
         .filter(|ttl| *ttl > 0)
         .unwrap_or(crate::IssueMonitorConfig::default().claim_ttl_secs)
 }
@@ -8389,13 +9630,75 @@ fn issue_monitor_http_client(scope: &RuntimeScope) -> Result<HttpIssueClient, St
     issue_monitor_http_client_with_repository(scope).map(|(client, _)| client)
 }
 
+fn verify_merged_evidence_grant(
+    scope: &RuntimeScope,
+    dispatch: &crate::AutonomousReviewDispatch,
+    comment_id: u64,
+    revision: &str,
+    resident_pm_session: &str,
+) -> bool {
+    use gwt_git::pr_status::{
+        fetch_pr_auto_merge_remote_state_in_repository, PrAutoMergeRemoteState,
+    };
+    use gwt_github::client::{FetchResult, IssueClient};
+    if comment_id == 0 || !crate::issue_monitor::valid_merged_evidence_revision(revision) {
+        return false;
+    }
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + Duration::from_secs(15),
+    );
+    let Ok((client, repository)) = issue_monitor_http_client_with_repository(scope) else {
+        return false;
+    };
+    let Ok(FetchResult::Updated(issue)) =
+        client.fetch(gwt_github::IssueNumber(dispatch.issue_number), None)
+    else {
+        return false;
+    };
+    let expected = crate::issue_monitor::merged_evidence_authorization_text(
+        dispatch.pr_number,
+        &dispatch.reviewed_sha,
+        revision,
+    );
+    issue.state == gwt_github::IssueState::Open
+        && issue.comments.iter().any(|comment| {
+            comment.id.0 == comment_id
+                && comment.body.lines().next() == Some(expected.as_str())
+                && crate::session_launch::github_body_is_stamped_by_pm(
+                    &comment.body,
+                    resident_pm_session,
+                )
+        })
+        && matches!(
+            fetch_pr_auto_merge_remote_state_in_repository(
+                &scope.project_root, &format!("github.com/{repository}"), dispatch.pr_number,
+            ),
+            Some(PrAutoMergeRemoteState::Merged { head_sha }) if head_sha == dispatch.reviewed_sha
+        )
+}
+
+/// `spawn_blocking` for work done on the caller's behalf: the blocking thread
+/// reads the environment the caller sees (SPEC #4072). Production installs no
+/// thread-local overrides, so this is plain `spawn_blocking` there.
+fn spawn_blocking_with_caller_env<F, R>(work: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let env_overrides = gwt_core::env::overrides();
+    tokio::task::spawn_blocking(move || {
+        let _env = env_overrides.install();
+        work()
+    })
+}
+
 /// The monitor's HTTP client plus the explicit repository identity that
 /// owner-resolution style mutations (verified close) require.
 fn issue_monitor_http_client_with_repository(
     scope: &RuntimeScope,
 ) -> Result<(HttpIssueClient, gwt_github::client::RepositoryIdentity), String> {
     #[cfg(all(test, unix))]
-    if let Some(marker) = std::env::var_os("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER") {
+    if let Some(marker) = gwt_core::env::var_os("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER") {
         let _ = fs::write(marker, b"attempted");
     }
     let (owner, repo) =
@@ -8499,6 +9802,10 @@ fn try_commit_issue_monitor_effect_result(
                 }
             }
             match (&completed.effect.payload, completed.outcome) {
+                (_, IssueMonitorEffectOutcome::RetiredReviewMutation) => {
+                    let _ = candidate.complete_pending_effect(&key);
+                    settled = true;
+                }
                 (
                     crate::IssueMonitorEffectPayload::RerunFailedCi { issue_number, .. },
                     IssueMonitorEffectOutcome::CiRerun(outcome),
@@ -8718,8 +10025,7 @@ fn try_commit_issue_monitor_effect_result(
                     if current_authority {
                         // Issue #3944 AC-3: a moved HEAD is re-reviewed by the
                         // next attempt (the gate's own remediation), never parked.
-                        let now =
-                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                         candidate.record_autonomous_failure(
                             *issue_number,
                             format!(
@@ -8740,8 +10046,7 @@ fn try_commit_issue_monitor_effect_result(
                     if current_authority {
                         // Issue #3944 AC-3: an authority mismatch while arming
                         // is mechanical — retry through the ladder, never park.
-                        let now =
-                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                         candidate.record_autonomous_failure(
                             *issue_number,
                             format!("auto-merge arm authority mismatch: {reason}"),
@@ -8905,10 +10210,30 @@ fn daemon_run_secret() -> &'static [u8] {
         .as_slice()
 }
 
+#[cfg(all(test, unix))]
 fn scan_issue_monitor_once_blocking(
+    scope: RuntimeScope,
+    monitor: crate::IssueMonitorState,
+    gui_connected: bool,
+) -> Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure> {
+    scan_issue_monitor_from_source(scope, monitor, gui_connected, None, false)
+}
+
+fn scan_issue_monitor_with_runtime_reconciliation(
+    scope: RuntimeScope,
+    monitor: crate::IssueMonitorState,
+    gui_connected: bool,
+    native_owner: Option<&crate::project_runtime::owner::OwnerHandle>,
+) -> Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure> {
+    scan_issue_monitor_from_source(scope, monitor, gui_connected, native_owner, true)
+}
+
+fn scan_issue_monitor_from_source(
     scope: RuntimeScope,
     mut monitor: crate::IssueMonitorState,
     gui_connected: bool,
+    native_owner: Option<&crate::project_runtime::owner::OwnerHandle>,
+    reader_enabled: bool,
 ) -> Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure> {
     use crate::issue_monitor::IssueMonitorDependencyObservation;
     use crate::issue_monitor_worker::{
@@ -8920,15 +10245,32 @@ fn scan_issue_monitor_once_blocking(
         tracing::info_span!("issue_monitor_scan", project_root = %scope.project_root.display());
     let _span = span.enter();
     let mut timing = crate::issue_monitor_worker::IssueMonitorScanTiming::start("prefs-load");
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     // Issue #3222: refresh the GUI-owned prefs fields (launch profile / tuning)
     // from disk. They have no control frame — the GUI writes them straight to
     // the prefs file — so without this the daemon keeps its stale startup view
     // (`has_launch_profile()==false` ⇒ active cap 0) and can never act as the
     // launch driver, leaving refills to the GUI's racy re-entrant scans.
-    if let Ok(disk) = crate::issue_monitor::load_issue_monitor_prefs_for_running_version(
-        &crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root),
-    ) {
+    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
+    if let Ok(mut disk) =
+        crate::issue_monitor::load_issue_monitor_prefs_for_running_version(&prefs_path)
+    {
+        if let Some(runtime_scan) = native_owner.and_then(|owner| owner.monitor_runtime_scan.get())
+        {
+            match runtime_scan.reconcile_closed_slots(&disk) {
+                Ok(true) => {
+                    // The native worker published its physical census before
+                    // acknowledging the pass. Use it in this scan's admission.
+                    if let Ok(reconciled) = crate::load_issue_monitor_prefs(&prefs_path) {
+                        disk = reconciled;
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "Issues retained the last known physical census")
+                }
+            }
+        }
         monitor.rebase_daemon_driver_prefs(&disk);
     }
     timing.next("capacity-refresh");
@@ -8940,8 +10282,23 @@ fn scan_issue_monitor_once_blocking(
     )?;
     monitor.set_source_repository(Some((&owner, &repo)));
     timing.next("candidate-load");
+    // Issue #8651 (FR-8651-1): every stage before launch preparation shares the
+    // scan deadline minus the launch reserve.
+    let prelaunch = crate::issue_monitor_worker::ScopedPrelaunchDeadline::enter();
     let mut open_pr_inventory = None;
-    let mut loaded =
+    let snapshot = reader_enabled.then(|| {
+        crate::issue_monitor_worker::CandidateSnapshot::read(
+            &scope.project_root,
+            &owner,
+            &repo,
+            &monitor,
+        )
+    });
+    monitor.candidate_snapshot_required = reader_enabled;
+    monitor.candidate_snapshot = snapshot.clone();
+    let mut loaded = if let Some(snapshot) = &snapshot {
+        snapshot.loaded(&mut monitor)
+    } else {
         crate::issue_monitor_worker::run_scan_stage(IssueMonitorScanStage::CandidateLoad, || {
             crate::issue_monitor_worker::load_open_issue_monitor_candidates_for_repo_path_observing(
                 &scope.project_root,
@@ -8949,7 +10306,8 @@ fn scan_issue_monitor_once_blocking(
                 &repo,
                 |result| open_pr_inventory = Some(result.clone()),
             )
-        })?;
+        })?
+    };
     let mut degradations = Vec::new();
     // Issue #3933 AC-2: a failed live issue list used to discard the whole pass,
     // which left free agent slots idle for as long as GitHub was unreachable.
@@ -8977,10 +10335,26 @@ fn scan_issue_monitor_once_blocking(
         );
     }
     timing.next("execution-observation");
+    // With a native owner, the GUI is only a projection. An automatic
+    // restore has no new Monitor launch delivery to publish its pane ID.
+    let native_panes = native_owner.and_then(|owner| owner.monitor_window_snapshot());
+    if let Some(snapshot) = &native_panes {
+        let pid = std::process::id();
+        if let Some(started) = crate::process::host_process_start_time(pid) {
+            monitor.record_window_snapshot_from_host(
+                snapshot.clone(),
+                pid,
+                started,
+                Default::default(),
+            );
+        }
+    }
+    let window_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let execution_observations =
-        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
+        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations_with_panes(
             &mut monitor,
             &scope.project_root,
+            native_panes.as_ref(),
         );
     crate::issue_monitor_worker::refresh_issue_monitor_child_activity(
         &mut monitor,
@@ -8989,12 +10363,21 @@ fn scan_issue_monitor_once_blocking(
     );
     // Candidate projection may run again for refreshed cache rows. Retire the
     // dead predecessor once, before any verified ownership repair can requeue it.
-    let terminal_windows = monitor.reconcile_dead_terminal_launches(&execution_observations, &now);
+    let terminal_windows =
+        monitor.reconcile_dead_terminal_launches(&execution_observations, &window_now);
     timing.next("candidate-reconciliation");
     let monitor_owner = crate::process::current_claim_owner();
+    // Issue #8651 (FR-8651-2): reconcile on a copy. A reconciliation that
+    // reaches the shared pre-launch deadline is discarded whole, so no partly
+    // rewritten state reaches the launch stage, and the scan continues instead
+    // of suppressing every launch.
+    let mut reconciled = monitor.clone();
+    let mut reconciled_loaded = loaded.clone();
+    let mut reconciliation_degradations = Vec::new();
+    crate::issue_monitor_worker::candidate_reconciliation_io_probe();
     crate::issue_monitor_worker::scan_loaded_issue_monitor_candidates(
-        &mut monitor,
-        &loaded,
+        &mut reconciled,
+        &reconciled_loaded,
         &scope.project_root,
         &now,
     );
@@ -9008,110 +10391,80 @@ fn scan_issue_monitor_once_blocking(
     // Issue #3928 AC-2: candidates whose readback GitHub's rate limit refused.
     // They are neither confirmed nor launched this pass — the claim planner
     // skips them — and stay queued for the scan after the backoff window.
-    let mut deferred_candidates = std::collections::BTreeSet::new();
-    let confirmed_previous_candidates = if candidates_are_from_previous_result {
-        let claimable_cap = if monitor.has_launch_profile() {
-            monitor.effective_max_active_agents()
-        } else {
-            0
-        };
-        let (_, claimable) = monitor.claim_candidate_refresh_plan(claimable_cap);
-        let mut confirmed = std::collections::BTreeSet::new();
-        let mut deferral: Option<crate::issue_monitor_worker::IssueMonitorScanFailure> = None;
-        for issue_number in claimable
-            .into_iter()
-            .take(crate::issue_monitor_worker::ISSUE_MONITOR_TARGETED_REFRESH_LIMIT)
-        {
-            let Some(index) = loaded
-                .issues
-                .iter()
-                .position(|issue| issue.number == issue_number)
-            else {
-                continue;
-            };
-            match crate::issue_monitor_worker::try_refresh_issue_monitor_candidate(
-                &scope.project_root,
-                &owner,
-                &repo,
-                &loaded.issues[index],
-            ) {
-                Ok(refreshed) => {
-                    loaded.issues[index] = refreshed;
-                    confirmed.insert(issue_number);
-                }
-                // Issue #4436 AC-1: a per-candidate readback failure used to
-                // abort the whole scan (`launch_suppressed`), so one Issue
-                // whose cache entry could not be parsed stopped every other
-                // Issue from launching. The candidate is left unconfirmed —
-                // exactly as for a rate-limit refusal — and the pass goes on.
-                Err(failure) => {
-                    record_scan_failure_ledger(
-                        &scope.project_root,
-                        failure.stage.as_str(),
-                        &failure.to_string(),
-                        Some(IssueMonitorScanContinuation::DeferredCandidates.as_str()),
-                    );
-                    deferred_candidates.insert(issue_number);
-                    deferral.get_or_insert(failure);
-                }
-            }
-        }
-        if let Some(failure) = deferral {
-            degradations.push(
-                crate::issue_monitor_worker::IssueMonitorScanDegradation::new(
-                    failure,
-                    Some(
-                        deferred_candidates
-                            .iter()
-                            .map(|issue_number| format!("#{issue_number}"))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    ),
-                    crate::issue_monitor_worker::IssueMonitorScanContinuation::DeferredCandidates,
-                ),
-            );
-        }
-        if !confirmed.is_empty() {
-            // Re-apply the canonical transition so the inbox rows the launch
-            // stage reads carry the confirmed state, not the remembered one.
-            crate::issue_monitor_worker::scan_loaded_issue_monitor_candidates(
-                &mut monitor,
-                &loaded,
-                &scope.project_root,
-                &now,
-            );
-        }
-        confirmed
+    let reconciled_confirmed = if candidates_are_from_previous_result
+        && !crate::issue_monitor_worker::prelaunch_deadline_reached()
+    {
+        crate::issue_monitor_worker::time_candidate_reconciliation_step(
+            "targeted-reconfirmation",
+            || {
+                confirm_previous_issue_monitor_candidates(
+                    &scope.project_root,
+                    &owner,
+                    &repo,
+                    &now,
+                    &mut reconciled,
+                    &mut reconciled_loaded,
+                    &mut reconciliation_degradations,
+                )
+            },
+        )
     } else {
         std::collections::BTreeSet::new()
     };
+    let reconciliation_discarded = prelaunch.expired();
+    drop(prelaunch);
+    let confirmed_previous_candidates = if reconciliation_discarded {
+        push_scan_degradation(
+            &mut degradations,
+            &scope.project_root,
+            crate::issue_monitor_worker::IssueMonitorScanDegradation {
+                stage: IssueMonitorScanStage::CandidateReconciliation,
+                target: Some(format!("{owner}/{repo}")),
+                continuation: IssueMonitorScanContinuation::PreviousCandidates,
+                detail: "candidate reconciliation reached the launch reserve; its partial result was discarded".to_string(),
+            },
+        );
+        // FR-8651-3: only a candidate whose current live revision is the one
+        // the previous reconciliation already applied may be claimed.
+        crate::issue_monitor_worker::revision_confirmed_candidates(&monitor, &loaded)
+    } else {
+        monitor = reconciled;
+        loaded = reconciled_loaded;
+        degradations.extend(reconciliation_degradations);
+        reconciled_confirmed
+    };
+    let claims_require_confirmation =
+        candidates_are_from_previous_result || reconciliation_discarded;
     // Merge discovery must leave the launch reserve intact. A later read or
     // deadline check can fail after slots were reconciled, so adopt those
     // changes only when the whole stage completes successfully.
     timing.next("merge-reconciliation");
     let mut reconciled_monitor = monitor.clone();
-    let merge_reconciliation = match crate::issue_monitor_worker::observe_optional_readback(
-        &scope.project_root,
-        "merge-reconciliation",
-        crate::issue_monitor_worker::run_budgeted_readback_stage(
-            IssueMonitorScanStage::MergeReconciliation,
-            || {
-                crate::issue_monitor_worker::reconcile_issue_monitor_merges(
-                    &mut reconciled_monitor,
-                    &scope.project_root,
-                    &owner,
-                    &repo,
-                    &loaded.linked_prs,
-                )
-            },
-        ),
-    ) {
-        Ok(reconciliation) => {
-            monitor = reconciled_monitor;
-            reconciliation
-        }
-        Err(failure) => {
-            push_scan_degradation(
+    let merge_reconciliation = if let Some(snapshot) = &snapshot {
+        snapshot.reconcile_merges(&mut monitor)
+    } else {
+        match crate::issue_monitor_worker::observe_optional_readback(
+            &scope.project_root,
+            "merge-reconciliation",
+            crate::issue_monitor_worker::run_budgeted_readback_stage(
+                IssueMonitorScanStage::MergeReconciliation,
+                || {
+                    crate::issue_monitor_worker::reconcile_issue_monitor_merges(
+                        &mut reconciled_monitor,
+                        &scope.project_root,
+                        &owner,
+                        &repo,
+                        &loaded.linked_prs,
+                    )
+                },
+            ),
+        ) {
+            Ok(reconciliation) => {
+                monitor = reconciled_monitor;
+                reconciliation
+            }
+            Err(failure) => {
+                push_scan_degradation(
                 &mut degradations,
                 &scope.project_root,
                 crate::issue_monitor_worker::IssueMonitorScanDegradation::new(
@@ -9120,20 +10473,25 @@ fn scan_issue_monitor_once_blocking(
                     crate::issue_monitor_worker::IssueMonitorScanContinuation::PreviousCandidates,
                 ),
             );
-            crate::issue_monitor_worker::IssueMonitorMergeReconciliation::default()
+                crate::issue_monitor_worker::IssueMonitorMergeReconciliation::default()
+            }
         }
     };
     // SPEC #3200 T-041/T-044: autonomous pre-launch eligibility gate + stuck-slot
     // recovery. Both are no-ops unless autonomous mode is on (default OFF keeps
     // the SPEC #3165 human-gated flow unchanged).
     timing.next("autonomous-eligibility");
-    if loaded.authorizes_remote_effects() {
+    let default_base_branch = crate::issue_monitor_worker::ScanDefaultBaseBranch::new();
+    if let Some(snapshot) = &snapshot {
+        snapshot.apply_eligibility(&mut monitor, &loaded.issues, &now);
+    } else if loaded.authorizes_remote_effects() {
         for degradation in crate::issue_monitor_worker::try_apply_autonomous_eligibility(
             &mut monitor,
             &loaded.issues,
             &format!("{owner}/{repo}"),
             &scope.project_root,
             &now,
+            &default_base_branch,
         )? {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
         }
@@ -9165,14 +10523,14 @@ fn scan_issue_monitor_once_blocking(
         crate::issue_monitor_worker::read_verified_live_launch_owners(
             &monitor,
             &scope.project_root,
-            &now,
+            &window_now,
         );
     crate::issue_monitor_worker::reconcile_issue_monitor_windows_with_observations(
         &mut monitor,
         &execution_observations,
         &live_launch_owners,
         &observed_at,
-        &now,
+        &window_now,
         terminal_windows,
     );
     // SPEC #3200 Phase 7: a scan only proposes kill-switch disarms. Executing
@@ -9198,7 +10556,11 @@ fn scan_issue_monitor_once_blocking(
     // (PR detect → review → gate → merge → watch). No-op unless autonomous mode
     // is on; default OFF keeps the SPEC #3165 flow unchanged.
     timing.next("autonomous-progress");
-    if loaded.authorizes_remote_effects() {
+    // Issue #8651 (FR-8651-2): the loop advances from reconciled state only.
+    // A discarded reconciliation leaves it to the next complete pass.
+    if (loaded.authorizes_remote_effects() || snapshot.as_ref().is_some_and(|s| s.has_active()))
+        && !reconciliation_discarded
+    {
         for degradation in
             crate::issue_monitor_worker::try_advance_autonomous_in_flight_with_inventory(
                 &mut monitor,
@@ -9208,10 +10570,23 @@ fn scan_issue_monitor_once_blocking(
                 daemon_run_secret(),
                 &now,
                 open_pr_inventory.as_ref(),
+                &default_base_branch,
             )?
         {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
         }
+        // Issue #8041 AC-3: report each open PR's review verdict as a check on
+        // its head. After the advance, so a PR bound to its review in this
+        // scan is already shown as waiting for the verdict.
+        timing.next("review-check");
+        crate::issue_monitor_review_check::publish_review_checks(
+            &monitor,
+            &format!("{owner}/{repo}"),
+            &scope.project_root,
+            open_pr_inventory
+                .as_ref()
+                .and_then(|inventory| inventory.as_ref().ok()),
+        );
         // Issue #3970 AC-1: a confirmed delivery retires its work branch. The
         // prune is self-reporting and never fails the scan — an unreadable or
         // rate-limited remote just leaves the branches for the next delivery.
@@ -9241,7 +10616,39 @@ fn scan_issue_monitor_once_blocking(
         }
     }
     timing.next("claim-preparation");
-    if (loaded.authorizes_remote_effects() || candidates_are_from_previous_result)
+    if let Some(snapshot) = snapshot {
+        if let Some(number) = snapshot.deferred {
+            monitor.record_scan_error(
+                &now,
+                format!("Issue #{number}: waiting for current working-set evidence"),
+            );
+        }
+        if !reconciliation_discarded
+            && monitor.config.enabled
+            && gui_connected
+            && monitor.has_launch_profile()
+        {
+            let active_cap = monitor.effective_max_active_agents();
+            let completion =
+                |number| -> Result<_, crate::issue_monitor_worker::IssueMonitorScanFailure> {
+                    use crate::issue_monitor::ClaimProbeOutcome;
+                    Ok(snapshot
+                        .rows
+                        .get(&number)
+                        .and_then(|row| row.evidence.launch.as_ref())
+                        .map_or(ClaimProbeOutcome::Deferred, |v| {
+                            ClaimProbeOutcome::from_completed(v.value.completed)
+                        }))
+                };
+            monitor.try_prepare_claim_effects_with_probe_confirmed(
+                &monitor_owner,
+                &now,
+                active_cap,
+                Some(&snapshot.confirmed),
+                completion,
+            )?;
+        }
+    } else if (loaded.authorizes_remote_effects() || candidates_are_from_previous_result)
         && monitor.config.enabled
         && gui_connected
     {
@@ -9259,7 +10666,7 @@ fn scan_issue_monitor_once_blocking(
             // candidate — every one past the targeted-refresh limit, and every
             // one the rate limit deferred — into an abort of the whole pass.
             let claimable_candidates =
-                candidates_are_from_previous_result.then_some(&confirmed_previous_candidates);
+                claims_require_confirmation.then_some(&confirmed_previous_candidates);
             // Issue #3928 AC-2: the completion readback below is a live GitHub
             // call for a gwt-spec candidate, so the rate limit can refuse it
             // after the pass already started. Collect those candidates instead
@@ -9386,11 +10793,110 @@ fn scan_issue_monitor_once_blocking(
     Ok(monitor)
 }
 
+/// Issue #3933 AC-2 / #3928 AC-2 / #4436 AC-1: on a previous-result pass,
+/// read each claimable candidate back before it may authorize a claim.
+/// Returns the confirmed candidates; failed readbacks are deferred.
+fn confirm_previous_issue_monitor_candidates(
+    project_root: &Path,
+    owner: &str,
+    repo: &str,
+    now: &str,
+    monitor: &mut crate::IssueMonitorState,
+    loaded: &mut crate::issue_monitor_worker::LoadedIssueMonitorCandidates,
+    degradations: &mut Vec<crate::issue_monitor_worker::IssueMonitorScanDegradation>,
+) -> std::collections::BTreeSet<u64> {
+    use crate::issue_monitor_worker::{IssueMonitorScanContinuation, IssueMonitorScanStage};
+
+    let claimable_cap = if monitor.has_launch_profile() {
+        monitor.effective_max_active_agents()
+    } else {
+        0
+    };
+    let (_, claimable) = monitor.claim_candidate_refresh_plan(claimable_cap);
+    let mut confirmed = std::collections::BTreeSet::new();
+    let mut deferred_candidates = std::collections::BTreeSet::new();
+    let mut deferral: Option<crate::issue_monitor_worker::IssueMonitorScanFailure> = None;
+    for issue_number in claimable
+        .into_iter()
+        .take(crate::issue_monitor_worker::ISSUE_MONITOR_TARGETED_REFRESH_LIMIT)
+    {
+        let Some(index) = loaded
+            .issues
+            .iter()
+            .position(|issue| issue.number == issue_number)
+        else {
+            continue;
+        };
+        // Issue #8651 (FR-8651-1): each readback has its own bounded budget.
+        match crate::issue_monitor_worker::run_budgeted_readback_stage(
+            IssueMonitorScanStage::CandidateReconciliation,
+            || {
+                crate::issue_monitor_worker::try_refresh_issue_monitor_candidate(
+                    project_root,
+                    owner,
+                    repo,
+                    &loaded.issues[index],
+                )
+            },
+        ) {
+            Ok(refreshed) => {
+                loaded.issues[index] = refreshed;
+                confirmed.insert(issue_number);
+            }
+            // Issue #4436 AC-1: a per-candidate readback failure used to
+            // abort the whole scan (`launch_suppressed`), so one Issue
+            // whose cache entry could not be parsed stopped every other
+            // Issue from launching. The candidate is left unconfirmed —
+            // exactly as for a rate-limit refusal — and the pass goes on.
+            Err(failure) => {
+                record_scan_failure_ledger(
+                    project_root,
+                    failure.stage.as_str(),
+                    &failure.to_string(),
+                    Some(IssueMonitorScanContinuation::DeferredCandidates.as_str()),
+                );
+                deferred_candidates.insert(issue_number);
+                deferral.get_or_insert(failure);
+            }
+        }
+    }
+    if let Some(failure) = deferral {
+        degradations.push(
+            crate::issue_monitor_worker::IssueMonitorScanDegradation::new(
+                failure,
+                Some(
+                    deferred_candidates
+                        .iter()
+                        .map(|issue_number| format!("#{issue_number}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                IssueMonitorScanContinuation::DeferredCandidates,
+            ),
+        );
+    }
+    if !confirmed.is_empty() {
+        // Re-apply the canonical transition so the inbox rows the launch
+        // stage reads carry the confirmed state, not the remembered one.
+        crate::issue_monitor_worker::scan_loaded_issue_monitor_candidates(
+            monitor,
+            loaded,
+            project_root,
+            now,
+        );
+    }
+    confirmed
+}
+
 fn publish_issue_monitor_payloads(
     hub: &BroadcastHub,
     monitor: &mut crate::IssueMonitorState,
     project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
 ) {
+    if !monitor.allows_delivery_publication() {
+        publish_issue_monitor_read_only_payloads(hub, monitor, project_store);
+        return;
+    }
     // Read the leases before the snapshot so a connected window does not
     // publish one scan late as "Open the gwt window".
     monitor.set_gui_connected(issue_monitor_gui_connected(hub));
@@ -9420,9 +10926,10 @@ fn refresh_issue_monitor_agent_status(hub: &BroadcastHub, monitor: &crate::Issue
     // Issue #3633 AC-5: publish through the scan-cadence projection so a
     // daemon whose worker has stopped scanning cannot keep serving a snapshot
     // that reads healthy.
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let mut status = monitor.agent_status_at(&now);
     crate::cli::issue::attach_github_budget(&mut status);
+    crate::cli::issue::attach_verification_capacity(&mut status);
     hub.set_issue_monitor_status(
         serde_json::to_value(status).expect("Issues agent status serializes"),
     );
@@ -9433,6 +10940,9 @@ fn commit_issue_monitor_control_completion(
     monitor: &crate::IssueMonitorState,
     completion: IssueMonitorControlCompletion,
 ) {
+    // Publish proof as soon as the writer confirms the durable commit.
+    // The normal ACK still follows the agent status projection update.
+    completion.record_durable_commit();
     refresh_issue_monitor_agent_status(hub, monitor);
     completion.commit();
 }
@@ -9442,7 +10952,19 @@ fn publish_issue_monitor_daemon_payloads(
     payloads: Vec<crate::issue_monitor_worker::IssueMonitorDaemonPayload>,
     project_store: &crate::runtime_daemon_events::ProjectStoreIdentity,
 ) {
-    for payload in payloads {
+    // Agent and WebSocket readers share the publication's host observation.
+    let verification_capacity = hub
+        .issue_monitor_status()
+        .and_then(|status| status.get("verification_capacity").cloned());
+    for mut payload in payloads {
+        if payload.event == "inbox" && !hub.issue_monitor_inbox_is_due(&payload.payload) {
+            continue;
+        }
+        if payload.event == "status" {
+            if let Some(capacity) = &verification_capacity {
+                payload.payload["verification_capacity"] = capacity.clone();
+            }
+        }
         let payload = crate::runtime_daemon_events::issue_monitor_payload_with_project_store(
             &payload.event,
             payload.payload,
@@ -9457,6 +10979,39 @@ fn publish_issue_monitor_daemon_payloads(
             },
         );
     }
+}
+
+/// Issue #7922: leave a timestamped record of why launchable backlog is not
+/// launching while a slot is free, so a stall can be diagnosed afterwards.
+/// Returns whether the stall asks for a fresh scan and admission (AC-1).
+fn log_issue_monitor_launch_stall(
+    tracker: &mut crate::issue_monitor::IssueMonitorLaunchStallTracker,
+    monitor: &crate::IssueMonitorState,
+) -> bool {
+    use crate::issue_monitor::IssueMonitorLaunchStallEvent as Event;
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+    let event = tracker.observe(monitor, &now);
+    let rescan = event.as_ref().is_some_and(Event::requests_rescan);
+    match event {
+        Some(Event::Started { reason, detail }) => {
+            tracing::warn!(?reason, %detail, "Issues launch stalled with launchable backlog");
+        }
+        Some(Event::Sustained {
+            reason,
+            since,
+            detail,
+        }) => {
+            tracing::warn!(?reason, %since, %detail, "Issues launch stall persists");
+        }
+        Some(Event::Ended { reason, since }) => {
+            tracing::info!(?reason, %since, "Issues launch stall ended");
+        }
+        None => {}
+    }
+    if rescan {
+        tracing::warn!("Issues launch stall: requesting a fresh scan and admission");
+    }
+    rescan
 }
 
 fn issue_monitor_gui_connected(hub: &BroadcastHub) -> bool {
@@ -9712,6 +11267,18 @@ async fn handle_connection(
                     issue_monitor: hub.wait_for_issue_monitor_status().await,
                 };
                 if out_tx.send(DaemonFrame::Status(snapshot)).is_err() {
+                    break;
+                }
+            }
+            Ok(ClientFrame::IssueMonitorControlReceipt { id }) => {
+                let response = if hub.has_issue_monitor_control_receipt(&id) {
+                    DaemonFrame::Ack
+                } else {
+                    DaemonFrame::Error {
+                        message: "Issues control commit receipt unavailable".into(),
+                    }
+                };
+                if out_tx.send(response).is_err() {
                     break;
                 }
             }
@@ -10039,7 +11606,7 @@ mod child_progress_contract_tests {
         let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
             .unwrap()
             .unwrap();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let mut progress = serde_json::json!({
             "session_id": session.id, "execution_identity": identity,
             "command_pid": std::process::id(),
@@ -10097,8 +11664,8 @@ mod child_progress_contract_tests {
         let silent_scan = monitor.clone();
         let accepted = AcceptedIssueMonitorControl::new(control);
         assert!(
-            chrono::DateTime::parse_from_rfc3339(&accepted.processed_at).unwrap()
-                >= chrono::DateTime::parse_from_rfc3339(&now).unwrap()
+            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&accepted.processed_at).unwrap()
+                >= gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&now).unwrap()
         );
         assert_eq!(
             try_apply_issue_monitor_control(&mut monitor, accepted.control, &accepted.processed_at),
@@ -10117,7 +11684,7 @@ mod child_progress_contract_tests {
             "first progress fences a scan that could reclaim the silent pane"
         );
         let mut recent_scan = monitor.clone();
-        let newer = chrono::Utc::now().to_rfc3339();
+        let newer = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         progress["at"] = serde_json::json!(newer);
         assert_eq!(
             try_apply_issue_monitor_control(
@@ -10146,7 +11713,7 @@ mod child_progress_contract_tests {
         let mut replacement = runtime.clone();
         replacement.runtime_incarnation = Some(2);
         replacement.save(&runtime_path).unwrap();
-        let after_restart = chrono::Utc::now().to_rfc3339();
+        let after_restart = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         progress["at"] = serde_json::json!(after_restart);
         assert_eq!(
             try_apply_issue_monitor_control(
@@ -10175,7 +11742,7 @@ mod child_progress_contract_tests {
             },
         )
         .unwrap();
-        let later = chrono::Utc::now().to_rfc3339();
+        let later = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         progress["at"] = serde_json::json!(later);
         assert_eq!(
             try_apply_issue_monitor_control(&mut monitor, decode(progress).unwrap(), &later),
@@ -10229,6 +11796,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn issue_closed_control_retires_live_and_durable_membership_without_resurrection() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let prefs_path = temp.path().join("monitor.json");
@@ -10249,7 +11817,7 @@ mod agent_failure_source_contract_tests {
             try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 &mut monitor,
-                AcceptedIssueMonitorControl::new(control),
+                &mut AcceptedIssueMonitorControl::new(control),
             ),
             IssueMonitorControlCommit::Committed { .. }
         ));
@@ -10320,6 +11888,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn agent_failed_from_launch_rejects_durable_same_window_successor() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -10342,7 +11911,7 @@ mod agent_failure_source_contract_tests {
         let result = try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut volatile,
-            AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
+            &mut AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
                 issue_number: Some(42),
                 window_id: window_id.to_string(),
                 message: "predecessor failed".to_string(),
@@ -10365,6 +11934,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn agent_failed_from_launch_rejects_unbound_source_that_became_bound_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -10380,7 +11950,7 @@ mod agent_failure_source_contract_tests {
         let result = try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut volatile,
-            AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
+            &mut AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
                 issue_number: None,
                 window_id: window_id.to_string(),
                 message: "unbound predecessor failed".to_string(),
@@ -10397,54 +11967,474 @@ mod agent_failure_source_contract_tests {
     }
 
     #[test]
-    fn agent_failed_from_launch_typed_receipt_replay_keeps_consumed_source_committed() {
-        let temp = TempDir::new().expect("tempdir");
+    fn consumed_launch_source_receipt_replay_converges_stale_volatile_state() {
+        for close_kind in ["agent_failure", "launch_close", "exact_close"] {
+            let window_close = close_kind != "agent_failure";
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path());
+            let _clock = ScopedOperationClock::set(Instant::now());
+            let prefs_path = temp.path().join("monitor.json");
+            let window_id = "tab-1::agent-42";
+            let mut monitor = monitor_with_launch("claim-old", window_id);
+            let mut stale_volatile = monitor.clone();
+            let source = IssueMonitorAgentFailureSource::Bound {
+                issue_number: 42,
+                identity: monitor.launch_identity(42),
+            };
+            let control = match close_kind {
+                "launch_close" => IssueMonitorControl::WindowClosedFromLaunch {
+                    window_id: window_id.to_string(),
+                    source,
+                    classification: crate::IssueMonitorFailureClass::Agent,
+                },
+                "exact_close" => IssueMonitorControl::WindowClosed {
+                    window_id: window_id.to_string(),
+                    target: Some(crate::IssueMonitorStopTarget {
+                        issue_number: 42,
+                        claim_id: monitor.live_claim_id(42),
+                        delivery_id: monitor.pending_launch_delivery_id(42),
+                        window_id: Some(window_id.to_string()),
+                    }),
+                    classification: Some(crate::IssueMonitorFailureClass::Agent),
+                },
+                _ => IssueMonitorControl::AgentFailed {
+                    issue_number: Some(42),
+                    window_id: window_id.to_string(),
+                    message: "active writer".to_string(),
+                    failure: Some(crate::IssueMonitorFailure::ResumeWriterConflict {
+                        holder_window_id: None,
+                    }),
+                    source: Some(source),
+                },
+            };
+            let mut accepted = AcceptedIssueMonitorControl::new(control);
+            if window_close {
+                accepted.processed_at = "2000-01-01T00:00:00Z".to_string();
+            }
+            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed source");
+
+            let first =
+                super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
+                    &prefs_path,
+                    &mut monitor,
+                    &mut accepted.clone(),
+                    std::time::Duration::from_secs(30),
+                    || {},
+                    || {
+                        assert!(
+                            window_close,
+                            "other controls retain their admission timestamp"
+                        );
+                        "2026-09-01T00:03:00Z".into()
+                    },
+                );
+            assert!(matches!(first, IssueMonitorControlCommit::Committed { .. }));
+            assert!(
+                !monitor.launch_identity(42).active,
+                "the first control consumes its source"
+            );
+            if window_close {
+                assert_eq!(
+                    monitor
+                        .autonomous_record(42)
+                        .and_then(|record| record.retry_not_before.as_deref()),
+                    Some("2026-09-01T00:04:00Z"),
+                    "a delayed close receives its full backoff after application",
+                );
+                assert!(!monitor.retry_ready(42, "2026-09-01T00:03:59Z"));
+                assert!(monitor.retry_ready(42, "2026-09-01T00:04:00Z"));
+            }
+            let committed = monitor.prefs();
+            assert_eq!(
+                committed
+                    .last_control_receipt
+                    .as_ref()
+                    .unwrap()
+                    .window_close_applied_at
+                    .as_deref(),
+                window_close.then_some("2026-09-01T00:03:00Z"),
+            );
+            let mut legacy_volatile = stale_volatile.clone();
+            let replay =
+                super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
+                    &prefs_path,
+                    &mut stale_volatile,
+                    &mut accepted,
+                    std::time::Duration::from_secs(30),
+                    || {},
+                    || panic!("receipt replay must not read the current time"),
+                );
+            assert_eq!(
+                    replay, first,
+                    "a durable receipt remains committed after consuming its source: window_close={window_close}"
+                );
+            assert_eq!(stale_volatile.prefs(), committed);
+            assert_eq!(
+                crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+                committed
+            );
+            if window_close {
+                let mut legacy = committed;
+                legacy
+                    .last_control_receipt
+                    .as_mut()
+                    .unwrap()
+                    .window_close_applied_at = None;
+                legacy
+                    .autonomous_records
+                    .iter_mut()
+                    .find(|record| record.issue_number == 42)
+                    .unwrap()
+                    .retry_not_before = Some("2000-01-01T00:01:00Z".into());
+                crate::save_issue_monitor_prefs(&prefs_path, &legacy).unwrap();
+                assert_eq!(
+                    super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
+                        &prefs_path,
+                        &mut legacy_volatile,
+                        &mut accepted,
+                        std::time::Duration::from_secs(30),
+                        || {},
+                        || panic!("legacy receipt replay must retain its admission timestamp"),
+                    ),
+                    first,
+                );
+                assert_eq!(legacy_volatile.prefs(), legacy);
+                assert_eq!(
+                    crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+                    legacy
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn consumed_delivery_launched_receipt_replay_converges_stale_volatile_state() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
         let prefs_path = temp.path().join("monitor.json");
         let window_id = "tab-1::agent-42";
-        let mut monitor = monitor_with_launch("claim-old", window_id);
-        let mut stale_volatile = monitor.clone();
-        let source = IssueMonitorAgentFailureSource::Bound {
-            issue_number: 42,
-            identity: monitor.launch_identity(42),
+        let prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            pending_launch_deliveries: vec![serde_json::from_value(serde_json::json!({
+                "delivery_id": "delivery-42", "issue_number": 42,
+                "branch_name": "work/issue-42", "linked_issue_kind": "issue",
+                "claim_id": "claim-42", "created_at": "2000-01-01T00:00:00Z",
+                "materialized_window_id": window_id,
+                "workspace_durable_window_id": window_id,
+            }))
+            .unwrap()],
+            ..crate::IssueMonitorPrefs::default()
         };
-        let accepted = AcceptedIssueMonitorControl::new(IssueMonitorControl::AgentFailed {
-            issue_number: Some(42),
-            window_id: window_id.to_string(),
-            message: "active writer".to_string(),
-            failure: Some(crate::IssueMonitorFailure::ResumeWriterConflict {
-                holder_window_id: None,
-            }),
-            source: Some(source),
+        let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
+        let mut stale = monitor.clone();
+        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        let mut accepted = AcceptedIssueMonitorControl::new(IssueMonitorControl::Launched {
+            issue_number: 42,
+            window_id: window_id.into(),
+            delivery_id: Some("delivery-42".into()),
         });
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed source");
-
+        accepted.processed_at = "2000-01-01T00:00:00.123456789Z".into();
+        let processed_at = accepted.processed_at.clone();
         let first = try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
-            accepted.clone(),
+            &mut accepted.clone(),
         );
-        assert!(matches!(first, IssueMonitorControlCommit::Committed { .. }));
-        assert!(
-            !monitor.launch_identity(42).active,
-            "the first failure consumes its source"
-        );
+        assert!(matches!(
+            first,
+            IssueMonitorControlCommit::Committed {
+                should_scan: true,
+                ..
+            }
+        ));
         let committed = monitor.prefs();
+        assert!(committed.pending_launch_deliveries.is_empty());
+        assert_eq!(committed.launched_issues.len(), 1);
         let replay = try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
-            &mut stale_volatile,
-            accepted,
+            &mut stale,
+            &mut accepted,
         );
         assert_eq!(
             replay, first,
-            "a durable receipt remains committed after consuming its source"
+            "the same receipt preserves its committed outcome"
         );
-        assert_eq!(stale_volatile.prefs(), committed);
+        assert_eq!(stale.prefs(), committed);
         assert_eq!(
             crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
             committed
         );
+        assert_eq!(
+            committed.launch_confirmations[&42].confirmed_at,
+            processed_at
+        );
+        assert_eq!(
+            monitor
+                .autonomous_record(42)
+                .unwrap()
+                .last_heartbeat
+                .as_deref(),
+            Some(processed_at.as_str())
+        );
+    }
+
+    #[test]
+    fn off_receipt_replay_clears_stale_launch_tracking_without_masking_mixed_intent() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        for config_set in [true, false] {
+            let temp = TempDir::new().unwrap();
+            let _home = ScopedGwtHome::set(temp.path());
+            let _clock = ScopedOperationClock::set(Instant::now());
+            let path = temp.path().join("monitor.json");
+            let window = "tab-1::agent-42";
+            let prefs = crate::IssueMonitorPrefs {
+                enabled: true,
+                launching_issues: vec![crate::IssueMonitorLaunchingIssue {
+                    issue_number: 42,
+                    claimed_at: Some("2000-01-01T00:00:00Z".into()),
+                }],
+                pending_launch_deliveries: vec![serde_json::from_value(serde_json::json!({
+                    "delivery_id":"delivery-42", "issue_number":42,
+                    "branch_name":"work/issue-42", "linked_issue_kind":"issue",
+                    "claim_id":"claim-42", "claim_owner":"owner/session-42",
+                    "created_at":"2000-01-01T00:00:00Z",
+                    "materializer_id":"materializer-42", "materializer_pid":std::process::id(),
+                    "materializer_window_id":window, "materialized_window_id":window,
+                }))
+                .unwrap()],
+                ..crate::IssueMonitorPrefs::default()
+            };
+            let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            let mut stale = monitor.clone();
+            assert_eq!(monitor.prefs().launching_issues.len(), 1);
+            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            let payload = if config_set {
+                serde_json::json!({"config_set":{"enabled":false,"max_active_agents":4}})
+            } else {
+                serde_json::json!({"enabled":false})
+            };
+            let control =
+                decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
+                    "control",
+                    payload,
+                    std::process::id(),
+                ))
+                .unwrap();
+            let mut accepted = AcceptedIssueMonitorControl::new(control);
+            accepted.processed_at = "2000-01-01T00:00:00Z".into();
+            let first = try_apply_accepted_issue_monitor_control_with_disk_migration(
+                &path,
+                &mut monitor,
+                &mut accepted.clone(),
+            );
+            assert_eq!(
+                first,
+                IssueMonitorControlCommit::Committed {
+                    should_scan: true,
+                    authority_changed: true,
+                }
+            );
+            let committed = monitor.prefs();
+            assert!(!committed.enabled);
+            assert!(committed.launching_issues.is_empty());
+            assert!(committed.pending_launch_deliveries.is_empty());
+            assert_eq!(committed.effect_authority_epoch, 1);
+            assert_eq!(
+                committed.last_control_receipt.as_ref().unwrap().control_id,
+                accepted.control_id
+            );
+            let bytes = std::fs::read(&path).unwrap();
+            if config_set {
+                let mut divergent = accepted.clone();
+                if let IssueMonitorControl::ConfigSet {
+                    max_active_agents, ..
+                } = &mut divergent.control
+                {
+                    *max_active_agents = Some(5);
+                }
+                assert_eq!(
+                    try_apply_accepted_issue_monitor_control_with_disk_migration(
+                        &path,
+                        &mut stale.clone(),
+                        &mut divergent,
+                    ),
+                    IssueMonitorControlCommit::RetryableFailure
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            }
+            let replay = try_apply_accepted_issue_monitor_control_with_disk_migration(
+                &path,
+                &mut stale,
+                &mut accepted,
+            );
+            assert_eq!(
+                replay, first,
+                "same OFF receipt must converge: config_set={config_set}"
+            );
+            assert_eq!(stale.prefs(), committed);
+            assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), committed);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn terminal_delivery_receipt_replays_a_source_first_seen_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let _clock = ScopedOperationClock::set(Instant::now());
+        let path = temp.path().join("monitor.json");
+        let mut monitor = test_monitor_with_prefs(
+            crate::IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs {
+                enabled: true,
+                ..crate::IssueMonitorPrefs::default()
+            },
+        );
+        let mut stale = monitor.clone();
+        let canonical = monitor_with_launch("claim-42", "tab-1::agent-42");
+        crate::save_issue_monitor_prefs(&path, &canonical.prefs()).unwrap();
+        let mut accepted =
+            AcceptedIssueMonitorControl::new(IssueMonitorControl::TerminalDelivered {
+                target: crate::IssueMonitorStopTarget {
+                    issue_number: 42,
+                    claim_id: Some("claim-42".into()),
+                    delivery_id: None,
+                    window_id: Some("tab-1::agent-42".into()),
+                },
+            });
+        let first = try_apply_accepted_issue_monitor_control_with_disk_migration(
+            &path,
+            &mut monitor,
+            &mut accepted,
+        );
+        assert!(matches!(
+            first,
+            IssueMonitorControlCommit::Committed {
+                should_scan: true,
+                ..
+            }
+        ));
+        let committed = monitor.prefs();
+        assert!(committed.launched_issues.is_empty());
+        assert!(committed.launching_issues.is_empty());
+        assert_eq!(monitor.attempt_count(42), 0);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut divergent = accepted.clone();
+        if let IssueMonitorControl::TerminalDelivered { target } = &mut divergent.control {
+            target.claim_id = Some("different-claim".into());
+        }
+        assert_eq!(
+            try_apply_accepted_issue_monitor_control_with_disk_migration(
+                &path,
+                &mut stale.clone(),
+                &mut divergent,
+            ),
+            IssueMonitorControlCommit::RetryableFailure
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut successor = monitor_with_launch("successor-claim", "tab-1::agent-42");
+        let successor_identity = successor.launch_identity(42);
+        assert_eq!(
+            try_apply_accepted_issue_monitor_control_with_disk_migration(
+                &path,
+                &mut successor,
+                &mut accepted.clone(),
+            ),
+            IssueMonitorControlCommit::RetryableFailure,
+            "historical success cannot replace a newer volatile source"
+        );
+        assert_eq!(successor.launch_identity(42), successor_identity);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let replay = try_apply_accepted_issue_monitor_control_with_disk_migration(
+            &path,
+            &mut stale,
+            &mut accepted,
+        );
+        assert_eq!(
+            replay, first,
+            "a source learned under the first prefs lock must remain replayable"
+        );
+        assert_eq!(stale.prefs(), committed);
+        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), committed);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn quota_clear_receipt_preserves_the_reset_first_seen_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let _clock = ScopedOperationClock::set(Instant::now());
+        let path = temp.path().join("monitor.json");
+        let mut monitor = test_monitor_with_prefs(
+            crate::IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs {
+                enabled: true,
+                ..crate::IssueMonitorPrefs::default()
+            },
+        );
+        let mut stale = monitor.clone();
+        let reset_at = "2030-01-01T00:00:00Z";
+        let mut canonical = monitor.prefs();
+        canonical
+            .provider_quota_holds
+            .insert("codex".into(), reset_at.into());
+        crate::save_issue_monitor_prefs(&path, &canonical).unwrap();
+        let mut accepted = AcceptedIssueMonitorControl::new(IssueMonitorControl::QuotaHoldClear {
+            provider: "codex".into(),
+            reason: "quota reset".into(),
+            released_at: "2026-11-01T00:00:00Z".into(),
+        });
+        let first = try_apply_accepted_issue_monitor_control_with_disk_migration(
+            &path,
+            &mut monitor,
+            &mut accepted,
+        );
+        assert!(matches!(
+            first,
+            IssueMonitorControlCommit::Committed {
+                should_scan: true,
+                ..
+            }
+        ));
+        let committed = monitor.prefs();
+        assert!(committed.provider_quota_holds.is_empty());
+        assert_eq!(
+            committed.provider_quota_hold_releases["codex"]
+                .released_reset_at
+                .as_deref(),
+            Some(reset_at)
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        let mut divergent = accepted.clone();
+        if let IssueMonitorControl::QuotaHoldClear { reason, .. } = &mut divergent.control {
+            *reason = "different release".into();
+        }
+        assert_eq!(
+            try_apply_accepted_issue_monitor_control_with_disk_migration(
+                &path,
+                &mut stale.clone(),
+                &mut divergent,
+            ),
+            IssueMonitorControlCommit::RetryableFailure
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let replay = try_apply_accepted_issue_monitor_control_with_disk_migration(
+            &path,
+            &mut stale,
+            &mut accepted,
+        );
+        assert_eq!(
+            replay, first,
+            "receipt replay must retain its released reset provenance"
+        );
+        assert_eq!(stale.prefs(), committed);
+        assert_eq!(crate::load_issue_monitor_prefs(&path).unwrap(), committed);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]
@@ -10595,7 +12585,7 @@ mod authority_recovery_contract_tests {
     use super::test_monitor_with_prefs;
     use std::fs;
 
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
 
     #[test]
@@ -10606,7 +12596,8 @@ mod authority_recovery_contract_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         let repo = fs::canonicalize(repo).expect("canonical repo");
@@ -10692,7 +12683,7 @@ mod authority_recovery_contract_tests {
 #[test]
 fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownership() {
     use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
     let _env_lock = crate::env_test_lock()
         .lock()
@@ -10701,8 +12692,8 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
     let temp = TempDir::new().unwrap();
     let _home = ScopedGwtHome::set(temp.path().join("home"));
     let _session_env = [
-        ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-        ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
     ];
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -10754,7 +12745,7 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
     crate::save_issue_monitor_prefs(&prefs_path, &initial).unwrap();
     let mut canonical = test_monitor_with_prefs(Default::default(), initial);
     let mut scanned = canonical.clone();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     scanned.record_window_snapshot(crate::IssueMonitorWindowSnapshot {
         project_tab_id: "tab-1".into(),
         observed_at: now.clone(),
@@ -10827,7 +12818,7 @@ mod scan_failure_contract_tests {
         );
         let start = std::time::Instant::now();
         let _clock = ScopedOperationClock::set(start);
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let prefs_path = home.path().join("issue-monitor.json");
         let mut monitor = super::test_monitor(crate::IssueMonitorConfig {
             enabled: true,
@@ -10849,7 +12840,7 @@ mod scan_failure_contract_tests {
         });
         assert!(monitor.apply_confirmed_claim(7016, "claim", "host/session", "effect", &now));
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
-        let accepted = super::AcceptedIssueMonitorControl::new(
+        let mut accepted = super::AcceptedIssueMonitorControl::new(
             super::IssueMonitorControl::ClaimLaunchDelivery {
                 issue_number: 7016,
                 delivery_id: "launch:effect".into(),
@@ -10877,7 +12868,7 @@ mod scan_failure_contract_tests {
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 &mut monitor,
-                accepted.clone(),
+                &mut accepted.clone(),
             ),
             super::IssueMonitorControlCommit::Committed { .. }
         ));
@@ -10898,7 +12889,7 @@ mod scan_failure_contract_tests {
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 &mut monitor,
-                accepted,
+                &mut accepted,
             ),
             super::IssueMonitorControlCommit::Committed { .. }
         ));
@@ -10910,7 +12901,7 @@ mod scan_failure_contract_tests {
         use gwt_core::operation_deadline::{
             self, ScopedNamedLockContentionObserver, ScopedOperationClock,
         };
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::ScopedGwtHome;
 
         let _env = crate::env_test_lock()
             .lock()
@@ -10928,7 +12919,7 @@ mod scan_failure_contract_tests {
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
         let machine_path = crate::machine_agent_settings::path();
         let marker = machine_path.with_extension("parent-sync-fail-once");
-        let _fault = ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &machine_path,
         );
@@ -10937,7 +12928,7 @@ mod scan_failure_contract_tests {
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 &mut monitor,
-                super::AcceptedIssueMonitorControl::new(
+                &mut super::AcceptedIssueMonitorControl::new(
                     super::IssueMonitorControl::MaxActiveAgents(Some(2)),
                 ),
             ),
@@ -10979,7 +12970,7 @@ mod scan_failure_contract_tests {
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 &mut monitor,
-                super::AcceptedIssueMonitorControl::new(
+                &mut super::AcceptedIssueMonitorControl::new(
                     super::IssueMonitorControl::MaxActiveAgents(Some(3)),
                 ),
             ),
@@ -11225,7 +13216,7 @@ mod scan_failure_contract_tests {
         use crate::issue_monitor_worker::IssueMonitorScanStage::*;
         let temp = tempfile::tempdir().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let since = chrono::DateTime::from_timestamp(0, 0).unwrap();
+        let since = gwt_core::timestamp::UtcTimestamp::UNIX_EPOCH;
         for stage in [
             RemoteResolution,
             CandidateLoad,
@@ -11374,7 +13365,7 @@ mod tests {
         RuntimeTarget, DAEMON_PROTOCOL_VERSION,
     };
     use gwt_core::operation_deadline::ScopedOperationClock;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use tempfile::TempDir;
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -11391,6 +13382,121 @@ mod tests {
         spawn_issue_monitor_worker_with_config_and_timeout, spawn_server, BroadcastHub,
         ConnectionGuard, DaemonShutdown, IssueMonitorControl, IssueMonitorScanConcurrencyProbe,
     };
+
+    #[tokio::test]
+    async fn issue7619_sigterm_exits_after_exact_retirement_is_exhausted() {
+        const READY_ENV: &str = "GWT_TEST_ISSUE_7619_SIGTERM_READY";
+        if let Some(ready) = std::env::var_os(READY_ENV) {
+            use crate::project_runtime::{client::ProjectRuntimeClient, events::OwnerCommand};
+
+            let ready = PathBuf::from(ready);
+            let root = ready.parent().unwrap();
+            let _home = ScopedGwtHome::set(root.join("home"));
+            let repo = root.join("repo");
+            fs::create_dir(&repo).unwrap();
+            let scope = RuntimeScope::from_project_root(&repo, RuntimeTarget::Host).unwrap();
+            let socket_path = root.join("daemon.sock");
+            let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
+            let endpoint = DaemonEndpoint::new(
+                scope,
+                std::process::id(),
+                socket_path.display().to_string(),
+                uuid::Uuid::new_v4().to_string(),
+                env!("CARGO_PKG_VERSION").into(),
+            );
+            let _budget = pin_prefs_hang_guard();
+            let lease = super::acquire_daemon_startup_lease(&endpoint.scope).unwrap();
+            let bound = super::bind_daemon(&endpoint, &socket_path, &endpoint_path, lease).unwrap();
+            bound
+                .project_transport
+                .owner
+                .test_retain_exhausted_retirement()
+                .await
+                .unwrap();
+            let client = ProjectRuntimeClient::new(&bound.endpoint).unwrap();
+            let shutdown = Arc::new(DaemonShutdown::new());
+            super::spawn_signal_watcher(Arc::clone(&shutdown));
+            let server = tokio::spawn(super::run_bound_server(
+                endpoint,
+                endpoint_path,
+                BroadcastHub::new(),
+                shutdown,
+                crate::IssueMonitorConfig::default(),
+                HANG_GUARD,
+                bound,
+                super::IssueMonitorWorkerTestHooks::default(),
+            ));
+            let health = client.command(OwnerCommand::Health).await.unwrap();
+            assert_eq!(health["reconciliation_needs_human"], true);
+            // Query the real watcher registration before inviting SIGTERM.
+            loop {
+                let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+                // SAFETY: a null new action queries SIGTERM into this valid output buffer.
+                let handler = unsafe {
+                    assert_eq!(
+                        libc::sigaction(libc::SIGTERM, std::ptr::null(), action.as_mut_ptr()),
+                        0
+                    );
+                    action.assume_init().sa_sigaction
+                };
+                if handler != libc::SIG_DFL && handler != libc::SIG_IGN {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            fs::write(ready, b"ready").unwrap();
+            assert_eq!(server.await.unwrap().unwrap(), 0);
+            return;
+        }
+
+        let temp = gwt_core::test_support::socket_tempdir().unwrap();
+        let ready = temp.path().join("ready");
+        let home = temp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let mut command = gwt_core::process::hidden_command(std::env::current_exe().unwrap());
+        gwt_core::process::scrub_git_env(&mut command);
+        let mut child = tokio::process::Command::from(command)
+            .args([
+                "--exact",
+                "cli::daemon::server::tests::issue7619_sigterm_exits_after_exact_retirement_is_exhausted",
+                "--nocapture",
+            ])
+            .env(READY_ENV, &ready)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("GWT_SESSION_ID")
+            .env_remove("GWT_PROJECT_ROOT")
+            .env_remove("GWT_REPO_HASH")
+            .env_remove("GWT_WORKTREE_HASH")
+            .env_remove("GWT_RUNTIME_DIR")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        // test-hygiene: allow-wall-clock-deadline The readiness marker observes actual exhausted shutdown state and signal registration.
+        tokio::time::timeout(HANG_GUARD, async {
+            while !ready.exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "fixture exited before readiness"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("SIGTERM fixture did not report ready");
+        let pid = child.id().unwrap();
+        // SAFETY: the PID is from the isolated child, which has not been reaped.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) }, 0);
+        // test-hygiene: allow-wall-clock-deadline Bounds the real shutdown after the exhausted target and watcher are both observed.
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+        if status.is_err() {
+            child.kill().await.unwrap();
+        }
+        assert!(status
+            .expect("daemon did not exit on SIGTERM")
+            .unwrap()
+            .success());
+    }
 
     /// SPEC #4778 AC-1: these cases exercise frame shape, not PM authority, so
     /// they decode with no registry reachable — the strictest of the two paths.
@@ -11449,10 +13555,9 @@ mod tests {
             );
         });
 
-        assert_eq!(
-            rx.recv_timeout(HANG_GUARD).ok(),
-            Some(true),
-            "duplicate start must promptly refuse to serve a live socket"
+        assert!(
+            gwt_core::test_support::recv_event(&rx, "duplicate start result"),
+            "duplicate start must refuse to serve a live socket"
         );
         assert!(
             socket_path.exists(),
@@ -11491,35 +13596,35 @@ mod tests {
         let task = tokio::spawn(super::heal_endpoint_descriptor_loop(
             Arc::new(endpoint.clone()),
             endpoint_path.clone(),
+            // test-hygiene: allow-short-duration Heal period the loop under test consumes; the restored descriptor decides.
             Duration::from_millis(20),
             Arc::clone(&shutdown),
             projection,
         ));
 
         fs::remove_file(&endpoint_path).expect("simulate descriptor loss");
-        let restored = tokio::time::timeout(HANG_GUARD, async {
-            loop {
-                if let Ok(payload) = fs::read(&endpoint_path) {
-                    if let Ok(candidate) = serde_json::from_slice::<DaemonEndpoint>(&payload) {
-                        if candidate.pid == endpoint.pid
-                            && candidate.auth_token == endpoint.auth_token
-                            && candidate.bind == endpoint.bind
-                        {
-                            break candidate;
-                        }
+        // The heal loop keeps running until shutdown below, so the restored
+        // descriptor is awaited itself; a loop that never heals is reported
+        // by the per-test timeout.
+        let restored = loop {
+            if let Ok(payload) = fs::read(&endpoint_path) {
+                if let Ok(candidate) = serde_json::from_slice::<DaemonEndpoint>(&payload) {
+                    if candidate.pid == endpoint.pid
+                        && candidate.auth_token == endpoint.auth_token
+                        && candidate.bind == endpoint.bind
+                    {
+                        break candidate;
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        })
-        .await
-        .expect("self-heal must restore a usable endpoint descriptor");
+            tokio::time::sleep(POLL).await;
+        };
         assert_eq!(restored.pid, endpoint.pid);
         assert_eq!(restored.auth_token, endpoint.auth_token);
         assert_eq!(restored.bind, endpoint.bind);
 
         shutdown.request();
-        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = task.await;
     }
 
     #[test]
@@ -11621,15 +13726,15 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only");
-        let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-        let _rest = ScopedEnvVar::set("GWT_OWNER_GITHUB_REST_BASE", "https://example.invalid");
+        let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only");
+        let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+        let _rest = ScopedEnvOverride::set("GWT_OWNER_GITHUB_REST_BASE", "https://example.invalid");
         let _graphql =
-            ScopedEnvVar::set("GWT_OWNER_GITHUB_GRAPHQL_URL", "http://127.0.0.1:1/graphql");
-        let _owner_token = ScopedEnvVar::set("GWT_OWNER_GITHUB_TOKEN", "fixture-only");
+            ScopedEnvOverride::set("GWT_OWNER_GITHUB_GRAPHQL_URL", "http://127.0.0.1:1/graphql");
+        let _owner_token = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TOKEN", "fixture-only");
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
         init_git_repo(temp.path());
         git_remote_add_origin(temp.path(), "https://github.com/fixture/queue.git");
         let error = super::issue_monitor_http_client(&sample_scope(&temp))
@@ -11663,11 +13768,11 @@ mod tests {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only-token");
-        let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-        let _rest = ScopedEnvVar::unset("GWT_OWNER_GITHUB_REST_BASE");
-        let _graphql = ScopedEnvVar::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
-        let _owner_token = ScopedEnvVar::unset("GWT_OWNER_GITHUB_TOKEN");
+        let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only-token");
+        let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+        let _rest = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_REST_BASE");
+        let _graphql = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
+        let _owner_token = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_TOKEN");
         let temp = TempDir::new().expect("repo");
         init_git_repo(temp.path());
         git_remote_add_origin(temp.path(), "https://github.com/fixture/repo.git");
@@ -11872,6 +13977,30 @@ if [ "$GWT_FAKE_GH_MODE" = "merge_readback_hang" ] && [ "$merged_pulls_query" = 
   sleep 30
   exit 0
 fi
+if [ "$GWT_FAKE_GH_MODE" = "candidate_reconciliation_slow" ]; then
+  # Issue #8651: one queued Issue whose revision the test may advance.
+  rev="${GWT_FAKE_GH_REVISION:-2026-08-15T00:00:00Z}"
+  case "$*" in
+    *"issue list"* | *"/issues?"*"&page=1 --include")
+      printf '%s%s%s\n' '[{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"' "$rev" '"}]'
+      exit 0
+      ;;
+  esac
+  printf '%s\n' '[]'
+  exit 0
+fi
+if [ "$GWT_FAKE_GH_MODE" = "working_set" ]; then
+  # Issue #8651: the working-set reader reads queued Issues by number.
+  printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
+  case "$1 $2" in
+    "issue view")
+      printf '{"number":%s,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","updatedAt":"2026-12-16T00:00:00Z","author":{"login":"author"},"comments":[]}\n' "$3"
+      exit 0
+      ;;
+  esac
+  printf '%s\n' 'unexpected working-set read' >&2
+  exit 1
+fi
 if [ "$GWT_FAKE_GH_MODE" = "merge_fail" ] || [ "$GWT_FAKE_GH_MODE" = "merge_readback_hang" ]; then
   case "$*" in
     *"issue list"* | *"/issues?"*"&page=1 --include")
@@ -11956,6 +14085,15 @@ if [ "$GWT_FAKE_GH_MODE" = "claim_probe_rate_limited" ]; then
       ;;
   esac
 fi
+# Issue #8630: queue membership now runs the admission checks for these fixtures.
+case "$GWT_FAKE_GH_MODE" in
+  open_pr_inventory | open_pr_readback_hang | terminal_hold_merged | terminal_hold_closed | terminal_hold_other_unknown | partial_hold_timeline)
+    case "$*" in
+      *"/branches/"*"/protection"*)
+        printf '%s\n' '{"required_status_checks":{"contexts":["build"]},"restrictions":null,"allow_force_pushes":{"enabled":false}}'
+        exit 0 ;;
+    esac ;;
+esac
 if [ "$GWT_FAKE_GH_MODE" = "open_pr_inventory" ]; then
   # Issue #3963: every gh call is journaled so a test can prove the open-PR
   # readback is ONE inventory call per scan, not one call per candidate branch.
@@ -12019,7 +14157,7 @@ case "$GWT_FAKE_GH_MODE" in
         printf '%s\n' '{"data":{"repository":{"i43":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next-page"}}},"i44":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
         exit 0 ;;
     esac
-    printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
+    printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"## Acceptance Criteria\n- [ ] AC-1: ready","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
     exit 0
     ;;
 esac
@@ -12032,7 +14170,7 @@ if [ "$GWT_FAKE_GH_MODE" = "open_pr_readback_hang" ]; then
       exit 0
       ;;
   esac
-  printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
+  printf '%s\n' '[{"number":43,"title":"In-flight issue","body":"In-flight body","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"},{"number":44,"title":"Queued issue","body":"## Acceptance Criteria\n- [ ] AC-1: ready","labels":[{"name":"bug"}],"state":"OPEN","url":"https://example.test/issues/44","updatedAt":"2026-08-15T00:00:00Z"}]'
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "issue_list_fail" ]; then
@@ -12061,11 +14199,11 @@ if [ "$GWT_FAKE_GH_MODE" = "branch_protection_fail" ]; then
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "claim_probe_fail" ] || [ "$GWT_FAKE_GH_MODE" = "claim_probe_rate_limited" ]; then
-  printf '%s\n' '[{"number":43,"title":"Live SPEC","body":"Live body","labels":[{"name":"auto-improve"},{"name":"gwt-spec"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}]'
+  printf '%s\n' '[{"number":43,"title":"Live SPEC","body":"<!-- gwt-spec id=43 version=1 -->\nLive body","labels":[{"name":"auto-improve"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}]'
   exit 0
 fi
 if [ "$GWT_FAKE_GH_MODE" = "claim_probe_timeout" ]; then
-  printf '%s' '[{"number":43,"title":"Live SPEC","body":"Live body","labels":[{"name":"auto-improve"},{"name":"gwt-spec"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}'
+  printf '%s' '[{"number":43,"title":"Live SPEC","body":"<!-- gwt-spec id=43 version=1 -->\nLive body","labels":[{"name":"auto-improve"}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"2026-08-15T00:00:00Z"}'
   number=44
   while [ "$number" -le 243 ]; do
     printf ',{"number":%s,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","updatedAt":"2026-08-15T00:00:00Z"}' "$number"
@@ -12122,12 +14260,12 @@ exit 0
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod slow git shim");
     }
 
-    fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvVar {
+    fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvOverride {
         let mut paths = vec![fake_gh.parent().expect("fake gh parent").to_path_buf()];
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        ScopedEnvVar::set("PATH", std::env::join_paths(paths).expect("join PATH"))
+        ScopedEnvOverride::set("PATH", std::env::join_paths(paths).expect("join PATH"))
     }
 
     /// The single budget for every wait in this module whose outcome must be
@@ -12150,6 +14288,12 @@ exit 0
     /// daemon itself consumes (a poll interval, an operation timeout, a budget a
     /// test deliberately exhausts).
     const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    /// How often a fixture re-reads a condition that has no notification: a
+    /// file another process writes, a pid's liveness, durable prefs. The loop
+    /// around it carries its own hang bound; no verdict depends on this value.
+    // test-hygiene: allow-short-duration Polling interval inside hang-guard loops; the observed condition decides.
+    const POLL: Duration = Duration::from_millis(10);
 
     /// Issue #4096: commit an executor result the way every effect-commit test
     /// must. Each test owns its `prefs_path`, but the production 250 ms prefs
@@ -12193,11 +14337,13 @@ exit 0
     fn apply_accepted_control_for_test(
         prefs_path: &Path,
         monitor: &mut crate::IssueMonitorState,
-        control: super::AcceptedIssueMonitorControl,
+        mut control: super::AcceptedIssueMonitorControl,
     ) -> super::IssueMonitorControlCommit {
         let _clock = ScopedOperationClock::set(Instant::now());
         let commit = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
-            prefs_path, monitor, control,
+            prefs_path,
+            monitor,
+            &mut control,
         );
         assert!(
             commit != super::IssueMonitorControlCommit::RetryableFailure,
@@ -12225,27 +14371,27 @@ exit 0
         what: &str,
         mut attempt: impl FnMut() -> std::io::Result<T>,
     ) -> T {
-        let started = Instant::now();
         loop {
             match attempt() {
                 Ok(value) => return value,
+                // The refusal clears when the forked child execs, so it is
+                // waited out with no bound of its own: a writer that outlives
+                // a fork window is a leak, and the per-test timeout reports it.
                 Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    assert!(
-                        started.elapsed() < HANG_GUARD,
-                        "{what}: still refused as busy after {HANG_GUARD:?}; \
-                         a writer that outlives a fork window is a leak, not a race"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(POLL);
                 }
                 Err(error) => panic!("{what}: {error}"),
             }
         }
     }
 
+    /// Wait for a marker file that a fake `gh` or a daemon effect in another
+    /// process creates. No notification exists for it, so it is re-read.
     async fn wait_for_path(path: &Path) -> bool {
+        // test-hygiene: allow-wall-clock-deadline No event exists for a file another process creates. Callers hold a scan or an effect blocked while they wait and report this result with their diagnostics; a regression would otherwise wait for the release that follows.
         tokio::time::timeout(HANG_GUARD, async {
             while !path.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -12312,13 +14458,14 @@ exit 0
                         format!("read active owner root {}: {error}", active_root.display());
                 }
             }
+            // test-hygiene: allow-wall-clock-deadline No event exists for an owner marker another process renames into place. The fake gh stays blocked until the caller releases it, so only a bound turns a missing owner into the recorded last observation.
             if started.elapsed() >= HANG_GUARD {
                 return Err(format!(
                     "fake gh did not publish a live owner within {HANG_GUARD:?}; \
                      last observation: {last_observation}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -12461,7 +14608,6 @@ exit 0
         /// `block` mode never removes the ready marker before it is released,
         /// and a child that exited will not publish anything later.
         async fn wait_until_ready(&mut self) {
-            let started = Instant::now();
             while !self.markers.ready.exists() {
                 if let Some(status) = self.child.try_wait().expect("poll blocking fake gh") {
                     self.reaped = true;
@@ -12472,13 +14618,7 @@ exit 0
                     );
                     return;
                 }
-                assert!(
-                    started.elapsed() < HANG_GUARD,
-                    "{} fake gh is still running after {HANG_GUARD:?} \
-                     without publishing its markers",
-                    self.markers.name
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         }
 
@@ -12688,7 +14828,6 @@ exit 0
     /// Wait until `pid` is an unreaped zombie. Only the caller reaps it, so the
     /// state is terminal once reached and load can only delay this wait.
     async fn wait_until_zombie(pid: u32) {
-        let started = Instant::now();
         loop {
             let output = gwt_core::process::hidden_command("ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -12700,11 +14839,7 @@ exit 0
             {
                 return;
             }
-            assert!(
-                started.elapsed() < HANG_GUARD,
-                "killed fake gh must remain unreaped for the test"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -12725,10 +14860,9 @@ exit 0
     /// interruption used to end it too, and each one reported a state that was
     /// already published as one that never arrived.
     ///
-    /// The one that actually fired is lag. The worker republishes its whole
-    /// projection on every control retry - one every
-    /// `ISSUE_MONITOR_AUTHORITY_RETRY_DELAY` while a contended prefs lock keeps
-    /// the barrier up - and `BroadcastHub` retains only
+    /// The one that actually fired is lag. The worker republishes its
+    /// projection on control retries while a contended prefs lock keeps the
+    /// barrier up, and `BroadcastHub` retains only
     /// `DEFAULT_CHANNEL_CAPACITY` frames. A caller that waits on a process
     /// marker or a receipt in between falls that far behind on any host slow
     /// enough to keep the barrier up for a few seconds, and the lag it is then
@@ -12773,6 +14907,35 @@ exit 0
         .await
         .ok()
         .flatten()
+    }
+
+    /// A monitor at rest produces the same inbox on every tick; it is
+    /// published once and again for a receiver that subscribed afterwards.
+    #[tokio::test]
+    async fn an_unchanged_inbox_is_published_once_until_a_receiver_subscribes() {
+        let project = TempDir::new().expect("project tempdir");
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
+            .expect("worker scope");
+        let project_store =
+            crate::runtime_daemon_events::ProjectStoreIdentity::from_runtime_scope(&scope);
+        let hub = BroadcastHub::new();
+        let mut first = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        let mut monitor = test_monitor(crate::IssueMonitorConfig::default());
+        let events = |receiver: &mut tokio::sync::broadcast::Receiver<DaemonFrame>| {
+            let mut events = Vec::new();
+            while let Ok(DaemonFrame::Event { payload, .. }) = receiver.try_recv() {
+                events.push(payload["event"].as_str().unwrap_or_default().to_owned());
+            }
+            events
+        };
+
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        assert_eq!(events(&mut first), ["status", "inbox", "status"]);
+
+        let mut late = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        assert_eq!(events(&mut late), ["status", "inbox"]);
     }
 
     /// Issue #3921: the retry barrier publishes faster than a waiting test
@@ -12829,6 +14992,7 @@ exit 0
     #[test]
     fn issue_monitor_publish_attaches_actual_project_store_and_matches_agent_status() {
         let project = TempDir::new().expect("project tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(project.path().join("home"));
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("worker scope");
         let project_store =
@@ -12893,6 +15057,10 @@ exit 0
         assert_eq!(status.max_active_agents, fresh_status.max_active);
         assert_eq!(status.queue_len, fresh_status.queue.len());
         assert_eq!(status.active_count, fresh_status.active_launches.len());
+        let gui = serde_json::to_value(&status).unwrap();
+        let agent = serde_json::to_value(&fresh_status).unwrap();
+        assert!(gui["verification_capacity"].is_object());
+        assert_eq!(gui["verification_capacity"], agent["verification_capacity"]);
     }
 
     /// Issue #7087 AC-2: a live GUI window lease with no materializer lease
@@ -12954,7 +15122,9 @@ exit 0
             reviewed_sha: "reviewed-sha".to_string(),
             required_criteria: vec!["AS-PM-SUBSCRIBE-OBSERVER-001".to_string()],
             diff: "review diff".to_string(),
+            merged_evidence: None,
             linked_issue_kind: crate::LinkedIssueKind::Issue,
+            slice: None,
         });
         monitor.set_autonomous_mode(true);
         monitor.escalate_to_needs_human(
@@ -13123,9 +15293,13 @@ exit 0
         // like from the daemon's side.
         drop(client);
 
+        // The workload ends by itself after 120 seconds, so an unbounded wait
+        // would pass without any reclamation. The bound is the verdict.
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the daemon reclaims the workload long before its own 120 second lifetime ends.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        // test-hygiene: allow-wall-clock-deadline Reads the reclamation bound declared above.
         while alive(accepted.pid) && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(POLL).await;
         }
         assert!(
             !alive(accepted.pid),
@@ -13300,13 +15474,10 @@ exit 0
         );
 
         drop(materializer);
-        tokio::time::timeout(HANG_GUARD, async {
-            while hub.issue_monitor_materializer_connected() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("materializer lease released after EOF");
+        // The connection task releases the lease when it reads EOF.
+        while hub.issue_monitor_materializer_connected() {
+            tokio::task::yield_now().await;
+        }
         assert!(
             !hub.issue_monitor_materializer_connected(),
             "observer connections must not keep the materializer lease alive"
@@ -13367,6 +15538,7 @@ exit 0
         monitor: &mut crate::IssueMonitorState,
         payload: serde_json::Value,
     ) -> bool {
+        let receipt_id = payload["ack_receipt_id"].as_str().map(str::to_owned);
         let hub = BroadcastHub::new();
         let mut receiver = hub
             .take_issue_monitor_control_receiver()
@@ -13412,6 +15584,10 @@ exit 0
             Ok(()),
             "successful receipt is the daemon ACK boundary after durable commit"
         );
+        if let Some(id) = receipt_id {
+            assert!(hub.has_issue_monitor_control_receipt(&id));
+            assert!(!hub.has_issue_monitor_control_receipt(&uuid::Uuid::new_v4().to_string()));
+        }
         should_scan
     }
 
@@ -13494,6 +15670,14 @@ exit 0
                 .and_then(|gui| gui.github_budget.take()),
             Some(budget),
         );
+        let capacity = projected.verification_capacity.take();
+        assert_eq!(
+            projected
+                .gui_status
+                .as_mut()
+                .and_then(|gui| gui.verification_capacity.take()),
+            capacity,
+        );
         assert_eq!(projected, monitor.agent_status());
         assert_eq!(projected.max_active, 3);
     }
@@ -13532,6 +15716,7 @@ exit 0
             skip_permissions: false,
             fast_mode: false,
             codex_speed: Default::default(),
+            runtime_inherit: false,
             runtime_target: Default::default(),
             docker_service: None,
             docker_lifecycle_intent: Default::default(),
@@ -13719,7 +15904,7 @@ exit 0
         let control = decode_issue_monitor_control(payload).expect("decode admitted control");
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -13783,7 +15968,7 @@ exit 0
         let retry = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
-            pending_controls
+            &mut pending_controls
                 .front_accepted()
                 .expect("pending exact accepted control")
                 .clone(),
@@ -13818,6 +16003,14 @@ exit 0
                 .as_mut()
                 .and_then(|gui| gui.github_budget.take()),
             Some(budget),
+        );
+        let capacity = projected.verification_capacity.take();
+        assert_eq!(
+            projected
+                .gui_status
+                .as_mut()
+                .and_then(|gui| gui.verification_capacity.take()),
+            capacity,
         );
         // Issue #3633 AC-5: the published projection also carries the
         // scan-cadence check, which `agent_status` deliberately leaves out
@@ -14050,6 +16243,7 @@ exit 0
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed prefs");
         let mut stale = monitor.clone();
         let accepted = super::AcceptedIssueMonitorControl {
+            terminal_delivery_outcome: None,
             wait_subject: None,
             control_id: "processing-time-replay".to_string(),
             // Deliberately different from wall time, without sleeping.
@@ -14079,6 +16273,9 @@ exit 0
             review_attempts(&monitor).not_before.as_deref(),
             Some("2000-01-01T00:01:00Z")
         );
+        let history = monitor.prefs().event_history;
+        assert_eq!(history.len(), 1, "the accepted failure retains its notice");
+        assert_eq!(history[0].recorded_at, "2000-01-01T00:00:00.000000000Z");
         assert!(matches!(
             apply_accepted_control_for_test(&prefs_path, &mut stale, accepted),
             super::IssueMonitorControlCommit::Committed { .. }
@@ -14104,6 +16301,7 @@ exit 0
                 .expect("seed limit prefs");
             let mut stale = monitor.clone();
             let accepted = super::AcceptedIssueMonitorControl {
+                terminal_delivery_outcome: None,
                 wait_subject: None,
                 control_id: format!("{source}-limit-replay"),
                 processed_at: "2000-01-01T00:00:00Z".to_string(),
@@ -14208,6 +16406,7 @@ exit 0
                 &b,
                 &mut other,
                 super::AcceptedIssueMonitorControl {
+                    terminal_delivery_outcome: None,
                     wait_subject: None,
                     control_id: "project-b-shared-limit".into(),
                     processed_at: "2026-10-22T00:01:00Z".into(),
@@ -14291,7 +16490,7 @@ exit 0
             control_id: uuid::Uuid::new_v4().to_string(),
             changed_at: "2026-10-22T00:02:00Z".into(),
         };
-        let fresh = super::AcceptedIssueMonitorControl::new(fresh_control.clone());
+        let mut fresh = super::AcceptedIssueMonitorControl::new(fresh_control.clone());
         assert!(matches!(
             super::apply_or_queue_issue_monitor_control(
                 &hub,
@@ -14316,7 +16515,7 @@ exit 0
         fs::remove_file(crate::machine_agent_settings::path()).unwrap();
         assert_eq!(
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
-                &a, &mut stale, fresh
+                &a, &mut stale, &mut fresh
             ),
             super::IssueMonitorControlCommit::RetryableFailure,
             "a durable project receipt cannot ACK a missing machine policy"
@@ -14371,7 +16570,7 @@ exit 0
         .unwrap();
         let first = super::AcceptedIssueMonitorControl::new(control);
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
-        let _fault = ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             crate::machine_agent_settings::path(),
         );
@@ -14384,7 +16583,7 @@ exit 0
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &a,
                 &mut monitor,
-                first.clone()
+                &mut first.clone()
             ),
             super::IssueMonitorControlCommit::RetryableFailure
         );
@@ -14441,7 +16640,7 @@ exit 0
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &a,
                 &mut monitor,
-                divergent
+                &mut divergent
             ),
             super::IssueMonitorControlCommit::RetryableFailure
         );
@@ -14475,17 +16674,18 @@ exit 0
         monitor.begin_review(42, 99, "abc123");
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed prefs");
         let stale_before_control = monitor.clone();
-        let accepted = super::AcceptedIssueMonitorControl::new(IssueMonitorControl::LaunchFailed {
-            retryable: true,
-            issue_number: 42,
-            message: "review launch failed".to_string(),
-            delivery_id: None,
-            materializer_id: None,
-            failure: None,
-        });
+        let mut accepted =
+            super::AcceptedIssueMonitorControl::new(IssueMonitorControl::LaunchFailed {
+                retryable: true,
+                issue_number: 42,
+                message: "review launch failed".to_string(),
+                delivery_id: None,
+                materializer_id: None,
+                failure: None,
+            });
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -14494,9 +16694,10 @@ exit 0
             super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 &prefs_path,
                 &mut monitor,
-                accepted.clone(),
+                &mut accepted.clone(),
                 Duration::from_secs(30),
                 || {},
+                || panic!("a non-close control must retain its admission timestamp"),
             ),
             super::IssueMonitorControlCommit::RetryableFailure
         );
@@ -14517,9 +16718,10 @@ exit 0
         let retry = super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
             &prefs_path,
             &mut monitor,
-            accepted,
+            &mut accepted,
             Duration::from_secs(30),
             || {},
+            || panic!("receipt replay must not read the current time"),
         );
         assert!(
             matches!(retry, super::IssueMonitorControlCommit::Committed { .. }),
@@ -15281,6 +17483,7 @@ exit 0
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -15294,8 +17497,11 @@ exit 0
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -15397,6 +17603,7 @@ exit 0
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -15410,8 +17617,11 @@ exit 0
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -15421,7 +17631,7 @@ exit 0
         let mut monitor =
             test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial.clone());
         let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[]}"#;
-        let payload = crate::runtime_daemon_events::issue_monitor_payload(
+        let mut payload = crate::runtime_daemon_events::issue_monitor_payload(
             "control",
             serde_json::json!({
                 "review_verdict": {
@@ -15432,6 +17642,7 @@ exit 0
             }),
             std::process::id() + 1,
         );
+        payload["ack_receipt_id"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
 
         assert!(
             commit_issue_monitor_control_with_ack_for_test(&prefs_path, &mut monitor, payload)
@@ -16154,6 +18365,7 @@ exit 0
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed prefs");
         let mut stale_volatile_monitor = monitor.clone();
         let accepted = super::AcceptedIssueMonitorControl {
+            terminal_delivery_outcome: None,
             wait_subject: None,
             control_id: "typed-receipt-replay".to_string(),
             processed_at: "2026-08-13T00:00:00Z".to_string(),
@@ -16242,8 +18454,8 @@ exit 0
         // is only recorded while `resets_at` is still in the future. A literal
         // date silently expires and turns this into a permanent CI failure that
         // blocks every unrelated PR, so derive it from `now` instead.
-        let resets_at = (chrono::Utc::now() + chrono::Duration::days(6))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let resets_at = (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::days(6))
+            .to_rfc3339_seconds();
         let quota_message = format!("Codex usage limit reached — resumes after {resets_at}");
 
         let payload = crate::runtime_daemon_events::issue_monitor_payload(
@@ -16326,12 +18538,10 @@ exit 0
         monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
         assert_eq!(monitor.record_attempt(42), 1, "seed one prior attempt");
 
-        let resets_at = chrono::Utc::now() + chrono::Duration::days(6);
-        let before_reset = (resets_at - chrono::Duration::seconds(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let after_reset = (resets_at + chrono::Duration::seconds(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let resets_at = resets_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let resets_at = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::days(6);
+        let before_reset = (resets_at - time::Duration::seconds(1)).to_rfc3339_seconds();
+        let after_reset = (resets_at + time::Duration::seconds(1)).to_rfc3339_seconds();
+        let resets_at = resets_at.to_rfc3339_seconds();
         let payload = crate::runtime_daemon_events::issue_monitor_payload(
             "control",
             serde_json::json!({
@@ -16369,8 +18579,8 @@ exit 0
         // Issue #4366 AC-4: the hold admits one re-verification launch every
         // interval instead of waiting for reset, so the gate is asserted while
         // the hold is in force and that launch is not yet due.
-        let while_held = (chrono::Utc::now() + chrono::Duration::seconds(60))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let while_held = (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(60))
+            .to_rfc3339_seconds();
         assert!(while_held < before_reset);
         let while_held_result: Result<usize, std::convert::Infallible> = restored
             .try_prepare_claim_effects_with_probe("host/session", &while_held, 1, |_| Ok(false));
@@ -16436,10 +18646,9 @@ exit 0
             .next_launch_request("2026-08-16T00:00:00Z")
             .expect("initial launch request");
         monitor.complete_active_launch(42, "tab-1::agent-42");
-        let resets_at = chrono::Utc::now() + chrono::Duration::days(6);
-        let before_reset = (resets_at - chrono::Duration::seconds(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let resets_at = resets_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let resets_at = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::days(6);
+        let before_reset = (resets_at - time::Duration::seconds(1)).to_rfc3339_seconds();
+        let resets_at = resets_at.to_rfc3339_seconds();
         let payload = crate::runtime_daemon_events::issue_monitor_payload(
             "control",
             serde_json::json!({
@@ -16901,8 +19110,10 @@ exit 0
             .clone();
         assert_eq!(changed["source"], "gui");
         assert_eq!(changed["max_active_agents_override"], 5);
-        chrono::DateTime::parse_from_rfc3339(changed["changed_at"].as_str().expect("change time"))
-            .expect("RFC3339 change time");
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+            changed["changed_at"].as_str().expect("change time"),
+        )
+        .expect("RFC3339 change time");
 
         let should_scan = apply_issue_monitor_control(
             &mut monitor,
@@ -17014,7 +19225,8 @@ exit 0
         let replay = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut recovered,
-            super::AcceptedIssueMonitorControl {
+            &mut super::AcceptedIssueMonitorControl {
+                terminal_delivery_outcome: None,
                 wait_subject: None,
                 control_id: receipt.control_id.clone(),
                 processed_at: "2026-10-25T00:00:00Z".into(),
@@ -17370,7 +19582,7 @@ exit 0
             super::try_apply_accepted_issue_monitor_control_with_disk_migration(
                 &prefs_path,
                 &mut stale.clone(),
-                divergent,
+                &mut divergent,
             ),
             super::IssueMonitorControlCommit::RetryableFailure,
             "a matching receipt ID cannot acknowledge a divergent full snapshot"
@@ -17452,6 +19664,7 @@ exit 0
     #[test]
     fn issue_monitor_config_set_decoder_refuses_missing_or_ignored_guards() {
         for config in [
+            serde_json::json!({"max_active_agents": 257, "expected_config_token": "valid-token"}),
             serde_json::json!({"max_active_agents": 4}),
             serde_json::json!({"max_active_agents": 4, "expected_config_token": null}),
             serde_json::json!({"max_active_agents": 4, "expected_config_token": ""}),
@@ -17493,6 +19706,16 @@ exit 0
                 "a legacy or mixed frame must never discard its guard: {payload}"
             );
         }
+        let mut monitor = test_monitor_with_prefs(
+            crate::IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs::default(),
+        );
+        let before = monitor.prefs();
+        assert!(!apply_issue_monitor_control(
+            &mut monitor,
+            IssueMonitorControl::MaxActiveAgents(Some(257))
+        ));
+        assert_eq!(monitor.prefs(), before);
     }
 
     #[test]
@@ -17641,8 +19864,10 @@ exit 0
             serde_json::to_value(&persisted).expect("prefs json")["max_active_last_change"].clone();
         assert_eq!(change["source"], "json_operation");
         assert_eq!(change["max_active_agents_override"], 4);
-        chrono::DateTime::parse_from_rfc3339(change["changed_at"].as_str().expect("change time"))
-            .expect("RFC3339 change time");
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+            change["changed_at"].as_str().expect("change time"),
+        )
+        .expect("RFC3339 change time");
     }
 
     #[test]
@@ -18011,6 +20236,7 @@ exit 0
                 skip_permissions: false,
                 fast_mode: true,
                 codex_speed: Default::default(),
+                runtime_inherit: false,
                 runtime_target: Default::default(),
                 docker_service: None,
                 docker_lifecycle_intent: Default::default(),
@@ -18333,6 +20559,352 @@ exit 0
         );
     }
 
+    #[test]
+    fn issue_8651_cold_and_ready_candidate_scans_never_read_github() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("create gwt home");
+        let _home = ScopedGwtHome::set(&home);
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let calls = temp.path().join("gh-calls.log");
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_issue_monitor_profile()),
+                ..crate::IssueMonitorPrefs::default()
+            },
+            &[44, 45, 46],
+        );
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo,
+            RuntimeTarget::Host,
+        )
+        .unwrap();
+        let result = super::scan_issue_monitor_with_runtime_reconciliation(
+            scope.clone(),
+            test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs),
+            true,
+            None,
+        );
+        assert!(
+            !calls.exists(),
+            "cold scan called gh: {:?}",
+            fs::read_to_string(&calls)
+        );
+        let scanned = result.expect("absent snapshot defers work without aborting the scan");
+        assert!(!scanned.pending_effects().iter().any(|e| matches!(
+            e.payload,
+            crate::IssueMonitorEffectPayload::AcquireClaim { .. }
+        )));
+
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(&scope.project_root)
+            .unwrap_or_else(|| {
+                crate::issue_cache::issue_cache_root_for_repo_slug("example", "repo")
+            });
+        let mut scanned = scanned;
+        scanned.set_gui_connected(true);
+        crate::issue_cache::seed_launch_snapshot(&root, &scanned.prefs());
+        let ready = super::scan_issue_monitor_with_runtime_reconciliation(
+            scope.clone(),
+            scanned.clone(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !calls.exists(),
+            "ready scan called gh: {:?}",
+            fs::read_to_string(&calls)
+        );
+        assert!(
+            ready.pending_effects().iter().any(|e| matches!(
+                e.payload,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number: 44,
+                    ..
+                }
+            )),
+            "{:?} {:?}",
+            ready.candidate_snapshot,
+            ready.status_view()
+        );
+        let epoch = scanned.effect_authority_epoch();
+        assert!(
+            super::commit_issue_monitor_scan_if_current(
+                &scope.project_root,
+                &prefs_path,
+                &mut scanned,
+                ready,
+                epoch
+            ),
+            "an unchanged snapshot must survive the durable fence"
+        );
+        assert!(scanned.pending_effects().iter().any(|effect| matches!(
+            effect.payload,
+            crate::IssueMonitorEffectPayload::AcquireClaim {
+                issue_number: 44,
+                ..
+            }
+        )));
+        assert!(!calls.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue_8651_released_head_wins_the_last_slot_on_both_paths() {
+        use crate::issue_cache::{
+            load_monitor_working_set, publish_test_set, seed_launch_snapshot,
+            MonitorWorkingSetScope,
+        };
+        use crate::issue_monitor_worker::CandidateSnapshot;
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_issue_monitor_profile()),
+                ..Default::default()
+            },
+            &[44, 45, 46],
+        );
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo.clone(),
+            RuntimeTarget::Host,
+        )
+        .unwrap();
+        let mut live = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        live.set_gui_connected(true);
+        seed_launch_snapshot(&root, &prefs);
+        let mut set = load_monitor_working_set(&root, "example/repo").unwrap();
+        let mut second = set.rows[&44].clone();
+        second.number = 45;
+        second.evidence.launch.as_mut().unwrap().value.issue.number = 45;
+        set.rows.insert(45, second);
+        for row in set.rows.values() {
+            live.record_candidate(row.evidence.launch.as_ref().unwrap().value.issue.clone());
+        }
+        let proposal = |mut monitor: crate::IssueMonitorState, independent: bool| {
+            if independent {
+                monitor.candidate_snapshot_required = true;
+                monitor.candidate_snapshot =
+                    Some(CandidateSnapshot::read(&repo, "example", "repo", &monitor));
+                super::issue_monitor_admission::prepare_with(
+                    monitor,
+                    &prefs,
+                    true,
+                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                    |_| panic!("independent path read GitHub"),
+                    |_| panic!("independent path checked completion remotely"),
+                )
+                .unwrap()
+            } else {
+                super::scan_issue_monitor_with_runtime_reconciliation(
+                    scope.clone(),
+                    monitor,
+                    true,
+                    None,
+                )
+                .unwrap()
+            }
+        };
+        let numbers = |monitor: &crate::IssueMonitorState| {
+            monitor
+                .pending_effects()
+                .iter()
+                .filter_map(|e| match e.payload {
+                    crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } => {
+                        Some(issue_number)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let epoch = live.effect_authority_epoch();
+        set.rows.get_mut(&44).unwrap().scope = MonitorWorkingSetScope::Active;
+        publish_test_set(&root, &mut set);
+        assert!(numbers(&proposal(live.clone(), true)).is_empty());
+        let first = set.rows.get_mut(&44).unwrap();
+        first.scope = MonitorWorkingSetScope::Head;
+        first.evidence.launch.as_mut().unwrap().value.hold =
+            Some(crate::issue_monitor::IssueMonitorOpenPrHold {
+                pr_number: 8666,
+                lifecycle: "open".into(),
+                auto_merge_enabled: None,
+            });
+        publish_test_set(&root, &mut set);
+        let old = [true, false].map(|path| proposal(live.clone(), path));
+        for scan in &old {
+            assert_eq!(numbers(scan), [45]);
+        }
+        // A lost snapshot must fail closed even in the reader-enabled test driver.
+        for mut missing in old.clone() {
+            missing.candidate_snapshot = None;
+            assert!(!super::commit_issue_monitor_scan_if_current(
+                &repo, &path, &mut live, missing, epoch
+            ));
+            assert!(numbers(&live).is_empty());
+        }
+        // Reconfirming the same hold leaves the second row admissible.
+        publish_test_set(&root, &mut set);
+        for reverse in [false, true] {
+            crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            let mut driver = live.clone();
+            let mut contenders = old.clone();
+            if reverse {
+                contenders.reverse();
+            }
+            for scan in contenders {
+                super::commit_issue_monitor_scan_if_current(&repo, &path, &mut driver, scan, epoch);
+            }
+            assert_eq!(numbers(&driver), [45]);
+        }
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        set.rows
+            .get_mut(&44)
+            .unwrap()
+            .evidence
+            .launch
+            .as_mut()
+            .unwrap()
+            .value
+            .hold = None;
+        publish_test_set(&root, &mut set);
+        for scan in old {
+            assert!(!super::commit_issue_monitor_scan_if_current(
+                &repo, &path, &mut live, scan, epoch
+            ));
+            assert!(numbers(&live).is_empty());
+        }
+        for independent_first in [false, true] {
+            crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            let mut driver = live.clone();
+            let fresh =
+                [independent_first, !independent_first].map(|path| proposal(driver.clone(), path));
+            for scan in fresh {
+                assert_eq!(numbers(&scan), [44]);
+                super::commit_issue_monitor_scan_if_current(&repo, &path, &mut driver, scan, epoch);
+            }
+            assert_eq!(numbers(&driver), [44]);
+        }
+    }
+
+    /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
+    /// queue head by number into the working set, reads nothing while the
+    /// Monitor is off, leaves a pass another reader holds, and never reads
+    /// the full Issue list.
+    #[test]
+    fn issue_8651_working_set_pass_fills_the_queue_head_by_number() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("create gwt home");
+        let _home = ScopedGwtHome::set(&home);
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let calls = temp.path().join("gh-calls.log");
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                max_active_agents: 1,
+                ..crate::IssueMonitorPrefs::default()
+            },
+            &[44, 45, 46],
+        );
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed Issues prefs");
+        assert_eq!(
+            super::run_issue_monitor_working_set_pass(&repo).expect("disabled pass"),
+            None
+        );
+        assert!(!calls.exists(), "a disabled Monitor reads nothing");
+
+        crate::save_issue_monitor_prefs(
+            &prefs_path,
+            &crate::IssueMonitorPrefs {
+                enabled: true,
+                ..prefs
+            },
+        )
+        .expect("enable Issues");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        fs::create_dir_all(crate::issue_cache::monitor_working_set_dir(&cache_root)).unwrap();
+        {
+            let _other_reader = gwt_core::operation_deadline::NamedFileLock::acquire(
+                &crate::issue_cache::monitor_working_set_lock_path(&cache_root),
+                "test working-set reader",
+            )
+            .unwrap();
+            assert_eq!(
+                super::run_issue_monitor_working_set_pass(&repo).expect("contended pass"),
+                None
+            );
+            assert!(!calls.exists(), "a held pass is left to its reader");
+        }
+
+        let pass = super::run_issue_monitor_working_set_pass(&repo)
+            .expect("working-set pass")
+            .expect("the pass ran");
+        assert_eq!(pass.filled, vec![44, 45], "one free slot plus one spare");
+        assert!(pass.rows_changed);
+        let set = crate::issue_cache::load_monitor_working_set(&cache_root, "example/repo")
+            .expect("published working set");
+        assert_eq!(set.queue, vec![44, 45, 46]);
+        assert_eq!(set.rows.keys().copied().collect::<Vec<_>>(), vec![44, 45]);
+        let log = fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("issue view 44"), "{log}");
+        assert!(
+            !log.contains("direction=desc"),
+            "never the full list: {log}"
+        );
+        assert!(Arc::ptr_eq(
+            &super::issue_monitor_working_set_wake(&repo),
+            &super::issue_monitor_working_set_wake(&repo)
+        ));
+    }
+
     fn assert_merge_reconciliation_failure_preserves_slots_and_launches(
         mode: &str,
         expected_error: &str,
@@ -18352,9 +20924,9 @@ exit 0
         .expect("seed machine Manual capacity");
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
-        let _budget = ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "1000");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
+        let _budget = ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "1000");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -18464,6 +21036,161 @@ exit 0
         );
     }
 
+    /// Issue #8651: run a reconciled scan, then a second scan whose candidate
+    /// reconciliation I/O waits until its own deadline. Returns the second
+    /// scan, the deadline that I/O saw, and the scan deadline.
+    fn issue_8651_scan_with_slow_candidate_reconciliation(
+        live_revision: &str,
+    ) -> (
+        Result<crate::IssueMonitorState, crate::issue_monitor_worker::IssueMonitorScanFailure>,
+        Option<Instant>,
+        Instant,
+    ) {
+        use gwt_core::operation_deadline::{self, ScopedOperationClock, ScopedOperationDeadline};
+        use std::{cell::Cell, cell::RefCell, rc::Rc};
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("create gwt home");
+        let _home = ScopedGwtHome::set(&home);
+        crate::machine_agent_settings::set(
+            Some(1),
+            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            "2026-10-22T00:00:00Z",
+        )
+        .expect("seed machine Manual capacity");
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "candidate_reconciliation_slow");
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo,
+            RuntimeTarget::Host,
+        )
+        .expect("scope");
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_issue_monitor_profile()),
+                ..crate::IssueMonitorPrefs::default()
+            },
+            &[44],
+        );
+        crate::save_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root),
+            &prefs,
+        )
+        .expect("seed Issues prefs");
+        let start = Instant::now();
+        let _clock = ScopedOperationClock::set(start);
+        let scan_deadline = start + super::ISSUE_MONITOR_SCAN_TIMEOUT;
+
+        // The previous scan reconciled #44 at the first revision. Without a
+        // connected GUI it proposes no claim.
+        let previous = {
+            let _deadline = ScopedOperationDeadline::enter(scan_deadline);
+            super::scan_issue_monitor_once_blocking(
+                scope.clone(),
+                test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs),
+                false,
+            )
+            .expect("the previous scan reconciles")
+        };
+        assert!(
+            previous.inbox.iter().any(|item| item.issue.number == 44),
+            "the previous scan holds #44"
+        );
+        assert!(previous.pending_effects().is_empty());
+
+        let _revision = ScopedEnvOverride::set("GWT_FAKE_GH_REVISION", live_revision);
+        let mut previous = previous;
+        previous.set_gui_connected(true);
+        let observed = Rc::new(Cell::new(None));
+        let advanced = Rc::new(RefCell::new(None));
+        let _probe = crate::issue_monitor_worker::ScopedCandidateReconciliationProbe::set({
+            let (observed, advanced) = (observed.clone(), advanced.clone());
+            move || {
+                // Local I/O that waits for a lock or a process until the
+                // deadline it was given.
+                let deadline = operation_deadline::current().expect("scan deadline");
+                observed.set(Some(deadline));
+                advanced.borrow_mut().take();
+                *advanced.borrow_mut() = Some(ScopedOperationClock::set(deadline));
+            }
+        });
+        let _deadline = ScopedOperationDeadline::enter(scan_deadline);
+        let scanned = super::scan_issue_monitor_once_blocking(scope, previous, true);
+        drop(_probe);
+        advanced.borrow_mut().take();
+        (scanned, observed.get(), scan_deadline)
+    }
+
+    /// Issue #8651 (A): slow candidate reconciliation must leave the launch
+    /// reserve. Its partial result is discarded, and a candidate whose current
+    /// live revision is the one the previous scan reconciled still launches.
+    #[test]
+    fn issue_8651_slow_candidate_reconciliation_keeps_the_launch_reserve() {
+        let (scanned, observed, scan_deadline) =
+            issue_8651_scan_with_slow_candidate_reconciliation("2026-08-15T00:00:00Z");
+        assert_eq!(
+            observed,
+            Some(scan_deadline - Duration::from_secs(10)),
+            "reconciliation I/O is bounded by the scan deadline minus the launch reserve"
+        );
+        let scanned = scanned.expect("a slow reconciliation must not suppress the launch stage");
+        let error = scanned
+            .status_view()
+            .last_error
+            .expect("the discarded reconciliation is reported");
+        assert!(error.contains("candidate-reconciliation"), "{error}");
+        assert!(
+            error.contains("continued_with_previous_candidates"),
+            "{error}"
+        );
+        assert!(!error.contains("launch_suppressed"), "{error}");
+        assert!(
+            scanned.pending_effects().iter().any(|effect| matches!(
+                effect.payload,
+                crate::IssueMonitorEffectPayload::AcquireClaim {
+                    issue_number: 44,
+                    ..
+                }
+            )),
+            "the revision-confirmed head reaches the launch stage: {:?}",
+            scanned.pending_effects()
+        );
+    }
+
+    /// Issue #8651 (A): a discarded reconciliation never launches on a
+    /// remembered row. When GitHub reports a newer revision than the one the
+    /// previous scan reconciled, the candidate waits for a complete pass.
+    #[test]
+    fn issue_8651_discarded_reconciliation_does_not_launch_a_changed_revision() {
+        let (scanned, _, _) =
+            issue_8651_scan_with_slow_candidate_reconciliation("2026-08-16T00:00:00Z");
+        let scanned = scanned.expect("a slow reconciliation must not suppress the launch stage");
+        assert!(
+            !scanned.pending_effects().iter().any(|effect| matches!(
+                effect.payload,
+                crate::IssueMonitorEffectPayload::AcquireClaim { .. }
+            )),
+            "an unreconciled revision cannot be claimed: {:?}",
+            scanned.pending_effects()
+        );
+    }
+
     /// Issue #3933 AC-1/AC-4/AC-5 and Issue #3963 AC-3: the one open-PR
     /// inventory readback that outlives its budget degrades that readback alone.
     /// The scan keeps every other finding, still reaches the launch stage in the
@@ -18505,10 +21232,10 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
         let _budget = (mode == "open_pr_readback_hang")
-            .then(|| ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "300"));
+            .then(|| ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_READBACK_BUDGET_MS", "300"));
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -18562,6 +21289,7 @@ exit 0
                         hold: Some(crate::issue_monitor::IssueMonitorOpenPrHold {
                             pr_number: pr,
                             lifecycle: "IN-PROGRESS".into(),
+                            auto_merge_enabled: None,
                         }),
                     },
                 );
@@ -18616,7 +21344,9 @@ exit 0
             .expect("a degraded scan still reports why");
         assert!(last_error.contains("open-pr-readback"), "{last_error}");
         assert!(
-            last_error.contains("1 implementing candidate"),
+            // The inventory covers both the existing Implementing issue (#43)
+            // and the queued Idle candidate (#44) before launch.
+            last_error.contains("2 implementing candidates"),
             "{last_error}"
         );
         assert!(
@@ -18649,14 +21379,14 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
-        let _failure = ScopedEnvVar::set(
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _failure = ScopedEnvOverride::set(
             "GWT_FAKE_GH_OPEN_PR_FAILURE",
             if failed { "1" } else { "0" },
         );
         let call_log = temp.path().join("gh-calls.log");
-        let _call_log = ScopedEnvVar::set("GWT_FAKE_GH_CALL_LOG", &call_log);
+        let _call_log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &call_log);
 
         const IN_FLIGHT_COUNT: u64 = 150;
         const QUEUED_ISSUE: u64 = 44;
@@ -18665,7 +21395,7 @@ exit 0
             serde_json::json!({
                 "number": number,
                 "title": title,
-                "body": "Issue body",
+                "body": "## Acceptance Criteria\n- [ ] AC-1: ready",
                 "labels": [{"name": "bug"}],
                 "state": "OPEN",
                 "url": format!("https://example.test/issues/{number}"),
@@ -18683,7 +21413,7 @@ exit 0
             serde_json::to_string(&issues).expect("issue list json"),
         )
         .expect("write issue list");
-        let _issue_list = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _issue_list = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -18804,8 +21534,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "branch_protection_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "branch_protection_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -18885,8 +21615,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -18970,10 +21700,10 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
         // GitHub closed #44 after the scan that produced the cached result.
-        let _state = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_STATE", "CLOSED");
+        let _state = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_STATE", "CLOSED");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19050,9 +21780,9 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
-        let _view = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_VIEW_FAILS", "1");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _view = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_VIEW_FAILS", "1");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19148,8 +21878,8 @@ exit 0
         .expect("seed machine Manual capacity");
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19172,13 +21902,13 @@ exit 0
             .expect("seed the previous successful candidate result");
         // The previous gwtd process observed a secondary refusal and persisted
         // its backoff window; this process's in-memory gate is empty.
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let window = gwt_core::github_budget::BudgetLedger::global().record_block(
             &gwt_core::github_quota::RateLimitBlock {
                 resource: "graphql".to_string(),
                 limit: 0,
                 remaining: 0,
-                reset_at: now + chrono::Duration::seconds(60),
+                reset_at: (now + time::Duration::seconds(60)),
             },
             now,
         );
@@ -19247,9 +21977,7 @@ exit 0
         assert!(
             last_error.contains(&format!(
                 "reset_at={}",
-                window
-                    .reset_at
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                window.reset_at.to_rfc3339_seconds()
             )),
             "the next attempt time is the persisted window: {last_error}"
         );
@@ -19277,8 +22005,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "issue_list_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "issue_list_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19306,13 +22034,13 @@ exit 0
                 })
                 .expect("seed the previous successful candidate result");
         }
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let window = gwt_core::github_budget::BudgetLedger::global().record_block(
             &gwt_core::github_quota::RateLimitBlock {
                 resource: "graphql".to_string(),
                 limit: 0,
                 remaining: 0,
-                reset_at: now + chrono::Duration::seconds(60),
+                reset_at: (now + time::Duration::seconds(60)),
             },
             now,
         );
@@ -19371,9 +22099,7 @@ exit 0
         assert!(
             last_error.contains(&format!(
                 "reset_at={}",
-                window
-                    .reset_at
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                window.reset_at.to_rfc3339_seconds()
             )),
             "the next attempt time is the persisted window: {last_error}"
         );
@@ -19405,8 +22131,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "merge_success");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "merge_success");
 
         let workspace_home = temp.path().join("workspace");
         let bare_repo = workspace_home.join("repo.git");
@@ -19418,13 +22144,13 @@ exit 0
             .expect("git init --bare");
         assert!(init.status.success());
         git_remote_add_origin(&bare_repo, "https://github.com/example/repo.git");
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         gwt_core::github_budget::BudgetLedger::global().record_block(
             &gwt_core::github_quota::RateLimitBlock {
                 resource: "graphql".to_string(),
                 limit: 0,
                 remaining: 0,
-                reset_at: now + chrono::Duration::seconds(60),
+                reset_at: (now + time::Duration::seconds(60)),
             },
             now,
         );
@@ -19472,7 +22198,8 @@ exit 0
             "merged PRs are read over REST: {last_error}"
         );
         assert_no_graphql_spawn_was_recorded();
-        let snapshot = gwt_core::github_budget::BudgetLedger::global().snapshot(chrono::Utc::now());
+        let snapshot = gwt_core::github_budget::BudgetLedger::global()
+            .snapshot(gwt_core::timestamp::UtcTimestamp::now());
         assert!(
             snapshot.local["core"].calls_last_hour >= 2,
             "the issue list and the merged-PR sync are counted on the REST budget: {:?}",
@@ -19498,8 +22225,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
         let issue_list = temp.path().join("issues.json");
         fs::write(
             &issue_list,
@@ -19511,7 +22238,7 @@ exit 0
             .to_string(),
         )
         .unwrap();
-        let _issues = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _issues = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19533,7 +22260,7 @@ exit 0
             })
             .expect("seed the previous successful candidate result");
         // The window a previous scan persisted has already reset.
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         // Issue #5603: GraphQL traffic may have refreshed the shared probe
         // while the old core remaining=0 observation crossed its own reset.
         let ledger = gwt_core::github_budget::BudgetLedger::global();
@@ -19544,7 +22271,7 @@ exit 0
                 gwt_core::github_budget::ResourceWindow {
                     limit: 5000,
                     remaining: 0,
-                    reset_at: now - chrono::Duration::seconds(1),
+                    reset_at: (now - time::Duration::seconds(1)),
                 },
             )]),
         });
@@ -19563,9 +22290,9 @@ exit 0
                 resource: "graphql".to_string(),
                 limit: 0,
                 remaining: 0,
-                reset_at: now - chrono::Duration::seconds(1),
+                reset_at: (now - time::Duration::seconds(1)),
             },
-            now - chrono::Duration::seconds(120),
+            now - time::Duration::seconds(120),
         );
         let scope = RuntimeScope::new(
             "abcdef0123456789",
@@ -19616,7 +22343,8 @@ exit 0
             !last_error.contains("continued_with_deferred_candidates"),
             "nothing is deferred once the window has reset: {last_error}"
         );
-        let snapshot = gwt_core::github_budget::BudgetLedger::global().snapshot(chrono::Utc::now());
+        let snapshot = gwt_core::github_budget::BudgetLedger::global()
+            .snapshot(gwt_core::timestamp::UtcTimestamp::now());
         assert!(
             snapshot.local["core"].calls_last_hour >= 1,
             "candidate loading spends the reset REST budget again: {:?}",
@@ -19638,7 +22366,8 @@ exit 0
     }
 
     fn assert_no_graphql_spawn_was_recorded() {
-        let snapshot = gwt_core::github_budget::BudgetLedger::global().snapshot(chrono::Utc::now());
+        let snapshot = gwt_core::github_budget::BudgetLedger::global()
+            .snapshot(gwt_core::timestamp::UtcTimestamp::now());
         assert_eq!(
             snapshot.local["graphql"].calls_last_hour, 0,
             "no GraphQL call may be issued inside the backoff window: {:?}",
@@ -19679,8 +22408,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "claim_probe_rate_limited");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "claim_probe_rate_limited");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19704,7 +22433,7 @@ exit 0
                        <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                        <!-- artifact:tasks BEGIN -->\n- [x] Complete\n<!-- artifact:tasks END -->"
                     .to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
                 state: gwt_github::IssueState::Open,
                 updated_at: gwt_github::UpdatedAt::new("2026-08-15T00:00:00Z"),
                 comments: Vec::new(),
@@ -19774,8 +22503,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "claim_probe_fail");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "claim_probe_fail");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -19799,7 +22528,7 @@ exit 0
                        <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                        <!-- artifact:tasks BEGIN -->\n- [x] Complete\n<!-- artifact:tasks END -->"
                     .to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
                 state: gwt_github::IssueState::Open,
                 updated_at: gwt_github::UpdatedAt::new("2026-08-15T00:00:00Z"),
                 comments: Vec::new(),
@@ -19853,8 +22582,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "claim_probe_timeout");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "claim_probe_timeout");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
         init_git_repo(&repo);
@@ -19877,7 +22606,7 @@ exit 0
                        <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                        <!-- artifact:tasks BEGIN -->\n- [x] Complete\n<!-- artifact:tasks END -->"
                     .to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
                 state: gwt_github::IssueState::Open,
                 updated_at: gwt_github::UpdatedAt::new("2026-08-15T00:00:00Z"),
                 comments: Vec::new(),
@@ -19948,8 +22677,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "merge_success");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "merge_success");
 
         let workspace_home = temp.path().join("workspace");
         let bare_repo = workspace_home.join("repo.git");
@@ -20017,8 +22746,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
         // Issue #4033: these tests assert on the settlement state machine, not
         // on how fast this host writes a small JSON file. The production 250 ms
         // prefs budget decided their verdict on a loaded runner, so give the
@@ -20155,9 +22884,10 @@ exit 0
             std::thread::sleep(hold);
             fs2::FileExt::unlock(&lock).expect("release prefs lock");
         });
-        acquired_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("the injected prefs lock holder must take the lock");
+        gwt_core::test_support::recv_event(
+            &acquired_rx,
+            "the injected prefs lock holder must take the lock",
+        );
         holder
     }
 
@@ -20217,7 +22947,8 @@ exit 0
 
                 // AC-4: a human reopens #43 (the live row comes back Open at a
                 // newer revision). The same merge must not fire again.
-                let _reopened = ScopedEnvVar::set("GWT_FAKE_GH_REVISION", "2026-09-02T00:00:00Z");
+                let _reopened =
+                    ScopedEnvOverride::set("GWT_FAKE_GH_REVISION", "2026-09-02T00:00:00Z");
                 // Reopening on GitHub does not implicitly schedule another launch.
                 monitor.terminal_queue_push(&[43], "test", "2026-09-02T00:00:00Z");
                 crate::save_issue_monitor_prefs(prefs_path, &monitor.prefs())
@@ -20486,8 +23217,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20556,8 +23287,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "completion_recovery");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "completion_recovery");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -20611,8 +23342,8 @@ exit 0
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "completion_closed");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "completion_closed");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -20668,12 +23399,13 @@ exit 0
     /// markers, so a test can observe repeated fake-gh invocations rather than
     /// only the first one.
     async fn wait_for_marker_count(path: &Path, expected: usize) -> bool {
+        // test-hygiene: allow-wall-clock-deadline No event exists for lines a fake gh in another process appends. Callers hold the current scan blocked while they wait for the next one and report this result with their diagnostics; a regression would otherwise wait for the release that follows.
         tokio::time::timeout(HANG_GUARD, async {
             loop {
                 if fs::read_to_string(path).unwrap_or_default().lines().count() >= expected {
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -20716,12 +23448,12 @@ exit 0
         let active_scan_path = temp.path().join("active-scan");
         let overlap_scan_path = temp.path().join("overlap-scan");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -20782,10 +23514,7 @@ exit 0
         // teardown wait out another full budget.
         fs::write(&release_scan_path, "release").expect("release the hung fake gh");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(
             first_scan_started,
@@ -20809,14 +23538,14 @@ exit 0
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _prefs_budget = pin_prefs_hang_guard();
         let _worker_prefs_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create isolated gwt home");
         // The scan's spawn_blocking thread must read the same seeded prefs.
-        let _home = ScopedEnvVar::set("HOME", &home);
+        let _home = ScopedEnvOverride::set("HOME", &home);
         crate::machine_agent_settings::set(
             Some(2),
             crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -20842,18 +23571,18 @@ exit 0
         )
         .expect("write live candidates");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
-        let _issues = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _issues = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
         let effect_started = temp.path().join("claim-before-permit-started");
         let effect_release = temp.path().join("claim-before-permit-release");
         let client_marker = temp.path().join("claim-http-client-started");
         let _effect_started =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
         let _effect_release =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -20883,7 +23612,7 @@ exit 0
             ),
         );
         seeded.record_candidate(sample_issue_monitor_issue(43));
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         assert!(seeded.apply_confirmed_claim(43, "claim-43", "host/session", "effect-43", &now));
         let delivery_id = seeded.pending_launch_delivery_id(43).expect("delivery 43");
         assert!(seeded.claim_launch_delivery(
@@ -20945,10 +23674,7 @@ exit 0
             .await;
         shutdown.request();
         fs::write(&effect_release, b"release").expect("release denied claim executor");
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         drop(_materializer);
         drop(_client_marker);
         drop(_effect_release);
@@ -21002,19 +23728,19 @@ exit 0
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _prefs_budget = pin_prefs_hang_guard();
         let _worker_prefs_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
         // Issue #6877 AC-2: scan 2 is a timer-only scan that must observe the
         // rewritten candidate list through the fake gh; keep its reads live.
-        let _periodic_read_max_age = ScopedEnvVar::set(
+        let _periodic_read_max_age = ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_ISSUE_MONITOR_PERIODIC_READ_MAX_AGE_MS",
             "0",
         );
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", &home);
+        let _home = ScopedEnvOverride::set("HOME", &home);
         crate::machine_agent_settings::set(
             Some(3),
             crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -21044,18 +23770,18 @@ exit 0
         let effect_release = temp.path().join("claim-before-permit-release");
         let client_marker = temp.path().join("claim-http-client-started");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
-        let _issues = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_STARTED", &scan_started);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_ISSUE_LIST_RELEASE", &scan_release);
-        let _calls = ScopedEnvVar::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "open_pr_inventory");
+        let _issues = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_FILE", &issue_list);
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_STARTED", &scan_started);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_ISSUE_LIST_RELEASE", &scan_release);
+        let _calls = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
         let _effect_started =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
         let _effect_release =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -21088,7 +23814,7 @@ exit 0
         seeded.record_candidate(sample_issue_monitor_issue(42));
         seeded.complete_active_launch(42, shared);
         seeded.record_candidate(sample_issue_monitor_issue(43));
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         assert!(seeded.apply_confirmed_claim(43, "claim-43", "host/session", "effect-43", &now));
         let delivery_id = seeded.pending_launch_delivery_id(43).expect("delivery 43");
         let mut initial = seeded.prefs();
@@ -21233,6 +23959,7 @@ exit 0
             Ok(receipt) => {
                 // OFF denies the permit before it commits. Observe its durable
                 // fence before releasing the executor, without awaiting its ACK.
+                // test-hygiene: allow-wall-clock-deadline Contract under test: OFF writes its durable fence while the denied executor is still held. A regression waits for the release below.
                 let _ = tokio::time::timeout(HANG_GUARD, async {
                     while crate::load_issue_monitor_prefs(&prefs_path)
                         .is_ok_and(|prefs| prefs.enabled)
@@ -21250,10 +23977,7 @@ exit 0
         };
         shutdown.request();
         fs::write(&effect_release, b"release").expect("release denied executor");
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("bounded worker shutdown")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert_eq!(
             scans,
@@ -21316,14 +24040,15 @@ exit 0
         let mutation_marker_path = temp.path().join("remote-mutation");
         let http_client_marker_path = temp.path().join("claim-http-client");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
-        let _mutation = ScopedEnvVar::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker_path);
-        let _http_client = ScopedEnvVar::set(
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
+        let _mutation =
+            ScopedEnvOverride::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker_path);
+        let _http_client = ScopedEnvOverride::set(
             "GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER",
             &http_client_marker_path,
         );
@@ -21358,6 +24083,7 @@ exit 0
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -21371,8 +24097,11 @@ exit 0
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
+                    transient_retry_streak: 0,
                     delivering_since: None,
                     review_attempts: None,
+                    merged_evidence_reviews: Vec::new(),
+                    gate_hold: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -21493,10 +24222,7 @@ exit 0
             .and_then(|record| record.last_heartbeat.as_deref())
             .map(str::to_string);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         drop(_http_client);
         drop(_mutation);
@@ -21615,7 +24341,7 @@ exit 0
         .expect("seed stale startup grant");
         let client_marker = temp.path().join("claim-http-client-started");
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let hub = BroadcastHub::new();
         let shutdown = Arc::new(DaemonShutdown::new());
         let worker = spawn_issue_monitor_worker_with_config_and_timeout(
@@ -21649,10 +24375,7 @@ exit 0
             "stale startup snapshot must not begin a grant before OFF commits"
         );
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test]
@@ -21672,12 +24395,12 @@ exit 0
         let active_path = temp.path().join("active-scan");
         let overlap_path = temp.path().join("overlap-scan");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_path);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_path);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -21699,20 +24422,22 @@ exit 0
                 autonomous_mode: true,
                 effect_authority_epoch: 7,
                 pending_effects: vec![crate::PendingIssueMonitorEffect {
-                    effect_id: "arm:42:99:abc:7".to_string(),
+                    effect_id: "disarm:arm:42:99:abc:7:7".to_string(),
                     authority_epoch: 7,
                     attempt: 1,
                     state: crate::IssueMonitorEffectState::Attempting,
-                    payload: crate::IssueMonitorEffectPayload::ArmAutoMerge {
+                    payload: crate::IssueMonitorEffectPayload::DisarmAutoMerge {
                         issue_number: 42,
                         pr_number: 99,
-                        reviewed_sha: "abc".to_string(),
+                        compensates_effect_id: "arm:42:99:abc:7".into(),
                     },
                 }],
                 ..crate::IssueMonitorPrefs::default()
             },
         )
         .expect("seed prefs");
+        crate::agent_registry::ensure_active_for_owner(&scope.project_root)
+            .expect("initialize registry before exercising normal daemon shutdown");
         let shutdown = Arc::new(DaemonShutdown::new());
         let socket_path = temp.path().join("shutdown-daemon.sock");
         let endpoint_path = temp.path().join("shutdown-endpoint.json");
@@ -21745,7 +24470,7 @@ exit 0
         let reaped = match ready_pid.as_ref() {
             Ok(pid) => tokio::time::timeout(HANG_GUARD, async {
                 while process_exists(*pid) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::sleep(POLL).await;
                 }
             })
             .await
@@ -21785,12 +24510,11 @@ exit 0
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serializes process-wide fake-gh environment
-    async fn worker_off_during_blocked_arm_serializes_compensating_disarm() {
+    async fn worker_off_during_legacy_arm_replay_serializes_compensating_disarm() {
         let _prefs_budget = pin_prefs_hang_guard();
-        // SPEC #3200 Phase 7 Scenarios 30-31: OFF commits while an already
-        // started arm command is blocked. The old command may still succeed,
-        // but its exact result cannot enter delivery; one durable disarm must
-        // run afterward on the same single-flight effect lane.
+        // A previous daemon may have submitted this Attempting request.
+        // Pause recovery at the executor boundary. OFF must compensate the
+        // old submission once without ever replaying the arm operation.
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -21798,8 +24522,8 @@ exit 0
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create gwt home");
         let _home = ScopedGwtHome::set(&home);
-        let _process_home = ScopedEnvVar::set("HOME", &home);
-        let _process_profile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _process_home = ScopedEnvOverride::set("HOME", &home);
+        let _process_profile = ScopedEnvOverride::set("USERPROFILE", &home);
         let fake_gh = temp.path().join("gh");
         fs::write(
             &fake_gh,
@@ -21809,7 +24533,7 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  if [ -f "$GWT_FAKE_ARM_DONE" ]; then
+  if [ -f "$GWT_FAKE_ARM_DONE" ] && [ ! -f "$GWT_FAKE_DISARM_DONE" ]; then
     printf '%s\n' '{"state":"OPEN","headRefOid":"abc","autoMergeRequest":{"enabledAt":"2026-07-27T00:00:00Z"},"mergeCommit":null}'
   else
     printf '%s\n' '{"state":"OPEN","headRefOid":"abc","autoMergeRequest":null,"mergeCommit":null}'
@@ -21818,10 +24542,6 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ "$4" = "--auto" ]; then
   printf '%s\n' 'arm' >> "$GWT_FAKE_EFFECT_CALLS"
-  : > "$GWT_FAKE_ARM_STARTED"
-  while [ ! -f "$GWT_FAKE_ARM_RELEASE" ]; do
-    sleep 0.02
-  done
   : > "$GWT_FAKE_ARM_DONE"
   exit 0
 fi
@@ -21842,12 +24562,15 @@ exit 1
         let disarm_done = temp.path().join("disarm-done");
         let effect_calls = temp.path().join("effect-calls");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _arm_started = ScopedEnvVar::set("GWT_FAKE_ARM_STARTED", &arm_started);
-        let _arm_release = ScopedEnvVar::set("GWT_FAKE_ARM_RELEASE", &arm_release);
-        let _arm_done = ScopedEnvVar::set("GWT_FAKE_ARM_DONE", &arm_done);
-        let _disarm_done = ScopedEnvVar::set("GWT_FAKE_DISARM_DONE", &disarm_done);
-        let _effect_calls = ScopedEnvVar::set("GWT_FAKE_EFFECT_CALLS", &effect_calls);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _arm_started =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &arm_started);
+        let _arm_release =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &arm_release);
+        fs::write(&arm_done, b"already armed").expect("simulate the old daemon submission");
+        let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
+        let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
+        let _effect_calls = ScopedEnvOverride::set("GWT_FAKE_EFFECT_CALLS", &effect_calls);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -21888,6 +24611,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -21901,8 +24625,11 @@ exit 1
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
+                    transient_retry_streak: 0,
                     delivering_since: None,
                     review_attempts: None,
+                    merged_evidence_reviews: Vec::new(),
+                    gate_hold: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -21938,6 +24665,7 @@ exit 1
         })
         .await
         .expect("worker accepts autonomous OFF");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: OFF queues the compensation while the arm command is still held. A regression waits for the arm release below.
         tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load OFF prefs");
@@ -21954,7 +24682,7 @@ exit 1
                 {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -21965,21 +24693,18 @@ exit 1
             wait_for_path(&disarm_done).await,
             "compensating disarm must run after the stale arm result"
         );
-        tokio::time::timeout(HANG_GUARD, async {
-            loop {
-                let prefs =
-                    crate::load_issue_monitor_prefs(&prefs_path).expect("load settled prefs");
-                if prefs.pending_effects.is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        // The disarm has run and nothing is held any more: its result settles
+        // the exact journal tuple, so that state is awaited itself.
+        loop {
+            let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load settled prefs");
+            if prefs.pending_effects.is_empty() {
+                break;
             }
-        })
-        .await
-        .expect("disarm result must settle exact journal tuple");
+            tokio::time::sleep(POLL).await;
+        }
         let settled = crate::load_issue_monitor_prefs(&prefs_path).expect("reload settled prefs");
         let calls = fs::read_to_string(&effect_calls).expect("read effect calls");
-        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["arm", "disarm"]);
+        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["disarm"]);
         assert!(!settled.autonomous_mode);
         assert_eq!(settled.effect_authority_epoch, 8);
         assert_eq!(
@@ -21992,10 +24717,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test]
@@ -22035,8 +24757,8 @@ exit 1
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
         let mutation_marker = temp.path().join("unexpected-remote-mutation");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mutation = ScopedEnvVar::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mutation = ScopedEnvOverride::set("GWT_FAKE_GH_MUTATION_MARKER", &mutation_marker);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -22087,6 +24809,7 @@ exit 1
 
         tokio::time::sleep(Duration::from_millis(350)).await;
         shutdown.request();
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the worker exits while the prefs lock is still held. A regression waits for the unlock below.
         tokio::time::timeout(HANG_GUARD, worker)
             .await
             .expect("worker shutdown is bounded despite the lock")
@@ -22166,6 +24889,9 @@ exit 1
 
     #[test]
     fn startup_marker_epoch_exhaustion_is_recovery_blocked_and_retained() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -22368,19 +25094,20 @@ exit 1
             super::ISSUE_MONITOR_SCAN_TIMEOUT,
             super::IssueMonitorWorkerTestHooks {
                 startup_timeout: Some(Duration::ZERO),
+                // This test is about the terminal transition, not the
+                // background recovery that follows it (Issue #7483).
+                recovery_retry_delay: Some(HANG_GUARD),
                 ..Default::default()
             },
         );
         // Releasing the lock must not allow a new authority attempt once the
         // startup-wide budget has already expired.
         drop(local_lease);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: startup ends once its budget is spent. A regression never publishes a status, so only a bound observes it.
         let status = tokio::time::timeout(HANG_GUARD, hub.wait_for_issue_monitor_status()).await;
         let control = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         let status = status
             .expect("startup reaches a terminal state")
             .expect("blocked recovery remains readable");
@@ -22446,11 +25173,14 @@ exit 1
                 super::IssueMonitorWorkerTestHooks {
                     startup_timeout: Some(Duration::from_secs(1)),
                     startup_retry_submitted: Some(Arc::clone(&submitted)),
+                    recovery_retry_delay: Some(HANG_GUARD),
                     ..Default::default()
                 },
             );
+            // test-hygiene: allow-wall-clock-deadline The blocking slot stays occupied until the release below; a missing submission must reach that release instead of hanging.
             let queued = tokio::time::timeout(HANG_GUARD, submitted.notified()).await;
             let status =
+                // test-hygiene: allow-wall-clock-deadline Contract under test: the queue wait ends on the startup budget while the slot is still occupied. A regression waits for the release below.
                 tokio::time::timeout(HANG_GUARD, hub.wait_for_issue_monitor_status()).await;
             let control = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
             // Always release our blocking thread before assertions, including
@@ -22459,10 +25189,7 @@ exit 1
             blocker.await.expect("blocker exits");
             drop(local_lease);
             shutdown.request();
-            tokio::time::timeout(HANG_GUARD, worker)
-                .await
-                .expect("worker shutdown")
-                .expect("worker exits");
+            worker.await.expect("worker exits");
             queued.expect("retry was actually queued in the occupied pool");
             let status = status
                 .expect("queue wait obeys startup budget")
@@ -22479,6 +25206,328 @@ exit 1
                 crate::load_issue_monitor_authority_fence(&prefs_path).expect("fence"),
                 crate::IssueMonitorAuthorityFenceState::Missing
             ));
+        });
+    }
+
+    /// Issue #7483 AC-2: an exhausted startup budget is not terminal. The
+    /// daemon keeps refusing controls while it is blocked, then opens the lane
+    /// by itself once the lock is free, with no restart.
+    #[test]
+    fn exhausted_startup_budget_recovers_without_a_daemon_restart() {
+        // The recovered worker may scan. Keep sibling fixtures' process-wide
+        // fake-gh configuration out until shutdown has joined it.
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = pin_prefs_hang_guard();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(|| std::mem::forget(pin_prefs_hang_guard()))
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let repo = temp.path().join("repo");
+            fs::create_dir_all(&repo).expect("repo");
+            init_git_repo(&repo);
+            commit_initial_branch(&repo);
+            let scope = RuntimeScope::new(
+                "abcdef0123456789",
+                "feedfacecafebeef",
+                repo,
+                RuntimeTarget::Host,
+            )
+            .expect("scope");
+            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
+            crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+                .expect("seed prefs");
+            let local_lease = crate::try_acquire_issue_monitor_local_fallback_lease(&prefs_path)
+                .expect("hold GUI fallback authority");
+            let hub = BroadcastHub::new();
+            let shutdown = Arc::new(DaemonShutdown::new());
+            let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
+                scope,
+                hub.clone(),
+                Arc::clone(&shutdown),
+                crate::IssueMonitorConfig::default(),
+                super::ISSUE_MONITOR_SCAN_TIMEOUT,
+                super::IssueMonitorWorkerTestHooks {
+                    startup_timeout: Some(Duration::ZERO),
+                    recovery_retry_delay: Some(Duration::from_millis(100)),
+                    ..Default::default()
+                },
+            );
+            let blocked = hub.wait_for_issue_monitor_status().await;
+            let refused = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
+            drop(local_lease);
+            let ready = hub.wait_for_issue_monitor_control_ready().await;
+            let recovered = hub.issue_monitor_status();
+            let fence = crate::load_issue_monitor_authority_fence(&prefs_path);
+            shutdown.request();
+            worker.await.expect("worker exits cleanly");
+
+            let blocked = blocked.expect("blocked recovery remains readable");
+            assert!(blocked["last_error"]
+                .as_str()
+                .is_some_and(|error| error.contains("startup retry budget exhausted")
+                    && error.contains("retries automatically")));
+            assert_eq!(
+                refused,
+                Err(super::IssueMonitorControlQueueError::RecoveryBlocked),
+                "controls stay refused until authority is established"
+            );
+            assert!(ready, "the lane opens without a restart");
+            let recovered = recovered.expect("ready status");
+            assert!(
+                !recovered["last_error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("authority recovery is blocked")),
+                "the blocked diagnosis must not outlive recovery: {recovered}"
+            );
+            assert!(matches!(
+                fence.expect("fence"),
+                crate::IssueMonitorAuthorityFenceState::Active(fence)
+                    if fence.pid == std::process::id()
+            ));
+        });
+    }
+
+    /// Issue #7483: the background retry backs off, but its pause is capped.
+    #[test]
+    fn authority_recovery_retry_delay_doubles_up_to_the_ceiling() {
+        let mut delay = super::ISSUE_MONITOR_AUTHORITY_RECOVERY_RETRY_DELAY;
+        let mut delays = vec![delay];
+        for _ in 0..6 {
+            delay = super::next_issue_monitor_authority_recovery_delay(delay);
+            delays.push(delay);
+        }
+        assert_eq!(
+            delays,
+            [5, 10, 20, 40, 60, 60, 60].map(Duration::from_secs),
+            "the pause doubles and then stays at the ceiling"
+        );
+    }
+
+    /// Issue #7483: only an exhausted budget is retried. Durable state the
+    /// daemon cannot interpret stays terminal and fail-closed, also when a
+    /// background retry is the one that meets it.
+    #[test]
+    fn background_retry_stops_at_a_terminal_authority_block() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = pin_prefs_hang_guard();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(|| std::mem::forget(pin_prefs_hang_guard()))
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let repo = temp.path().join("repo");
+            fs::create_dir_all(&repo).expect("repo");
+            init_git_repo(&repo);
+            commit_initial_branch(&repo);
+            let scope = RuntimeScope::new(
+                "abcdef0123456789",
+                "feedfacecafebeef",
+                repo,
+                RuntimeTarget::Host,
+            )
+            .expect("scope");
+            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
+            crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+                .expect("seed prefs");
+            let before = fs::read(&prefs_path).expect("seeded bytes");
+            let local_lease = crate::try_acquire_issue_monitor_local_fallback_lease(&prefs_path)
+                .expect("hold GUI fallback authority");
+            let hub = BroadcastHub::new();
+            let mut status_rx = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+            let shutdown = Arc::new(DaemonShutdown::new());
+            let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
+                scope,
+                hub.clone(),
+                Arc::clone(&shutdown),
+                crate::IssueMonitorConfig::default(),
+                super::ISSUE_MONITOR_SCAN_TIMEOUT,
+                super::IssueMonitorWorkerTestHooks {
+                    startup_timeout: Some(Duration::ZERO),
+                    recovery_retry_delay: Some(Duration::from_millis(100)),
+                    ..Default::default()
+                },
+            );
+            let retrying = hub.wait_for_issue_monitor_status().await;
+            fs::write(
+                crate::issue_monitor_authority_fence_path(&prefs_path),
+                "{broken",
+            )
+            .expect("malformed fence");
+            let terminal =
+                recv_issue_monitor_status_matching(&mut status_rx, HANG_GUARD, |status| {
+                    status
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("restart only this project's daemon"))
+                })
+                .await;
+            // The terminal block gave up the receiver: no later attempt can
+            // open the lane, even once the lock is free.
+            drop(local_lease);
+            let receiver = hub.take_issue_monitor_control_receiver();
+            let refused = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
+            shutdown.request();
+            worker.await.expect("worker exits cleanly");
+
+            assert!(
+                retrying.expect("blocked recovery remains readable")["last_error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("retries automatically"))
+            );
+            let terminal = terminal.expect("the retry reports the terminal block");
+            assert!(
+                !terminal
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("retries automatically")),
+                "a terminal block must not promise recovery: {:?}",
+                terminal.last_error
+            );
+            assert!(receiver.is_none(), "a terminal block never becomes Ready");
+            assert_eq!(
+                refused,
+                Err(super::IssueMonitorControlQueueError::RecoveryBlocked)
+            );
+            assert_eq!(fs::read(&prefs_path).expect("unchanged prefs"), before);
+        });
+    }
+
+    /// Issue #7483 AC-1/AC-3/AC-4: a GUI start launches every project's
+    /// daemon at once, and each inherits the durable state the incident left
+    /// behind (epoch 876, a fence naming a previous daemon). The short prefs
+    /// budget is spent on arrival for every one of them, as it is when they
+    /// queue on the shared registry lock; the startup attempt budget is what
+    /// lets each retry finish. Every daemon must reach Ready, revoking the
+    /// previous owner exactly once.
+    #[test]
+    fn simultaneous_daemon_startups_reach_ready_from_retained_fences() {
+        const DAEMONS: usize = 7;
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        fn pin_startup_budgets() -> impl Sized {
+            (
+                gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                    &super::ISSUE_MONITOR_PREFS_BUDGET,
+                    Duration::ZERO,
+                ),
+                gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                    &super::ISSUE_MONITOR_STARTUP_ATTEMPT_BUDGET,
+                    HANG_GUARD,
+                ),
+            )
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(|| std::mem::forget(pin_startup_budgets()))
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let mut daemons = Vec::new();
+            for index in 0..DAEMONS {
+                let repo = temp.path().join(format!("repo-{index}"));
+                fs::create_dir_all(&repo).expect("repo");
+                init_git_repo(&repo);
+                commit_initial_branch(&repo);
+                let scope = RuntimeScope::new(
+                    format!("abcdef012345678{index}"),
+                    format!("feedfacecafebee{index}"),
+                    repo,
+                    RuntimeTarget::Host,
+                )
+                .expect("scope");
+                let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
+                crate::save_issue_monitor_prefs(
+                    &prefs_path,
+                    &crate::IssueMonitorPrefs {
+                        effect_authority_epoch: 876,
+                        ..crate::IssueMonitorPrefs::default()
+                    },
+                )
+                .expect("seed prefs");
+                let previous = crate::IssueMonitorAuthorityFence::current_process();
+                crate::persist_issue_monitor_authority_fence(&prefs_path, &previous)
+                    .expect("seed the fence the previous daemon left behind");
+                daemons.push((scope, prefs_path, previous));
+            }
+            let startup_budgets = pin_startup_budgets();
+            let mut workers = Vec::new();
+            for (scope, _, _) in &daemons {
+                let hub = BroadcastHub::new();
+                let shutdown = Arc::new(DaemonShutdown::new());
+                let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
+                    scope.clone(),
+                    hub.clone(),
+                    Arc::clone(&shutdown),
+                    crate::IssueMonitorConfig::default(),
+                    super::ISSUE_MONITOR_SCAN_TIMEOUT,
+                    super::IssueMonitorWorkerTestHooks {
+                        startup_timeout: Some(HANG_GUARD),
+                        ..Default::default()
+                    },
+                );
+                workers.push((hub, shutdown, worker));
+            }
+            let mut ready = Vec::new();
+            for (hub, _, _) in &workers {
+                ready.push(hub.wait_for_issue_monitor_control_ready().await);
+            }
+            // Startup is over: shutdown settles authority on a real budget.
+            drop(startup_budgets);
+            let _settle_budget = pin_prefs_hang_guard();
+            let mut observed = Vec::new();
+            for ((hub, _, _), (_, prefs_path, previous)) in workers.iter().zip(&daemons) {
+                observed.push((
+                    hub.issue_monitor_status(),
+                    crate::load_issue_monitor_prefs(prefs_path)
+                        .expect("prefs")
+                        .effect_authority_epoch,
+                    crate::load_issue_monitor_authority_fence(prefs_path).expect("fence"),
+                    previous.clone(),
+                ));
+            }
+            for (_, shutdown, worker) in workers {
+                shutdown.request();
+                worker.await.expect("worker exits cleanly");
+            }
+
+            for (index, (ready, (status, epoch, fence, previous))) in
+                ready.into_iter().zip(observed).enumerate()
+            {
+                assert!(ready, "daemon {index} reaches Ready");
+                let status = status.expect("ready status");
+                assert!(
+                    !status["last_error"]
+                        .as_str()
+                        .is_some_and(|error| error.contains("authority recovery is blocked")),
+                    "daemon {index} must not fall into blocked recovery: {status}"
+                );
+                assert_eq!(
+                    epoch, 877,
+                    "daemon {index} revokes the previous owner exactly once"
+                );
+                assert!(
+                    matches!(
+                        &fence,
+                        crate::IssueMonitorAuthorityFenceState::Active(current)
+                            if current.pid == std::process::id() && *current != previous
+                    ),
+                    "daemon {index} owns the fence: {fence:?}"
+                );
+            }
         });
     }
 
@@ -22520,8 +25569,10 @@ exit 1
                     ..Default::default()
                 },
             );
+            // test-hygiene: allow-wall-clock-deadline The prefs lock stays held until the unlock below; a retry that never starts must reach that unlock instead of hanging.
             let running = tokio::time::timeout(HANG_GUARD, started.notified()).await;
             shutdown.request();
+            // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown joins the retry while the prefs lock is still held. A regression waits for the unlock below.
             let stopped = tokio::time::timeout(HANG_GUARD, worker).await;
             FileExt::unlock(&lock).expect("unlock after worker exit");
             // With one blocking slot, this barrier drains any attempt the
@@ -22599,25 +25650,23 @@ exit 1
                 }
             });
 
+            // A control that stays unacknowledged emits no event to wait for.
+            // Load can only keep the publisher pending, so this window never
+            // fails a correct worker.
+            // test-hygiene: allow-short-duration Settle window for a negative assertion; load cannot turn it into a failure.
             tokio::time::sleep(Duration::from_millis(75)).await;
             assert!(
                 !publisher.is_finished(),
                 "fence-less contention keeps controls in Starting"
             );
             drop(local_lease);
-            let publish_result = tokio::time::timeout(HANG_GUARD, publisher)
-                .await
-                .expect("publisher reaches Ready after lease release")
-                .expect("publisher task joins");
+            let publish_result = publisher.await.expect("publisher task joins");
             assert!(
                 publish_result.is_ok(),
                 "the retried daemon owns and commits the control: {publish_result:?}"
             );
             shutdown.request();
-            tokio::time::timeout(HANG_GUARD, worker)
-                .await
-                .expect("worker shutdown is bounded")
-                .expect("worker exits cleanly");
+            worker.await.expect("worker exits cleanly");
         });
     }
 
@@ -22686,15 +25735,13 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn authority_retry_state_load_does_not_block_the_tokio_worker() {
         let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("repo");
         init_git_repo(&repo);
@@ -22714,11 +25761,18 @@ exit 1
             .expect("hold GUI fallback authority");
         let hub = BroadcastHub::new();
         let shutdown = Arc::new(DaemonShutdown::new());
-        let worker = super::spawn_issue_monitor_worker_with_config(
+        let retry_started = Arc::new(tokio::sync::Notify::new());
+        let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
             scope,
             hub,
             Arc::clone(&shutdown),
             crate::IssueMonitorConfig::default(),
+            super::ISSUE_MONITOR_SCAN_TIMEOUT,
+            super::IssueMonitorWorkerTestHooks {
+                startup_timeout: Some(HANG_GUARD),
+                startup_retry_started: Some(Arc::clone(&retry_started)),
+                ..Default::default()
+            },
         );
         let prefs_lock = fs::OpenOptions::new()
             .create(true)
@@ -22731,25 +25785,32 @@ exit 1
             .lock_exclusive()
             .expect("hold prefs lock across retry");
 
-        let timer_started_at = Instant::now();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // This runtime has one async thread, the one running this test. A
+        // retry load on it would wait for the prefs lock this task holds,
+        // under the budget pinned here and the startup deadline above, so
+        // this task would not be polled again for `HANG_GUARD`. Half of that
+        // separates the two cases by far more than any scheduling delay.
+        let _load_budget = pin_prefs_hang_guard();
+        let lock_held_at = Instant::now();
+        retry_started.notified().await;
         assert!(
-            timer_started_at.elapsed() < Duration::from_millis(200),
-            "blocking retry load starved the async timer for {:?}",
-            timer_started_at.elapsed()
+            // test-hygiene: allow-wall-clock-deadline Half of what an on-thread load would block for; scheduling delay cannot reach it.
+            lock_held_at.elapsed() < HANG_GUARD / 2,
+            "the retry load held the async thread for {:?}",
+            lock_held_at.elapsed()
         );
 
         prefs_lock.unlock().expect("release prefs lock");
         drop(local_lease);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker stops")
-            .expect("worker joins");
+        worker.await.expect("worker joins");
     }
 
     #[test]
     fn startup_lifetime_lease_blocks_overlap_and_recovers_after_owner_drop() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -22975,10 +26036,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         let mut published_events = Vec::new();
         loop {
             match events.try_recv() {
@@ -23081,6 +26139,9 @@ exit 1
 
     #[test]
     fn live_lifetime_authority_fence_blocks_overlapping_ready() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -23230,13 +26291,18 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _worker_prefs_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
-            ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+        // SPEC #4740: the retry runs on a blocking-pool thread, where the test
+        // thread's pin cannot reach. Its attempt budget is not the subject:
+        // the retry must reach the verdict once the lock is released.
+        let _worker_attempt_budget =
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS", "60000");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         let _home = ScopedGwtHome::set(&home);
-        let _worker_home = ScopedEnvVar::set("HOME", &home);
+        let _worker_home = ScopedEnvOverride::set("HOME", &home);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("repo");
         init_git_repo(&repo);
@@ -23302,6 +26368,7 @@ exit 1
             Some(Arc::new(lease)),
         );
         drop(initial_budget);
+        // test-hygiene: allow-wall-clock-deadline The prefs lock stays held until the unlock below; a worker that neither retries nor reports must reach that unlock instead of hanging.
         let retry_observed = tokio::time::timeout(HANG_GUARD, async {
             tokio::select! {
                 _ = submitted.notified() => true,
@@ -23338,10 +26405,7 @@ exit 1
             crate::load_issue_monitor_authority_fence(&prefs_path).expect("recovered fence");
         let recovered = crate::load_issue_monitor_prefs(&prefs_path).expect("recovered prefs");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("bounded shutdown")
-            .expect("worker joins");
+        worker.await.expect("worker joins");
 
         assert!(
             retry_observed,
@@ -23367,7 +26431,7 @@ exit 1
     }
 
     #[test]
-    fn startup_marker_revokes_attempting_grant_and_persists_compensation() {
+    fn issue_8630_startup_retires_attempting_arm_before_compensation() {
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         let arm = crate::PendingIssueMonitorEffect {
@@ -23395,8 +26459,7 @@ exit 1
         super::persist_issue_monitor_shutdown_revoke_marker(&prefs_path)
             .expect("persist shutdown marker");
 
-        // Issue #4199: revocation and compensation must commit before their
-        // contents are asserted; a retained fence after timeout proves neither.
+        // Check the durable journal after the startup fence is replaced.
         let loaded = {
             let _budget = super::ScopedIssueMonitorPrefsTimeout::set(HANG_GUARD);
             super::load_issue_monitor_state_for_daemon(
@@ -23409,19 +26472,10 @@ exit 1
         assert!(loaded.authority_lease.is_some());
         let replayed = crate::load_issue_monitor_prefs(&prefs_path).expect("reload replayed prefs");
         assert_eq!(replayed.effect_authority_epoch, 8);
-        assert!(replayed.pending_effects.iter().any(|effect| matches!(
-            &effect.payload,
-            crate::IssueMonitorEffectPayload::DisarmAutoMerge {
-                compensates_effect_id,
-                ..
-            } if compensates_effect_id == "arm:42:99:abc:7"
-        )));
-        assert!(replayed.pending_effects.iter().all(|effect| {
-            !matches!(
-                effect.payload,
-                crate::IssueMonitorEffectPayload::ArmAutoMerge { .. }
-            ) || effect.authority_epoch < replayed.effect_authority_epoch
-        }));
+        assert!(
+            replayed.pending_effects.is_empty(),
+            "no arm or compensating disarm"
+        );
         assert!(matches!(
             crate::load_issue_monitor_authority_fence(&prefs_path)
                 .expect("load replacement authority fence"),
@@ -23532,6 +26586,9 @@ exit 1
             7
         );
 
+        // The replacement must reach the malformed-marker verdict, not expire
+        // its prefs budget. Keep the intentional shutdown lock timeout above.
+        let _replacement_budget = super::pin_prefs_hang_guard();
         let replacement = super::load_issue_monitor_state_for_daemon(
             &prefs_path,
             crate::IssueMonitorConfig::default(),
@@ -23577,7 +26634,7 @@ exit 1
         );
         let fail_once = temp.path().join("fail-fence-parent-sync-once");
         fs::write(&fail_once, b"fail once").expect("seed failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE",
             &fail_once,
         );
@@ -23645,9 +26702,8 @@ exit 1
             release_rx.recv().expect("release scan");
             Ok(late)
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("scan entered blocking pool");
+        gwt_core::test_support::recv_event(&started_rx, "scan entered blocking pool");
+        // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorScan {
             revision: 7,
@@ -23676,12 +26732,8 @@ exit 1
             .is_some_and(|error| error.contains("outer watchdog stage")));
 
         release_tx.send(()).expect("release scan");
-        let (captured_revision, captured_epoch, captured_deadline, result) = tokio::time::timeout(
-            HANG_GUARD,
-            super::wait_for_issue_monitor_scan(&mut in_flight),
-        )
-        .await
-        .expect("started scan eventually joins");
+        let (captured_revision, captured_epoch, captured_deadline, result) =
+            super::wait_for_issue_monitor_scan(&mut in_flight).await;
         assert_eq!(captured_revision, 7);
         assert_eq!(captured_epoch, 11);
         let late_result = result
@@ -23733,6 +26785,68 @@ exit 1
             Some("2026-07-27T00:00:01Z")
         );
         assert_eq!(canonical.status_view().last_error, None);
+    }
+
+    /// The live refresh and the commit need the same evidence moments apart.
+    #[test]
+    fn accepting_a_full_scan_observes_executions_once() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let initial = crate::IssueMonitorPrefs {
+            enabled: true,
+            effect_authority_epoch: 7,
+            ..crate::IssueMonitorPrefs::default()
+        };
+        let initial = scheduled_issue_monitor_prefs(initial, &[42]);
+        crate::save_issue_monitor_prefs(&prefs_path, &initial).expect("seed prefs");
+        let mut canonical = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
+        canonical.record_window_snapshot(crate::issue_monitor::IssueMonitorWindowSnapshot {
+            project_tab_id: "tab-1".into(),
+            observed_at: "2026-07-28T00:00:00Z".into(),
+            windows: vec![crate::issue_monitor::IssueMonitorWindowObservation {
+                monitor_owned: true,
+                window_id: "window-42".into(),
+                issue_number: Some(42),
+                status: crate::WindowState::Idle,
+                review_dispatch: true,
+                hold_reason: None,
+                last_output_at: None,
+                session_id: None,
+            }],
+        });
+        assert_eq!(canonical.execution_settlement_issue_numbers(), vec![42]);
+        let scanned = canonical.clone();
+        let mut refreshed = canonical.clone();
+        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
+            &mut refreshed,
+            temp.path(),
+        );
+        let reads = crate::issue_monitor_worker::execution_observation_reads();
+
+        assert!(super::accept_completed_full_issue_monitor_scan(
+            temp.path(),
+            &prefs_path,
+            &mut canonical,
+            scanned,
+            9,
+            9,
+            7,
+            // test-hygiene: allow-wall-clock-deadline The operation deadline only bounds a stuck fixture; nothing asserts on elapsed time.
+            Instant::now() + Duration::from_secs(30),
+        ));
+        assert_eq!(
+            crate::issue_monitor_worker::execution_observation_reads() - reads,
+            1
+        );
+        assert_eq!(
+            canonical.process_held_issues(),
+            refreshed.process_held_issues()
+        );
+        assert_eq!(
+            canonical.process_hold_unproven_issues(),
+            refreshed.process_hold_unproven_issues()
+        );
     }
 
     #[test]
@@ -23810,6 +26924,7 @@ exit 1
                 },
             ))
         );
+        // test-hygiene: allow-short-duration Real expiry; the lock is released only after this deadline has passed.
         let deadline = Instant::now() + Duration::from_millis(30);
         let thread_prefs_path = prefs_path.clone();
         let (started_tx, started_rx) = mpsc::channel();
@@ -23827,10 +26942,10 @@ exit 1
             );
             (accepted, canonical)
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("accept thread started");
-        std::thread::sleep(Duration::from_millis(80));
+        gwt_core::test_support::recv_event(&started_rx, "accept thread started");
+        // Hold the lock until the scan deadline has passed, however late this
+        // thread is scheduled.
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         FileExt::unlock(&lock).expect("release prefs lock after scan deadline");
         let (accepted, canonical) = join.join().expect("accept thread joins");
 
@@ -23924,9 +27039,8 @@ exit 1
                 completed_at: "2026-07-27T00:00:00Z".to_string(),
             }
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("effect entered blocking pool");
+        gwt_core::test_support::recv_event(&started_rx, "effect entered blocking pool");
+        // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorEffect {
             effect: effect.clone(),
@@ -23952,13 +27066,9 @@ exit 1
             .is_some_and(|error| error.contains("remote outcome unknown")));
 
         release_tx.send(()).expect("release effect");
-        let completed = tokio::time::timeout(
-            HANG_GUARD,
-            super::wait_for_issue_monitor_effect(&mut in_flight),
-        )
-        .await
-        .expect("started effect eventually joins")
-        .expect("effect task joins cleanly");
+        let completed = super::wait_for_issue_monitor_effect(&mut in_flight)
+            .await
+            .expect("effect task joins cleanly");
         assert_eq!(completed.effect.effect_id, effect.effect_id);
     }
 
@@ -23989,9 +27099,7 @@ exit 1
                 started_tx.send(()).expect("signal blocker");
                 release_rx.recv().expect("release blocker");
             });
-            started_rx
-                .recv_timeout(HANG_GUARD)
-                .expect("blocking pool occupied");
+            gwt_core::test_support::recv_event(&started_rx, "blocking pool occupied");
             let effect = crate::PendingIssueMonitorEffect::prepared(
                 "release:claim:42:7:8",
                 8,
@@ -24029,23 +27137,12 @@ exit 1
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            // The worker schedules its immediate first scan before the
-            // prepared effect. Keep a separate blocking slot so this test
-            // deterministically reaches the started-effect abort boundary;
-            // the queued-effect case is covered by the adjacent test.
-            .max_blocking_threads(2)
-            .enable_all()
-            .on_thread_start(|| std::mem::forget(pin_prefs_hang_guard()))
-            .build()
-            .expect("runtime");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         fs::create_dir_all(&home).expect("create home");
         let _home = ScopedGwtHome::set(&home);
-        let _process_home = ScopedEnvVar::set("HOME", &home);
-        let _process_profile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _process_home = ScopedEnvOverride::set("HOME", &home);
+        let _process_profile = ScopedEnvOverride::set("USERPROFILE", &home);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -24090,12 +27187,29 @@ exit 1
         let effect_started = temp.path().join("effect-before-permit-started");
         let effect_release = temp.path().join("effect-before-permit-release");
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let _effect_started =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
         let _effect_release =
-            ScopedEnvVar::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
 
+        // The runtime's threads act for this fixture, so they read the
+        // environment it pinned above.
+        let fixture_env = gwt_core::env::overrides();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            // The worker schedules its immediate first scan before the
+            // prepared effect. Keep a separate blocking slot so this test
+            // deterministically reaches the started-effect abort boundary;
+            // the queued-effect case is covered by the adjacent test.
+            .max_blocking_threads(2)
+            .enable_all()
+            .on_thread_start(move || {
+                std::mem::forget(pin_prefs_hang_guard());
+                std::mem::forget(fixture_env.install());
+            })
+            .build()
+            .expect("runtime");
         let project_root = scope.project_root.clone();
         runtime.block_on(async {
             let hub = BroadcastHub::new();
@@ -24179,7 +27293,7 @@ exit 1
         .expect("scope");
         let client_marker = temp.path().join("claim-http-client-started");
         let _client_marker =
-            ScopedEnvVar::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
+            ScopedEnvOverride::set("GWT_TEST_ISSUE_MONITOR_HTTP_CLIENT_MARKER", &client_marker);
         let prefs_path = temp.path().join("issue-monitor.json");
         let prefs = crate::IssueMonitorPrefs {
             enabled: true,
@@ -24197,9 +27311,7 @@ exit 1
                 started_tx.send(()).expect("signal blocker");
                 release_rx.recv().expect("release blocker");
             });
-            started_rx
-                .recv_timeout(HANG_GUARD)
-                .expect("blocking pool occupied");
+            gwt_core::test_support::recv_event(&started_rx, "blocking pool occupied");
 
             let permit = super::IssueMonitorEffectPermit::new();
             let effect = crate::PendingIssueMonitorEffect {
@@ -24713,14 +27825,16 @@ exit 1
             },
         );
         monitor.set_source_repository(Some(("akiojin", "gwt")));
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let mut candidates = Vec::new();
         for number in [42, 43, 44, 45, 46, 48] {
             let mut issue = sample_issue_monitor_issue(number);
             issue.author_login = Some("akiojin".into());
-            issue
-                .labels
-                .extend(["gwt-spec".into(), "server".into(), "gwt-queued".into()]);
+            issue.labels.extend(["server".into(), "gwt-queued".into()]);
+            issue.body = Some(format!(
+                "<!-- gwt-spec id={number} version=1 -->\n{}",
+                issue.body.as_deref().unwrap_or_default()
+            ));
             issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
             monitor.terminal_queue_push(&[number], "test", &now);
             monitor.record_candidate(issue.clone());
@@ -25282,7 +28396,7 @@ exit 1
             assert!(state.apply_confirmed_claim(42, claim, "host/session", effect, created_at));
             state
         };
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         for (predecessor_compatibility, compatibility) in
             [(false, false), (true, true), (false, true)]
         {
@@ -25684,13 +28798,13 @@ exit 1
         let overlap_scan = temp.path().join("unexpected-overlap");
         let remote_mutation = temp.path().join("unexpected-remote-mutation");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan);
-        let _mutation = ScopedEnvVar::set("GWT_FAKE_GH_MUTATION_MARKER", &remote_mutation);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan);
+        let _mutation = ScopedEnvOverride::set("GWT_FAKE_GH_MUTATION_MARKER", &remote_mutation);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -25775,10 +28889,7 @@ exit 1
         assert!(!status.enabled);
         assert!(!status.autonomous_mode);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("recovery-blocked worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         assert!(
             !scan_started.exists(),
             "recovery-blocked worker must not enter its immediate first scan"
@@ -25887,6 +28998,71 @@ exit 1
         assert_eq!(fenced.state, crate::IssueMonitorEffectState::Attempting);
         let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
         assert_eq!(persisted.pending_effects, vec![fenced]);
+    }
+
+    /// Issue #7550: on a 1.3 MB project record the fence decodes the committed
+    /// mirror once, under the lock, then proves what it wrote. The elapsed
+    /// time follows that count, so the count is what is held; the budget
+    /// itself is asserted on by no one's filesystem.
+    #[test]
+    fn effect_executor_fence_on_a_heavy_project_record_decodes_it_twice() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = TempDir::new().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = gwt_core::paths::gwt_home().join("repo");
+        std::fs::create_dir_all(&root).expect("project root");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        std::fs::create_dir_all(prefs_path.parent().expect("prefs parent")).expect("prefs dir");
+        let mut seed = serde_json::to_value(crate::IssueMonitorPrefs::default()).expect("seed");
+        seed["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
+            "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
+            "name":"Cedar", "enabled":true, "created_at":"2026-10-01T00:00:00Z"
+        }]});
+        let seed = serde_json::to_string_pretty(&seed).expect("seed json");
+        std::fs::write(&prefs_path, &seed).expect("seed prefs");
+        std::fs::write(prefs_path.with_extension("committed.json"), &seed).expect("seed floor");
+        crate::agent_registry::ensure_active_for_project(&root).expect("enroll");
+        assert!(prefs_path.with_file_name("agents.json").is_file());
+        let effect = crate::PendingIssueMonitorEffect {
+            effect_id: "arm:42:99:abc123:4".to_string(),
+            authority_epoch: 4,
+            attempt: 0,
+            state: crate::IssueMonitorEffectState::Prepared,
+            payload: crate::IssueMonitorEffectPayload::ArmAutoMerge {
+                issue_number: 42,
+                pr_number: 99,
+                reviewed_sha: "abc123".to_string(),
+            },
+        };
+        let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+            crate::agent_registry::fill_heavy_prefs_for_test(prefs);
+            prefs.autonomous_mode = true;
+            prefs.effect_authority_epoch = 4;
+            prefs.pending_effects = vec![effect.clone()];
+            Ok(())
+        })
+        .expect("heavy prefs");
+        assert!(
+            std::fs::metadata(&prefs_path).expect("mirror").len() > 1_250_000,
+            "the fixture is as heavy as the reported record"
+        );
+        let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        crate::agent_registry::take_registry_io_for_test();
+
+        let fenced = super::fence_next_issue_monitor_effect(&prefs_path, &mut monitor)
+            .expect("Prepared effect receives a durable attempt fence");
+
+        assert_eq!(fenced.state, crate::IssueMonitorEffectState::Attempting);
+        assert_eq!(
+            crate::agent_registry::take_registry_io_for_test().mirror_decodes,
+            2
+        );
+        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+        assert_eq!(persisted.pending_effects, vec![fenced]);
+        assert_eq!(persisted.closure_records.len(), 2_237);
     }
 
     #[test]
@@ -26038,6 +29214,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -26051,8 +29228,11 @@ exit 1
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -26109,6 +29289,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -26122,8 +29303,11 @@ exit 1
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -26232,6 +29416,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -26245,8 +29430,11 @@ exit 1
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
+                    transient_retry_streak: 0,
                     delivering_since: None,
                     review_attempts: None,
+                    merged_evidence_reviews: Vec::new(),
+                    gate_hold: None,
                     cancelled_claim_phase: None,
                 },
                 crate::AutonomousIssueRecord {
@@ -26256,6 +29444,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -26269,8 +29458,11 @@ exit 1
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
+                    transient_retry_streak: 0,
                     delivering_since: None,
                     review_attempts: None,
+                    merged_evidence_reviews: Vec::new(),
+                    gate_hold: None,
                     cancelled_claim_phase: None,
                 },
             ],
@@ -26330,6 +29522,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -26343,8 +29536,11 @@ exit 1
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -26357,7 +29553,7 @@ exit 1
             .clone()];
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let failure = ScopedEnvVar::set(
+        let failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -26545,8 +29741,8 @@ exit 1
                 });
             crate::save_issue_monitor_prefs(&prefs_path, &scenario).unwrap();
             let mut monitor = test_monitor_with_prefs(Default::default(), scenario);
-            let failed_at = chrono::Utc::now();
-            let failed_text = failed_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let failed_at = gwt_core::timestamp::UtcTimestamp::now();
+            let failed_text = failed_at.to_rfc3339_seconds();
             let source = gwt_github::ApiError::Network("renewal failed".to_string());
             assert!(!commit_effect_result_for_test(
                 &prefs_path,
@@ -26578,15 +29774,14 @@ exit 1
                 assert_eq!(failed.state, crate::IssueMonitorEffectState::Prepared);
             }
             assert!(!monitor.effect_attempt_is_ready(failed, &failed_text));
-            let next = failed_at
-                + chrono::Duration::seconds(monitor.claim_heartbeat_interval_secs() as i64);
+            let next =
+                failed_at + time::Duration::seconds(monitor.claim_heartbeat_interval_secs() as i64);
             assert!(monitor.effect_attempt_is_ready(failed, &next.to_rfc3339()));
             let mut claim = healthy_claim.clone();
             claim.issue_number = 43;
             claim.claim_id = "claim-43".to_string();
             claim.heartbeat_at = failed_text.clone();
-            claim.expires_at = (failed_at + chrono::Duration::minutes(30))
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            claim.expires_at = (failed_at + time::Duration::minutes(30)).to_rfc3339_seconds();
             assert!(commit_effect_result_for_test(
                 &prefs_path,
                 &mut monitor,
@@ -26872,7 +30067,11 @@ exit 1
         assert!(monitor.mark_pending_effect_attempting(&key));
         let attempting = monitor.pending_effects()[0].clone();
 
-        issue.labels.push("gwt-spec".to_string());
+        issue.body = Some(format!(
+            "<!-- gwt-spec id={} version=1 -->\n{}",
+            issue.number,
+            issue.body.as_deref().unwrap_or_default()
+        ));
         issue.readiness = crate::IssueMonitorReadiness::NotReady;
         monitor.terminal_queue_push(&[issue.number], "test", "2026-07-27T00:00:00Z");
         monitor.record_candidate(issue);
@@ -26933,7 +30132,11 @@ exit 1
             let mut issue = sample_issue_monitor_issue(42);
             monitor.set_source_repository(Some(("akiojin", "gwt")));
             issue.author_login = Some("akiojin".into());
-            issue.labels.push("gwt-spec".to_string());
+            issue.body = Some(format!(
+                "<!-- gwt-spec id={} version=1 -->\n{}",
+                issue.number,
+                issue.body.as_deref().unwrap_or_default()
+            ));
             issue.readiness = crate::IssueMonitorReadiness::Ready;
             monitor.terminal_queue_push(&[issue.number], "test", "2026-07-27T00:00:00Z");
             monitor.record_candidate(issue.clone());
@@ -27155,7 +30358,7 @@ exit 1
 
     #[test]
     #[allow(clippy::await_holding_lock)]
-    fn replayed_arm_with_advanced_head_compensates_before_settling() {
+    fn replayed_review_arm_is_retired_without_changing_github() {
         let _prefs_budget = pin_prefs_hang_guard();
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -27168,7 +30371,11 @@ exit 1
             &fake_gh,
             r#"#!/bin/sh
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  printf '%s\n' '{"state":"OPEN","headRefOid":"sha-b","autoMergeRequest":{"enabledAt":"2026-07-27T00:00:00Z"},"mergeCommit":null}'
+  if [ -f "$GWT_TEST_DISARM_MARKER" ]; then
+    printf '%s\n' '{"state":"OPEN","headRefOid":"sha-b","autoMergeRequest":null,"mergeCommit":null}'
+  else
+    printf '%s\n' '{"state":"OPEN","headRefOid":"sha-b","autoMergeRequest":{"enabledAt":"2026-07-27T00:00:00Z"},"mergeCommit":null}'
+  fi
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ "$4" = "--disable-auto" ]; then
@@ -27186,9 +30393,9 @@ exit 1
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _arm_marker = ScopedEnvVar::set("GWT_TEST_ARM_MARKER", &arm_marker);
-        let _disarm_marker = ScopedEnvVar::set("GWT_TEST_DISARM_MARKER", &disarm_marker);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _arm_marker = ScopedEnvOverride::set("GWT_TEST_ARM_MARKER", &arm_marker);
+        let _disarm_marker = ScopedEnvOverride::set("GWT_TEST_DISARM_MARKER", &disarm_marker);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -27224,6 +30431,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -27237,8 +30445,11 @@ exit 1
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -27250,9 +30461,7 @@ exit 1
             super::execute_issue_monitor_effect(&scope, &arm, true, true, "2026-07-27T00:00:00Z");
         assert!(matches!(
             arm_outcome,
-            super::IssueMonitorEffectOutcome::AutoMerge(
-                gwt_git::pr_status::AutoMergeMutationOutcome::HeadChanged { .. }
-            )
+            super::IssueMonitorEffectOutcome::RetiredReviewMutation
         ));
         assert!(!arm_marker.exists(), "replay must not resend arm");
         assert!(commit_effect_result_for_test(
@@ -27265,44 +30474,8 @@ exit 1
             },
         ));
 
-        let disarm = super::fence_next_issue_monitor_effect(&prefs_path, &mut monitor)
-            .expect("HEAD change prepares durable disarm");
-        assert!(matches!(
-            &disarm.payload,
-            crate::IssueMonitorEffectPayload::DisarmAutoMerge {
-                compensates_effect_id,
-                ..
-            } if compensates_effect_id == &arm.effect_id
-        ));
-        let disarm_outcome = super::execute_issue_monitor_effect(
-            &scope,
-            &disarm,
-            true,
-            true,
-            "2026-07-27T00:00:01Z",
-        );
-        assert!(
-            disarm_marker.exists(),
-            "compensation must disable auto-merge"
-        );
-        assert!(commit_effect_result_for_test(
-            &prefs_path,
-            &mut monitor,
-            super::CompletedIssueMonitorEffect {
-                effect: disarm,
-                outcome: disarm_outcome,
-                completed_at: "2026-07-27T00:00:01Z".to_string(),
-            },
-        ));
-
         assert!(monitor.pending_effects().is_empty());
-        // Issue #3944 AC-3 / #4726: the moved HEAD requeued the Issue for a
-        // re-review. The compensating disarm succeeding while the mode is ON
-        // must not then park it as if the kill switch had fired.
-        assert_eq!(
-            monitor.autonomous_record(42).map(|record| record.phase),
-            Some(crate::AutonomousPhase::Idle)
-        );
+        assert!(!disarm_marker.exists());
     }
 
     #[test]
@@ -27378,6 +30551,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -27391,8 +30565,11 @@ exit 1
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -27520,6 +30697,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -27533,8 +30711,11 @@ exit 1
                 steering: None,
                 review_dispatch_hold: None,
                 last_failure_message: None,
+                transient_retry_streak: 0,
                 delivering_since: None,
                 review_attempts: None,
+                merged_evidence_reviews: Vec::new(),
+                gate_hold: None,
                 cancelled_claim_phase: None,
             }],
             ..crate::IssueMonitorPrefs::default()
@@ -27892,6 +31073,7 @@ exit 1
                 skip_permissions: false,
                 fast_mode: false,
                 codex_speed: Default::default(),
+                runtime_inherit: false,
                 runtime_target: Default::default(),
                 docker_service: None,
                 docker_lifecycle_intent: Default::default(),
@@ -27945,6 +31127,7 @@ exit 1
             attempts,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -27958,8 +31141,11 @@ exit 1
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
+            merged_evidence_reviews: Vec::new(),
+            gate_hold: None,
             cancelled_claim_phase: None,
         };
         let disk_same_key = record(42, crate::AutonomousPhase::Implementing, 1);
@@ -28020,7 +31206,8 @@ exit 1
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _prefs_timeout = ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "2000");
+        let _prefs_timeout =
+            ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "2000");
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         let unrelated_failure = crate::IssueMonitorFailedIssue {
@@ -28095,9 +31282,8 @@ exit 1
         write_issue_monitor_prefs_without_lock(&prefs_path, &newer_disk);
         FileExt::unlock(&lock).expect("release Issues prefs lock");
 
-        let (persisted, committed_monitor) = done_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("daemon writer completes after unlock");
+        let (persisted, committed_monitor) =
+            gwt_core::test_support::recv_event(&done_rx, "daemon writer completes after unlock");
         writer.join().expect("daemon writer thread");
         assert!(persisted, "daemon persist succeeds after contention clears");
         let committed =
@@ -28191,6 +31377,7 @@ exit 1
                     attempts: 6,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -28204,8 +31391,11 @@ exit 1
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
+                    transient_retry_streak: 0,
                     delivering_since: None,
                     review_attempts: None,
+                    merged_evidence_reviews: Vec::new(),
+                    gate_hold: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -28295,9 +31485,10 @@ exit 1
                 .send((commit, monitor))
                 .expect("return committed control state");
         });
-        contended_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("control transaction reaches the held sibling lock");
+        gwt_core::test_support::recv_event(
+            &contended_rx,
+            "control transaction reaches the held sibling lock",
+        );
         assert!(
             matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
             "the contended transaction cannot commit before the sibling lock is released"
@@ -28306,9 +31497,10 @@ exit 1
         write_issue_monitor_prefs_without_lock(&prefs_path, &crate::IssueMonitorPrefs::default());
         FileExt::unlock(&lock).expect("release Issues prefs lock");
 
-        let (commit, committed_monitor) = done_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("control transaction completes after unlock");
+        let (commit, committed_monitor) = gwt_core::test_support::recv_event(
+            &done_rx,
+            "control transaction completes after unlock",
+        );
         writer.join().expect("control writer thread");
         assert!(matches!(
             commit,
@@ -28434,7 +31626,7 @@ exit 1
         let retry = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut stale_local,
-            pending.front_accepted().expect("pending OFF").clone(),
+            &mut pending.front_accepted().expect("pending OFF").clone(),
         );
         assert!(
             matches!(retry, super::IssueMonitorControlCommit::Committed { .. }),
@@ -28526,7 +31718,7 @@ exit 1
         let off = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
-            pending.front_accepted().expect("pending OFF").clone(),
+            &mut pending.front_accepted().expect("pending OFF").clone(),
         );
         let super::IssueMonitorControlCommit::Committed {
             authority_changed, ..
@@ -28550,7 +31742,7 @@ exit 1
         let on = super::try_apply_accepted_issue_monitor_control_with_disk_migration(
             &prefs_path,
             &mut monitor,
-            pending.front_accepted().expect("queued ON").clone(),
+            &mut pending.front_accepted().expect("queued ON").clone(),
         );
         assert_eq!(on, super::IssueMonitorControlCommit::TerminalFailure);
         let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
@@ -28653,11 +31845,7 @@ if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  : > "$GWT_FAKE_EFFECT_STARTED"
-  while [ ! -f "$GWT_FAKE_EFFECT_RELEASE" ]; do
-    sleep 0.02
-  done
-  if [ -f "$GWT_FAKE_ARM_DONE" ]; then
+  if [ -f "$GWT_FAKE_ARM_DONE" ] && [ ! -f "$GWT_FAKE_DISARM_DONE" ]; then
     printf '%s\n' '{"state":"OPEN","headRefOid":"abc","autoMergeRequest":{"enabledAt":"2026-07-27T00:00:00Z"},"mergeCommit":null}'
   else
     printf '%s\n' '{"state":"OPEN","headRefOid":"abc","autoMergeRequest":null,"mergeCommit":null}'
@@ -28683,11 +31871,13 @@ exit 1
         let arm_done = temp.path().join("arm-done");
         let disarm_done = temp.path().join("disarm-done");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _started = ScopedEnvVar::set("GWT_FAKE_EFFECT_STARTED", &effect_started);
-        let _release = ScopedEnvVar::set("GWT_FAKE_EFFECT_RELEASE", &effect_release);
-        let _arm_done = ScopedEnvVar::set("GWT_FAKE_ARM_DONE", &arm_done);
-        let _disarm_done = ScopedEnvVar::set("GWT_FAKE_DISARM_DONE", &disarm_done);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _started =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_STARTED", &effect_started);
+        let _release =
+            ScopedEnvOverride::set("GWT_TEST_EFFECT_BEFORE_PERMIT_RELEASE", &effect_release);
+        let _arm_done = ScopedEnvOverride::set("GWT_FAKE_ARM_DONE", &arm_done);
+        let _disarm_done = ScopedEnvOverride::set("GWT_FAKE_DISARM_DONE", &disarm_done);
 
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
@@ -28776,12 +31966,14 @@ exit 1
         tokio::time::sleep(Duration::from_millis(650)).await;
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: OFF commits while the in-flight effect is still held. A regression waits for the effect release below.
         tokio::time::timeout(HANG_GUARD, off_receipt)
             .await
             .expect("OFF receipt resolves after retry")
             .expect("OFF publisher joins")
             .expect("durable OFF commit is acknowledged");
 
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the OFF commit and its compensation are durable while the in-flight effect is still held. A regression waits for the effect release below.
         let committed = tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
@@ -28804,7 +31996,7 @@ exit 1
                 {
                     break prefs;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -28812,10 +32004,7 @@ exit 1
         let stable = crate::load_issue_monitor_prefs(&prefs_path).expect("reload stable prefs");
         fs::write(&effect_release, b"release").expect("release in-flight effect");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(
             failed_status.is_some(),
@@ -28859,8 +32048,8 @@ exit 1
         let _home = ScopedGwtHome::set(&home);
         let fake_gh = write_fake_gh_issue_list(temp.path());
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "pass");
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "pass");
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -28944,9 +32133,8 @@ exit 1
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
         for publisher in publishers {
-            tokio::time::timeout(HANG_GUARD, publisher)
+            publisher
                 .await
-                .expect("ordered control receipt resolves")
                 .expect("ordered control publisher joins")
                 .expect("ordered durable control commits");
         }
@@ -28957,16 +32145,13 @@ exit 1
                 if prefs.enabled && prefs.effect_authority_epoch == 11 {
                     break prefs;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
         .ok();
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         let mut permit = super::IssueMonitorEffectPermit::new();
         let old = permit.capture();
@@ -29077,20 +32262,19 @@ exit 1
         assert!(!queued.is_finished(), "FIFO successor has no ACK yet");
 
         shutdown.request();
+        // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown rejects the pending receipt while the prefs lock is still held. A regression waits for the unlock below.
         let pending_result = tokio::time::timeout(HANG_GUARD, pending)
             .await
             .expect("pending receipt resolves")
             .expect("pending publisher joins");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown rejects the queued receipt while the prefs lock is still held. A regression waits for the unlock below.
         let queued_result = tokio::time::timeout(HANG_GUARD, queued)
             .await
             .expect("queued receipt resolves")
             .expect("queued publisher joins");
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(pending_result.is_err());
         assert!(queued_result.is_err());
@@ -29213,7 +32397,7 @@ exit 1
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // This fixture requires a live fake-gh block even if an earlier scan
         // warmed the endpoint cache shared by blocking worker threads.
-        let _periodic_read_max_age = ScopedEnvVar::set(
+        let _periodic_read_max_age = ScopedEnvOverride::set(
             "GWT_TEST_BUDGET_ISSUE_MONITOR_PERIODIC_READ_MAX_AGE_MS",
             "0",
         );
@@ -29227,12 +32411,12 @@ exit 1
         let active_scan_path = temp.path().join("active-scan");
         let overlap_scan_path = temp.path().join("overlap-scan");
         let _path = prepend_fake_gh_to_path(&fake_gh);
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "block");
-        let _started = ScopedEnvVar::set("GWT_FAKE_GH_STARTED", &scan_started_path);
-        let _release = ScopedEnvVar::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
-        let _active = ScopedEnvVar::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
-        let _overlap = ScopedEnvVar::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "block");
+        let _started = ScopedEnvOverride::set("GWT_FAKE_GH_STARTED", &scan_started_path);
+        let _release = ScopedEnvOverride::set("GWT_FAKE_GH_RELEASE", &release_scan_path);
+        let _active = ScopedEnvOverride::set("GWT_FAKE_GH_ACTIVE", &active_scan_path);
+        let _overlap = ScopedEnvOverride::set("GWT_FAKE_GH_OVERLAP", &overlap_scan_path);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         init_git_repo(&repo);
@@ -29259,6 +32443,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -29272,8 +32457,11 @@ exit 1
                     steering: None,
                     review_dispatch_hold: None,
                     last_failure_message: None,
+                    transient_retry_streak: 0,
                     delivering_since: None,
                     review_attempts: None,
+                    merged_evidence_reviews: Vec::new(),
+                    gate_hold: None,
                     cancelled_claim_phase: None,
                 }],
                 ..crate::IssueMonitorPrefs::default()
@@ -29331,6 +32519,7 @@ exit 1
 
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the heartbeat commits while the captured scan is still held. A regression waits for the scan release below.
         tokio::time::timeout(HANG_GUARD, receipt)
             .await
             .expect("heartbeat receipt resolves after retry")
@@ -29349,10 +32538,7 @@ exit 1
             .find(|record| record.issue_number == 43)
             .and_then(|record| record.last_heartbeat.as_deref());
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits");
+        worker.await.expect("worker exits");
 
         assert_eq!(heartbeat, Some(committed_heartbeat));
         assert!(
@@ -29561,6 +32747,7 @@ exit 1
             attempts: 6,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -29574,8 +32761,11 @@ exit 1
             steering: None,
             review_dispatch_hold: None,
             last_failure_message: None,
+            transient_retry_streak: 0,
             delivering_since: None,
             review_attempts: None,
+            merged_evidence_reviews: Vec::new(),
+            gate_hold: None,
             cancelled_claim_phase: None,
         };
         crate::save_issue_monitor_prefs(
@@ -30136,9 +33326,6 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 }

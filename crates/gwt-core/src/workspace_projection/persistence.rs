@@ -5,14 +5,15 @@
 //! stale-detection / classify / prune pipeline.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
+    ops::Range,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -28,9 +29,11 @@ use crate::{
         gwt_workspace_work_events_path_for_repo_path, gwt_workspace_work_items_path_for_repo_path,
         resolve_current_worktree_root,
     },
+    timestamp::UtcTimestamp,
 };
 
 use super::identity::{canonical_work_branch_identity, canonical_worktree_identity};
+use super::io_profile::ProjectionIoPhase;
 use super::work_items::non_empty_clone;
 use super::*;
 
@@ -1179,7 +1182,7 @@ fn merge_committed_legacy_worktree_events_locked(
         None => legacy
             .clone()
             .or_else(|| transaction.and_then(|pending| pending.work_items.clone()))
-            .unwrap_or_else(|| WorkItemsProjection::empty(Utc::now())),
+            .unwrap_or_else(|| WorkItemsProjection::empty(UtcTimestamp::now())),
     };
     let projection = match transaction {
         Some(pending) => pending.projection.clone(),
@@ -2270,7 +2273,7 @@ fn load_split_root_workspace_state_for_preflight_locked(
     work_event_root: &Path,
     current_path: &Path,
     work_items_path: &Path,
-) -> Result<(WorkspaceProjection, WorkItemsProjection, bool)> {
+) -> Result<(WorkspaceProjection, Arc<WorkItemsProjection>, bool)> {
     let mut projection = match load_workspace_projection_from_path(current_path)? {
         Some(projection) => projection,
         None => WorkspaceProjection::default_for_project(project_state_root),
@@ -2282,16 +2285,16 @@ fn load_split_root_workspace_state_for_preflight_locked(
         work_event_root,
         work_items_path,
     ) {
-        if let Some(work_items) = load_workspace_work_items_from_path(&source)? {
+        if let Some(work_items) = load_shared_workspace_work_items_from_path(&source)? {
             return Ok((projection, work_items, true));
         }
     }
     Ok((
         projection,
-        WorkItemsProjection {
-            updated_at: Utc::now(),
+        Arc::new(WorkItemsProjection {
+            updated_at: UtcTimestamp::now(),
             work_items: Vec::new(),
-        },
+        }),
         false,
     ))
 }
@@ -2442,11 +2445,7 @@ fn transact_workspace_state_for_work_event_root_with_commit_policy<T>(
                 allow_successor_supersession,
                 update,
             )?;
-            transaction.external_commit = Some(ExternalWorkspaceCommit {
-                operation_id: external_operation_id.to_string(),
-                phase: ExternalWorkspaceCommitPhase::Prepared,
-                reconciliation_work_items_path: None,
-            });
+            transaction.stage_external_commit(external_operation_id)?;
             write_new_workspace_state_transaction_markers(&transaction)?;
             Ok(result)
         },
@@ -2555,6 +2554,11 @@ struct PendingWorkspaceStateTransaction {
     projection: WorkspaceProjection,
     #[serde(default)]
     work_items: Option<WorkItemsProjection>,
+    /// Issue #8121: the stored form of `work_items` when the marker holds the
+    /// Works this transaction changed in place of all of them. A marker keeps
+    /// the form it was first written in, so its payload hash stays the same.
+    #[serde(skip)]
+    work_items_delta: Option<works_overlay::WorkItemsDelta>,
     #[serde(default)]
     events_path: Option<PathBuf>,
     #[serde(default)]
@@ -2565,6 +2569,144 @@ struct PendingWorkspaceStateTransaction {
     journal_entries: Vec<WorkspaceJournalEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_commit: Option<ExternalWorkspaceCommit>,
+}
+
+impl PendingWorkspaceStateTransaction {
+    /// Stage this transaction behind `operation_id`'s external commit.
+    fn stage_external_commit(&mut self, operation_id: &str) -> Result<()> {
+        self.external_commit = Some(ExternalWorkspaceCommit {
+            operation_id: operation_id.to_string(),
+            phase: ExternalWorkspaceCommitPhase::Prepared,
+            reconciliation_work_items_path: None,
+        });
+        self.work_items_delta = self.marker_delta()?;
+        Ok(())
+    }
+
+    /// The Works this transaction changed, when its marker may store those
+    /// in place of the whole history.
+    fn marker_delta(&self) -> Result<Option<works_overlay::WorkItemsDelta>> {
+        match self.work_items.as_ref() {
+            Some(work_items) => works_overlay::delta_for_marker(
+                &self.work_items_path,
+                self.work_items_precondition.as_deref(),
+                work_items,
+            ),
+            None => Ok(None),
+        }
+    }
+
+    /// The stored form of a marker that holds `delta` in place of the Works.
+    fn delta_marker<'a>(
+        &'a self,
+        delta: &'a works_overlay::WorkItemsDelta,
+    ) -> PendingWorkspaceStateTransactionDeltaMarker<'a> {
+        PendingWorkspaceStateTransactionDeltaMarker {
+            version: self.version,
+            transaction_id: &self.transaction_id,
+            current_path: &self.current_path,
+            work_items_path: &self.work_items_path,
+            current_precondition: &self.current_precondition,
+            work_items_precondition: &self.work_items_precondition,
+            projection: &self.projection,
+            work_items: None,
+            work_items_delta: delta,
+            events_path: &self.events_path,
+            events: &self.events,
+            journal_path: &self.journal_path,
+            journal_entries: &self.journal_entries,
+            external_commit: &self.external_commit,
+        }
+    }
+}
+
+/// Issue #8121: a marker that stores the Works its transaction changed, in
+/// place of `work_items`, relative to the Works `work_items_precondition`
+/// names. Field for field the stored form of
+/// [`PendingWorkspaceStateTransaction`] otherwise.
+#[derive(Serialize)]
+struct PendingWorkspaceStateTransactionDeltaMarker<'a> {
+    version: u32,
+    transaction_id: &'a Option<String>,
+    current_path: &'a Path,
+    work_items_path: &'a Path,
+    current_precondition: &'a Option<String>,
+    work_items_precondition: &'a Option<String>,
+    projection: &'a WorkspaceProjection,
+    work_items: Option<()>,
+    work_items_delta: &'a works_overlay::WorkItemsDelta,
+    events_path: &'a Option<PathBuf>,
+    events: &'a [WorkEvent],
+    journal_path: &'a Option<PathBuf>,
+    journal_entries: &'a [WorkspaceJournalEntry],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_commit: &'a Option<ExternalWorkspaceCommit>,
+}
+
+/// Every stored marker form: the whole transaction, or its delta form.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPendingWorkspaceStateTransaction {
+    version: u32,
+    #[serde(default)]
+    transaction_id: Option<String>,
+    current_path: PathBuf,
+    work_items_path: PathBuf,
+    #[serde(default)]
+    current_precondition: Option<String>,
+    #[serde(default)]
+    work_items_precondition: Option<String>,
+    projection: WorkspaceProjection,
+    #[serde(default)]
+    work_items: Option<WorkItemsProjection>,
+    #[serde(default)]
+    work_items_delta: Option<works_overlay::WorkItemsDelta>,
+    #[serde(default)]
+    events_path: Option<PathBuf>,
+    #[serde(default)]
+    events: Vec<WorkEvent>,
+    #[serde(default)]
+    journal_path: Option<PathBuf>,
+    #[serde(default)]
+    journal_entries: Vec<WorkspaceJournalEntry>,
+    #[serde(default)]
+    external_commit: Option<ExternalWorkspaceCommit>,
+}
+
+/// Decode a stored marker. A delta marker's Works are rebuilt from the Works
+/// its precondition names; against any other state the transaction is already
+/// published or superseded, and it carries no Works to write, exactly as a
+/// whole marker whose precondition no longer holds writes none.
+fn decode_pending_workspace_state_transaction(
+    bytes: &[u8],
+) -> Result<PendingWorkspaceStateTransaction> {
+    let stored: StoredPendingWorkspaceStateTransaction = serde_json::from_slice(bytes)
+        .map_err(|error| classify_json_decode_error("workspace state transaction json", error))?;
+    let work_items = match (stored.work_items, stored.work_items_delta.as_ref()) {
+        (Some(work_items), _) => Some(work_items),
+        (None, Some(delta)) => works_overlay::materialize_delta(
+            &stored.work_items_path,
+            stored.work_items_precondition.as_deref(),
+            delta,
+        )?,
+        (None, None) => None,
+    };
+    Ok(PendingWorkspaceStateTransaction {
+        version: stored.version,
+        transaction_id: stored.transaction_id,
+        current_path: stored.current_path,
+        work_items_path: stored.work_items_path,
+        current_precondition: stored.current_precondition,
+        work_items_precondition: stored.work_items_precondition,
+        projection: stored.projection,
+        work_items,
+        work_items_delta: stored.work_items_delta,
+        events_path: stored.events_path,
+        events: stored.events,
+        journal_path: stored.journal_path,
+        journal_entries: stored.journal_entries,
+        external_commit: stored.external_commit,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -2763,6 +2905,10 @@ mod coordinator_read_retry_hook {
 fn workspace_state_file_fingerprint(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
 
+    // Issue #8121: Works are their file plus the overlay beside it.
+    if let Some(fingerprint) = works_overlay::logical_fingerprint(path)? {
+        return Ok(fingerprint);
+    }
     match fs::read(path) {
         Ok(bytes) => {
             let mut hasher = Sha256::new();
@@ -2853,11 +2999,7 @@ pub fn transact_workspace_state_at_with_commit<T>(
             false,
             update,
         )?;
-        transaction.external_commit = Some(ExternalWorkspaceCommit {
-            operation_id: external_operation_id.to_string(),
-            phase: ExternalWorkspaceCommitPhase::Prepared,
-            reconciliation_work_items_path: None,
-        });
+        transaction.stage_external_commit(external_operation_id)?;
         write_new_workspace_state_transaction_markers(&transaction)?;
         Ok(result)
     })?;
@@ -3027,8 +3169,12 @@ fn external_workspace_transaction_payload_hash(
 ) -> Result<String> {
     use sha2::{Digest, Sha256};
 
-    let mut value = serde_json::to_value(transaction)
-        .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
+    // The hash covers the payload as its marker stores it.
+    let mut value = match transaction.work_items_delta.as_ref() {
+        Some(delta) => serde_json::to_value(transaction.delta_marker(delta)),
+        None => serde_json::to_value(transaction),
+    }
+    .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
     if let Some(phase) = value.pointer_mut("/external_commit/phase") {
         *phase = serde_json::Value::String("prepared".to_string());
     }
@@ -3048,19 +3194,23 @@ fn external_workspace_transaction_payload_hash(
 fn validate_external_workspace_receipt_transaction(
     receipt: &ExternalWorkspaceCommitReceipt,
     transaction: &PendingWorkspaceStateTransaction,
-) -> Result<()> {
+) -> Result<String> {
     let transaction_id = transaction.transaction_id.as_deref().ok_or_else(|| {
         GwtError::Other("external workspace transaction is missing its transaction id".to_string())
     })?;
-    if receipt.transaction_id != transaction_id
-        || receipt.transaction_payload_hash
-            != external_workspace_transaction_payload_hash(transaction)?
-    {
-        return Err(GwtError::Other(format!(
+    let mismatch = || {
+        GwtError::Other(format!(
             "external workspace commit receipt payload does not match transaction {transaction_id}"
-        )));
+        ))
+    };
+    if receipt.transaction_id != transaction_id {
+        return Err(mismatch());
     }
-    Ok(())
+    let payload_hash = external_workspace_transaction_payload_hash(transaction)?;
+    if receipt.transaction_payload_hash != payload_hash {
+        return Err(mismatch());
+    }
+    Ok(payload_hash)
 }
 
 fn persist_external_workspace_commit_receipt(
@@ -3069,7 +3219,7 @@ fn persist_external_workspace_commit_receipt(
     operation_id: &str,
     transaction: &PendingWorkspaceStateTransaction,
     resolution: ExternalWorkspaceCommitResolution,
-) -> Result<()> {
+) -> Result<ExternalWorkspaceCommitReceipt> {
     ensure_supported_workspace_layout(current_path)?;
     ensure_supported_workspace_layout(work_items_path)?;
 
@@ -3086,7 +3236,7 @@ fn persist_external_workspace_commit_receipt(
     {
         validate_external_workspace_receipt_transaction(&existing, transaction)?;
         if existing.resolution == resolution {
-            return Ok(());
+            return Ok(existing);
         }
         return Err(GwtError::Other(format!(
             "external workspace operation {operation_id} was already resolved as {:?}",
@@ -3111,7 +3261,8 @@ fn persist_external_workspace_commit_receipt(
     write_atomic(
         &external_workspace_commit_receipt_path(current_path, work_items_path, operation_id),
         &bytes,
-    )
+    )?;
+    Ok(receipt)
 }
 
 fn build_workspace_state_transaction_locked<T>(
@@ -3143,10 +3294,11 @@ fn build_workspace_state_transaction_locked<T>(
             project_root,
         )?,
     };
+    let local_events_path = work_items_path.with_file_name("work-events-closed.jsonl");
     let recovered_close_events = recover_unprojected_workspace_work_events_locked(
         &mut work_items,
         work_items_path,
-        &work_items_path.with_file_name("work-events-closed.jsonl"),
+        &local_events_path,
     )?;
     let projection_before = projection.clone();
     let board_refs_before = projection_before
@@ -3162,6 +3314,13 @@ fn build_workspace_state_transaction_locked<T>(
         &events,
         allow_successor_supersession,
     )?;
+    let events_path = if matches!(events.as_slice(), [event] if work_items.is_completed_pr_merge_refresh(event))
+    {
+        validate_workspace_local_close_path(&local_events_path)?;
+        &local_events_path
+    } else {
+        events_path
+    };
 
     let mut next_work_items = work_items;
     for event in &events {
@@ -3176,6 +3335,7 @@ fn build_workspace_state_transaction_locked<T>(
     }
 
     let transaction = PendingWorkspaceStateTransaction {
+        work_items_delta: None,
         version: workspace_state_transaction_version_for_events_path(
             (!events.is_empty()).then_some(events_path),
         ),
@@ -3336,7 +3496,7 @@ pub fn update_workspace_projection_with_journal_for_work_event_root(
             &journal_path,
             project_state_root,
         )?;
-        let entry = projection.apply_update(update, Utc::now());
+        let entry = projection.apply_update(update, UtcTimestamp::now());
         let event =
             workspace_work_event_from_journal_entry_for_root(&projection, &entry, work_event_root);
         if work_items.apply_event(event.clone()) == WorkEventApplyOutcome::RejectedSessionConflict {
@@ -3354,6 +3514,7 @@ pub fn update_workspace_projection_with_journal_for_work_event_root(
             None => Vec::new(),
         };
         let transaction = PendingWorkspaceStateTransaction {
+            work_items_delta: None,
             version: workspace_state_transaction_version_for_events_path(events_path.as_deref()),
             transaction_id: Some(Uuid::new_v4().to_string()),
             current_path: current_path.clone(),
@@ -3551,8 +3712,20 @@ pub fn update_workspace_projection_with_journal_for_resolved_work_target_with_pr
             false,
         )?;
         revalidate(&projection, &work_items)?;
+        // The revalidation may judge the Session assignment from the snapshot
+        // above instead of reading current.json again. A writer that bypassed
+        // the Work locks since then must stop the commit here, before the
+        // pre-persist hook reserves anything.
+        if !workspace_state_snapshot_matches_precondition(
+            &current_path,
+            Some(&current_precondition),
+        )? {
+            return Err(GwtError::Other(
+                "Session-bound workspace current assignment changed before commit".to_string(),
+            ));
+        }
 
-        let updated_at = Utc::now();
+        let updated_at = UtcTimestamp::now();
         let mut entry = apply_sparse_update_to_locked_projection(
             &mut projection,
             target,
@@ -3605,6 +3778,7 @@ pub fn update_workspace_projection_with_journal_for_resolved_work_target_with_pr
             Vec::new()
         };
         let transaction = PendingWorkspaceStateTransaction {
+            work_items_delta: None,
             version: workspace_state_transaction_version_for_events_path(events_path.as_deref()),
             transaction_id: Some(Uuid::new_v4().to_string()),
             current_path: current_path.clone(),
@@ -3637,7 +3811,7 @@ pub fn update_workspace_projection_with_journal_for_resolved_work_target_with_pr
 pub fn emit_workspace_terminal_event_for_resolved_work_target(
     target: &SessionBoundWorkspaceTerminalTarget,
     close_kind: WorkCloseKind,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
     revalidate: impl FnOnce(&WorkspaceProjection, &WorkItemsProjection) -> Result<()>,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     emit_workspace_terminal_event_for_resolved_work_target_inner(
@@ -3654,7 +3828,7 @@ pub fn emit_workspace_terminal_event_for_resolved_work_target(
 pub fn emit_workspace_terminal_event_for_resolved_work_target_with_provenance(
     target: &SessionBoundWorkspaceTerminalTarget,
     close_kind: WorkCloseKind,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
     provenance: WorkTerminalProvenance,
     revalidate: impl FnOnce(&WorkspaceProjection, &WorkItemsProjection) -> Result<()>,
 ) -> Result<WorkspaceTerminalEventOutcome> {
@@ -3762,7 +3936,7 @@ pub fn emit_workspace_terminal_event_for_exact_resolved_work_target(
     expected_work_id: &str,
     close_kind: WorkCloseKind,
     policy: ExactWorkspaceTerminalPolicy,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
     revalidate: impl FnOnce(&WorkspaceProjection, &WorkItemsProjection) -> Result<()>,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     if expected_work_id.trim().is_empty() {
@@ -3789,7 +3963,7 @@ pub fn emit_workspace_terminal_event_for_exact_resolved_work_target_with_provena
     expected_work_id: &str,
     close_kind: WorkCloseKind,
     policy: ExactWorkspaceTerminalPolicy,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
     provenance: WorkTerminalProvenance,
     revalidate: impl FnOnce(&WorkspaceProjection, &WorkItemsProjection) -> Result<()>,
 ) -> Result<WorkspaceTerminalEventOutcome> {
@@ -3823,7 +3997,7 @@ enum WorkspaceTerminalTargetSelection<'a> {
 fn emit_workspace_terminal_event_for_resolved_work_target_inner(
     target: &SessionBoundWorkspaceTerminalTarget,
     close_kind: WorkCloseKind,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
     selection: WorkspaceTerminalTargetSelection<'_>,
     provenance: Option<WorkTerminalProvenance>,
     revalidate: impl FnOnce(&WorkspaceProjection, &WorkItemsProjection) -> Result<()>,
@@ -4579,7 +4753,7 @@ fn apply_sparse_update_to_locked_projection(
     target: &SessionBoundWorkspaceMutationTarget,
     update: &WorkspaceProjectionUpdate,
     target_owner: Option<String>,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> WorkspaceJournalEntry {
     if projection.id == target.work_id {
         let mut projection_update = update.clone();
@@ -4634,7 +4808,7 @@ fn session_bound_work_event(
     update: &WorkspaceProjectionUpdate,
     target_owner: Option<String>,
     execution_container: WorkspaceExecutionContainerRef,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> WorkEvent {
     let kind = match update.status_category {
         Some(WorkspaceStatusCategory::Done) => WorkEventKind::Done,
@@ -4671,7 +4845,13 @@ pub fn mark_workspace_agent_stopped(
     window_id: Option<&str>,
 ) -> Result<bool> {
     let current_path = gwt_workspace_projection_path_for_repo_path(repo_path);
-    mark_workspace_agent_stopped_at(&current_path, repo_path, session_id, window_id, Utc::now())
+    mark_workspace_agent_stopped_at(
+        &current_path,
+        repo_path,
+        session_id,
+        window_id,
+        UtcTimestamp::now(),
+    )
 }
 
 pub fn load_workspace_projection_from_path(path: &Path) -> Result<Option<WorkspaceProjection>> {
@@ -4724,15 +4904,77 @@ fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -
     }
 }
 
-pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+fn read_workspace_work_items_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     ensure_supported_workspace_layout(path)?;
     match fs::read(path) {
-        Ok(bytes) => {
-            decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?).map(Some)
-        }
+        Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(WorkspaceStateLoadError::io(path, error).into()),
     }
+}
+
+/// [`load_workspace_work_items_from_path`] for a reader that does not change
+/// the Works: a host shares the projection it holds instead of copying it.
+fn load_shared_workspace_work_items_from_path(
+    path: &Path,
+) -> Result<Option<Arc<WorkItemsProjection>>> {
+    if works_overlay::reads_enabled() {
+        let _io = io_profile::span(ProjectionIoPhase::Load);
+        return works_overlay::shared_works(path);
+    }
+    Ok(load_workspace_work_items_from_path(path)?.map(Arc::new))
+}
+
+pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
+    if works_overlay::reads_enabled() {
+        // Issue #8121: a host reuses the projection it already decoded.
+        return Ok(
+            works_overlay::logical_works(path)?.map(|works| works.projection.as_ref().clone())
+        );
+    }
+    read_workspace_work_items_bytes(path)?
+        .map(|bytes| decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?))
+        .transpose()
+}
+
+/// Admit a current-state notification without constructing its unused Work history
+/// again. Both files are read on every notification and only successfully decoded
+/// Works bytes can establish a reusable digest.
+pub fn validate_watcher_work_items(repo_path: &Path) -> Result<()> {
+    static ACCEPTED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+    validate_watcher_work_items_from_path(
+        &gwt_workspace_work_items_path_for_repo_path(repo_path),
+        &ACCEPTED,
+    )
+}
+
+fn validate_watcher_work_items_from_path(
+    path: &Path,
+    accepted: &Mutex<Option<[u8; 32]>>,
+) -> Result<()> {
+    if works_overlay::reads_enabled() {
+        // Issue #8121: the host's shared projection was decoded from exactly
+        // these files, or is decoded now.
+        return works_overlay::logical_works(path).map(|_| ());
+    }
+    let Some(bytes) = read_workspace_work_items_bytes(path)? else {
+        return Ok(());
+    };
+    let detachments = load_container_detachments(path)?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    if *accepted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        != Some(digest)
+    {
+        // The overlay is validated by every reader that folds it in.
+        decode_workspace_work_items_with_overlay(path, &bytes, &detachments, None)?;
+        *accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(digest);
+    }
+    Ok(())
 }
 
 fn decode_workspace_work_items(
@@ -4740,12 +4982,35 @@ fn decode_workspace_work_items(
     bytes: &[u8],
     detachments: &ContainerDetachments,
 ) -> Result<WorkItemsProjection> {
+    let overlay = works_overlay::read_overlay_bytes(path)?;
+    decode_workspace_work_items_with_overlay(path, bytes, detachments, overlay.as_deref())
+}
+
+/// Decode `works.json` bytes and fold in the overlay records captured with
+/// them (Issue #8121).
+fn decode_workspace_work_items_with_overlay(
+    path: &Path,
+    bytes: &[u8],
+    detachments: &ContainerDetachments,
+    overlay: Option<&[u8]>,
+) -> Result<WorkItemsProjection> {
+    let mut items = strict_decode_work_items(path, bytes)?;
+    works_overlay::apply_to_raw(path, bytes, overlay, &mut items)?;
+    finish_decoded_work_items(&mut items, detachments);
+    Ok(items)
+}
+
+fn strict_decode_work_items(path: &Path, bytes: &[u8]) -> Result<WorkItemsProjection> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     #[cfg(any(test, feature = "test-support"))]
     run_before_work_items_decode();
     #[cfg(debug_assertions)]
     mark_playwright_work_items_decode_started(path);
-    let mut items: WorkItemsProjection = serde_json::from_slice(bytes)
-        .map_err(|error| WorkspaceStateLoadError::json(path, error))?;
+    serde_json::from_slice(bytes).map_err(|error| WorkspaceStateLoadError::json(path, error).into())
+}
+
+/// The read-time migrations every decoded projection goes through.
+fn finish_decoded_work_items(items: &mut WorkItemsProjection, detachments: &ContainerDetachments) {
     for item in &mut items.work_items {
         if item.title == "Workspace" {
             item.title = "Work".to_string();
@@ -4758,15 +5023,14 @@ fn decode_workspace_work_items(
         }
     }
     items.refresh_derived_progress_summaries();
-    remove_detached_containers(&mut items, detachments);
+    remove_detached_containers(items, detachments);
     // Issue #4508: derive summaries before compaction freezes the replay base.
     items.compact_inline_events();
-    Ok(items)
 }
 
 #[cfg(debug_assertions)]
 fn mark_playwright_work_items_decode_started(path: &Path) {
-    if std::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
+    if crate::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
         return;
     }
     let directory = crate::paths::gwt_home().join("issue-3777-active-work-rendezvous");
@@ -4791,6 +5055,15 @@ fn mark_playwright_work_items_decode_started(path: &Path) {
     let _ = fs::write(directory.join("resumed"), b"resumed\n");
 }
 
+/// [`load_or_synthesize_workspace_work_items`] for a reader that does not
+/// change the Works: a host shares the projection it holds instead of
+/// copying the whole history (Issue #8121).
+pub fn load_or_synthesize_shared_workspace_work_items(
+    repo_path: &Path,
+) -> Result<Arc<WorkItemsProjection>> {
+    load_or_synthesize_workspace_work_items_profiled(repo_path).map(|(work_items, _, _)| work_items)
+}
+
 pub fn load_or_synthesize_workspace_work_items(repo_path: &Path) -> Result<WorkItemsProjection> {
     let current_path = gwt_workspace_projection_path_for_repo_path(repo_path);
     let journal_path = gwt_workspace_journal_path_for_repo_path(repo_path);
@@ -4808,7 +5081,7 @@ pub fn load_or_synthesize_workspace_work_items(repo_path: &Path) -> Result<WorkI
 fn load_or_synthesize_workspace_work_items_profiled(
     repo_path: &Path,
 ) -> Result<(
-    WorkItemsProjection,
+    Arc<WorkItemsProjection>,
     WorkItemsLoadProfile,
     Option<WorkItemsFileSignature>,
 )> {
@@ -4821,8 +5094,20 @@ fn load_or_synthesize_workspace_work_items_profiled(
             &current_path,
             &work_items_path,
             |lock_wait_micros| {
+                if works_overlay::reads_enabled() {
+                    // Issue #8121: the host shares one decoded projection.
+                    if let Some(snapshot) = works_overlay::snapshot(&work_items_path)? {
+                        let signature = work_items_file_signature(&work_items_path);
+                        return Ok((
+                            WorkItemsReadSnapshot::Logical(snapshot),
+                            lock_wait_micros,
+                            signature,
+                        ));
+                    }
+                }
                 let snapshot = match fs::read(&work_items_path) {
                     Ok(bytes) => WorkItemsReadSnapshot::Persisted {
+                        overlay: works_overlay::read_overlay_bytes(&work_items_path)?,
                         bytes,
                         detachments: load_container_detachments(&work_items_path)?,
                     },
@@ -4848,10 +5133,20 @@ fn load_or_synthesize_workspace_work_items_profiled(
             },
         )?;
     let projection = match snapshot {
-        WorkItemsReadSnapshot::Persisted { bytes, detachments } => {
-            decode_workspace_work_items(&work_items_path, &bytes, &detachments)?
+        WorkItemsReadSnapshot::Persisted {
+            bytes,
+            detachments,
+            overlay,
+        } => Arc::new(decode_workspace_work_items_with_overlay(
+            &work_items_path,
+            &bytes,
+            &detachments,
+            overlay.as_deref(),
+        )?),
+        WorkItemsReadSnapshot::Logical(snapshot) => {
+            works_overlay::resolve(&work_items_path, snapshot)?.projection
         }
-        WorkItemsReadSnapshot::Synthesized(projection) => projection,
+        WorkItemsReadSnapshot::Synthesized(projection) => Arc::new(projection),
     };
     Ok((
         projection,
@@ -4871,7 +5166,9 @@ enum WorkItemsReadSnapshot {
     Persisted {
         bytes: Vec<u8>,
         detachments: ContainerDetachments,
+        overlay: Option<Vec<u8>>,
     },
+    Logical(works_overlay::LogicalWorksSnapshot),
     Synthesized(WorkItemsProjection),
 }
 
@@ -4879,6 +5176,8 @@ enum WorkItemsReadSnapshot {
 /// the lock. Missing files and empty files are deliberately distinct CAS inputs.
 pub(crate) struct WorkItemsIntakeSnapshot {
     files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// Issue #8121: the overlay that extends the captured `works.json`.
+    overlay: (PathBuf, Option<Vec<u8>>),
     has_local_path: bool,
 }
 
@@ -4902,8 +5201,11 @@ impl WorkItemsIntakeSnapshot {
             .into_iter()
             .map(|path| Ok((path.clone(), read_intake_snapshot_file(&path)?)))
             .collect::<Result<_>>()?;
+        let overlay_path = works_overlay::overlay_path(works_path);
+        let overlay = read_intake_snapshot_file(&overlay_path)?;
         let snapshot = Self {
             files,
+            overlay: (overlay_path, overlay),
             has_local_path: local_path.is_some(),
         };
         snapshot.check_container_repair_snapshot()?;
@@ -4926,14 +5228,16 @@ impl WorkItemsIntakeSnapshot {
                 )));
             }
         }
-        for (path, expected) in &self.files {
+        for (path, expected) in self.captured_files() {
             if read_intake_snapshot_file(path)? != *expected {
-                return Err(GwtError::Other(
-                    "work events intake snapshot changed; retry on the next poll".into(),
-                ));
+                return Err(GwtError::WorkEventsIntakeSnapshotChanged);
             }
         }
         Ok(())
+    }
+
+    fn captured_files(&self) -> impl Iterator<Item = &(PathBuf, Option<Vec<u8>>)> {
+        self.files.iter().chain(std::iter::once(&self.overlay))
     }
 
     pub(crate) fn commit_container_repair(
@@ -4983,8 +5287,11 @@ impl WorkItemsIntakeSnapshot {
                     Ok((path, bytes))
                 })
                 .collect::<Result<_>>()?;
+            let overlay_path = works_overlay::overlay_path(works_path);
+            let overlay = read_intake_snapshot_file(&overlay_path)?;
             Ok(Self {
                 files,
+                overlay: (overlay_path, overlay),
                 has_local_path: local_path.is_some(),
             })
         })
@@ -5005,7 +5312,14 @@ impl WorkItemsIntakeSnapshot {
         let (path, bytes) = &self.files[0];
         bytes
             .as_ref()
-            .map(|bytes| decode_workspace_work_items(path, bytes, &detachments))
+            .map(|bytes| {
+                decode_workspace_work_items_with_overlay(
+                    path,
+                    bytes,
+                    &detachments,
+                    self.overlay.1.as_deref(),
+                )
+            })
             .transpose()
     }
 
@@ -5016,8 +5330,10 @@ impl WorkItemsIntakeSnapshot {
         bytes
             .as_ref()
             .map(|bytes| {
-                serde_json::from_slice(bytes)
-                    .map_err(|error| WorkspaceStateLoadError::json(path, error).into())
+                let mut raw: WorkItemsProjection = serde_json::from_slice(bytes)
+                    .map_err(|error| WorkspaceStateLoadError::json(path, error))?;
+                works_overlay::apply_to_raw(path, bytes, self.overlay.1.as_deref(), &mut raw)?;
+                Ok(raw)
             })
             .transpose()
     }
@@ -5037,6 +5353,17 @@ impl WorkItemsIntakeSnapshot {
             .transpose()
     }
 
+    /// A size mismatch already rules out publication. Matching sizes still
+    /// require the final byte comparison under the writer lock.
+    pub(crate) fn input_length_changed(&self) -> bool {
+        self.captured_files().any(|(path, captured)| {
+            fs::metadata(path).is_ok_and(|current| {
+                current.is_file()
+                    && captured.as_ref().map(|bytes| bytes.len() as u64) != Some(current.len())
+            })
+        })
+    }
+
     pub(crate) fn close_projection_needs_rebuild(
         &self,
         projection: &WorkItemsProjection,
@@ -5049,11 +5376,7 @@ impl WorkItemsIntakeSnapshot {
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
         // A valid snapshot may intentionally omit a close rejected by the fold.
         // Only a missing or unusable snapshot calls for complete-source repair.
-        if matching_close_projection_snapshot(previous, proofs)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if has_matching_close_projection_snapshot(previous, proofs) {
             return Ok(false);
         }
         has_compacted_machine_local_closes(projection, close_content)
@@ -5092,19 +5415,34 @@ impl WorkItemsIntakeSnapshot {
         inherit: bool,
         compact: bool,
     ) -> Result<PreparedWorkItemsPublication> {
+        let _io = io_profile::span(ProjectionIoPhase::Save);
         if compact {
             self.apply_detachments(&mut projection)?;
         }
-        let previous = self.files[0].1.as_deref();
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
-        let accepted =
-            projected_close_events_for_publication(&projection, previous, proofs, inherit)?;
+        let replaced = self.files[0]
+            .1
+            .as_deref()
+            .map(|previous| {
+                let raw = ReplacedWorkItemsPublication::decode_projection(previous);
+                ReplacedWorkItemsPublication::logical(
+                    &self.files[0].0,
+                    previous,
+                    raw,
+                    proofs,
+                    self.overlay.1.as_deref(),
+                )
+            })
+            .transpose()?;
+        let (mut accepted, promotable) =
+            projected_close_events_for_publication(&projection, replaced.as_ref(), inherit)?;
+        let base_appends = plan_close_proof_base(&self.files[0].0, &mut accepted, promotable)?;
         if compact {
             projection.compact_inline_events();
         }
         let bytes = serde_json::to_vec_pretty(&projection)
             .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-        prepare_work_items_publication(bytes, accepted, previous, proofs)
+        prepare_work_items_publication(bytes, accepted, replaced, base_appends)
     }
 
     /// The caller strictly decoded the snapshot (or proved complete-source
@@ -5113,11 +5451,9 @@ impl WorkItemsIntakeSnapshot {
     pub(crate) fn commit(&self, prepared: Option<&PreparedWorkItemsPublication>) -> Result<()> {
         let works_path = &self.files[0].0;
         with_workspace_work_items_lock(works_path, || {
-            for (path, expected) in &self.files {
+            for (path, expected) in self.captured_files() {
                 if read_intake_snapshot_file(path)? != *expected {
-                    return Err(GwtError::Other(
-                        "work events intake snapshot changed; retry on the next poll".into(),
-                    ));
+                    return Err(GwtError::WorkEventsIntakeSnapshotChanged);
                 }
             }
             if let Some(prepared) = prepared {
@@ -5129,6 +5465,7 @@ impl WorkItemsIntakeSnapshot {
 }
 
 fn read_intake_snapshot_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -5244,6 +5581,8 @@ struct WorkItemsFileSignature {
     mtime: std::time::SystemTime,
     size: u64,
     detachments: Option<(std::time::SystemTime, u64)>,
+    /// Issue #8121: updates appended beside an unchanged `works.json`.
+    overlay: Option<(std::time::SystemTime, u64)>,
 }
 
 fn work_items_file_signature(path: &Path) -> Option<WorkItemsFileSignature> {
@@ -5252,6 +5591,9 @@ fn work_items_file_signature(path: &Path) -> Option<WorkItemsFileSignature> {
         mtime: metadata.modified().ok()?,
         size: metadata.len(),
         detachments: fs::metadata(container_detachments_path(path))
+            .ok()
+            .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len()))),
+        overlay: fs::metadata(works_overlay::overlay_path(path))
             .ok()
             .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len()))),
     })
@@ -5301,11 +5643,13 @@ impl WorkItemsCache {
                 },
             ));
         }
+        // Issue #8121: the stale copy must not keep the host's shared
+        // projection from being updated in place.
+        self.entries.remove(&work_items_path);
         let (projection, profile, signature) =
             load_or_synthesize_workspace_work_items_profiled(repo_path)?;
         #[cfg(test)]
         run_after_profiled_work_items_load();
-        let projection = std::sync::Arc::new(projection);
         self.store_shared(&work_items_path, projection.clone(), signature);
         Ok((projection, profile))
     }
@@ -5403,7 +5747,6 @@ pub fn save_workspace_work_items_projection_to_path(
 ) -> Result<()> {
     // Callers already hold the non-reentrant Workspace transaction lock.
     // Validate before every ordinary write, including a GUI default snapshot.
-    validate_existing_workspace_state::<WorkItemsProjection>(path)?;
     save_workspace_work_items_projection_with_close_proofs(path, projection, true)
 }
 
@@ -5421,11 +5764,55 @@ fn save_workspace_work_items_projection_with_close_proofs(
     projection: &WorkItemsProjection,
     inherit: bool,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Save);
+    // Issue #8121: a small update is appended beside the file it extends.
+    if inherit && works_overlay::try_append(path, projection)? {
+        return Ok(());
+    }
+    // An ordinary save refuses a syntactically corrupt file before anything
+    // else. Issue #8111: that strict decode is also the only decode of the
+    // replaced projection, which grows with the Work history.
+    let strict = if inherit {
+        let bytes = read_intake_snapshot_file(path)?;
+        let raw = bytes
+            .as_deref()
+            .map(|bytes| {
+                count_replaced_projection_decode();
+                serde_json::from_slice::<WorkItemsProjection>(bytes)
+                    .map_err(|error| WorkspaceStateLoadError::json(path, error))
+            })
+            .transpose()?;
+        Some((bytes, raw))
+    } else {
+        None
+    };
     ensure_supported_workspace_layout(path)?;
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
-    let previous_bytes = read_intake_snapshot_file(path)?;
+    let (previous_bytes, raw) = match strict {
+        Some(strict) => strict,
+        None => {
+            let bytes = read_intake_snapshot_file(path)?;
+            let raw = bytes
+                .as_deref()
+                .and_then(ReplacedWorkItemsPublication::decode_projection);
+            (bytes, raw)
+        }
+    };
     let previous_proofs = read_intake_snapshot_file(&proofs_path)?;
+    let overlay = works_overlay::read_overlay_bytes(path)?;
+    let replaced = previous_bytes
+        .as_deref()
+        .map(|bytes| {
+            ReplacedWorkItemsPublication::logical(
+                path,
+                bytes,
+                raw,
+                previous_proofs.as_deref(),
+                overlay.as_deref(),
+            )
+        })
+        .transpose()?;
     let detachments = load_container_detachments(path)?;
     let has_detached_refs = projection.work_items.iter().any(|item| {
         detachments.get(&item.id).is_some_and(|removed| {
@@ -5436,12 +5823,9 @@ fn save_workspace_work_items_projection_with_close_proofs(
             })
         })
     });
-    let accepted = projected_close_events_for_publication(
-        projection,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-        inherit,
-    )?;
+    let (mut accepted, promotable) =
+        projected_close_events_for_publication(projection, replaced.as_ref(), inherit)?;
+    let base_appends = plan_close_proof_base(path, &mut accepted, promotable)?;
     // Issue #4508: the projection is the file's only writer, so capping the
     // inline history here is what actually stops works.json from growing with
     // uptime. A projection already inside the cap is written without the copy.
@@ -5457,12 +5841,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
     };
     let bytes = serde_json::to_vec_pretty(projection)
         .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-    let prepared = prepare_work_items_publication(
-        bytes,
-        accepted,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-    )?;
+    let prepared = prepare_work_items_publication(bytes, accepted, replaced, base_appends)?;
     publish_work_items_with_close_proofs(path, &prepared)
 }
 
@@ -5541,6 +5920,10 @@ fn with_workspace_work_items_locks_profiled<T>(
         );
         locks.push(lock);
     }
+    io_profile::add(
+        ProjectionIoPhase::LockWait,
+        Duration::from_micros(lock_wait_micros),
+    );
     drop(acquisition_deadline);
     let held = HeldWorkspaceWorkItemsLocks::register(lock_paths);
     let result = operation(lock_wait_micros);
@@ -5777,6 +6160,7 @@ fn with_workspace_transaction_recovery_observed_profiled<T>(
                         &transaction.current_path,
                         &transaction,
                         true,
+                        None,
                     )?;
                     recovered = true;
                 }
@@ -5802,10 +6186,7 @@ fn find_pending_workspace_state_transaction(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        let transaction: PendingWorkspaceStateTransaction = serde_json::from_slice(&bytes)
-            .map_err(|error| {
-                classify_json_decode_error("workspace state transaction json", error)
-            })?;
+        let transaction = decode_pending_workspace_state_transaction(&bytes)?;
         validate_pending_workspace_state_transaction(&transaction, marker_path)?;
 
         let Some(existing) = selected.as_ref() else {
@@ -5938,6 +6319,7 @@ fn workspace_state_transactions_match_except_external_publication_state(
         && left.work_items_precondition == right.work_items_precondition
         && left.projection == right.projection
         && left.work_items == right.work_items
+        && left.work_items_delta == right.work_items_delta
         && left.events_path == right.events_path
         && left.events == right.events
         && left.journal_path == right.journal_path
@@ -6004,7 +6386,7 @@ fn persist_workspace_state_transaction_locked(
         ));
     }
     write_new_workspace_state_transaction_markers(transaction)?;
-    apply_workspace_state_transaction_locked(current_path, transaction, false)
+    apply_workspace_state_transaction_locked(current_path, transaction, false, None)
 }
 
 fn write_new_workspace_state_transaction_markers(
@@ -6026,6 +6408,7 @@ fn write_workspace_state_transaction_markers(
     transaction: &PendingWorkspaceStateTransaction,
     cleanup_on_error: bool,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Marker);
     ensure_supported_workspace_layout(&transaction.current_path)?;
     ensure_supported_workspace_layout(&transaction.work_items_path)?;
     if let Some(path) = transaction.journal_path.as_deref() {
@@ -6039,8 +6422,23 @@ fn write_workspace_state_transaction_markers(
         transaction,
         &pending_workspace_state_transaction_path(&transaction.current_path),
     )?;
-    let bytes = serde_json::to_vec_pretty(transaction)
-        .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
+    // Issue #8121: a marker stores the Works its transaction changed. An
+    // externally coordinated transaction settles that form when it is staged
+    // and keeps it, because its receipt hashes the stored payload.
+    let computed;
+    let delta = match transaction.work_items_delta.as_ref() {
+        Some(delta) => Some(delta),
+        None if transaction.external_commit.is_none() => {
+            computed = transaction.marker_delta()?;
+            computed.as_ref()
+        }
+        None => None,
+    };
+    let bytes = match delta {
+        Some(delta) => serde_json::to_vec_pretty(&transaction.delta_marker(delta)),
+        None => serde_json::to_vec_pretty(transaction),
+    }
+    .map_err(|error| GwtError::Other(format!("workspace state transaction json: {error}")))?;
     let coordinator_path = pending_workspace_state_transaction_coordinator_path(transaction);
     let mut marker_paths = pending_workspace_state_transaction_paths(transaction);
     marker_paths.sort_by_key(|path| coordinator_path.as_ref() != Some(path));
@@ -6342,8 +6740,8 @@ fn external_workspace_commit_recovery(
         &transaction.work_items_path,
         &external.operation_id,
     )?;
-    if let Some(receipt) = &receipt {
-        validate_external_workspace_receipt_transaction(receipt, transaction)?;
+    let transaction_payload_hash = if let Some(receipt) = &receipt {
+        let verified_hash = validate_external_workspace_receipt_transaction(receipt, transaction)?;
         if external.phase == ExternalWorkspaceCommitPhase::Committed
             && receipt.resolution == ExternalWorkspaceCommitResolution::Rejected
         {
@@ -6351,7 +6749,10 @@ fn external_workspace_commit_recovery(
                 "committed external workspace marker has a rejected receipt".into(),
             ));
         }
-    }
+        verified_hash
+    } else {
+        external_workspace_transaction_payload_hash(transaction)?
+    };
     Ok(ExternalWorkspaceCommitRecovery {
         operation_id: external.operation_id.clone(),
         transaction_id: transaction
@@ -6359,7 +6760,7 @@ fn external_workspace_commit_recovery(
             .clone()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(invalid)?,
-        transaction_payload_hash: external_workspace_transaction_payload_hash(transaction)?,
+        transaction_payload_hash,
         current_path: transaction.current_path.clone(),
         work_items_path: transaction.work_items_path.clone(),
         project_state_root: None,
@@ -6674,18 +7075,6 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                     }
                 }
             }
-            if let Some(receipt) =
-                load_external_workspace_commit_receipt(current_path, work_items_path, operation_id)?
-            {
-                validate_external_workspace_receipt_transaction(&receipt, &transaction)?;
-                if receipt.resolution != requested_resolution {
-                    return Err(GwtError::Other(format!(
-                        "external workspace operation {operation_id} was already resolved as {:?}",
-                        receipt.resolution
-                    )));
-                }
-            }
-
             match decision {
                 ExternalWorkspaceCommitDecision::Commit => {
                     // The terminal external decision is durable before any
@@ -6693,7 +7082,7 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                     // during phase promotion, a reconciler can still recover
                     // the exact transaction rather than misclassifying it as
                     // a reusable/missing operation.
-                    persist_external_workspace_commit_receipt(
+                    let receipt = persist_external_workspace_commit_receipt(
                         current_path,
                         work_items_path,
                         operation_id,
@@ -6709,18 +7098,34 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                         write_workspace_state_transaction_markers(&transaction, false)?;
                     }
                     on_committed(Some(&transaction))?;
-                    let mut publication = transaction.clone();
-                    if let Some(external) = publication.external_commit.as_mut() {
+                    if let Some(external) = transaction.external_commit.as_mut() {
                         external.reconciliation_work_items_path = None;
                     }
                     apply_workspace_state_transaction_locked(
-                        &publication.current_path,
-                        &publication,
+                        &transaction.current_path,
+                        &transaction,
                         true,
+                        Some(&receipt),
                     )?;
                 }
                 ExternalWorkspaceCommitDecision::Reject => {
                     if external_phase == ExternalWorkspaceCommitPhase::Committed {
+                        if let Some(receipt) = load_external_workspace_commit_receipt(
+                            current_path,
+                            work_items_path,
+                            operation_id,
+                        )? {
+                            validate_external_workspace_receipt_transaction(
+                                &receipt,
+                                &transaction,
+                            )?;
+                            if receipt.resolution != requested_resolution {
+                                return Err(GwtError::Other(format!(
+                                    "external workspace operation {operation_id} was already resolved as {:?}",
+                                    receipt.resolution
+                                )));
+                            }
+                        }
                         return Err(GwtError::Other(format!(
                             "cannot reject committed external workspace operation {operation_id}"
                         )));
@@ -6751,6 +7156,7 @@ fn apply_workspace_state_transaction_locked(
     current_path: &Path,
     transaction: &PendingWorkspaceStateTransaction,
     recovering: bool,
+    validated_receipt: Option<&ExternalWorkspaceCommitReceipt>,
 ) -> Result<()> {
     ensure_supported_workspace_layout(&transaction.current_path)?;
     ensure_supported_workspace_layout(&transaction.work_items_path)?;
@@ -6788,13 +7194,28 @@ fn apply_workspace_state_transaction_locked(
             external_commit.phase,
             ExternalWorkspaceCommitPhase::Committed
         );
-        persist_external_workspace_commit_receipt(
-            &transaction.current_path,
-            &transaction.work_items_path,
-            &external_commit.operation_id,
-            transaction,
-            ExternalWorkspaceCommitResolution::Committed,
-        )?;
+        if let Some(expected) = validated_receipt {
+            // The resolver proved the same locked payload before the callback.
+            // Check that its durable receipt survived the callback intact.
+            let observed = load_external_workspace_commit_receipt(
+                &transaction.current_path,
+                &transaction.work_items_path,
+                &external_commit.operation_id,
+            )?;
+            if observed.as_ref() != Some(expected) {
+                return Err(GwtError::Other(
+                    "external workspace commit receipt changed before publication".into(),
+                ));
+            }
+        } else {
+            persist_external_workspace_commit_receipt(
+                &transaction.current_path,
+                &transaction.work_items_path,
+                &external_commit.operation_id,
+                transaction,
+                ExternalWorkspaceCommitResolution::Committed,
+            )?;
+        }
     }
     if let Some(journal_path) = transaction.journal_path.as_deref() {
         if recovering {
@@ -6831,7 +7252,13 @@ fn apply_workspace_state_transaction_locked(
         // A tracked close is audit evidence; complete shared-source rebuilds
         // deliberately ignore it. Publish the same accepted event in the home
         // close stream before clearing this marker, including during recovery.
-        let existing = read_machine_local_workspace_work_events_from_path(path)?;
+        let ids = transaction
+            .events
+            .iter()
+            .filter(|event| event.kind == WorkEventKind::Done)
+            .map(|event| event.id.as_str())
+            .collect::<Vec<_>>();
+        let existing = read_machine_local_close_events_with_ids(path, &ids)?;
         let mut missing = Vec::new();
         for event in transaction
             .events
@@ -6990,20 +7417,16 @@ fn existing_jsonl_ids(path: &Path) -> Result<HashSet<String>> {
 }
 
 fn repair_jsonl_tail(path: &Path) -> Result<()> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if bytes.is_empty() || bytes.last() == Some(&b'\n') {
+    let Some((tail_start, tail)) = unterminated_jsonl_tail(&mut file)? else {
         return Ok(());
-    }
-
-    let tail_start = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1);
-    if serde_json::from_slice::<serde_json::Value>(&bytes[tail_start..]).is_ok() {
+    };
+    drop(file);
+    if serde_json::from_slice::<serde_json::Value>(&tail).is_ok() {
         let mut file = fs::OpenOptions::new().append(true).open(path)?;
         file.write_all(b"\n")?;
         sync_file(&file, path)?;
@@ -7012,10 +7435,44 @@ fn repair_jsonl_tail(path: &Path) -> Result<()> {
         // append carries only FILE_APPEND_DATA, so `set_len` would fail with
         // ERROR_ACCESS_DENIED there.
         let file = fs::OpenOptions::new().write(true).open(path)?;
-        file.set_len(tail_start as u64)?;
+        file.set_len(tail_start)?;
         sync_file(&file, path)?;
     }
     Ok(())
+}
+
+fn unterminated_jsonl_tail(
+    file: &mut (impl Read + Seek),
+) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+    let len = file.seek(SeekFrom::End(0))?;
+    if len == 0 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(None);
+    }
+    let mut block = [0; 8192];
+    let mut end = len - 1;
+    let start = loop {
+        if end == 0 {
+            break 0;
+        }
+        let begin = end.saturating_sub(block.len() as u64);
+        let chunk = &mut block[..(end - begin) as usize];
+        file.seek(SeekFrom::Start(begin))?;
+        file.read_exact(chunk)?;
+        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            break begin + index as u64 + 1;
+        }
+        end = begin;
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.take(len - start).read_to_end(&mut tail)?;
+    Ok(Some((start, tail)))
 }
 
 fn append_workspace_journal_entries_if_missing(
@@ -7046,7 +7503,7 @@ fn append_workspace_work_events_if_missing(path: &Path, events: &[WorkEvent]) ->
 /// The caller must hold the current owner/Session execution-binding lease
 /// throughout this call. This narrowly scoped writer does not grant generic
 /// cross-Work mutation authority or change the shared current projection.
-/// Returns the event actually written, or None when the metadata was unchanged.
+/// Returns the shared event to certify, if one was written.
 pub fn record_workspace_pr_metadata_for_execution(
     repo_path: &Path,
     owner: &str,
@@ -7096,6 +7553,17 @@ fn record_workspace_pr_metadata_for_execution_at(
     with_workspace_work_items_lock(works_path, || {
         let mut projection =
             load_workspace_work_items_from_path(works_path)?.ok_or_else(refusal)?;
+        let local_events_path = works_path.with_file_name("work-events-closed.jsonl");
+        let recovered_close_events = if container.pr_state.as_deref() == Some("MERGED") {
+            validate_workspace_local_close_path(&local_events_path)?;
+            recover_unprojected_workspace_work_events_locked(
+                &mut projection,
+                works_path,
+                &local_events_path,
+            )?
+        } else {
+            false
+        };
         let mut matches = Vec::new();
         // A discarded Work row is inert history: it keeps its containers but
         // can never receive PR metadata, so it must not make a live row ambiguous.
@@ -7146,22 +7614,28 @@ fn record_workspace_pr_metadata_for_execution_at(
         };
         let item = &projection.work_items[*index];
         let mut updated = (*existing).clone();
-        updated.pr_number = container.pr_number;
-        updated.pr_url = container.pr_url.clone();
-        updated.pr_state = container.pr_state.clone();
+        super::work_items::merge_workspace_pr_metadata(&mut updated, container);
         if **existing == updated {
+            if recovered_close_events {
+                save_workspace_work_items_projection_to_path(works_path, &projection)?;
+            }
             return Ok(None);
         }
-        let mut event = WorkEvent::new(WorkEventKind::Pr, item.id.clone(), Utc::now());
+        let mut event = WorkEvent::new(WorkEventKind::Pr, item.id.clone(), UtcTimestamp::now());
         event.agent_session_id = Some(session_id.to_string());
         event.status_category = Some(item.status_category);
         event.execution_container = Some(updated);
+        let local_refresh = projection.is_completed_pr_merge_refresh(&event);
         if projection.apply_event(event.clone()) == WorkEventApplyOutcome::RejectedSessionConflict {
             return Err(refusal());
         }
-        write_workspace_work_event_shards_to_dir(events_dir, std::slice::from_ref(&event))?;
+        if local_refresh {
+            append_workspace_work_events_to_path(&local_events_path, std::slice::from_ref(&event))?;
+        } else {
+            write_workspace_work_event_shards_to_dir(events_dir, std::slice::from_ref(&event))?;
+        }
         save_workspace_work_items_projection_to_path(works_path, &projection)?;
-        Ok(Some(event))
+        Ok((!local_refresh).then_some(event))
     })
 }
 
@@ -7183,7 +7657,7 @@ fn record_workspace_work_events_to_store(
         let initial_updated_at = events
             .first()
             .map(|event| event.updated_at)
-            .unwrap_or_else(Utc::now);
+            .unwrap_or_else(UtcTimestamp::now);
         let mut projection = load_workspace_work_items_from_path(work_items_path)?
             .unwrap_or_else(|| WorkItemsProjection::empty(initial_updated_at));
         persist_workspace_work_events_to_store_locked(
@@ -7213,7 +7687,7 @@ pub fn record_workspace_work_events_paths(
         let initial_updated_at = events
             .first()
             .map(|event| event.updated_at)
-            .unwrap_or_else(Utc::now);
+            .unwrap_or_else(UtcTimestamp::now);
         let mut projection = load_workspace_work_items_from_path(work_items_path)?
             .unwrap_or_else(|| WorkItemsProjection::empty(initial_updated_at));
         persist_workspace_work_events_locked(
@@ -7233,8 +7707,8 @@ pub fn record_workspace_work_events_paths(
 fn superseded_pause_cutoffs(
     projection: &WorkItemsProjection,
     events: &[WorkEvent],
-) -> HashMap<String, DateTime<Utc>> {
-    let mut cutoffs: HashMap<String, DateTime<Utc>> = HashMap::new();
+) -> HashMap<String, UtcTimestamp> {
+    let mut cutoffs: HashMap<String, UtcTimestamp> = HashMap::new();
     for pause in events
         .iter()
         .filter(|event| event.kind == WorkEventKind::Pause)
@@ -7265,7 +7739,7 @@ fn superseded_pause_cutoffs(
 /// batch) must still fold into the stored projection (PR #3787 review).
 fn event_belongs_to_superseded_pause(
     event: &WorkEvent,
-    cutoffs: &HashMap<String, DateTime<Utc>>,
+    cutoffs: &HashMap<String, UtcTimestamp>,
 ) -> bool {
     let Some(cutoff) = cutoffs.get(&event.work_item_id) else {
         return false;
@@ -7403,7 +7877,7 @@ pub fn record_workspace_backfill_event_paths(
     work_id: &str,
     branch: &str,
     worktree_path: &Path,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<()> {
     let event = workspace_backfill_event(work_id, branch, worktree_path, updated_at);
     record_workspace_work_event_paths(work_items_path, events_path, event)
@@ -7413,7 +7887,7 @@ fn workspace_backfill_event(
     work_id: &str,
     branch: &str,
     worktree_path: &Path,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> WorkEvent {
     let mut event = WorkEvent::new(WorkEventKind::Backfill, work_id, updated_at);
     event.title = Some(branch.to_string());
@@ -7662,7 +8136,7 @@ pub fn reconcile_worktree_work_items_paths(
     work_items_path: &Path,
     project_root: &Path,
     sources: &[WorktreeReconcileSource],
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<usize> {
     let projection = load_workspace_work_items_from_path(work_items_path)?
         .unwrap_or_else(|| WorkItemsProjection::empty(now));
@@ -7690,7 +8164,7 @@ pub fn reconcile_worktree_work_items_paths(
             .or_else(|| {
                 fs::metadata(&source.worktree_path)
                     .and_then(|metadata| metadata.modified())
-                    .map(DateTime::<Utc>::from)
+                    .map(UtcTimestamp::from)
                     .ok()
             })
             .unwrap_or(now)
@@ -7703,7 +8177,7 @@ pub fn reconcile_worktree_work_items_paths(
 
 /// HEAD committer time of a git worktree (`git log -1 --format=%ct`).
 /// Returns `None` for non-repositories or unborn branches.
-fn worktree_head_commit_time(worktree_path: &Path) -> Option<DateTime<Utc>> {
+fn worktree_head_commit_time(worktree_path: &Path) -> Option<UtcTimestamp> {
     let output = crate::process::hidden_command("git")
         .arg("-C")
         .arg(worktree_path)
@@ -7717,7 +8191,7 @@ fn worktree_head_commit_time(worktree_path: &Path) -> Option<DateTime<Utc>> {
         .trim()
         .parse()
         .ok()?;
-    DateTime::<Utc>::from_timestamp(seconds, 0)
+    UtcTimestamp::from_unix_seconds(seconds)
 }
 
 /// SPEC-2359 Phase W-16 (FR-393): decompose legacy mega-items. The pre-W-12
@@ -7795,7 +8269,7 @@ fn decompose_legacy_multi_branch_work_items_paths_locked(
     for event in pending_events {
         projection.apply_event(event);
     }
-    projection.updated_at = chrono::Utc::now();
+    projection.updated_at = UtcTimestamp::now();
     save_workspace_work_items_projection_to_path(work_items_path, &projection)?;
     Ok(decomposed)
 }
@@ -7814,7 +8288,7 @@ pub fn decompose_legacy_multi_branch_work_items(repo_path: &Path) -> Result<usiz
 pub fn reconcile_worktree_work_items(
     repo_path: &Path,
     sources: &[WorktreeReconcileSource],
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<usize> {
     let work_items_path = gwt_workspace_work_items_path_for_repo_path(repo_path);
     reconcile_worktree_work_items_paths(&work_items_path, repo_path, sources, now)
@@ -7897,7 +8371,7 @@ fn bleed_identity_pair(event: &WorkEvent) -> Option<(String, String)> {
 pub fn repair_resume_owner_bleed_paths(
     work_items_path: &Path,
     current_projection_path: &Path,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<ResumeOwnerBleedRepairReport> {
     with_workspace_current_and_work_items_lock(current_projection_path, work_items_path, || {
         repair_resume_owner_bleed_paths_locked(work_items_path, current_projection_path, now)
@@ -7907,7 +8381,7 @@ pub fn repair_resume_owner_bleed_paths(
 fn repair_resume_owner_bleed_paths_locked(
     work_items_path: &Path,
     current_projection_path: &Path,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<ResumeOwnerBleedRepairReport> {
     use std::collections::HashSet;
 
@@ -7964,18 +8438,12 @@ fn repair_resume_owner_bleed_paths_locked(
         .collect();
 
     if !contaminated_pairs.is_empty() {
-        let projection_updated_at = works.updated_at;
-        let mut all_events: Vec<WorkEvent> = Vec::new();
-        let mut eventless_items: Vec<WorkItem> = Vec::new();
-        for item in works.work_items.drain(..) {
-            if item.events.is_empty() {
-                eventless_items.push(item);
-                continue;
-            }
-            all_events.extend(item.events);
-        }
         let mut sanitized = 0usize;
-        for event in &mut all_events {
+        for event in works
+            .work_items
+            .iter_mut()
+            .flat_map(|item| item.events.iter_mut())
+        {
             let Some(pair) = bleed_identity_pair(event) else {
                 continue;
             };
@@ -7991,16 +8459,15 @@ fn repair_resume_owner_bleed_paths_locked(
                 sanitized += 1;
             }
         }
-        all_events.sort_by_key(|event| event.updated_at);
-        let mut rebuilt = WorkItemsProjection::empty(projection_updated_at);
-        for event in all_events {
-            rebuilt.apply_event_for_batch(event);
-        }
-        rebuilt.finalize_event_batch();
-        rebuilt.work_items.extend(eventless_items);
-        if projection_updated_at > rebuilt.updated_at {
-            rebuilt.updated_at = projection_updated_at;
-        }
+        // Issue #8121: a compacted Work holds only the newest inline events;
+        // its fields are the fold of the whole history. Folding every Work
+        // from its inline events alone dropped that state and the compaction
+        // boundary of every compacted Work, and the next close recovery then
+        // folded the entire machine-local history again. The intake refold
+        // replays the sanitized events onto each compacted Work's own base.
+        // The identity already folded into such a base stays as it is: the
+        // events that set it are gone.
+        let rebuilt = crate::work_events_intake::refold_work_events_projection(&works, Vec::new())?;
         save_workspace_work_items_projection_to_path(work_items_path, &rebuilt)?;
         report.sanitized_events = sanitized;
     }
@@ -8062,7 +8529,7 @@ fn repair_resume_owner_bleed_paths_locked(
 /// the canonical home-projection paths.
 pub fn repair_resume_owner_bleed_for_repo(
     repo_path: &Path,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<ResumeOwnerBleedRepairReport> {
     let work_items_path = gwt_workspace_work_items_path_for_repo_path(repo_path);
     let current_path = gwt_workspace_projection_path_for_repo_path(repo_path);
@@ -8088,7 +8555,7 @@ pub fn record_workspace_work_paused_event_paths(
     board_refs: &[String],
     execution_container: Option<WorkspaceExecutionContainerRef>,
     agent_session_id: Option<&str>,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<()> {
     let mut event = WorkEvent::new(WorkEventKind::Pause, work_item_id, updated_at);
     event.title = non_empty_clone(title);
@@ -8098,16 +8565,43 @@ pub fn record_workspace_work_paused_event_paths(
     event.execution_container = execution_container;
     // Pause must not regress a terminal Work, so leave status_category implicit;
     // record the board refs (if any) so the retained row keeps its provenance.
-    let mut events = Vec::with_capacity(board_refs.len() + 1);
-    for board_ref in board_refs {
-        if let Some(board_ref) = non_empty_clone(Some(board_ref.as_str())) {
-            let mut ref_event = WorkEvent::new(WorkEventKind::Update, work_item_id, updated_at);
-            ref_event.board_entry_id = Some(board_ref);
-            events.push(ref_event);
-        }
-    }
-    events.push(event);
-    record_workspace_work_events_paths(work_items_path, events_path, events)
+    // A Work retains only its newest refs, and those it already holds were
+    // recorded by an earlier event: rewriting the whole list on every stop
+    // grew the close log by hundreds of rows per Pause (Issue #8121).
+    let board_refs = board_refs
+        .iter()
+        .filter_map(|board_ref| non_empty_clone(Some(board_ref.as_str())))
+        .collect::<Vec<_>>();
+    let retained_from = board_refs
+        .len()
+        .saturating_sub(super::work_items::MAX_WORK_BOARD_REFS);
+    with_workspace_work_items_lock(work_items_path, || {
+        let mut projection = load_workspace_work_items_from_path(work_items_path)?
+            .unwrap_or_else(|| WorkItemsProjection::empty(updated_at));
+        let held = projection
+            .work_items
+            .iter()
+            .find(|item| item.id == work_item_id)
+            .map(|item| item.board_refs.as_slice())
+            .unwrap_or_default();
+        let mut events = board_refs[retained_from..]
+            .iter()
+            .filter(|board_ref| !held.contains(board_ref))
+            .map(|board_ref| {
+                let mut ref_event = WorkEvent::new(WorkEventKind::Update, work_item_id, updated_at);
+                ref_event.board_entry_id = Some(board_ref.clone());
+                ref_event
+            })
+            .collect::<Vec<_>>();
+        events.push(event);
+        persist_workspace_work_events_locked(
+            work_items_path,
+            events_path,
+            &mut projection,
+            events,
+        )?;
+        Ok(())
+    })
 }
 
 /// SPEC-2359 Phase W-12 Slice 5a (FR-350): convenience wrapper resolving the
@@ -8127,7 +8621,7 @@ pub fn record_workspace_work_paused_event(
     board_refs: &[String],
     execution_container: Option<WorkspaceExecutionContainerRef>,
     agent_session_id: Option<&str>,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<()> {
     let work_items_path = gwt_workspace_work_items_path_for_repo_path(repo_path);
     let events_path = gwt_workspace_work_events_closed_path_for_repo_path(repo_path);
@@ -8155,7 +8649,7 @@ pub fn emit_workspace_done_event_if_absent_paths(
     work_items_path: &Path,
     events_path: &Path,
     work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     let mut event = WorkEvent::new(WorkEventKind::Done, work_item_id, updated_at);
     event.status_category = Some(WorkspaceStatusCategory::Done);
@@ -8170,7 +8664,7 @@ pub fn emit_workspace_done_event_if_absent_paths(
 pub fn emit_workspace_done_event_if_absent(
     repo_path: &Path,
     work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     emit_workspace_done_event_if_absent_paths(
         &gwt_workspace_work_items_path_for_repo_path(repo_path),
@@ -8190,7 +8684,7 @@ pub fn emit_workspace_discard_event_if_absent_paths(
     work_items_path: &Path,
     events_path: &Path,
     work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     let event = WorkEvent::new(WorkEventKind::Discard, work_item_id, updated_at);
     emit_workspace_terminal_event_if_absent_paths(work_items_path, events_path, event)
@@ -8204,7 +8698,7 @@ pub fn emit_workspace_discard_event_if_absent_paths(
 pub fn emit_workspace_discard_event_if_absent(
     repo_path: &Path,
     work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     emit_workspace_discard_event_if_absent_paths(
         &gwt_workspace_work_items_path_for_repo_path(repo_path),
@@ -8224,7 +8718,7 @@ pub fn emit_workspace_done_event_for_session_paths(
     events_path: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     Ok(matches!(
         emit_workspace_done_event_for_session_outcome_paths(
@@ -8246,7 +8740,7 @@ pub fn emit_workspace_done_event_for_session_outcome_paths(
     events_path: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     let mut event = WorkEvent::new(WorkEventKind::Done, legacy_work_item_id, updated_at);
     event.status_category = Some(WorkspaceStatusCategory::Done);
@@ -8267,7 +8761,7 @@ pub fn emit_workspace_discard_event_for_session_paths(
     events_path: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     Ok(matches!(
         emit_workspace_discard_event_for_session_outcome_paths(
@@ -8289,7 +8783,7 @@ pub fn emit_workspace_discard_event_for_session_outcome_paths(
     events_path: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     let event = WorkEvent::new(WorkEventKind::Discard, legacy_work_item_id, updated_at);
     emit_workspace_terminal_event_for_session_paths(
@@ -8307,7 +8801,7 @@ pub fn emit_workspace_done_event_for_session(
     work_event_root: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     Ok(matches!(
         emit_workspace_done_event_for_session_outcome(
@@ -8326,7 +8820,7 @@ pub fn emit_workspace_done_event_for_session_outcome(
     _work_event_root: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     let current_path = gwt_workspace_projection_path_for_repo_path(project_state_root);
     let work_items_path = gwt_workspace_work_items_path_for_repo_path(project_state_root);
@@ -8345,7 +8839,7 @@ pub fn emit_workspace_discard_event_for_session(
     work_event_root: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     Ok(matches!(
         emit_workspace_discard_event_for_session_outcome(
@@ -8364,7 +8858,7 @@ pub fn emit_workspace_discard_event_for_session_outcome(
     _work_event_root: &Path,
     session_id: &str,
     legacy_work_item_id: &str,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     let current_path = gwt_workspace_projection_path_for_repo_path(project_state_root);
     let work_items_path = gwt_workspace_work_items_path_for_repo_path(project_state_root);
@@ -8384,7 +8878,7 @@ pub fn emit_workspace_terminal_event_for_session_with_provenance(
     session_id: &str,
     legacy_work_item_id: &str,
     close_kind: WorkCloseKind,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
     provenance: WorkTerminalProvenance,
 ) -> Result<WorkspaceTerminalEventOutcome> {
     let kind = match close_kind {
@@ -8549,68 +9043,270 @@ fn terminal_outcome_for_item(
     }
 }
 
+// Cache only positions, never the ledger or its decoded payloads. A busy project
+// may have hundreds of thousands of already projected records and few candidates.
+const MAX_CACHED_CLOSE_CANDIDATES: usize = 4096;
+
+#[path = "close_recovery_index.rs"]
+mod close_recovery_index;
+
+#[path = "works_overlay.rs"]
+mod works_overlay;
+pub use works_overlay::{
+    apply_stored_workspace_work_items_overlay, enable_work_items_overlay_writes,
+    enable_work_items_shared_reads, workspace_work_items_overlay_path,
+};
+
+struct LocalCloseCandidateOffsets {
+    works_path: PathBuf,
+    events_path: PathBuf,
+    ledger_hash: [u8; 32],
+    filter_hash: [u8; 32],
+    offsets: Arc<[Range<usize>]>,
+}
+
+struct LocalCloseRecoveryFilter<'a> {
+    seen: HashSet<&'a str>,
+    compacted: HashMap<&'a str, UtcTimestamp>,
+    terminal: HashMap<&'a str, UtcTimestamp>,
+    digest: [u8; 32],
+}
+
+impl<'a> LocalCloseRecoveryFilter<'a> {
+    fn new(projection: &'a WorkItemsProjection) -> Result<Self> {
+        let mut seen = HashSet::new();
+        let mut compacted = HashMap::new();
+        let mut terminal = HashMap::new();
+        let mut hash = Sha256::new();
+        for item in &projection.work_items {
+            let id = item.id.as_str();
+            let through = item.events_compacted_through();
+            let closed = crate::work_events_intake::terminal_close_time(item);
+            let ids: Vec<_> = item.events.iter().map(|event| event.id.as_str()).collect();
+            // Each JSON tuple is self-delimiting. Hash precisely the inputs to
+            // includes(), before map insertion, including duplicate item IDs.
+            serde_json::to_writer(&mut hash, &(id, through, closed, &ids)).map_err(|error| {
+                GwtError::Other(format!("local close recovery filter: {error}"))
+            })?;
+            seen.extend(ids);
+            if let Some(through) = through {
+                compacted.insert(id, through);
+            }
+            if let Some(closed) = closed {
+                terminal.insert(id, closed);
+            }
+        }
+        Ok(Self {
+            seen,
+            compacted,
+            terminal,
+            digest: hash.finalize().into(),
+        })
+    }
+
+    fn predates_compaction(&self, event: &WorkEvent) -> bool {
+        self.compacted
+            .get(event.work_item_id.as_str())
+            .is_some_and(|through| event.updated_at <= *through)
+    }
+
+    fn may_include(&self, work_id: &str, lifecycle: bool, latest: UtcTimestamp) -> bool {
+        self.terminal
+            .get(work_id)
+            .is_none_or(|closed| latest > *closed)
+            && (lifecycle
+                || self
+                    .compacted
+                    .get(work_id)
+                    .is_none_or(|through| latest > *through))
+    }
+
+    fn includes(&self, event: &WorkEvent) -> bool {
+        !self.seen.contains(event.id.as_str())
+            && self.may_include(
+                &event.work_item_id,
+                close_recovery_index::is_close_kind(&event.kind),
+                event.updated_at,
+            )
+    }
+
+    #[cfg(test)]
+    fn select(
+        &self,
+        works_path: &Path,
+        events_path: &Path,
+        bytes: &[u8],
+        cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
+        decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
+    ) -> Result<Vec<WorkEvent>> {
+        let ledger_hash = Sha256::digest(bytes).into();
+        self.select_hashed(works_path, events_path, (bytes, ledger_hash), cache, decode)
+    }
+
+    /// Select the recovery candidates of a ledger whose SHA-256 the caller
+    /// already holds.
+    fn select_hashed(
+        &self,
+        works_path: &Path,
+        events_path: &Path,
+        (bytes, ledger_hash): (&[u8], [u8; 32]),
+        cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
+        mut decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
+    ) -> Result<Vec<WorkEvent>> {
+        let hit = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|old| {
+                old.works_path == works_path
+                    && old.events_path == events_path
+                    && old.ledger_hash == ledger_hash
+                    && old.filter_hash == self.digest
+            })
+            .map(|old| Arc::clone(&old.offsets));
+        if let Some(offsets) = hit {
+            return offsets
+                .iter()
+                .map(|range| decode(&bytes[range.clone()]))
+                .collect();
+        }
+
+        let mut selected = Vec::new();
+        let mut offsets = Vec::new();
+        close_recovery_index::visit(
+            self,
+            (works_path, events_path),
+            bytes,
+            ledger_hash,
+            decode,
+            |range, event| {
+                if self.includes(&event) {
+                    if selected.len() < MAX_CACHED_CLOSE_CANDIDATES {
+                        offsets.push(range);
+                    }
+                    selected.push(event);
+                }
+            },
+        )?;
+        // Every omitted line has already passed strict decoding against these exact ledger bytes.
+        if selected.len() <= MAX_CACHED_CLOSE_CANDIDATES {
+            *cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(LocalCloseCandidateOffsets {
+                    works_path: works_path.to_owned(),
+                    events_path: events_path.to_owned(),
+                    ledger_hash,
+                    filter_hash: self.digest,
+                    offsets: offsets.into(),
+                });
+        }
+        Ok(selected)
+    }
+}
+
 fn recover_unprojected_workspace_work_events_locked(
     projection: &mut WorkItemsProjection,
     work_items_path: &Path,
     events_path: &Path,
 ) -> Result<bool> {
-    let events = read_machine_local_workspace_work_events_from_path(events_path)?;
-    let seen_event_ids = projection
-        .work_items
-        .iter()
-        .flat_map(|item| item.events.iter().map(|event| event.id.clone()))
-        .collect::<HashSet<_>>();
-    let compacted_through = projection
-        .work_items
-        .iter()
-        .filter_map(|item| {
-            item.events_compacted_through()
-                .map(|through| (item.id.as_str(), through))
-        })
-        .collect::<HashMap<_, _>>();
-    let terminal_close_times = projection
-        .work_items
-        .iter()
-        .filter_map(|item| {
-            crate::work_events_intake::terminal_close_time(item)
-                .map(|closed_at| (item.id.as_str(), closed_at))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut durable_events = Vec::new();
-    for event in events {
-        if seen_event_ids.contains(&event.id) {
-            continue;
-        }
-        // Intake already rejects unknown IDs at or before a terminal cutoff.
-        // Apply the same rule here before refolding all retained history.
-        if terminal_close_times
-            .get(event.work_item_id.as_str())
-            .is_some_and(|closed_at| event.updated_at <= *closed_at)
-        {
-            continue;
-        }
-        // A missing inline ID can mean compaction, not an interrupted writer.
-        // Match intake's watermark contract; an unprojected terminal close
-        // still owns lifecycle truth even when stamped before that boundary.
-        if !matches!(
-            event.kind,
-            WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
-        ) && compacted_through
-            .get(event.work_item_id.as_str())
-            .is_some_and(|through| event.updated_at <= *through)
-        {
-            continue;
-        }
-        durable_events.push(event);
-    }
+    static LAST_SELECTION: Mutex<Option<LocalCloseCandidateOffsets>> = Mutex::new(None);
+    repair_jsonl_tail(events_path)?;
+    let (bytes, ledger_hash) = match super::read_close_log(events_path) {
+        Ok((bytes, hash)) if !bytes.is_empty() => (bytes, hash),
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let filter = LocalCloseRecoveryFilter::new(projection)?;
+    let durable_events = filter.select_hashed(
+        work_items_path,
+        events_path,
+        (&bytes, ledger_hash),
+        &LAST_SELECTION,
+        decode_machine_local_close_event,
+    )?;
+    drop(bytes);
+    // Pause and terminal events can arrive before the compaction boundary.
+    // Only proof bound to the current Works bytes can rule out recovery.
+    // If any event needs recovery, replay the entire original candidate set:
+    // the chronological fold also needs earlier compacted lifecycle events.
     if durable_events.is_empty() {
         return Ok(false);
     }
+    // `None`: no proof is bound to the current Works bytes. Otherwise the
+    // candidates that proof does not hold with the same digest.
+    let mut unproven = None;
+    if durable_events
+        .iter()
+        .all(|event| filter.predates_compaction(event))
+    {
+        if let Some(snapshot) = load_matching_close_projection_snapshot(work_items_path)
+            .ok()
+            .flatten()
+        {
+            // Issue #8111: the root proof lists only the identities the Work's
+            // base store does not hold; the binding it carries vouches for the
+            // rest. Each base store is read at most once per recovery.
+            let mut bases = HashMap::new();
+            let mut missing = 0usize;
+            for event in &durable_events {
+                let proven = snapshot.get(&event.work_item_id);
+                let Ok(digest) = close_event_projection_digest(event) else {
+                    missing += 1;
+                    continue;
+                };
+                if proven.and_then(|events| events.get(&event.id)) == Some(&digest) {
+                    continue;
+                }
+                let base = bases.entry(event.work_item_id.as_str()).or_insert_with(|| {
+                    proven
+                        .and_then(|events| events.get(CLOSE_PROOF_BASE_BINDING))
+                        .and_then(|binding| CloseProofBaseBinding::parse(binding))
+                        .and_then(|binding| {
+                            read_close_proof_base(
+                                &workspace_close_proof_base_path(
+                                    work_items_path,
+                                    &event.work_item_id,
+                                ),
+                                &binding,
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                });
+                if base.as_ref().and_then(|base| base.get(&event.id)) != Some(&digest) {
+                    missing += 1;
+                }
+            }
+            if missing == 0 {
+                return Ok(false);
+            }
+            unproven = Some(missing);
+        }
+    }
 
+    let started = std::time::Instant::now();
+    let candidates = durable_events.len();
+    let past_compaction = durable_events
+        .iter()
+        .filter(|event| !filter.predates_compaction(event))
+        .count();
     let mut rebuilt =
         crate::work_events_intake::refold_work_events_projection(projection, durable_events)?;
     apply_workspace_container_detachments(work_items_path, &mut rebuilt)?;
     let changed = rebuilt.work_items != projection.work_items;
+    // Issue #8121: how often the whole history is folded again, why, and
+    // whether the fold found anything the projection lacked.
+    tracing::info!(
+        candidates,
+        past_compaction,
+        proof_bound = unproven.is_some(),
+        unproven = unproven.unwrap_or(0),
+        changed,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "work close recovery refolded the projection"
+    );
     if changed {
         *projection = rebuilt;
     }
@@ -8641,7 +9337,7 @@ pub fn retroactive_auto_done_scan_paths(
     current_path: &Path,
     work_items_path: &Path,
     events_path: &Path,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<usize> {
     let mut emitted = 0;
 
@@ -8708,7 +9404,7 @@ pub enum WorkItemsRebuildOutcome {
 struct WorkItemsRebuildMarker {
     version: u32,
     #[serde(default)]
-    migrated_at: Option<DateTime<Utc>>,
+    migrated_at: Option<UtcTimestamp>,
 }
 
 /// SPEC-2359 US-37: Rebuild `work_items.json` by replaying every event in
@@ -8747,12 +9443,12 @@ fn rebuild_work_items_from_event_records(
     let initial_updated_at = events
         .first()
         .map(|event| event.updated_at)
-        .unwrap_or_else(chrono::Utc::now);
+        .unwrap_or_else(UtcTimestamp::now);
     let mut projection = WorkItemsProjection::empty(initial_updated_at);
     for event in events {
         projection.apply_event(event);
     }
-    projection.updated_at = chrono::Utc::now();
+    projection.updated_at = UtcTimestamp::now();
     save_workspace_work_items_projection_after_rebuild(work_items_path, &projection)?;
     write_rebuild_marker(marker_path)?;
     Ok(WorkItemsRebuildOutcome::Applied)
@@ -8851,7 +9547,7 @@ fn rebuild_marker_at_or_above(path: &Path, required: u32) -> Result<bool> {
 fn write_rebuild_marker(path: &Path) -> Result<()> {
     let marker = WorkItemsRebuildMarker {
         version: WORK_ITEMS_REBUILD_VERSION,
-        migrated_at: Some(chrono::Utc::now()),
+        migrated_at: Some(UtcTimestamp::now()),
     };
     let body = serde_json::to_vec_pretty(&marker)
         .map_err(|error| GwtError::Other(format!("work items migration marker: {error}")))?;
@@ -8866,7 +9562,7 @@ fn write_rebuild_marker(path: &Path) -> Result<()> {
 /// [`retroactive_auto_done_scan_paths`].
 /// SPEC-2359 Phase W-15 (FR-384): the emitted Done events are close-kind, so
 /// they go to the home close log, never to the git-tracked repo-local log.
-pub fn retroactive_auto_done_scan(repo_path: &Path, now: DateTime<Utc>) -> Result<usize> {
+pub fn retroactive_auto_done_scan(repo_path: &Path, now: UtcTimestamp) -> Result<usize> {
     let current_path = gwt_workspace_projection_path_for_repo_path(repo_path);
     let work_items_path = gwt_workspace_work_items_path_for_repo_path(repo_path);
     let events_path = gwt_workspace_work_events_closed_path_for_repo_path(repo_path);
@@ -8914,7 +9610,7 @@ pub fn emit_workspace_done_event_for_branch_paths(
     work_items_path: &Path,
     events_path: &Path,
     branch: &str,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<bool> {
     let Some(projection) = load_workspace_projection_from_path(current_path)? else {
         return Ok(false);
@@ -8936,7 +9632,7 @@ pub fn emit_workspace_done_event_for_branch_paths(
 pub fn emit_workspace_done_event_for_branch(
     repo_path: &Path,
     branch: &str,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<bool> {
     emit_workspace_done_event_for_branch_paths(
         &gwt_workspace_projection_path_for_repo_path(repo_path),
@@ -8999,7 +9695,7 @@ pub fn update_workspace_projection_with_journal_paths(
         journal_path,
         project_root,
         update,
-        Utc::now(),
+        UtcTimestamp::now(),
     )
 }
 
@@ -9008,7 +9704,7 @@ pub fn update_workspace_projection_with_journal_paths_at(
     journal_path: &Path,
     project_root: &Path,
     update: WorkspaceProjectionUpdate,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<WorkspaceJournalEntry> {
     let work_items_path = current_path.with_file_name("works.json");
     with_workspace_current_and_work_items_lock(current_path, &work_items_path, || {
@@ -9019,6 +9715,7 @@ pub fn update_workspace_projection_with_journal_paths_at(
         projection.project_root = project_root.to_path_buf();
         let entry = projection.apply_update(update, updated_at);
         let transaction = PendingWorkspaceStateTransaction {
+            work_items_delta: None,
             version: WORKSPACE_STATE_TRANSACTION_VERSION,
             transaction_id: Some(Uuid::new_v4().to_string()),
             current_path: current_path.to_path_buf(),
@@ -9043,7 +9740,7 @@ pub fn mark_workspace_agent_stopped_at(
     project_root: &Path,
     session_id: &str,
     window_id: Option<&str>,
-    updated_at: DateTime<Utc>,
+    updated_at: UtcTimestamp,
 ) -> Result<bool> {
     let work_items_path = current_path.with_file_name("works.json");
     with_workspace_work_items_lock(&work_items_path, || {
@@ -9268,7 +9965,8 @@ pub enum DecodedWorkspaceWorkEvent {
 }
 
 /// A portable owning-root marker has meaning only in its explicit source
-/// worktree. Preserve historical absolute paths without normalization.
+/// worktree. A named branch requires matching checkout evidence. Preserve
+/// historical absolute paths without normalization.
 pub(crate) fn resolve_workspace_work_event_container(
     event: &mut WorkEvent,
     source_root: Option<&Path>,
@@ -9280,15 +9978,26 @@ pub(crate) fn resolve_workspace_work_event_container(
     if container.worktree_path.as_deref() != Some(Path::new(".")) {
         return;
     }
-    let branch_matches =
-        source_branch
-            .zip(container.branch.as_deref())
-            .is_none_or(|(source, event)| {
-                canonical_work_branch_identity(source) == canonical_work_branch_identity(event)
-            });
-    container.worktree_path = source_root
-        .filter(|_| branch_matches)
+    container.worktree_path = container
+        .work_event_source_root(source_root, source_branch)
         .map(Path::to_path_buf);
+}
+
+impl WorkspaceExecutionContainerRef {
+    /// Resolve an owning-root marker only against a checkout of the event's branch.
+    pub(crate) fn work_event_source_root<'a>(
+        &self,
+        source_root: Option<&'a Path>,
+        source_branch: Option<&str>,
+    ) -> Option<&'a Path> {
+        source_root.filter(|_| {
+            self.branch.as_deref().is_none_or(|event| {
+                source_branch.is_some_and(|source| {
+                    canonical_work_branch_identity(source) == canonical_work_branch_identity(event)
+                })
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9354,10 +10063,12 @@ pub fn decode_workspace_work_event_line(line: &[u8]) -> Result<DecodedWorkspaceW
     let json_line = trim_ascii_json_line(line);
     let value: serde_json::Value = serde_json::from_slice(json_line)
         .map_err(|error| GwtError::Other(format!("workspace work event json: {error}")))?;
-    let object = value.as_object().ok_or_else(|| {
-        GwtError::Other("workspace work event json: expected an object".to_string())
-    })?;
-    let kind = object
+    let serde_json::Value::Object(mut compatible) = value else {
+        return Err(GwtError::Other(
+            "workspace work event json: expected an object".into(),
+        ));
+    };
+    let kind = compatible
         .get("kind")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| {
@@ -9370,11 +10081,7 @@ pub fn decode_workspace_work_event_line(line: &[u8]) -> Result<DecodedWorkspaceW
     // those additive fields for the release-A projection view, but keep all
     // known identity/container fields so their existing strict decoders still
     // fail closed on an incompatible schema.
-    let mut compatible = object
-        .iter()
-        .filter(|(field, _)| work_event_field_is_known(field))
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    compatible.retain(|field, _| work_event_field_is_known(field));
     if known_kind.is_none() {
         compatible.insert(
             "kind".to_string(),
@@ -9599,19 +10306,12 @@ fn is_workspace_work_event_writer_temp_residue(path: &Path) -> bool {
     is_lowercase_sha256_hex(hash) && !suffix.is_empty()
 }
 
-// The machine-local close log owns lifecycle truth, so recovery must reject
-// every schema that this release cannot apply. Tail repair remains local to
-// this writer-owned log and never runs for shared/tracked rebuild input.
-fn read_machine_local_workspace_work_events_from_path(path: &Path) -> Result<Vec<WorkEvent>> {
-    repair_jsonl_tail(path)?;
-    read_machine_local_workspace_work_events_from_path_read_only(path)
-}
-
 // Confirm-only authority readback must validate the writer-owned ledger
 // without repairing its tail or otherwise changing durable bytes.
 pub fn read_machine_local_workspace_work_events_from_path_read_only(
     path: &Path,
 ) -> Result<Vec<WorkEvent>> {
+    let _io = io_profile::span(ProjectionIoPhase::CloseStreamLoad);
     let content = match fs::read(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -9620,12 +10320,78 @@ pub fn read_machine_local_workspace_work_events_from_path_read_only(
     content
         .split(|byte| *byte == b'\n')
         .filter(|line| !trim_ascii_json_line(line).is_empty())
-        .map(|line| {
-            serde_json::from_slice(trim_ascii_json_line(line)).map_err(|error| {
-                GwtError::Other(format!("machine-local close event json: {error}"))
-            })
-        })
+        .map(decode_machine_local_close_event)
         .collect()
+}
+
+// The machine-local close log owns lifecycle truth, so recovery must reject
+// every schema that this release cannot apply. Tail repair remains local to
+// this writer-owned log and never runs for shared/tracked rebuild input.
+//
+/// The close log's events whose id is one of `ids`, in log order (Issue
+/// #8121). Publishing a close only needs to know whether the log already
+/// holds that event, yet decoding every row cost about half a second of CPU
+/// per close on a busy host. Rows an earlier pass decoded strictly are decoded
+/// again only when they can name such an id; later rows are still decoded
+/// strictly, and are then recorded as validated.
+fn read_machine_local_close_events_with_ids(path: &Path, ids: &[&str]) -> Result<Vec<WorkEvent>> {
+    repair_jsonl_tail(path)?;
+    let _io = io_profile::span(ProjectionIoPhase::CloseStreamLoad);
+    let content = match super::read_close_log(path) {
+        Ok((content, _)) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let validated = super::validated_close_log_prefix(path, content.len());
+    let events = machine_local_close_events_with_ids(&content, validated, ids)?;
+    super::record_close_log_validated(path, &content);
+    Ok(events)
+}
+
+/// [`read_machine_local_close_events_with_ids`] over the log's bytes, of which
+/// `content[..validated]` holds rows that already decoded strictly.
+pub(super) fn machine_local_close_events_with_ids(
+    content: &[u8],
+    validated: usize,
+    ids: &[&str],
+) -> Result<Vec<WorkEvent>> {
+    let at_line_end = validated == 0 || content.get(validated - 1) == Some(&b'\n');
+    let (prefix, rest) = content.split_at(if at_line_end { validated } else { 0 });
+    // A validated row names an id either the way serde_json writes it or
+    // through an escape that only `\u` and `\/` can spell differently.
+    let mut needles = vec![br"\u".to_vec(), br"\/".to_vec()];
+    for id in ids {
+        needles.push(
+            serde_json::to_vec(id)
+                .map_err(|error| GwtError::Other(format!("close event id json: {error}")))?,
+        );
+    }
+    let mut candidates = BTreeSet::new();
+    for needle in &needles {
+        for hit in memchr::memmem::find_iter(prefix, needle) {
+            candidates.insert(memchr::memrchr(b'\n', &prefix[..hit]).map_or(0, |end| end + 1));
+        }
+    }
+    let mut events = Vec::new();
+    let candidates = candidates.into_iter().map(|start| {
+        let end = memchr::memchr(b'\n', &prefix[start..]).map_or(prefix.len(), |end| start + end);
+        &prefix[start..end]
+    });
+    let rest = rest
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !trim_ascii_json_line(line).is_empty());
+    for line in candidates.chain(rest) {
+        let event = decode_machine_local_close_event(line)?;
+        if ids.contains(&event.id.as_str()) {
+            events.push(event);
+        }
+    }
+    Ok(events)
+}
+
+fn decode_machine_local_close_event(line: &[u8]) -> Result<WorkEvent> {
+    serde_json::from_slice(trim_ascii_json_line(line))
+        .map_err(|error| GwtError::Other(format!("machine-local close event json: {error}")))
 }
 
 pub(crate) fn machine_local_close_event_matches_projected_lifecycle(
@@ -9665,11 +10431,7 @@ pub fn workspace_close_projection_needs_rebuild(
     validate_workspace_local_close_path(&proofs_path)?;
     let previous = read_intake_snapshot_file(works_path)?;
     let proofs = read_intake_snapshot_file(&proofs_path)?;
-    if matching_close_projection_snapshot(previous.as_deref(), proofs.as_deref())
-        .ok()
-        .flatten()
-        .is_some()
-    {
+    if has_matching_close_projection_snapshot(previous.as_deref(), proofs.as_deref()) {
         return Ok(false);
     }
     let (Some(previous), Some(closes)) = (previous, read_intake_snapshot_file(close_path)?) else {
@@ -9713,7 +10475,10 @@ fn has_compacted_machine_local_closes(
             .map_err(|error| GwtError::Other(format!("machine-local close event json: {error}")))?;
         if matches!(
             event.kind,
-            WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
+            WorkEventKind::Pause
+                | WorkEventKind::Done
+                | WorkEventKind::Discard
+                | WorkEventKind::Update
         ) && inline_ids
             .get(event.work_item_id.as_str())
             .is_some_and(|ids| !ids.contains(event.id.as_str()))
@@ -9741,13 +10506,47 @@ struct CloseProjectionProofs {
 pub(crate) struct PreparedWorkItemsPublication {
     projection: Vec<u8>,
     proofs: Vec<u8>,
+    /// Base-store promotions the root proof in `proofs` already binds.
+    base_appends: Vec<CloseProofBaseAppend>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Issue #8111: how often this thread strictly decoded a projection that a
+    /// publication replaces, and how many proof snapshots it materialized.
+    pub(super) static PUBLICATION_DECODE_COUNTS: std::cell::Cell<(u32, u32)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+fn count_replaced_projection_decode() {
+    #[cfg(test)]
+    PUBLICATION_DECODE_COUNTS.with(|counts| {
+        let (projections, snapshots) = counts.get();
+        counts.set((projections + 1, snapshots));
+    });
+}
+
+fn count_materialized_proof_snapshots(_materialized: usize) {
+    #[cfg(test)]
+    PUBLICATION_DECODE_COUNTS.with(|counts| {
+        let (projections, snapshots) = counts.get();
+        counts.set((projections, snapshots + _materialized as u32));
+    });
 }
 
 fn workspace_close_projection_proofs_path(works_path: &Path) -> PathBuf {
     works_path.with_extension("close-proofs.json")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The longest input this thread has hashed for a close proof.
+    static CLOSE_PROJECTION_LONGEST_HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn close_projection_hash(bytes: &[u8]) -> String {
+    #[cfg(test)]
+    CLOSE_PROJECTION_LONGEST_HASHED.with(|longest| longest.set(longest.get().max(bytes.len())));
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -9770,6 +10569,7 @@ fn close_event_projection_digest(event: &WorkEvent) -> Result<String> {
     Ok(close_projection_hash(&bytes))
 }
 
+#[cfg(test)]
 fn matching_close_projection_snapshot(
     projection: Option<&[u8]>,
     proofs: Option<&[u8]>,
@@ -9777,22 +10577,258 @@ fn matching_close_projection_snapshot(
     let (Some(projection), Some(proofs)) = (projection, proofs) else {
         return Ok(None);
     };
-    let proofs: CloseProjectionProofs = serde_json::from_slice(proofs).map_err(|error| {
+    close_projection_snapshot_for_hash(&close_projection_hash(projection), proofs)
+}
+
+/// A proof snapshot whose accepted identities are still undecoded text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndecodedCloseProjectionSnapshot<'a> {
+    projection_hash: String,
+    #[serde(borrow)]
+    events: &'a serde_json::value::RawValue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndecodedCloseProjectionProofs<'a> {
+    version: u32,
+    #[serde(borrow)]
+    snapshots: Vec<UndecodedCloseProjectionSnapshot<'a>>,
+}
+
+/// Type-checks accepted identities without keeping them.
+struct CloseProjectionEventsShape;
+
+impl<'de> Deserialize<'de> for CloseProjectionEventsShape {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Shape<const NESTED: bool>;
+        struct Text;
+        impl serde::de::Visitor<'_> for Text {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+            fn visit_str<E>(self, _: &str) -> std::result::Result<(), E> {
+                Ok(())
+            }
+        }
+        impl<'de> serde::de::DeserializeSeed<'de> for Text {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<(), D::Error> {
+                deserializer.deserialize_str(self)
+            }
+        }
+        impl<'de, const NESTED: bool> serde::de::DeserializeSeed<'de> for Shape<NESTED> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<(), D::Error> {
+                deserializer.deserialize_map(self)
+            }
+        }
+        impl<'de, const NESTED: bool> serde::de::Visitor<'de> for Shape<NESTED> {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<(), A::Error> {
+                while map.next_key_seed(Text)?.is_some() {
+                    if NESTED {
+                        map.next_value_seed(Shape::<false>)?;
+                    } else {
+                        map.next_value_seed(Text)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_map(Shape::<true>).map(|()| Self)
+    }
+}
+
+/// Issue #8111: the proof file holds every accepted close identity of two
+/// projections, so it grows with the Work history. Only the snapshot that
+/// authenticates `hash` is materialized; the other one is type-checked in
+/// place, which keeps a malformed file as refused as a full decode would.
+fn close_projection_snapshot_for_hash(
+    hash: &str,
+    proofs: &[u8],
+) -> Result<Option<CloseProjectionSnapshot>> {
+    let malformed = |error: serde_json::Error| {
         GwtError::Other(format!("malformed close projection proof: {error}; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild"))
-    })?;
+    };
+    let proofs: UndecodedCloseProjectionProofs<'_> =
+        serde_json::from_slice(proofs).map_err(malformed)?;
+    let mut matching = Vec::new();
+    for snapshot in &proofs.snapshots {
+        if snapshot.projection_hash == hash {
+            count_materialized_proof_snapshots(1);
+            matching.push(
+                serde_json::from_str::<ProjectedCloseEvents>(snapshot.events.get())
+                    .map_err(malformed)?,
+            );
+        } else {
+            serde_json::from_str::<CloseProjectionEventsShape>(snapshot.events.get())
+                .map_err(malformed)?;
+        }
+    }
     if proofs.version != 1 || proofs.snapshots.len() > 2 {
         return Err(GwtError::Other("unsupported close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    let hash = close_projection_hash(projection);
-    let mut matching = proofs
-        .snapshots
-        .into_iter()
-        .filter(|snapshot| snapshot.projection_hash == hash);
+    let mut matching = matching.into_iter();
     let found = matching.next();
     if matching.next().is_some() {
         return Err(GwtError::Other("ambiguous close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    Ok(found)
+    Ok(found.map(|events| CloseProjectionSnapshot {
+        projection_hash: hash.to_string(),
+        events,
+    }))
+}
+
+/// The publication a save replaces, decoded once (Issue #8111). The
+/// projection and its proof both grow with the Work history, so every
+/// additional decode of either is paid again on each Work update.
+struct ReplacedWorkItemsPublication {
+    hash: String,
+    /// The strictly decoded bytes with the close identities they project (or
+    /// why those are refused); `None` when the bytes are not a projection.
+    raw: Option<(
+        WorkItemsProjection,
+        std::result::Result<ProjectedCloseEvents, String>,
+    )>,
+    /// The usable proof snapshot that authenticates exactly these bytes.
+    proof: Option<CloseProjectionSnapshot>,
+}
+
+impl ReplacedWorkItemsPublication {
+    fn decode_projection(bytes: &[u8]) -> Option<WorkItemsProjection> {
+        count_replaced_projection_decode();
+        serde_json::from_slice(bytes).ok()
+    }
+
+    /// The publication a save replaces as its readers saw it: the stored
+    /// bytes with the overlay records that extend them (Issue #8121).
+    fn logical(
+        works_path: &Path,
+        bytes: &[u8],
+        mut raw: Option<WorkItemsProjection>,
+        proofs: Option<&[u8]>,
+        overlay: Option<&[u8]>,
+    ) -> Result<Self> {
+        let overrides = match raw.as_mut() {
+            Some(raw) => works_overlay::apply_to_raw(works_path, bytes, overlay, raw)?,
+            None => works_overlay::ProofOverrides::new(),
+        };
+        let mut replaced = Self::new(bytes, raw, proofs);
+        if let Some(proof) = replaced.proof.as_mut() {
+            works_overlay::apply_proof_overrides(&mut proof.events, overrides);
+        }
+        Ok(replaced)
+    }
+
+    fn new(bytes: &[u8], raw: Option<WorkItemsProjection>, proofs: Option<&[u8]>) -> Self {
+        let hash = close_projection_hash(bytes);
+        let proof = proofs.and_then(|proofs| {
+            close_projection_snapshot_for_hash(&hash, proofs)
+                .ok()
+                .flatten()
+        });
+        Self::with_hash(hash, raw, proof)
+    }
+
+    fn with_hash(
+        hash: String,
+        raw: Option<WorkItemsProjection>,
+        proof: Option<CloseProjectionSnapshot>,
+    ) -> Self {
+        let raw = raw.map(|raw| {
+            let mut events = BTreeMap::new();
+            let events = collect_projected_close_events(&raw, &mut events)
+                .map(|()| events)
+                .map_err(|error| match error {
+                    GwtError::Other(message) => message,
+                    other => other.to_string(),
+                });
+            (raw, events)
+        });
+        Self { hash, raw, proof }
+    }
+}
+
+/// Whether exactly one proof snapshot is bound to these Works bytes.
+///
+/// Callers that only ask this question do not need the snapshots' events,
+/// which are most of a proof file that reaches hundreds of megabytes; reading
+/// just each snapshot's hash keeps the version, count and ambiguity checks of
+/// [`close_projection_snapshot_for_hash`] (Issue #8121).
+fn has_matching_close_projection_snapshot(
+    projection: Option<&[u8]>,
+    proofs: Option<&[u8]>,
+) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Snapshot {
+        projection_hash: String,
+        #[serde(rename = "events")]
+        _events: serde::de::IgnoredAny,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proofs {
+        version: u32,
+        snapshots: Vec<Snapshot>,
+    }
+    let (Some(projection), Some(proofs)) = (projection, proofs) else {
+        return false;
+    };
+    let Ok(proofs) = serde_json::from_slice::<Proofs>(proofs) else {
+        return false;
+    };
+    let hash = close_projection_hash(projection);
+    proofs.version == 1
+        && proofs.snapshots.len() <= 2
+        && proofs
+            .snapshots
+            .iter()
+            .filter(|snapshot| snapshot.projection_hash == hash)
+            .count()
+            == 1
+}
+
+fn load_matching_close_projection_snapshot(
+    works_path: &Path,
+) -> Result<Option<works_overlay::CloseProof>> {
+    if works_overlay::reads_enabled() {
+        // Issue #8121: a host already holds these Works and their proof.
+        return works_overlay::held_close_proof(works_path);
+    }
+    let proofs_path = workspace_close_projection_proofs_path(works_path);
+    validate_workspace_local_close_path(&proofs_path)?;
+    let bytes = read_intake_snapshot_file(works_path)?;
+    let proofs = read_intake_snapshot_file(&proofs_path)?;
+    let (Some(bytes), Some(proofs)) = (bytes, proofs) else {
+        return Ok(None);
+    };
+    let Some(snapshot) =
+        close_projection_snapshot_for_hash(&close_projection_hash(&bytes), &proofs)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(works_overlay::CloseProof::new(
+        snapshot.events,
+        works_overlay::proof_overrides(works_path, &bytes)?,
+    )))
 }
 
 fn collect_projected_close_events(
@@ -9809,9 +10845,14 @@ fn collect_projected_close_events(
             }
         }
         for event in &item.events {
+            // Board-reference Updates share the local lifecycle log. Preserve
+            // their accepted identities before inline compaction drops them.
             if matches!(
                 event.kind,
-                WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
+                WorkEventKind::Pause
+                    | WorkEventKind::Done
+                    | WorkEventKind::Discard
+                    | WorkEventKind::Update
             ) {
                 accepted
                     .entry(item.id.clone())
@@ -9823,98 +10864,356 @@ fn collect_projected_close_events(
     Ok(())
 }
 
+/// Issue #8111 (SPEC #2359 FR-8111): the root proof entry of a Work that
+/// authenticates its base store. The key is not an event identity, so a
+/// binary that predates the base store carries it like any inherited identity
+/// and drops it exactly when it drops that Work's inherited proof.
+const CLOSE_PROOF_BASE_BINDING: &str = "~base";
+
+/// FR-8111-6 (stage 2): the root proof lists only the identities the base
+/// store does not hold yet. A binary that predates the base store reader then
+/// fails exact terminal confirmation closed, so this ships only in a release
+/// after the one that carries the reader (FR-8111-5, stage 1, wrote `true`).
+const ROOT_PROOF_RETAINS_BASE_IDENTITIES: bool = false;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn root_proof_retains_base_identities() -> bool {
+    #[cfg(test)]
+    if let Some(retains) = ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE.with(std::cell::Cell::get) {
+        return retains;
+    }
+    ROOT_PROOF_RETAINS_BASE_IDENTITIES
+}
+
+/// Work id -> identities the published projection no longer replays.
+type PromotableCloseIdentities = BTreeMap<String, BTreeSet<String>>;
+
+/// The state of one Work's base store that a root-proof snapshot vouches for:
+/// its first `count` identities, whose running digest is `chain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CloseProofBaseBinding {
+    count: u64,
+    chain: String,
+    /// Whether the snapshot that carries this binding also lists the base
+    /// identities themselves.
+    root_retains: bool,
+}
+
+impl CloseProofBaseBinding {
+    fn parse(value: &str) -> Option<Self> {
+        let mut parts = value.split(':');
+        let count = parts.next()?.parse().ok()?;
+        let chain = parts.next()?;
+        let root_retains = match parts.next()? {
+            "full" => true,
+            "pruned" => false,
+            _ => return None,
+        };
+        (parts.next().is_none() && chain.len() == 64).then(|| Self {
+            count,
+            chain: chain.to_string(),
+            root_retains,
+        })
+    }
+
+    fn encode(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.count,
+            self.chain,
+            if self.root_retains { "full" } else { "pruned" }
+        )
+    }
+}
+
+fn close_proof_base_chain(previous: &str, event_id: &str, digest: &str) -> String {
+    close_projection_hash(format!("{previous}\n{event_id}\n{digest}").as_bytes())
+}
+
+fn close_proof_base_chain_start() -> String {
+    close_projection_hash(b"")
+}
+
+fn workspace_close_proof_base_path(works_path: &Path, work_id: &str) -> PathBuf {
+    works_path.with_extension("close-proofs.base").join(format!(
+        "{}.jsonl",
+        close_projection_hash(work_id.as_bytes())
+    ))
+}
+
+fn close_proof_base_line(event_id: &str, digest: &str) -> Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(&(event_id, digest))
+        .map_err(|error| GwtError::Other(format!("close proof base json: {error}")))?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// The identities `binding` vouches for, or `None` when the file does not hold
+/// exactly that prefix. A longer file is fine: its tail belongs to a
+/// publication that was interrupted, or to the other root-proof snapshot.
+fn read_close_proof_base(
+    path: &Path,
+    binding: &CloseProofBaseBinding,
+) -> Result<Option<BTreeMap<String, String>>> {
+    validate_workspace_local_close_path(path)?;
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(WorkspaceStateLoadError::io(path, error).into()),
+    };
+    let mut identities = BTreeMap::new();
+    let mut chain = close_proof_base_chain_start();
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    for _ in 0..binding.count {
+        let Some((event_id, digest)) = lines
+            .next()
+            .filter(|line| line.ends_with(b"\n"))
+            .and_then(|line| serde_json::from_slice::<(String, String)>(line).ok())
+        else {
+            return Ok(None);
+        };
+        chain = close_proof_base_chain(&chain, &event_id, &digest);
+        identities.insert(event_id, digest);
+    }
+    Ok((chain == binding.chain).then_some(identities))
+}
+
+/// Identities to add to one Work's base store behind its first `keep` lines.
+pub(crate) struct CloseProofBaseAppend {
+    path: PathBuf,
+    keep: u64,
+    lines: Vec<u8>,
+}
+
+/// Move promotable identities into the base store and bind it in `accepted`.
+///
+/// Nothing is written here: the caller may still lose its compare-and-swap,
+/// so the appends travel with the prepared publication. A Work whose root
+/// proof already lists exactly its base identities costs one comparison.
+fn plan_close_proof_base(
+    works_path: &Path,
+    accepted: &mut ProjectedCloseEvents,
+    promotable: PromotableCloseIdentities,
+) -> Result<Vec<CloseProofBaseAppend>> {
+    let root_retains = root_proof_retains_base_identities();
+    let mut appends = Vec::new();
+    for (work_id, identities) in promotable {
+        let Some(events) = accepted.get_mut(&work_id) else {
+            continue;
+        };
+        let path = workspace_close_proof_base_path(works_path, &work_id);
+        let bound = match events.get(CLOSE_PROOF_BASE_BINDING) {
+            Some(binding) => match CloseProofBaseBinding::parse(binding) {
+                Some(bound) => Some(bound),
+                // An accepted event carries the binding key as its identity.
+                // Its digest is proof, so this Work stays in the root proof.
+                None => continue,
+            },
+            None => None,
+        };
+        // A root proof that already dropped its base identities cannot claim
+        // to list them again: the binding only ever moves from full to pruned.
+        let root_retains = root_retains && bound.as_ref().is_none_or(|bound| bound.root_retains);
+        let (mut count, mut chain, based) = match bound {
+            // The root proof lists the base identities, so equal counts mean
+            // equal sets and the base store is not read at all.
+            Some(binding) if binding.root_retains => {
+                if binding.count == identities.len() as u64 {
+                    (binding.count, binding.chain, Some(identities.clone()))
+                } else {
+                    match read_close_proof_base(&path, &binding)? {
+                        Some(base) => (
+                            binding.count,
+                            binding.chain,
+                            Some(base.into_keys().collect::<BTreeSet<_>>()),
+                        ),
+                        None => (0, close_proof_base_chain_start(), None),
+                    }
+                }
+            }
+            // The root proof lists none of them: everything here is new.
+            Some(binding) => (binding.count, binding.chain, None),
+            None => (0, close_proof_base_chain_start(), None),
+        };
+        let keep = count;
+        let mut lines = Vec::new();
+        for event_id in &identities {
+            if based.as_ref().is_some_and(|based| based.contains(event_id)) {
+                continue;
+            }
+            let Some(digest) = events.get(event_id) else {
+                continue;
+            };
+            lines.extend(close_proof_base_line(event_id, digest)?);
+            chain = close_proof_base_chain(&chain, event_id, digest);
+            count += 1;
+        }
+        if !lines.is_empty() {
+            appends.push(CloseProofBaseAppend { path, keep, lines });
+        }
+        if !root_retains {
+            for event_id in &identities {
+                events.remove(event_id);
+            }
+        }
+        events.insert(
+            CLOSE_PROOF_BASE_BINDING.to_string(),
+            CloseProofBaseBinding {
+                count,
+                chain,
+                root_retains,
+            }
+            .encode(),
+        );
+    }
+    Ok(appends)
+}
+
+/// Durably extend one Work's base store, discarding any unbound tail first.
+fn append_close_proof_base(append: &CloseProofBaseAppend) -> Result<()> {
+    validate_workspace_local_close_path(&append.path)?;
+    let existing = match fs::read(&append.path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(WorkspaceStateLoadError::io(&append.path, error).into()),
+    };
+    let mut kept = 0usize;
+    let mut lines = existing.split_inclusive(|byte| *byte == b'\n');
+    for _ in 0..append.keep {
+        match lines.next().filter(|line| line.ends_with(b"\n")) {
+            Some(line) => kept += line.len(),
+            None => {
+                return Err(GwtError::Other(format!(
+                    "close proof base store {} is shorter than its root proof binding; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild",
+                    append.path.display()
+                )))
+            }
+        }
+    }
+    let mut bytes = existing;
+    bytes.truncate(kept);
+    bytes.extend_from_slice(&append.lines);
+    write_atomic(&append.path, &bytes)
+}
+
 fn projected_close_events_for_publication(
     projection: &WorkItemsProjection,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    replaced: Option<&ReplacedWorkItemsPublication>,
     inherit: bool,
-) -> Result<ProjectedCloseEvents> {
+) -> Result<(ProjectedCloseEvents, PromotableCloseIdentities)> {
     // Replayed inline events may lose acceptance during chronological refold.
     // Only an explicitly preserved compacted base can retain older proof; all
     // replayable close identities are regenerated from the resulting fold.
     let mut accepted = BTreeMap::new();
-    if inherit {
-        if let Some(previous) = previous {
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                let mut raw_close_events = BTreeMap::new();
-                collect_projected_close_events(&raw, &mut raw_close_events)?;
-                let old_proof = matching_close_projection_snapshot(Some(previous), proofs)
-                    .ok()
-                    .flatten()
-                    .map(|snapshot| snapshot.events)
-                    .unwrap_or_default();
-                let mut decoded = raw.clone();
-                decoded.compact_inline_events();
-                for old in &decoded.work_items {
-                    let Some(boundary) = old.events_compacted_through() else {
-                        continue;
-                    };
-                    let Some(current) = projection.work_items.iter().find(|item| item.id == old.id)
-                    else {
-                        continue;
-                    };
-                    if current.events_compacted_through() != Some(boundary) {
-                        continue;
-                    }
-                    let replayable = old
-                        .events
+    // Identities the published projection no longer replays. They, and only
+    // they, were accepted by a projection that is known to be published.
+    let mut promotable = PromotableCloseIdentities::new();
+    if let Some((replaced, (raw, raw_close_events))) = replaced
+        .filter(|_| inherit)
+        .and_then(|replaced| Some((replaced, replaced.raw.as_ref()?)))
+    {
+        let raw_close_events = raw_close_events
+            .as_ref()
+            .map_err(|message| GwtError::Other(message.clone()))?;
+        let old_proof = replaced.proof.as_ref().map(|snapshot| &snapshot.events);
+        let mut decoded = raw.clone();
+        decoded.compact_inline_events();
+        for old in &decoded.work_items {
+            let Some(boundary) = old.events_compacted_through() else {
+                continue;
+            };
+            let Some(current) = projection.work_items.iter().find(|item| item.id == old.id) else {
+                continue;
+            };
+            if current.events_compacted_through() != Some(boundary) {
+                continue;
+            }
+            let replayable = old
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<HashSet<_>>();
+            let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
+            if let Some(proven) = old_proof.and_then(|proof| proof.get(&old.id)) {
+                inherited.extend(
+                    proven
                         .iter()
-                        .map(|event| event.id.as_str())
-                        .collect::<HashSet<_>>();
-                    let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
-                    if let Some(proven) = old_proof.get(&old.id) {
-                        inherited.extend(
-                            proven
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
-                    }
-                    // Raw persisted history may predate read-time compaction.
-                    // Capture only the actual folded prefix that decode drops.
-                    if let Some(raw_events) = raw_close_events.get(&old.id) {
-                        inherited.extend(
-                            raw_events
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
-                    }
-                }
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
+            }
+            // Raw persisted history may predate read-time compaction.
+            // Capture only the actual folded prefix that decode drops.
+            if let Some(raw_events) = raw_close_events.get(&old.id) {
+                inherited.extend(
+                    raw_events
+                        .iter()
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
+            }
+            // A close the replaced projection replayed and this fold dropped
+            // is no longer accepted. The root proof forgets it below; the base
+            // store may still list it from before it returned to the inline
+            // history, so the base store stops vouching for this Work.
+            let folded = current
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<HashSet<_>>();
+            if raw_close_events.get(&old.id).is_some_and(|raw_events| {
+                raw_events
+                    .keys()
+                    .any(|id| replayable.contains(id.as_str()) && !folded.contains(id.as_str()))
+            }) {
+                inherited.remove(CLOSE_PROOF_BASE_BINDING);
+                continue;
+            }
+            let identities = inherited
+                .keys()
+                .filter(|id| id.as_str() != CLOSE_PROOF_BASE_BINDING)
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            if !identities.is_empty() {
+                promotable.insert(old.id.clone(), identities);
             }
         }
     }
     collect_projected_close_events(projection, &mut accepted)?;
-    Ok(accepted)
+    Ok((accepted, promotable))
 }
 
 fn prepare_work_items_publication(
     projection: Vec<u8>,
     accepted: ProjectedCloseEvents,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    replaced: Option<ReplacedWorkItemsPublication>,
+    base_appends: Vec<CloseProofBaseAppend>,
 ) -> Result<PreparedWorkItemsPublication> {
     let next = CloseProjectionSnapshot {
         projection_hash: close_projection_hash(&projection),
         events: accepted,
     };
     let mut snapshots = Vec::new();
-    if let Some(previous) = previous {
-        if close_projection_hash(previous) != next.projection_hash {
-            let mut old = matching_close_projection_snapshot(Some(previous), proofs)
-                .ok()
-                .flatten()
-                .unwrap_or(CloseProjectionSnapshot {
-                    projection_hash: close_projection_hash(previous),
-                    events: BTreeMap::new(),
-                });
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                if collect_projected_close_events(&raw, &mut old.events).is_err() {
-                    old.events.clear();
+    if let Some(replaced) = replaced.filter(|replaced| replaced.hash != next.projection_hash) {
+        let mut old = replaced.proof.unwrap_or(CloseProjectionSnapshot {
+            projection_hash: replaced.hash,
+            events: BTreeMap::new(),
+        });
+        match replaced.raw.map(|(_, raw_close_events)| raw_close_events) {
+            Some(Ok(raw_close_events)) => {
+                for (work_id, events) in raw_close_events {
+                    old.events.entry(work_id).or_default().extend(events);
                 }
             }
-            snapshots.push(old);
+            Some(Err(_)) => old.events.clear(),
+            None => {}
         }
+        snapshots.push(old);
     }
     snapshots.push(next);
     let proofs = serde_json::to_vec_pretty(&CloseProjectionProofs {
@@ -9922,20 +11221,33 @@ fn prepare_work_items_publication(
         snapshots,
     })
     .map_err(|error| GwtError::Other(format!("close projection proof json: {error}")))?;
-    Ok(PreparedWorkItemsPublication { projection, proofs })
+    Ok(PreparedWorkItemsPublication {
+        projection,
+        proofs,
+        base_appends,
+    })
 }
 
 fn publish_work_items_with_close_proofs(
     path: &Path,
     prepared: &PreparedWorkItemsPublication,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Save);
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
+    // The root proof binds the base store, so the base store is durable first.
+    // An interrupted publication leaves only an unbound tail behind it.
+    for append in &prepared.base_appends {
+        append_close_proof_base(append)?;
+    }
     // Preserve both current and next proof before publishing Works. A failed
     // Works write leaves current evidence usable; a completed write selects
     // next evidence. Existing transaction recovery needs no new wire fields.
     write_atomic(&proofs_path, &prepared.proofs)?;
-    write_atomic(path, &prepared.projection)
+    write_atomic(path, &prepared.projection)?;
+    // Issue #8121: the publication holds every overlay record. One that
+    // outlives a failed removal names the replaced bytes and is ignored.
+    works_overlay::discard(path)
 }
 
 fn validate_exact_work_machine_local_close_events_read_only(
@@ -9955,6 +11267,7 @@ fn validate_exact_work_machine_local_close_events_read_only(
         }
     }
     let mut compacted_proof = None;
+    let mut compacted_base = None;
     for durable_event in read_machine_local_workspace_work_events_from_path_read_only(path)? {
         let projected_event = projected_events.get(durable_event.id.as_str());
         if projected_event.is_none() && durable_event.work_item_id != item.id {
@@ -9962,21 +11275,36 @@ fn validate_exact_work_machine_local_close_events_read_only(
         }
         let Some(projected_event) = projected_event else {
             if compacted_proof.is_none() {
-                let proofs_path = workspace_close_projection_proofs_path(works_path);
-                validate_workspace_local_close_path(&proofs_path)?;
-                let bytes = read_intake_snapshot_file(works_path)?;
-                let proofs = read_intake_snapshot_file(&proofs_path)?;
-                compacted_proof = Some(matching_close_projection_snapshot(
-                    bytes.as_deref(),
-                    proofs.as_deref(),
-                )?);
+                compacted_proof = Some(load_matching_close_projection_snapshot(works_path)?);
             }
-            let accepted = compacted_proof
+            let proven = compacted_proof
                 .as_ref()
                 .and_then(Option::as_ref)
-                .and_then(|snapshot| snapshot.events.get(&item.id))
-                .and_then(|events| events.get(&durable_event.id));
-            if accepted == Some(&close_event_projection_digest(&durable_event)?) {
+                .and_then(|snapshot| snapshot.get(&item.id));
+            let digest = close_event_projection_digest(&durable_event)?;
+            if proven.and_then(|events| events.get(&durable_event.id)) == Some(&digest) {
+                continue;
+            }
+            if compacted_base.is_none() {
+                compacted_base = Some(
+                    match proven
+                        .and_then(|events| events.get(CLOSE_PROOF_BASE_BINDING))
+                        .and_then(|binding| CloseProofBaseBinding::parse(binding))
+                    {
+                        Some(binding) => read_close_proof_base(
+                            &workspace_close_proof_base_path(works_path, &item.id),
+                            &binding,
+                        )?,
+                        None => None,
+                    },
+                );
+            }
+            if compacted_base
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|base| base.get(&durable_event.id))
+                == Some(&digest)
+            {
                 continue;
             }
             return Err(GwtError::Other(format!(
@@ -10072,7 +11400,7 @@ pub fn workspace_work_event_shard_matches(repo_path: &Path, event: &WorkEvent) -
 fn receipt_source_proof_refuses_redirected_bucket() {
     let repo = tempfile::tempdir().unwrap();
     let events = gwt_repo_local_work_events_dir(repo.path());
-    let event = WorkEvent::new(WorkEventKind::Update, "receipt-work", Utc::now());
+    let event = WorkEvent::new(WorkEventKind::Update, "receipt-work", UtcTimestamp::now());
     write_workspace_work_event_shards_to_dir(&events, std::slice::from_ref(&event)).unwrap();
     assert!(workspace_work_event_shard_matches(repo.path(), &event).unwrap());
     let shard = gwt_work_event_shard_path(&events, &event.id);
@@ -10407,7 +11735,7 @@ fn synthesize_workspace_work_items_from_legacy_paths(
         .as_ref()
         .map(|projection| projection.updated_at)
         .or_else(|| journal_entries.last().map(|entry| entry.updated_at))
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(UtcTimestamp::now);
     let Some(item) = synthesize_workspace_work_item_from_legacy(
         projection.as_ref(),
         &journal_entries,
@@ -10487,7 +11815,7 @@ fn synthesize_workspace_work_item_from_legacy(
     let created_at = first_entry
         .map(|entry| entry.updated_at)
         .or_else(|| projection.map(|projection| projection.updated_at))
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(UtcTimestamp::now);
     let updated_at = projection
         .map(|projection| projection.updated_at)
         .or_else(|| last_entry.map(|entry| entry.updated_at))
@@ -10951,6 +12279,59 @@ fn workspace_execution_container_from_agent(
     })
 }
 
+/// Sweep only scratch files from interrupted Work and transaction publications.
+/// A live or unobservable writer may still rename its file into place.
+pub fn prune_interrupted_project_writes(projects: &Path, alive: impl Fn(u32) -> Option<bool>) {
+    fn plain_dir(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+    }
+
+    if !plain_dir(projects) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(projects) else {
+        return;
+    };
+    for project in entries.flatten() {
+        if crate::repo_hash::RepoHash::parse(&project.file_name().to_string_lossy()).is_err()
+            || !project.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let state = project.path().join("project-state");
+        if !plain_dir(&state) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(state) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let Some(pid) = file.file_name().to_str().and_then(project_write_pid) else {
+                continue;
+            };
+            if !file.file_type().is_ok_and(|kind| kind.is_file()) || alive(pid) != Some(false) {
+                continue;
+            }
+            if let Err(error) = fs::remove_file(file.path()) {
+                if error.kind() != ErrorKind::NotFound {
+                    tracing::warn!(%error, "Could not remove interrupted project write");
+                }
+            }
+        }
+    }
+}
+
+fn project_write_pid(name: &str) -> Option<u32> {
+    let (pid, nonce) = name
+        .strip_prefix(".works.json.tmp-")
+        .or_else(|| name.strip_prefix(".pending-state-transaction.json.tmp-"))?
+        .split_once('-')?;
+    let owner = pid.parse::<u32>().ok()?;
+    let id = Uuid::try_parse(nonce).ok()?;
+    (owner != 0 && owner.to_string() == pid && id.get_version_num() == 4 && id.to_string() == nonce)
+        .then_some(owner)
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         create_dir_all_durable(parent)?;
@@ -10964,12 +12345,21 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         std::process::id(),
         Uuid::new_v4()
     ));
-    {
-        let mut file = fs::File::create(&tmp)?;
+    let mut file = fs::File::create_new(&tmp)?;
+    let publish = || -> Result<()> {
         file.write_all(bytes)?;
-        sync_file(&file, path)?;
+        match path.parent() {
+            Some(_) => sync_file_before_rename(&file, path)?,
+            None => sync_file(&file, path)?,
+        }
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    };
+    if let Err(error) = publish() {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
     }
-    fs::rename(&tmp, path)?;
     if let Some(parent) = path.parent() {
         sync_directory(parent)?;
     }
@@ -11012,6 +12402,29 @@ fn sync_file(file: &fs::File, _path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Syncs a temp file that is about to be renamed into the same directory.
+///
+/// On macOS `F_BARRIERFSYNC` orders the data before the rename, and the
+/// caller's following directory `sync_all` (`F_FULLFSYNC`) flushes the drive
+/// cache, so the write is still durable when `write_atomic` returns. Other
+/// platforms, and any barrier failure, keep the full file sync.
+fn sync_file_before_rename(file: &fs::File, _path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if tests::skip_test_sync(tests::SyncCall::FileBeforeRename(_path.to_path_buf())) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: fcntl only reads the open descriptor owned by `file`.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+    }
+    file.sync_all()?;
+    Ok(())
+}
+
 fn sync_directory(_path: &Path) -> Result<()> {
     #[cfg(test)]
     if tests::skip_test_sync(tests::SyncCall::Directory(_path.to_path_buf())) {
@@ -11036,7 +12449,7 @@ fn sync_directory(_path: &Path) -> Result<()> {
 pub fn workspace_projection_stale_reason(
     projection: &WorkspaceProjection,
     config: &WorkspaceRetentionConfig,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Option<StaleReason> {
     let mut reasons: Vec<StaleReason> = Vec::with_capacity(3);
 
@@ -11064,7 +12477,7 @@ pub fn workspace_projection_stale_reason(
         reasons.push(StaleReason::PrClosed);
     }
 
-    let threshold = chrono::Duration::days(config.archive_after_days as i64);
+    let threshold = time::Duration::days(config.archive_after_days as i64);
     if now.signed_duration_since(projection.updated_at) > threshold {
         reasons.push(StaleReason::TimeThreshold);
     }
@@ -11119,7 +12532,7 @@ pub struct ClassifiedProjection {
     pub project_root: PathBuf,
     pub workspace_dir: PathBuf,
     pub lifecycle_stage: WorkspaceLifecycleStage,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
     pub stale_reason: Option<StaleReason>,
     pub action: PruneAction,
 }
@@ -11142,7 +12555,7 @@ pub struct PruneSummary {
 pub fn classify_workspace_projections<F>(
     scan_root: &Path,
     config: &WorkspaceRetentionConfig,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     is_active_session: F,
 ) -> Result<Vec<ClassifiedProjection>>
 where
@@ -11184,7 +12597,7 @@ where
             match projection.lifecycle_stage {
                 WorkspaceLifecycleStage::Archived => {
                     let elapsed = now.signed_duration_since(projection.updated_at);
-                    let threshold = chrono::Duration::days(config.delete_after_archive_days as i64);
+                    let threshold = time::Duration::days(config.delete_after_archive_days as i64);
                     if elapsed > threshold {
                         PruneAction::Delete
                     } else {
@@ -11288,7 +12701,7 @@ pub fn apply_prune_plan(plan: &[ClassifiedProjection], dry_run: bool) -> Result<
                             load_workspace_projection_from_path(&current_json)?
                         {
                             projection.lifecycle_stage = WorkspaceLifecycleStage::Archived;
-                            projection.updated_at = Utc::now();
+                            projection.updated_at = UtcTimestamp::now();
                             save_workspace_projection_to_path_unlocked(&current_json, &projection)?;
                         }
                         Ok(())

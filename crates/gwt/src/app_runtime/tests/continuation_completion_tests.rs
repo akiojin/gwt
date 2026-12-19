@@ -1,4 +1,6 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
+use gwt_skills::settings_local::ScopedHookBin;
 
 #[test]
 fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
@@ -6,8 +8,7 @@ fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -45,16 +46,15 @@ fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
 }
 
 // #3426: the unified Issue surface preset collapses to LinkedIssueKind::Issue,
-// so the wizard must re-canonicalize the kind from the cached gwt-spec label
+// so the wizard must re-canonicalize the kind from the cached SPEC header
 // before seeding the Work owner context.
 #[test]
-fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() {
+fn app_runtime_issue_launch_wizard_prefers_cached_spec_header_over_preset_kind() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -62,8 +62,8 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .write_snapshot(&sample_issue_snapshot(
             1921,
             "SPEC-1921: agent management",
-            &["gwt-spec", "phase/implementation"],
-            "spec body",
+            &[],
+            "<!-- gwt-spec id=1921 version=1 -->\nspec body",
             "2026-08-03T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -90,12 +90,12 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
     assert_eq!(
         context.owner.as_deref(),
         Some("SPEC-1921"),
-        "cached gwt-spec label evidence must override the collapsed preset kind,          in the durable binding spelling (SPEC #3431 FR-070)"
+        "cached SPEC header evidence must override the collapsed preset kind,          in the durable binding spelling (SPEC #3431 FR-070)"
     );
     // #3426: the re-canonicalization is scoped to the owner label. The wizard's
     // own linked-issue kind still comes from the caller, because it also drives
     // the read-only "Linked issue" section and the manual branch suffix, and a
-    // gwt-spec label must not hide the section or seed `spec-1921`.
+    // SPEC header must not hide the section or seed `spec-1921`.
     let view = runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
@@ -106,7 +106,7 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .view();
     assert!(
         view.show_linked_issue,
-        "a cached gwt-spec Issue opened from the unified surface must keep its Linked issue section"
+        "a cached SPEC Issue opened from the unified surface must keep its Linked issue section"
     );
     assert_eq!(view.branch_name, "work/issue-1921");
 }
@@ -122,8 +122,7 @@ fn app_runtime_spec_launch_wizard_seeds_canonical_spec_workspace_owner() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -131,8 +130,8 @@ fn app_runtime_spec_launch_wizard_seeds_canonical_spec_workspace_owner() {
         .write_snapshot(&sample_issue_snapshot(
             3431,
             "PM エージェント",
-            &["gwt-spec"],
-            "Resident project manager",
+            &[],
+            "<!-- gwt-spec id=3431 version=1 -->\nResident project manager",
             "2026-08-07T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -169,7 +168,7 @@ fn app_runtime_issue_launch_completion_records_issue_owned_start_work_event() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-issue-3096");
     fs::create_dir_all(&repo).expect("create repo");
@@ -748,6 +747,10 @@ fn launch_failure_status_preserves_worker_profile_and_uses_background_snapshot_o
     config.model = Some("worker-profile".into());
     let mut profile = gwt::IssueMonitorLaunchProfile::from(&config);
     profile.agent_id = "codex".into();
+    // SPEC #4740: the test judges the committed control, not how fast it commits.
+    let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+    );
     gwt::daemon_publisher::publish_durable_issue_monitor_control(
         &root,
         gwt::runtime_daemon_events::issue_monitor_payload(
@@ -771,7 +774,7 @@ fn launch_failure_status_preserves_worker_profile_and_uses_background_snapshot_o
     assert_eq!(stale_gui_session.agent_id, gwt_agent::AgentId::Codex);
     assert_eq!(stale_gui_session.model.as_deref(), Some("worker-profile"));
     stale_gui_session.model = Some("gui-profile".into());
-    stale_gui_session.updated_at += chrono::Duration::seconds(1);
+    stale_gui_session.updated_at += time::Duration::seconds(1);
     let mut runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
@@ -1054,7 +1057,7 @@ fn launch_complete_manual_spawn_failure_keeps_session_for_restart() {
         Some(session_id.as_str()),
         "a retained manual error pane needs its Session for Restart"
     );
-    let events = runtime.restart_window_events(&window_id);
+    let events = runtime.restart_window_events("client-1", &window_id);
     assert!(!events.is_empty());
     assert!(runtime
         .pending_auto_resume_sources
@@ -1071,8 +1074,6 @@ fn launch_complete_rejects_closed_window_and_defers_pty_cleanup() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     let owner = executor.block_on(production_owner_fixture(temp.path()));
     let tab = sample_project_tab_with_window_at(
@@ -1149,8 +1150,6 @@ fn launch_complete_workers_preserve_other_launches_when_finishing_out_of_order()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     init_repo_with_initial_commit(temp.path());
     seed_owner_fixture_roster(temp.path(), 2);
     configure_owner_fixture_tools(temp.path(), &["fixture", "fixture-second"]);
@@ -1244,8 +1243,6 @@ fn stale_prepared_cleanup_preserves_same_id_replacement_and_inflight_key() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     executor.block_on(async {
         use gwt::project_runtime::events::OwnerCommand;
@@ -1384,8 +1381,6 @@ fn issue_5642_old_launch_completion_cannot_replace_another_issue_reusing_its_win
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     let owner = executor.block_on(production_owner_fixture(temp.path()));
     let tab = sample_project_tab_with_window_at(
@@ -1514,6 +1509,7 @@ fn launch_complete_defers_all_session_and_pty_work() {
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: true,
+                pending_review_dispatch: None,
             }),
             ..Default::default()
         };
@@ -1687,8 +1683,7 @@ fn app_runtime_active_work_projection_groups_live_assigned_agents_by_work_id() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -1754,15 +1749,14 @@ fn app_runtime_active_work_projection_includes_managed_hook_health() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let stable = temp
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&repo).expect("generate codex hooks");
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
@@ -1808,12 +1802,12 @@ fn managed_hook_health_for_saved_row_ignores_ambient_session_runtime_state() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let foreign_runtime_path = temp.path().join("foreign-runtime-state.json");
     gwt::cli::hook::runtime_state::write_for_event(&foreign_runtime_path, "PreToolUse")
         .expect("runtime state");
-    let _runtime_path = ScopedEnvVar::set(
+    let _runtime_path = ScopedEnvOverride::set(
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
         &foreign_runtime_path,
     );
@@ -1840,7 +1834,7 @@ fn managed_hook_health_for_worktree_uses_the_latest_matching_session_state() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let sessions_dir = temp.path().join("sessions");
     fs::create_dir_all(&sessions_dir).unwrap();
@@ -1907,7 +1901,7 @@ fn managed_hook_health_for_one_hundred_forty_rows_reuses_session_json_within_one
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-    let _hook_bin = ScopedEnvVar::unset("GWT_HOOK_BIN");
+    let _hook_bin = ScopedEnvOverride::unset("GWT_HOOK_BIN");
     let sessions_dir = temp.path().join("sessions");
     let sessions = (0..140)
         .map(|index| {
@@ -1975,7 +1969,7 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
         fs::create_dir_all(local.parent().unwrap()).unwrap();
         run_git(worktree, &["init", "-q"]);
         fs::write(&local, "local").unwrap();
-        let _local_hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &local);
+        let _local_hook_bin = ScopedHookBin::set(&local);
         gwt_skills::generate_settings_local(worktree).unwrap();
         gwt_skills::generate_codex_hooks(worktree).unwrap();
         gwt_skills::generate_opencode_hooks(worktree).unwrap();
@@ -1986,7 +1980,7 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
 
     super::super::startup::self_heal_managed_hooks_in_worktrees([
         first.as_path(),
@@ -1999,7 +1993,7 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
     // stable generation fallback must remain unchanged.
     for worktree in [&first, &second] {
         let local = worktree.join("target/debug/gwtd");
-        let _runtime_bin = ScopedEnvVar::set("GWT_BIN_PATH", &local);
+        let _runtime_bin = ScopedEnvOverride::set("GWT_BIN_PATH", &local);
         refresh_managed_gwt_assets_for_worktree(worktree).expect("old/debug GUI rematerialization");
     }
 
@@ -2104,7 +2098,7 @@ fn bootstrap_runs_managed_hook_self_heal_off_the_startup_path() {
     let missing_pin = temp
         .path()
         .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
     let config = repo.join(".codex/hooks.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let legacy = r#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/repo/target/debug/gwtd hook event SessionStart"}]}]}}"#;
@@ -2158,7 +2152,7 @@ fn startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin() {
         r#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/repo/target/debug/gwtd hook event SessionStart"}]}]}}"#,
     )
     .unwrap();
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
 
     super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
 
@@ -2194,7 +2188,7 @@ fn startup_self_heal_does_not_rewrite_canonical_config_for_missing_explicit_pin(
     let missing_pin = root
         .path()
         .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
@@ -2216,13 +2210,14 @@ fn startup_self_heal_ignores_ambient_corrupt_runtime_state() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
     let runtime_path = root.path().join("runtime-state.json");
     fs::write(&runtime_path, "not-json").unwrap();
-    let _runtime_path = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _runtime_path =
+        ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
 
@@ -2281,7 +2276,7 @@ fn startup_self_heal_converges_legacy_config_without_a_runtime_guard() {
     fs::write(&config, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
     serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&config).unwrap())
         .expect("legacy managed-hook fixture must be valid JSON");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
     let expected_hook_bin = missing_pin.display().to_string();
     let resolution_context = || {
         format!(
@@ -2352,12 +2347,17 @@ fn startup_self_heal_does_not_loop_on_missing_current_literal_fallback() {
     let root = tempfile::tempdir().expect("root");
     let worktree = root.path().join("worktree");
     {
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", "gwtd");
+        let _hook_bin = ScopedHookBin::set("gwtd");
         gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     }
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
-    let _path = ScopedEnvVar::set("PATH", "");
+    let empty_path = root.path().join("empty-path");
+    fs::create_dir(&empty_path).expect("create empty PATH directory");
+    let _path = ScopedEnvOverride::set(
+        "PATH",
+        std::env::join_paths([empty_path]).expect("encode fixture PATH"),
+    );
 
     super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
         [worktree.as_path()],
@@ -2378,8 +2378,7 @@ fn app_runtime_active_work_projection_groups_same_session_windows_in_one_work_ro
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2431,8 +2430,7 @@ fn app_runtime_active_work_projection_separates_sessions_on_same_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2445,9 +2443,9 @@ fn app_runtime_active_work_projection_separates_sessions_on_same_branch() {
         agent.window_id = Some(window_id.to_string());
         agent.branch = Some("work/shared".to_string());
         agent.updated_at = if session_id == "session-a" {
-            Utc.with_ymd_and_hms(2026, 6, 17, 9, 0, 0).unwrap()
+            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 17, 9, 0, 0).unwrap()
         } else {
-            Utc.with_ymd_and_hms(2026, 6, 17, 10, 0, 0).unwrap()
+            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 17, 10, 0, 0).unwrap()
         };
         projection.agents.push(agent);
     }
@@ -2526,8 +2524,7 @@ fn app_runtime_active_work_projection_sets_lifecycle_state_active() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2604,8 +2601,7 @@ fn app_runtime_active_work_projection_uses_agent_session_id_over_branch_and_work
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let branch_derived_work_id =
@@ -2652,8 +2648,7 @@ fn app_runtime_active_work_projection_retains_stopped_agent_work_as_paused() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2691,8 +2686,12 @@ fn app_runtime_active_work_projection_retains_stopped_agent_work_as_paused() {
         .active_agent_sessions
         .remove("tab-1::agent-paused")
         .expect("captured stopped projection source");
-    gwt::project_runtime::workspace::paused_work_record_task(&repo, &stopped, chrono::Utc::now())
-        .expect("canonical production Work pause task")();
+    gwt::project_runtime::workspace::paused_work_record_task(
+        &repo,
+        &stopped,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .expect("canonical production Work pause task")();
     assert!(!runtime
         .active_agent_sessions
         .contains_key("tab-1::agent-paused"));

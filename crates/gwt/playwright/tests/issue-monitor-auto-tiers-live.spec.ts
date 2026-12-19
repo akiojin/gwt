@@ -17,7 +17,7 @@ async function isolatedCli() {
   expect(checkHome).not.toBe(await realpath(homedir()));
   const marker = JSON.parse(await readFile(join(checkHome, "issue-4774-isolated.json"), "utf8"));
   expect(await realpath(marker.project)).toBe(project);
-  const pm = JSON.parse(await readFile(join(checkHome, ".gwt/projects", marker.repo_hash, "project-state/pm.json"), "utf8"));
+  const pm = JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8"));
   expect(pm.settings.auto_start).toBe(false);
   const servedUrl = (await readFile(join(checkHome, "url"), "utf8")).trim();
   expect(new URL(BASE).origin).toBe(new URL(servedUrl).origin);

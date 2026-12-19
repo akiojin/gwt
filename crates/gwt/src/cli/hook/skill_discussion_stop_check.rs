@@ -25,7 +25,7 @@ pub fn handle() -> Result<HookOutput, HookError> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
     let cwd = std::env::current_dir()?;
-    let current_session = std::env::var(GWT_SESSION_ID_ENV).ok();
+    let current_session = gwt_core::env::var(GWT_SESSION_ID_ENV).ok();
     Ok(handle_with_input(&cwd, &input, current_session.as_deref()))
 }
 

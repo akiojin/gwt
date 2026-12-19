@@ -43,10 +43,9 @@ pub enum IssueCommand {
         replace: bool,
     },
     SpecList {
-        phase: Option<String>,
         state: Option<String>,
     },
-    /// Issue #4146: scan gwt-spec Issues and report the ones whose `tasks`
+    /// Issue #4146: scan SPEC Issues and report the ones whose `tasks`
     /// section carries task rows with no checkbox, the shape that read as
     /// "all complete" before the completion accounting was fixed.
     SpecAudit {
@@ -81,6 +80,9 @@ pub enum IssueCommand {
         number: u64,
         /// Explicit orphan artifact comments whose payload should be archived.
         archive_comments: Vec<u64>,
+        /// Issue #7825: wrap a body without gwt-spec header / sections index
+        /// unchanged as the `spec` section before repairing.
+        wrap_body: bool,
     },
     /// Issue #4541: run the deterministic SPEC artifact lint and, unless
     /// `snapshot` is off, finalize the Intake Inspection Snapshot with the
@@ -133,14 +135,14 @@ pub enum IssueCommand {
     },
     /// Issue #3865: update a plain Issue in place. Every field is optional and
     /// only the supplied ones are sent; `body` is a whole-body replacement and
-    /// is refused for `gwt-spec` Issues, whose body is section-managed.
+    /// is refused for SPEC Issues, whose body is section-managed.
     Edit {
         number: u64,
         title: Option<String>,
         body: Option<String>,
         labels: Option<Vec<String>>,
     },
-    /// SPEC #4249 FR-001: move a plain or `gwt-spec` Issue to closed. `reason`
+    /// SPEC #4249 FR-001: move a plain or SPEC Issue to closed. `reason`
     /// is the GitHub `state_reason`; `comment` is posted before the close so the
     /// rationale is already on the Issue when it drops out of the Monitor inbox.
     Close {
@@ -159,7 +161,6 @@ pub enum IssueCommand {
         action: IssueLabelAction,
         labels: Vec<String>,
         confirm_queue: bool,
-        confirm_design_gate: bool,
         confirm_auto_merge: bool,
     },
     Comment {
@@ -177,6 +178,13 @@ pub enum IssueCommand {
         issue_number: u64,
         reviewed_sha: String,
         verdict_raw: String,
+        evidence_review_token: Option<String>,
+    },
+    MonitorReviewMergedEvidence {
+        issue_number: u64,
+        pr_number: u64,
+        reviewed_sha: String,
+        evidence_revision: String,
     },
     MonitorStatus {
         project_root: Option<std::path::PathBuf>,
@@ -215,6 +223,7 @@ pub enum IssueCommand {
         head: String,
         work_id: String,
         board_entry_id: String,
+        resume_condition: Option<crate::issue_monitor::AgentSwitchResumeCondition>,
     },
     MonitorQueuePush {
         project_root: Option<std::path::PathBuf>,
@@ -347,6 +356,12 @@ pub enum IssueCommand {
         number: u64,
         reason: String,
         force: bool,
+    },
+    /// Record who verifies each remaining external criterion of a settled delivery.
+    MonitorVerificationDeclare {
+        project_root: Option<std::path::PathBuf>,
+        number: u64,
+        criteria: Vec<(String, String)>,
     },
     /// Issue #3923 AC-1: every provider-wide quota hold in force, with the
     /// evidence it was formed from.

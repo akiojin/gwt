@@ -389,9 +389,9 @@ class AutoBuildFallbackTests(unittest.TestCase):
             self._write_cached_issue(
                 cache_root,
                 1939,
-                "gwt-spec: Semantic search platform",
-                "# Semantic search platform\nWatcher debounce semantics.\n",
-                ["gwt-spec", "phase/review"],
+                "SPEC: Semantic search platform",
+                "<!-- gwt-spec id=test version=1 -->\n# Semantic search platform\nWatcher debounce semantics.\n",
+                [],
             )
             self._write_cached_issue(
                 cache_root,
@@ -420,7 +420,7 @@ class AutoBuildFallbackTests(unittest.TestCase):
             self.assertEqual(result["specResults"][0]["spec_id"], "1939")
             self.assertEqual(
                 result["specResults"][0]["title"],
-                "gwt-spec: Semantic search platform",
+                "SPEC: Semantic search platform",
             )
             db = db_root / "abc1234567890def" / "issues"
             self.assertTrue(db.exists(), f"index dir was not created: {db}")
@@ -529,7 +529,7 @@ class AutoBuildFallbackTests(unittest.TestCase):
             self.assertEqual(result.get("scope"), "issues", result)
 
     def test_search_specs_returns_empty_results_when_cache_has_no_specs(self):
-        # A populated issue cache that simply contains no `gwt-spec` issues is a
+        # A populated issue cache that simply contains no SPEC issues is a
         # legitimate empty result, not a tooling failure. The runner must keep
         # returning `ok: true, specResults: []` here (no false positive).
         with tempfile.TemporaryDirectory() as tmp:
@@ -601,9 +601,9 @@ class AutoBuildFallbackTests(unittest.TestCase):
             self._write_cached_issue(
                 cache_root,
                 1939,
-                "gwt-spec: Semantic search platform",
-                "# Semantic search platform\nWatcher debounce semantics.\n",
-                ["gwt-spec", "phase/review"],
+                "SPEC: Semantic search platform",
+                "<!-- gwt-spec id=test version=1 -->\n# Semantic search platform\nWatcher debounce semantics.\n",
+                [],
             )
 
             db_root = Path(tmp) / "index_root"

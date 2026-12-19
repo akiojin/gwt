@@ -17,7 +17,7 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
     expect(await realpath(checkHome)).not.toBe(await realpath(homedir()));
     expect(new URL(base).origin).toBe(new URL(marker.url).origin);
     const preferences = join(checkHome, ".gwt/projects", marker.repo_hash, "project-state");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+    expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
     expect(JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8")).enabled).toBe(false);
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));

@@ -35,6 +35,22 @@ test("stop failures warn the window may still be running and offer a retry", () 
   assert.equal(presentation.details, RAW);
 });
 
+// SPEC #3340 FR-012 / AS-08: a refused Restart names the concrete reason the
+// backend wrote for the user and the way to continue the work.
+test("restart refusals show the reason and point to Resume from the Work", () => {
+  const reason = "The agent worktree no longer exists.";
+  const presentation = windowCommandErrorPresentation({ id: "agent-1", operation: "restart", message: reason });
+  assert.equal(presentation.key, "window-command:agent-1:restart");
+  assert.equal(presentation.title, "Restart failed");
+  assert.equal(presentation.message, `${reason} Resume the agent from its Work instead.`);
+  assert.equal(presentation.details, reason);
+});
+
+test("a restart refusal without a reason still says what to do next", () => {
+  const presentation = windowCommandErrorPresentation({ id: "agent-1", operation: "restart", message: null });
+  assert.equal(presentation.message, "The agent was not restarted. Resume the agent from its Work instead.");
+});
+
 test("unknown operations fall back to a generic typed presentation", () => {
   const presentation = windowCommandErrorPresentation({ id: "agent-1", operation: "teleport", message: RAW });
   assert.equal(presentation.key, "window-command:agent-1:teleport");

@@ -20,7 +20,7 @@ test("Issue #5402 live Board sends one new entry, retains existing entries, and 
   const marker = JSON.parse(await readFile(join(checkHome, "issue-5402-isolated.json"), "utf8"));
   expect(new URL(base).origin).toBe(new URL(marker.url).origin);
   const state = join(checkHome, ".gwt/projects", marker.repo_hash, "project-state");
-  expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
 
   const post = (body: string, mentions: string[] = []) => new Promise<void>((resolve, reject) => {

@@ -1,4 +1,5 @@
 import { createUiStateStore } from './ui-state-store.js';
+import { formatObservedTime } from './time-format.js';
 
 // LAN HTTP origins expose getRandomValues even when randomUUID is unavailable.
 export function createProjectOperationId() {
@@ -45,6 +46,22 @@ const labels = { running: 'Running', waiting: 'Waiting', stopped: 'Stopped', sto
   selection_pending: 'Selection pending', unknown: 'Unknown' };
 
 // Hub, Agents and the shared PM editor consume this same project-owned snapshot.
+// Issue #8515: the reason a project is in its state, as a sentence.
+const START_REASONS = {
+  user_continue: 'Continued by you', user_stop: 'Stopped by you', authorized_resume: 'Resumed after a restart',
+  drain_pending: 'Stopping after current work finishes', drain_unconfirmed: 'Stop not yet confirmed',
+  window_open: 'A project window is open', view_disconnected: 'The project view disconnected',
+  actual_view_required: 'Open the project to choose', shutdown_requested: 'Shutdown requested',
+  gui_quit: 'The app was closed', gui_presence_expired: 'The app stopped responding',
+  policy_unreadable: 'The saved choice could not be read', runtime_observation_unavailable: 'Not observed yet',
+  runtime_observation_unreadable: 'The runtime state could not be read', runtime_observation_revoked: 'Observation ended',
+  runtime_status_unavailable: 'The runtime status is unavailable', private: 'Not shared',
+};
+function startReasonText(reason) {
+  if (!reason) return 'Observation unavailable';
+  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : 'Other reason');
+}
+
 export function mountProjectExecutionStatus(container, model, { projectTitle = '', onSettings } = {}) {
   const doc = container.ownerDocument;
   const line = doc.createElement('p'); line.className = 'settings-status';
@@ -58,9 +75,11 @@ export function mountProjectExecutionStatus(container, model, { projectTitle = '
     const known = state.lastKnown;
     const current = unknown ? `Unknown${known ? ` · Last known: ${labels[known.effective_state] || 'Unknown'} (${known.observed_at || 'Unobserved'})` : ''}` : stateLabel;
     const choice = snapshot?.choice === 'continue' ? 'Continue' : snapshot?.choice === 'stop' ? 'Stop' : !snapshot || snapshot.degraded ? 'Unknown' : 'None';
-    const reason = snapshot?.start_reason?.replaceAll('_', ' ') || 'Observation unavailable';
-    const time = snapshot?.observed_at || 'Unobserved';
-    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · ${time}${snapshot?.degraded ? ' · Degraded' : ''}`;
+    const reason = startReasonText(snapshot?.start_reason);
+    const observed = formatObservedTime(snapshot?.observed_at);
+    const time = observed.text;
+    line.title = observed.title;
+    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · Observed ${time}${snapshot?.degraded ? ' · Degraded' : ''}`;
     line.dataset.state = unknown ? 'unknown' : snapshot.effective_state;
   });
   if (onSettings) {
@@ -72,20 +91,26 @@ export function mountProjectExecutionStatus(container, model, { projectTitle = '
 
 export function createProjectViewReadiness({ document, projectKey, send, viewId = createProjectOperationId(),
   scheduleFrame = callback => typeof requestAnimationFrame === 'function' ? requestAnimationFrame(callback) : callback() }) {
-  let challenge = null, rendered = false, acknowledged = null, scheduled = false, connection = 0;
+  let challenge = null, rendered = false, acknowledged = null, scheduled = false, connection = 0, opened = false;
+  // Issue #7665: a page whose visible view was already registered is still
+  // open after its host restarts. A background tab is not a new open, and it
+  // receives no animation frame, so it re-registers without waiting for one.
+  const blocked = () => !rendered || !challenge || acknowledged === challenge.nonce
+    || (document.visibilityState === 'hidden' && !opened);
   function ready() {
-    if (!rendered || !challenge || acknowledged === challenge.nonce || document.visibilityState === 'hidden' || scheduled) return;
+    if (blocked() || scheduled) return;
     scheduled = true;
     const generation = connection;
-    scheduleFrame(() => {
+    (document.visibilityState === 'hidden' ? callback => callback() : scheduleFrame)(() => {
       if (generation !== connection) return;
       scheduled = false;
-      if (!rendered || !challenge || acknowledged === challenge.nonce || document.visibilityState === 'hidden') return;
+      if (blocked()) return;
       acknowledged = challenge.nonce;
+      opened = true;
       send({ kind: 'project_view_ready', generation: challenge.generation, nonce: challenge.nonce, view_id: viewId });
     });
   }
   return { challenge(value) { if (value?.project_key === projectKey) { challenge = value; ready(); } },
-    rendered() { rendered = true; ready(); }, visible: ready,
+    rendered() { rendered = true; ready(); }, visible: ready, closed() { opened = false; },
     connectionLost() { connection += 1; challenge = null; rendered = false; acknowledged = null; scheduled = false; } };
 }

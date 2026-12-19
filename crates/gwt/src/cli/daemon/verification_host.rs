@@ -77,7 +77,7 @@ fn resolve_with(
 ) -> Result<(VerificationHost, String), String> {
     use gwt_core::verification_priority::{decide_placement, SpawnPlacement};
 
-    match std::env::var(SPAWN_HOST_ENV) {
+    match gwt_core::env::var(SPAWN_HOST_ENV) {
         Ok(declared) if declared == SPAWN_HOST_ENV_INHERIT => {
             return Ok((
                 VerificationHost::Inherit,
@@ -907,12 +907,12 @@ mod tests {
     /// have to pin the variable rather than inherit it.
     fn without_declared_spawn_host() -> (
         gwt_core::test_support::EnvLockGuard,
-        gwt_core::test_support::ScopedEnvVar,
+        gwt_core::test_support::ScopedEnvOverride,
     ) {
         let guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cleared = gwt_core::test_support::ScopedEnvVar::unset(SPAWN_HOST_ENV);
+        let cleared = gwt_core::test_support::ScopedEnvOverride::unset(SPAWN_HOST_ENV);
         (guard, cleared)
     }
 

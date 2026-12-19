@@ -14,6 +14,8 @@ use std::{
     },
 };
 
+use time::{format_description::well_known::Rfc3339, macros::datetime, Duration};
+
 use crate::client::{
     ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
     CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason,
@@ -21,7 +23,7 @@ use crate::client::{
     OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient, RepositoryActorType,
     RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity, RepositoryIssue,
     RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter, SpecSummary,
-    UpdatedAt,
+    ThemeIssue, ThemeListing, UpdatedAt,
 };
 
 type FetchHook = Box<dyn FnOnce() + Send>;
@@ -54,6 +56,7 @@ struct FakeState {
     label_assignments: HashMap<(IssueNumber, String), LabelAssignment>,
     /// Recorded call log for tests (operation + target).
     pub call_log: Vec<String>,
+    themes: Vec<ThemeIssue>,
     owner_issues: HashMap<RepositoryIdentity, HashMap<IssueNumber, RepositoryIssue>>,
     owner_comments: HashMap<(RepositoryIdentity, IssueNumber), Vec<RepositoryComment>>,
     merged_pull_requests: HashMap<(RepositoryIdentity, IssueNumber), MergedPullRequest>,
@@ -119,6 +122,7 @@ impl FakeIssueClient {
                 issues: HashMap::new(),
                 label_assignments: HashMap::new(),
                 call_log: Vec::new(),
+                themes: Vec::new(),
                 owner_issues: HashMap::new(),
                 owner_comments: HashMap::new(),
                 merged_pull_requests: HashMap::new(),
@@ -244,6 +248,14 @@ impl FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .call_log
             .clone()
+    }
+
+    /// Seed the themes `list_themes` answers with (Issue #7643).
+    pub fn seed_themes(&self, themes: Vec<ThemeIssue>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .themes = themes;
     }
 
     /// Snapshot comments for one Issue. Used by higher-level tests that need
@@ -458,11 +470,11 @@ impl FakeIssueClient {
     fn tick(&self) -> UpdatedAt {
         let next = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
         if self.rfc3339_timestamps.load(Ordering::SeqCst) {
-            let epoch = chrono::DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
-                .expect("fixed logical epoch");
+            let epoch = datetime!(2026-09-01 00:00 UTC);
             return UpdatedAt(
-                (epoch + chrono::Duration::seconds(next as i64))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                (epoch + Duration::seconds(next as i64))
+                    .format(&Rfc3339)
+                    .expect("fixed logical clock uses RFC3339 UTC"),
             );
         }
         UpdatedAt(format!("t{next}"))
@@ -863,6 +875,18 @@ impl IssueClient for FakeIssueClient {
         Ok(issue.clone())
     }
 
+    fn list_themes(&self) -> Result<ThemeListing, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "list_themes", "*");
+        Ok(ThemeListing {
+            themes: state.themes.clone(),
+            truncated: false,
+        })
+    }
+
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
         let mut state = self
             .inner
@@ -872,14 +896,7 @@ impl IssueClient for FakeIssueClient {
         let mut out: Vec<SpecSummary> = state
             .issues
             .values()
-            .filter(|i| i.labels.iter().any(|l| l == "gwt-spec"))
-            .filter(|i| match &filter.phase {
-                Some(p) => i
-                    .labels
-                    .iter()
-                    .any(|l| l == &format!("phase/{p}") || l == p.as_str()),
-                None => true,
-            })
+            .filter(|i| crate::body::is_spec_body(&i.body))
             .filter(|i| match filter.state {
                 Some(s) => i.state == s,
                 None => true,
@@ -1098,7 +1115,7 @@ impl OwnerRepositoryClient for FakeIssueClient {
         if input.body.len() > 65_536 {
             return Err(OwnerMutationError::PreSubmit(ApiError::BodyTooLarge));
         }
-        let expected_kind = if input.labels.iter().any(|label| label == "gwt-spec") {
+        let expected_kind = if crate::body::is_spec_body(&input.body) {
             RepositoryIssueKind::Spec
         } else {
             RepositoryIssueKind::Plain
@@ -1333,11 +1350,11 @@ mod owner_repository_tests {
             repository: repository.clone(),
             number: IssueNumber(number),
             title: format!("owner {number}"),
-            body: format!("body {number}"),
-            labels: match kind {
-                RepositoryIssueKind::Plain => Vec::new(),
-                RepositoryIssueKind::Spec => vec!["gwt-spec".to_string()],
+            body: match kind {
+                RepositoryIssueKind::Plain => format!("body {number}"),
+                RepositoryIssueKind::Spec => format!("<!-- gwt-spec id={number} version=1 -->"),
             },
+            labels: vec![],
             state,
             kind,
             updated_at: UpdatedAt::new(format!("u{number}")),
@@ -1346,19 +1363,26 @@ mod owner_repository_tests {
 
     #[test]
     fn resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time() {
-        let expires_at = Instant::now() + Duration::from_secs(10);
+        let total = Duration::from_secs(3600);
+        // test-hygiene: allow-wall-clock-deadline Origin of an absolute expiry, not a wait: an hour ahead of host time so host expiry cannot decide the verdict.
+        let expires_at = Instant::now() + total;
         let deadline = ResolutionDeadline::at(expires_at, Duration::from_secs(3));
 
         assert_eq!(deadline.expires_at(), expires_at);
-        assert!(deadline.remaining("list issues").unwrap() <= Duration::from_secs(10));
-        assert!(deadline.remaining("list issues").unwrap() > Duration::from_secs(9));
+        // The remaining time is measured against the one absolute expiry: it
+        // can only fall between the reads of the clock that bracket the call.
+        let remaining = deadline.remaining("list issues").unwrap();
+        let after = Instant::now();
+        assert!(remaining <= total);
+        assert!(remaining >= expires_at.saturating_duration_since(after));
         assert_eq!(
             deadline.connect_timeout("list issues").unwrap(),
             Duration::from_secs(3)
         );
 
         let expired = ResolutionDeadline::at(
-            Instant::now() - Duration::from_millis(1),
+            // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+            Instant::now() - Duration::from_secs(1),
             Duration::from_secs(3),
         );
         assert!(matches!(
@@ -1753,17 +1777,17 @@ mod owner_repository_tests {
     }
 
     #[test]
-    fn fake_owner_issue_kind_is_derived_from_requested_labels() {
+    fn fake_owner_issue_kind_is_derived_from_body() {
         let client = FakeIssueClient::new();
         let repository = RepositoryIdentity::gwt_upstream();
-        let labels = vec!["triage".to_string(), "gwt-spec".to_string()];
+        let labels = vec!["triage".to_string()];
 
         let created = client
             .create_owner_issue(
                 &repository,
                 &CreateRepositoryIssue {
                     title: "SPEC-3305".to_string(),
-                    body: "body".to_string(),
+                    body: "<!-- gwt-spec id=3305 version=1 -->".to_string(),
                     labels: labels.clone(),
                 },
                 &deadline(),

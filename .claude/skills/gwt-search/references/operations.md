@@ -51,6 +51,12 @@ heavy verification command. The order is build → `verify.plan` → `verify.run
 build the checkout binary without holding or waiting for any lease, and only
 then run canonical verification through it.
 
+Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
+The Workspace identity gate refuses every other command, the bootstrap build
+included, until `workspace.ensure` succeeds, so run that first `pane.name` and
+`workspace.ensure` through the resolved installed gwtd. The checkout-binary
+rule below applies from the build onward.
+
 Decide first whether the checkout binary is needed. Only operations that
 execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
 `verify.*`, and any operation added in the checkout. Read-only `issue.*`,
@@ -83,7 +89,7 @@ JSON
 |----------------|-------|
 | omit `params.scopes` | All scopes merged (same default as the GUI search window) |
 | `"scopes":["specs"]` | SPEC Issues only |
-| `"scopes":["issues"]` | Plain GitHub Issues only (excludes `gwt-spec`) |
+| `"scopes":["issues"]` | Plain GitHub Issues only (excludes SPEC) |
 | `"scopes":["files"]` | Implementation files only |
 | `"scopes":["files_docs"]` | Project docs only |
 | `"scopes":["memory"]` | Post-mortem memory only |

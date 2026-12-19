@@ -13,8 +13,7 @@ fn the_daemon_supervision_tick_keeps_a_runtime_daemon_alive_for_all_open_project
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -89,8 +88,7 @@ fn scheduled_tick_drives_disabled_claim_cleanup_without_scanning() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -137,8 +135,7 @@ fn scheduled_tick_is_single_flight_per_canonical_project_scope() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -190,6 +187,30 @@ fn scheduled_tick_is_single_flight_per_canonical_project_scope() {
     );
 }
 
+/// SPEC #4740: the scan request below is admitted on an owner thread through
+/// the hot-path control budget. A test's override of that budget is
+/// thread-local, so the owner fixture has to carry it to its own threads;
+/// otherwise the owner keeps the production 200ms and a loaded runner turns
+/// an accepted scan into `monitor_state_unavailable`.
+#[test]
+fn owner_fixture_carries_the_hot_path_control_budget_to_its_threads() {
+    let chosen = gwt_core::deadline_budget::HANG_GUARD;
+    let _control_budget = ScopedEnvOverride::set(
+        "GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS",
+        chosen.as_millis().to_string(),
+    );
+    let fixture_env = gwt::project_runtime::test_support::capture_owner_fixture_env();
+
+    let resolved = std::thread::spawn(move || {
+        let _fixture_env = gwt::project_runtime::test_support::pin_owner_fixture_env(&fixture_env);
+        gwt::daemon_publisher::ISSUE_MONITOR_CONTROL_BUDGET.resolve()
+    })
+    .join()
+    .expect("owner fixture thread");
+
+    assert_eq!(resolved, chosen);
+}
+
 #[test]
 fn authenticated_pm_scan_now_enqueues_one_exact_project_worker_and_refuses_overlap() {
     let _env_lock = env_test_lock()
@@ -200,8 +221,8 @@ fn authenticated_pm_scan_now_enqueues_one_exact_project_worker_and_refuses_overl
         .as_millis()
         .to_string();
     let _control_budget =
-        ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS", &outcome_budget);
-    let _durable_control_budget = ScopedEnvVar::set(
+        ScopedEnvOverride::set("GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS", &outcome_budget);
+    let _durable_control_budget = ScopedEnvOverride::set(
         "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
         &outcome_budget,
     );
@@ -307,6 +328,7 @@ fn owner_scan_reply(
         caller.grant.as_ref().unwrap().clone(),
         AgentFrontendRequest::IssueMonitorScanNow {
             expected_project_scope,
+            launch_now: None,
         },
     ))
     .unwrap();
@@ -395,11 +417,14 @@ fn authenticated_scan_now_reports_unavailable_daemon_without_enqueuing() {
         .expect("the actual census host process start time");
     let census_host_key = format!("{census_host_pid}:{census_host_started_at}");
     owner_fixture_block_on(async {
-        // test-hygiene: allow-wall-clock-deadline Observe the real initial census publication before comparing complete preference bytes; no scheduler delay authorizes the baseline.
+        // test-hygiene: allow-wall-clock-deadline Observe the real initial census mirror publication before comparing complete preference bytes; no scheduler delay authorizes the baseline.
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                if gwt::load_issue_monitor_prefs(&prefs_path)
-                    .unwrap()
+                // The shared snapshot can advance before its raw mirror is
+                // published. This assertion compares that mirror's bytes.
+                let published: gwt::IssueMonitorPrefs =
+                    serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
+                if published
                     .monitor_runtime_counts
                     .contains_key(&census_host_key)
                 {
@@ -449,8 +474,7 @@ fn scheduled_tick_spawn_failure_is_observable_and_releases_single_flight() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -487,8 +511,7 @@ fn scheduled_scan_completion_defers_projection_until_worker_runs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -532,8 +555,7 @@ fn scheduled_scan_completion_rebases_ephemeral_queue_on_latest_controls() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     gwt::machine_agent_settings::set(
         Some(1),
         gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
@@ -633,8 +655,7 @@ fn scheduled_scan_completion_stays_silent_after_disable_or_project_close() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -755,13 +776,13 @@ fn dependency_completion_fixture() -> (
             author_login: None,
             number,
             title: format!("Issue {number}"),
-            labels: if number == 44 {
-                vec!["gwt-spec".to_string()]
-            } else {
-                Vec::new()
-            },
+            labels: vec![],
             state: gwt::IssueMonitorIssueState::Open,
-            body: (number == 42).then(|| "Blocked-by: #44".to_string()),
+            body: match number {
+                42 => Some("Blocked-by: #44".into()),
+                44 => Some("<!-- gwt-spec id=44 version=1 -->".into()),
+                _ => None,
+            },
             url: None,
             readiness: gwt::IssueMonitorReadiness::NotApplicable,
             updated_at: Some("2026-10-23T00:00:00Z".to_string()),
@@ -777,6 +798,7 @@ fn dependency_completion_fixture() -> (
         live_error: None,
         readiness_failures: Vec::new(),
         urgent_assignments: Default::default(),
+        issue_parents: Default::default(),
     };
     (monitor, loaded)
 }
@@ -789,10 +811,9 @@ fn issue_6746_local_completion_timeout_defers_only_its_candidate() {
     let (mut monitor, mut loaded) = dependency_completion_fixture();
     monitor.set_max_active_agents(1);
     monitor.terminal_queue_push(&[44], "test", "2026-10-23T00:00:00Z");
-    loaded.issues[0].body = None;
-    loaded.issues[0].labels = vec!["gwt-spec".to_string()];
+    loaded.issues[0].body = Some("<!-- gwt-spec id=42 version=1 -->".into());
     loaded.issues[0].readiness = gwt::IssueMonitorReadiness::ReadyWithCompletedTasks;
-    loaded.issues[1].labels.clear();
+    loaded.issues[1].body = None;
     gwt::scan_issue_monitor_candidates(&mut monitor, &loaded.issues, "2026-10-23T00:00:00Z");
     let probed = Arc::new(Mutex::new(Vec::new()));
     let _hook = super::super::set_local_completion_probe_test_hook({
@@ -953,11 +974,10 @@ fn scheduled_scan_probes_no_candidate_without_a_launch_profile() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let (repo, prefs_path) = seed_scheduled_scan_claim_fixture(&temp, None);
     let probed = Arc::new(Mutex::new(Vec::new()));
     let _hook = super::super::set_local_completion_probe_test_hook({
@@ -1005,11 +1025,10 @@ fn scheduled_scan_discards_claim_proposals_when_the_completion_probe_expires() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let (repo, prefs_path) =
         seed_scheduled_scan_claim_fixture(&temp, Some(sample_issue_monitor_launch_profile()));
     let probed = Arc::new(Mutex::new(Vec::new()));
@@ -1077,11 +1096,10 @@ fn scheduled_scan_keeps_fail_open_for_an_ordinary_probe_error() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let (repo, prefs_path) =
         seed_scheduled_scan_claim_fixture(&temp, Some(sample_issue_monitor_launch_profile()));
     gwt::project_runtime::test_support::seed_actual_project_view(&repo)
@@ -1159,11 +1177,10 @@ fn scheduled_scan_commits_after_the_read_phase_exhausts_its_budget() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -1297,8 +1314,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
@@ -1310,6 +1326,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
         },
     )
     .expect("seed enabled prefs");
+    let scan_env = gwt_core::env::overrides();
     let daemon = gwt::IssueMonitorAuthorityFence::current_process();
     let (_, _daemon_lease) =
         gwt::establish_issue_monitor_authority_fence(&prefs_path, &daemon, |_| false)
@@ -1328,6 +1345,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
     let (completed_tx, completed_rx) = mpsc::channel();
     let result = thread::scope(|scope| {
         scope.spawn(|| {
+            let _scan_env = scan_env.install();
             let outcome = super::super::run_scheduled_issue_monitor_scan_with_budgets(
                 &repo,
                 None,
@@ -1373,11 +1391,10 @@ fn scheduled_scan_reclaims_a_defunct_generation_in_background() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let owner = gwt::cli::execution_state::ExecutionOwnerKey {
@@ -1455,11 +1472,10 @@ fn scheduled_scan_reclaims_a_defunct_generation_even_when_a_live_daemon_owns_the
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let owner = gwt::cli::execution_state::ExecutionOwnerKey {
@@ -1533,13 +1549,12 @@ fn scheduled_scan_defers_to_live_daemon_without_remote_io_or_launch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let marker = temp.path().join("gh-called");
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
-    let _marker = ScopedEnvVar::set("GWT_FAKE_GH_MARKER", &marker);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &marker);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -1594,8 +1609,7 @@ fn scheduled_scan_defer_still_rearms_periodic_wake_for_durable_standing_work() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
@@ -1653,8 +1667,7 @@ fn scheduled_scan_reload_error_rearms_periodic_wake_from_the_worker_snapshot() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
@@ -1718,13 +1731,12 @@ fn scheduled_scan_discards_scanned_state_when_authority_appears_before_commit() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let marker = temp.path().join("gh-called");
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
-    let _marker = ScopedEnvVar::set("GWT_FAKE_GH_MARKER", &marker);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &marker);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -1793,12 +1805,11 @@ fn scheduled_tick_advances_autonomous_launch_without_an_external_daemon() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
@@ -1925,8 +1936,6 @@ fn issue_monitor_capacity_updates_stopped_auto_and_manual_without_changing_autho
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let active = temp.path().join("active");
     let other = temp.path().join("other");
     fs::create_dir_all(&active).unwrap();
@@ -2178,7 +2187,7 @@ fn issue_monitor_capacity_overlay_preserves_newer_daemon_limit_and_accepts_next_
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    let runtime = sample_runtime(
+    let mut runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
             "tab",
@@ -2260,11 +2269,10 @@ fn issue_monitor_capacity_uses_saved_manual_authority_when_old_daemon_omits_it()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    let runtime = sample_runtime(
+    let mut runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
             "tab",

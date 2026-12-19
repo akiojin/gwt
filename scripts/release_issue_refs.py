@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Callable, Sequence
 from urllib.parse import quote, unquote, urlsplit
 
@@ -163,13 +164,28 @@ def resolve_repo_slug(runner: CommandRunner) -> str:
     ).strip()
 
 
-def fetch_issue_labels(number: int, repo_slug: str, runner: CommandRunner) -> list[str]:
-    """Return label names for a GitHub issue."""
-    payload = json.loads(runner(["gh", "api", f"repos/{repo_slug}/issues/{number}"]) or "{}")
-    return [label["name"] for label in payload.get("labels", [])]
+def migrated_spec_issues(specs: Path) -> set[int]:
+    """Read the fixed block and flow lists defined by spec-management FR-003."""
+    sources: set[int] = set()
+    for path in specs.glob("*/*.md"):
+        text = path.read_text(encoding="utf-8")
+        header = re.match(r"---\n(.*?)\n---(?:\n|$)", text, re.DOTALL)
+        if not header:
+            continue
+        field = re.search(
+            r"^supersedes_issues:[ \t]*(\[[^\n]*\]|(?:\n[ \t]*-[ \t]+[0-9]+[ \t]*)+)$",
+            header[1], re.MULTILINE,
+        )
+        if field:
+            sources.update(int(n) for n in re.findall(r"[0-9]+", field[1]))
+    return sources
 
 
-SPEC_LABEL = "gwt-spec"
+def is_spec_issue(issue: dict) -> bool:
+    return bool(re.match(
+        r"\s*<!--(?:\s*gwt-spec\s+id=\S+\s+version=\d+\s*| GWT_SPEC_ID:(?:#|SPEC-)\d+ )-->",
+        issue.get("body") or "",
+    ))
 
 
 def classify_release_ref(
@@ -222,21 +238,28 @@ def collect_release_issue_refs(
         reference_only.update(ref.reference_only_issues)
         warnings.extend(ref.warnings)
 
-    # Post-filter: gwt-spec issues are settled per phase, so they are only
+    # Post-filter: SPEC issues are settled per phase, so they are only
     # referenced by a release, never listed as delivered.
     spec_protected: list[int] = []
+    migrated = (
+        migrated_spec_issues(Path(__file__).resolve().parents[1] / "specs")
+        if repo.casefold() == FEEDBACK_REPO and delivered else set()
+    )
     for issue_number in sorted(delivered):
-        labels = fetch_issue_labels(issue_number, repo, runner)
-        if SPEC_LABEL in labels:
+        if issue_number in migrated:
+            spec_protected.append(issue_number)
+            continue
+        issue = json.loads(runner(["gh", "api", f"repos/{repo}/issues/{issue_number}"]) or "{}")
+        if is_spec_issue(issue):
             spec_protected.append(issue_number)
 
     if spec_protected:
         delivered.difference_update(spec_protected)
         reference_only.update(spec_protected)
         warnings.append(
-            f"gwt-spec issues moved to reference-only: "
+            f"SPEC issues moved to reference-only: "
             f"{format_issue_refs(spec_protected)}. "
-            "gwt-spec issues are settled per phase, never by a release."
+            "SPEC issues are settled per phase, never by a release."
         )
 
     reference_only.difference_update(delivered)
@@ -337,7 +360,10 @@ def feedback_release_range(tag: str, runner: CommandRunner = run_command) -> str
                 raise ValueError("release pagination is unverified")
             seen.add(identity)
             name = release.get("tag_name") or ""
+            # A release candidate is published on the same history but is
+            # not the previous release (Issue #8213).
             if (release.get("draft") is False and release.get("published_at")
+                    and not release.get("prerelease")
                     and name != tag and FEEDBACK_TAG_RE.fullmatch(name)):
                 published.add(name)
         if len(batch) < 100:
@@ -439,8 +465,7 @@ def notify_feedback_results(
             if any(_trusted_notice(comment, marker) for comment in target_comments):
                 messages.append(f"Already recorded {tag} on #{target} for #{owner}")
                 continue
-            phase = any(label.get("name") == SPEC_LABEL for label in issue.get("labels", []))
-            scope = "SPEC phase" if phase else "curated change"
+            scope = "SPEC phase" if is_spec_issue(issue) else "curated change"
             links = ", ".join(f"https://github.com/{FEEDBACK_REPO}/pull/{pr}" for pr in sorted(set(prs)))
             body = (f"{marker}\nPublished {tag}: {release['html_url']}\n\n"
                     f"The {scope} for https://github.com/{FEEDBACK_REPO}/issues/{owner} "

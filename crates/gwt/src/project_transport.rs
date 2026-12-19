@@ -42,6 +42,10 @@ use std::{
 use tracing::Instrument;
 use uuid::Uuid;
 
+mod projection_splice;
+use projection_splice::ProjectionSplices;
+pub use projection_splice::{PreparedActiveWorkKind, ProjectionSpliceVersion};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientScope {
     Hub,
@@ -131,6 +135,7 @@ impl OutboundEvent {
                     | BackendEvent::UpdateCheckResult { .. }
                     | BackendEvent::UpdateProgress { .. }
                     | BackendEvent::UpdateReady { .. }
+                    | BackendEvent::UpdateDownloadStatus { .. }
                     | BackendEvent::UpdateAutoApply { .. }
                     | BackendEvent::UpdateApplyPendingPersisted { .. }
                     | BackendEvent::UpdateApplyError { .. }
@@ -155,6 +160,7 @@ impl OutboundEvent {
         Self {
             target: DispatchTarget::All,
             event: BackendEvent::IssueMonitorToast {
+                host_notice: true,
                 notification_transition: None,
                 notification_transition_id: None,
                 level: level.into(),
@@ -287,6 +293,10 @@ pub enum TransportEvent {
         >,
     },
     RuntimeHook(RuntimeHookEvent),
+    AuthenticatedRuntimeHook {
+        grant: AgentCapabilityGrant,
+        event: RuntimeHookEvent,
+    },
     WorkspaceProjectionChanged {
         project_root: PathBuf,
     },
@@ -325,6 +335,12 @@ pub const AGENT_STALE_BINDING_CLOSE: ClientCloseFrame = ClientCloseFrame {
 pub const AGENT_AUTHORITY_UNAVAILABLE_CLOSE: ClientCloseFrame = ClientCloseFrame {
     code: 1011,
     reason: "execution authority is unavailable",
+};
+// Leave time for the close frame to reach pane.read before its 15 s deadline.
+const AGENT_PANE_SYNC_DEADLINE: Duration = Duration::from_secs(10);
+const AGENT_PANE_SYNC_TIMEOUT_CLOSE: ClientCloseFrame = ClientCloseFrame {
+    code: 1013,
+    reason: "pane_sync_timeout",
 };
 /// Upper bound on the in-memory access log ring buffer. The canonical sink
 /// for production is `tracing::info!(target: "gwt_access", ...)` which writes
@@ -487,6 +503,7 @@ impl AsRef<str> for SharedOutboundPayload {
 /// (Issue #3315).
 pub struct PreparedOutbound {
     payload: SharedOutboundPayload,
+    source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
     kind: &'static str,
     coalesce_key: Option<String>,
     repair_pane_id: Option<String>,
@@ -517,6 +534,7 @@ fn defers_serialization(event: &BackendEvent) -> bool {
     matches!(
         event,
         BackendEvent::ActiveWorkProjectionPatch { .. }
+            | BackendEvent::BoardEntries { .. }
             | BackendEvent::TerminalSnapshot { .. }
             | BackendEvent::IssueMonitorInbox { .. }
             | BackendEvent::IssueMonitorStatus { .. }
@@ -563,10 +581,16 @@ fn prepare_outbound_with_payload(
         crate::BackendEvent::AttachmentProgress { operation_id, .. } => {
             (Some(operation_id.clone()), None, None)
         }
+        // Issue #5561: an inbox replaces the previous one and carries every
+        // Issue body, so a client that is not draining keeps only the newest.
+        crate::BackendEvent::IssueMonitorInbox { .. } => {
+            (Some("issue_monitor_inbox".to_string()), None, None)
+        }
         _ => (None, None, None),
     };
     PreparedOutbound {
         payload,
+        source_project: None,
         kind,
         coalesce_key,
         repair_pane_id,
@@ -576,10 +600,25 @@ fn prepare_outbound_with_payload(
     }
 }
 
+fn terminal_source_project(
+    outbound: &OutboundEvent,
+) -> Option<Arc<gwt_core::repo_hash::ProjectKey>> {
+    match (&outbound.target, &outbound.event) {
+        (
+            DispatchTarget::Project(project),
+            BackendEvent::TerminalOutput { .. }
+            | BackendEvent::TerminalSnapshot { .. }
+            | BackendEvent::TerminalPreview { .. },
+        ) => Some(Arc::new(project.clone())),
+        _ => None,
+    }
+}
+
 /// Serialize private Knowledge wire metadata without changing the public
 /// `BackendEvent` construction/destructuring shape.
 pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
     let mut prepared = prepare_outbound(&outbound.event);
+    prepared.source_project = terminal_source_project(outbound);
     prepared.stream_seq = outbound.terminal_stream_seq;
     let Some(metadata) = outbound.knowledge_wire_metadata.as_ref() else {
         return prepared;
@@ -634,6 +673,7 @@ fn prepare_owned_outbound(outbound: OutboundEvent) -> PreparedOutbound {
     if !defers_serialization(&outbound.event) || outbound.knowledge_wire_metadata.is_some() {
         return prepare_outbound_event(&outbound);
     }
+    let source_project = terminal_source_project(&outbound);
     let stream_seq = outbound.terminal_stream_seq;
     let event = outbound.event;
     // Issues #4411 / #5379: keep this exact event at its existing FIFO
@@ -646,12 +686,14 @@ fn prepare_owned_outbound(outbound: OutboundEvent) -> PreparedOutbound {
         SharedOutboundPayload::Deferred(Arc::new(LazyLock::new(Box::new(move || {
             serialize_backend_event(&event)
         }))));
+    prepared.source_project = source_project;
     prepared.stream_seq = stream_seq;
     prepared
 }
 
 struct QueuedOutbound {
     payload: SharedOutboundPayload,
+    source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
     kind: &'static str,
     coalesce_key: Option<String>,
     terminal_pane: Option<String>,
@@ -683,15 +725,38 @@ pub struct ClientCloseFrame {
 }
 
 /// One step handed to the per-client drain loop in [`client_session`].
-pub enum DrainStep {
+pub enum DrainStep<Payload = String> {
     Message {
-        payload: String,
+        payload: Payload,
+        kind: &'static str,
+        /// Host-supplied Project of a Project-targeted terminal event. Consumers
+        /// still check the payload and current client authorization.
+        source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
         /// Panes whose streamed output was dropped while the queue was
         /// saturated; the session loop must request snapshot re-sends for
         /// them (SPEC-2359 W-17 FR-396).
         repair_panes: Vec<String>,
     },
     Closed(Option<ClientCloseFrame>),
+}
+
+impl DrainStep<Arc<str>> {
+    fn into_owned(self) -> DrainStep {
+        match self {
+            Self::Message {
+                payload,
+                kind,
+                source_project,
+                repair_panes,
+            } => DrainStep::Message {
+                payload: payload.to_string(),
+                kind,
+                source_project,
+                repair_panes,
+            },
+            Self::Closed(reason) => DrainStep::Closed(reason),
+        }
+    }
 }
 
 /// SPEC-2359 W-17 (FR-394/FR-395): per-client outbound queue that enforces
@@ -756,6 +821,7 @@ impl ClientQueue {
                     .find(|entry| entry.kind == message.kind)
                 {
                     entry.payload = message.payload.clone();
+                    entry.source_project.clone_from(&message.source_project);
                 } else {
                     state.entries.push_back(Self::queued(message));
                 }
@@ -767,6 +833,7 @@ impl ClientQueue {
                     entry.kind == message.kind && entry.coalesce_key == message.coalesce_key
                 }) {
                     entry.payload = message.payload.clone();
+                    entry.source_project.clone_from(&message.source_project);
                     entry.stream_seq = message.stream_seq;
                 } else {
                     if state.entries.len() >= LOSSLESS_HARD_CAP {
@@ -808,6 +875,7 @@ impl ClientQueue {
     fn queued(message: &PreparedOutbound) -> QueuedOutbound {
         QueuedOutbound {
             payload: message.payload.clone(),
+            source_project: message.source_project.clone(),
             kind: message.kind,
             coalesce_key: message.coalesce_key.clone(),
             terminal_pane: message.terminal_pane.clone(),
@@ -889,6 +957,10 @@ impl ClientQueue {
     /// Pop the next message without waiting. `None` means the queue is
     /// currently empty (but alive).
     pub fn try_next(&self) -> Option<DrainStep> {
+        self.try_next_shared().map(DrainStep::into_owned)
+    }
+
+    fn try_next_shared(&self) -> Option<DrainStep<Arc<str>>> {
         let mut state = self
             .state
             .lock()
@@ -907,20 +979,33 @@ impl ClientQueue {
         // client's shared encoding. Never hold the producer's queue mutex.
         drop(state);
         Some(DrainStep::Message {
-            payload: entry.payload.to_string(),
+            payload: Arc::clone(entry.payload.serialized()),
+            source_project: entry.source_project,
+            kind: entry.kind,
             repair_panes,
         })
+    }
+
+    /// Wait until a message or the close may be ready, without taking it, for
+    /// a single consumer that drains with `try_next`. It may wake spuriously.
+    /// Cancel-safe: an enqueue that races the wait keeps its wakeup.
+    pub async fn wait_ready(&self) {
+        self.notify.notified().await;
     }
 
     /// Await the next drain step. Cancel-safe: a popped message is returned
     /// synchronously, never lost across an await point.
     pub async fn next(&self) -> DrainStep {
+        self.next_shared().await.into_owned()
+    }
+
+    async fn next_shared(&self) -> DrainStep<Arc<str>> {
         loop {
-            if let Some(step) = self.try_next() {
+            if let Some(step) = self.try_next_shared() {
                 return step;
             }
-            // `notify_one` stores a permit when no waiter is registered, so
-            // an enqueue racing this gap completes the await immediately.
+            // Notification keeps one permit when enqueue wins the gap
+            // between inspecting the queue and registering the wait.
             self.notify.notified().await;
         }
     }
@@ -1406,7 +1491,12 @@ impl ClientHub {
 
     /// Issue #3777: enqueue a background-serialized Active Work snapshot
     /// without reserializing its large Work/event graph on the tao thread.
-    pub fn dispatch_prepared_active_work(&self, payload: Arc<str>, target: DispatchTarget) {
+    pub fn dispatch_prepared_active_work(
+        &self,
+        kind: PreparedActiveWorkKind,
+        payload: Arc<str>,
+        target: DispatchTarget,
+    ) {
         let snapshot: Vec<(String, Arc<ClientQueue>, bool, ClientScope)> = {
             let clients = self
                 .clients
@@ -1424,9 +1514,10 @@ impl ClientHub {
                 })
                 .collect()
         };
-        let kind = "active_work_projection";
+        let kind = kind.event_kind();
         let prepared = PreparedOutbound {
             payload: SharedOutboundPayload::Serialized(payload),
+            source_project: None,
             kind,
             coalesce_key: None,
             repair_pane_id: None,
@@ -1637,9 +1728,10 @@ async fn hook_live_handler(
     State(state): State<TransportState>,
     Json(mut event): Json<RuntimeHookEvent>,
 ) -> StatusCode {
-    let Some(principal) = agent_capability_principal(&headers, &state) else {
+    let Some(grant) = agent_capability_grant(&headers, &state) else {
         return StatusCode::UNAUTHORIZED;
     };
+    let principal = grant.principal();
     if event.gwt_session_id.as_deref() != Some(principal.session_id()) {
         tracing::warn!(
             target: "gwt_security",
@@ -1665,11 +1757,12 @@ async fn hook_live_handler(
         None => "none",
         _ => "other",
     };
-    let occurred_at = if chrono::DateTime::parse_from_rfc3339(&event.occurred_at).is_ok() {
-        event.occurred_at.as_str()
-    } else {
-        "invalid"
-    };
+    let occurred_at =
+        if gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&event.occurred_at).is_ok() {
+            event.occurred_at.as_str()
+        } else {
+            "invalid"
+        };
     tracing::info!(
         target: "gwt.hook.delivery",
         stage = "receipt",
@@ -1679,7 +1772,22 @@ async fn hook_live_handler(
         occurred_at,
         "runtime hook delivery"
     );
-    state.send(TransportEvent::RuntimeHook(event));
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    {
+        let captured = grant.clone();
+        if tokio::task::spawn_blocking(move || {
+            crate::project_runtime::agent_frontend::run_owner_agent_dispatch_test_hook(
+                &captured,
+                crate::project_runtime::agent_frontend::OwnerAgentDispatchTestStage::BeforeHookDispatch,
+            );
+        })
+        .await
+        .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+    }
+    state.send(TransportEvent::AuthenticatedRuntimeHook { grant, event });
     StatusCode::NO_CONTENT
 }
 
@@ -1726,13 +1834,21 @@ async fn workspace_update_handler(
     let session_id = principal.session_id().to_string();
     let mutation_project_root = project_root.clone();
     let result = tokio::task::spawn_blocking(move || {
-        crate::apply_bound_authenticated_workspace_update_with_operation_id(
+        // Issue #8111 AC-1: `gwtd:workspace.update` is measured in the gwtd
+        // process; the Host records how much of it was this mutation and how
+        // much of the mutation was Work projection I/O.
+        let started = std::time::Instant::now();
+        let projection_io = crate::perf::ProjectionIoPhases::for_host_operation("workspace.update");
+        let result = crate::apply_bound_authenticated_workspace_update_with_operation_id(
             &mutation_project_root,
             &session_id,
             &execution_binding,
             request,
             operation_id.as_deref(),
-        )
+        );
+        drop(projection_io);
+        crate::perf::record_operation_phase("workspace.update", "host_apply", started.elapsed());
+        result
     })
     .await;
 
@@ -2471,8 +2587,10 @@ impl AgentPaneSessionScope {
             }
             FrontendEvent::AgentIssueMonitorScanNow {
                 expected_project_scope,
+                launch_now,
             } => Some(AgentFrontendRequest::IssueMonitorScanNow {
                 expected_project_scope,
+                launch_now,
             }),
             _ => None,
         }
@@ -2683,6 +2801,27 @@ impl ClientSessionScope {
     }
 }
 
+/// Malformed tuning can only be correlated on its own authenticated browser project.
+/// Payload identity is never routing authority, and parser diagnostics are not echoed.
+fn rejected_tuning_parse(scope: &ClientSessionScope, text: &str) -> Option<BackendEvent> {
+    let ClientSessionScope::Browser(ClientScope::Project(key)) = scope else {
+        return None;
+    };
+    let raw: serde_json::Value = serde_json::from_str(text).ok()?;
+    if raw.get("kind")?.as_str()? != "agent_roster"
+        || raw.get("action")?.get("kind")?.as_str()? != "set_tuning"
+        || raw.get("project_key")?.as_str()? != key.as_str()
+    {
+        return None;
+    }
+    let request_id = raw.get("request_id")?.as_str()?;
+    if request_id.trim().is_empty() || request_id.len() > 256 {
+        return None;
+    }
+    Some(BackendEvent::AgentRosterError { project_key: key.to_string(), request_id: Some(request_id.to_string()),
+        message: "Invalid tuning request. Reload registered members and retry with explicit model and reasoning fields.".into() })
+}
+
 fn decode_frontend_event(text: &str) -> Result<FrontendEvent, serde_json::Error> {
     let event = serde_json::from_str(text)?;
     if matches!(&event, FrontendEvent::PaneName { .. }) {
@@ -2701,7 +2840,23 @@ fn decode_frontend_event(text: &str) -> Result<FrontendEvent, serde_json::Error>
 }
 
 pub async fn client_session(socket: WebSocket, state: TransportState, scope: ClientScope) {
-    client_session_with_scope(socket, state, ClientSessionScope::Browser(scope)).await;
+    client_session_with_projection_splices(socket, state, scope, None).await;
+}
+
+pub async fn client_session_with_projection_splices(
+    socket: WebSocket,
+    state: TransportState,
+    scope: ClientScope,
+    projection_splice: Option<ProjectionSpliceVersion>,
+) {
+    let projection_splice = projection_splice.filter(|_| matches!(&scope, ClientScope::Project(_)));
+    client_session_with_scope(
+        socket,
+        state,
+        ClientSessionScope::Browser(scope),
+        projection_splice,
+    )
+    .await;
 }
 
 async fn agent_pane_client_session(
@@ -2713,6 +2868,7 @@ async fn agent_pane_client_session(
         socket,
         state,
         ClientSessionScope::Agent(AgentPaneSessionScope::new(grant)),
+        None,
     )
     .await;
 }
@@ -2868,6 +3024,13 @@ async fn send_agent_fence_close<S>(
         "Agent capability is missing, stale, or unavailable",
     )
     .await;
+    send_agent_close_frame(sender, close_frame).await;
+}
+
+async fn send_agent_close_frame<S>(sender: &mut S, close_frame: ClientCloseFrame)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
     let _ = tokio::time::timeout(
         Duration::from_secs(1),
         sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
@@ -2882,7 +3045,9 @@ async fn client_session_with_scope(
     socket: WebSocket,
     state: TransportState,
     mut scope: ClientSessionScope,
+    projection_splice: Option<ProjectionSpliceVersion>,
 ) {
+    let mut projection_splices = projection_splice.map(ProjectionSplices::new);
     let client_id = Uuid::new_v4().to_string();
     let outbound = match &scope {
         ClientSessionScope::Browser(scope) => state
@@ -2895,14 +3060,33 @@ async fn client_session_with_scope(
     // result reaches the front of the queue. Retain each accepted correlation
     // until its reply is sent so revocation never becomes a silent timeout.
     let mut pending_names = HashSet::new();
+    let mut pane_sync_started: Option<tokio::time::Instant> = None;
 
     let input_seq = Arc::new(AtomicU64::new(0));
 
     loop {
         tokio::select! {
-            step = outbound.next() => {
+            Some(started) = async {
+                let started = pane_sync_started?;
+                tokio::time::sleep_until(started + AGENT_PANE_SYNC_DEADLINE).await;
+                Some(started)
+            } => {
+                if let ClientSessionScope::Agent(agent) = &scope {
+                    tracing::warn!(
+                        host_instance_id = %state.host_instance_id,
+                        project_root = %agent.grant.principal().canonical_project_root().display(),
+                        %client_id,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "pane sync timed out waiting for Owner completion"
+                    );
+                }
+                state.clients.unregister(&client_id);
+                send_agent_close_frame(&mut sender, AGENT_PANE_SYNC_TIMEOUT_CLOSE).await;
+                break;
+            }
+            step = outbound.next_shared() => {
                 match step {
-                    DrainStep::Message { payload, repair_panes } => {
+                    DrainStep::Message { payload, kind, repair_panes, .. } => {
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
@@ -2912,14 +3096,36 @@ async fn client_session_with_scope(
                             .await;
                             break;
                         }
-                        let Some(payload) = scope.filter_outbound(payload) else {
-                            continue;
+                        let projection = projection_splices.as_mut().and_then(|splices| {
+                            let channel = splices.channel(kind)?;
+                            Some((splices, channel))
+                        });
+                        let (message, name_result, sent_projection) = if let Some((splices, channel)) = projection {
+                            let Some((seq, delta)) = splices.prepare(channel, &payload) else {
+                                break;
+                            };
+                            let message = match delta {
+                                Some(delta) => Message::Binary(delta.into()),
+                                None => Message::Text(payload.to_string().into()),
+                            };
+                            (message, None, Some((splices, channel, seq, payload)))
+                        } else {
+                            let Some(payload) = scope.filter_outbound(payload.to_string()) else {
+                                continue;
+                            };
+                            let name_result = if pending_names.is_empty() { None } else {
+                                pane_name_correlation(&payload, "pane_name_result")
+                            };
+                            (Message::Text(payload.into()), name_result, None)
                         };
-                        let name_result = if pending_names.is_empty() { None } else {
-                            pane_name_correlation(&payload, "pane_name_result")
-                        };
-                        if sender.send(Message::Text(payload.into())).await.is_err() {
+                        if sender.send(message).await.is_err() {
                             break;
+                        }
+                        if let Some((splices, channel, seq, bytes)) = sent_projection {
+                            splices.record_sent(channel, seq, bytes);
+                        }
+                        if kind == "pane_sync_complete" {
+                            pane_sync_started = None;
                         }
                         if let Some(request_id) = name_result {
                             pending_names.remove(&request_id);
@@ -2991,6 +3197,12 @@ async fn client_session_with_scope(
                                         grant,
                                         mut request,
                                     }) => {
+                                        if matches!(request, AgentFrontendRequest::Ready) {
+                                            if pane_sync_started.is_some() {
+                                                continue;
+                                            }
+                                            pane_sync_started = Some(tokio::time::Instant::now());
+                                        }
                                         if grant.principal().authorizes_producing_mutation()
                                             && request.mutates_host_state()
                                         {
@@ -3048,14 +3260,14 @@ async fn client_session_with_scope(
                                         let mut direct_pm_result = None;
                                         let direct_acceptance = match &mut request {
                                             AgentFrontendRequest::CloseWindow {
+                                                id,
                                                 request_id: Some(_),
                                                 responder,
-                                                ..
                                             } => {
                                                 let (direct_responder, acceptance) =
                                                     AgentSelfCloseResponder::channel();
                                                 *responder = Some(direct_responder);
-                                                Some(acceptance)
+                                                Some((acceptance, id.clone()))
                                             }
                                             AgentFrontendRequest::PmSendInput {
                                                 operation_id,
@@ -3198,7 +3410,7 @@ async fn client_session_with_scope(
                                             }
                                             break;
                                         }
-                                        if let Some(mut direct_acceptance) = direct_acceptance {
+                                        if let Some((mut direct_acceptance, window_id)) = direct_acceptance {
                                             // Correlated self-close is a two-phase exchange. The
                                             // runtime owner first atomically accepts or rejects the
                                             // current capability generation. Only an accepted
@@ -3220,7 +3432,23 @@ async fn client_session_with_scope(
                                                         }
                                                     }
                                                     _ = tokio::time::sleep_until(deadline) => {
-                                                        break None;
+                                                        // Keep a response that already won the send/close race.
+                                                        // Otherwise the Owner will see a closed receiver and
+                                                        // roll back any tentative self-close acceptance.
+                                                        direct_acceptance.close();
+                                                        let response = direct_acceptance.try_recv().unwrap_or_else(|_| {
+                                                            tracing::warn!(
+                                                                host_instance_id = %state.host_instance_id,
+                                                                %window_id,
+                                                                elapsed_ms = received_at.elapsed().as_millis(),
+                                                                "pane close timed out waiting for Owner acceptance"
+                                                            );
+                                                            Err(crate::agent_capability::AgentSelfCloseRefusal {
+                                                                window_id,
+                                                                reason: "pane_close_acceptance_timeout".into(),
+                                                            })
+                                                        });
+                                                        break Some(response);
                                                     }
                                                 }
                                             };
@@ -3240,6 +3468,9 @@ async fn client_session_with_scope(
                                 }
                             }
                             Err(error) => {
+                                if let Some(event) = rejected_tuning_parse(&scope, text.as_ref()) {
+                                    send_agent_terminal_result(&mut sender, event, Duration::from_secs(1)).await;
+                                }
                                 if let Some(request_id) = name_request_id {
                                     pending_names.remove(&request_id);
                                     send_agent_terminal_result(&mut sender, BackendEvent::PaneNameResult {
@@ -3251,7 +3482,15 @@ async fn client_session_with_scope(
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) => {
+                        // Issue #7346: the transport queues the Close reply on
+                        // receipt but only writes it on the next flush.
+                        // Dropping the socket here would reset the connection
+                        // and the client would observe abnormal 1006.
+                        let _ = tokio::time::timeout(Duration::from_secs(1), sender.close()).await;
+                        break;
+                    }
+                    None => break,
                     Some(Ok(_)) => {}
                     Some(Err(error)) => {
                         eprintln!("websocket error: {error}");
@@ -3334,6 +3573,7 @@ impl ClientQueue {
     pub fn enqueue_workspace_for_test(&self, payload: Arc<str>) -> bool {
         self.enqueue(&PreparedOutbound {
             payload: SharedOutboundPayload::Serialized(payload),
+            source_project: None,
             kind: "workspace_state",
             coalesce_key: None,
             repair_pane_id: None,
@@ -3494,6 +3734,180 @@ mod tests {
         clients.unregister("a");
         assert!(!clients.has_project_browser_clients(&key));
     }
+    #[tokio::test]
+    async fn project_projection_splices_are_opt_in_with_independent_text_bases() {
+        use super::{
+            client_session_with_projection_splices, projection_splice, PreparedActiveWorkKind,
+            ProjectionSpliceVersion,
+        };
+        use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
+        use futures_util::{SinkExt, StreamExt};
+        use std::{sync::Arc, time::Duration};
+        use tokio_tungstenite::tungstenite::Message as WireMessage;
+
+        let clients = super::ClientHub::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = super::TransportState::new(
+            clients.clone(),
+            Default::default(),
+            "splice-test".into(),
+            Arc::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+        let app = Router::new().route(
+            "/{mode}",
+            get(
+                move |axum::extract::Path(mode): axum::extract::Path<String>,
+                      ws: WebSocketUpgrade| {
+                    let state = state.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| {
+                            client_session_with_projection_splices(
+                                socket,
+                                state,
+                                super::ClientScope::Project(project_a()),
+                                ProjectionSpliceVersion::from_query(&mode),
+                            )
+                        })
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for mode in ["text", "1", "2", "2"] {
+            let (mut socket, _) =
+                tokio_tungstenite::connect_async(format!("ws://{address}/{mode}"))
+                    .await
+                    .unwrap();
+            socket
+                .send(WireMessage::text(r#"{"kind":"frontend_ready"}"#))
+                .await
+                .unwrap();
+            let client_id = loop {
+                // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while waiting for the socket's frontend_ready event.
+                let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("frontend_ready dispatch deadline")
+                    .expect("transport closed before frontend_ready");
+                if let super::TransportEvent::BrowserFrontend { client_id, .. } = event {
+                    break client_id;
+                }
+            };
+            for seq in [1, 2] {
+                for (kind, channel) in [
+                    (PreparedActiveWorkKind::Full, 1),
+                    (PreparedActiveWorkKind::Patch, 2),
+                ] {
+                    let event_kind = kind.event_kind();
+                    let content = "日次🫧".repeat(1024);
+                    let frame = |time| {
+                        format!(
+                            r#"{{"kind":"{event_kind}","time":{time},"projection":"{content}"}}"#
+                        )
+                    };
+                    let next = frame(seq);
+                    clients.dispatch_prepared_active_work(
+                        kind,
+                        Arc::from(next.as_str()),
+                        super::DispatchTarget::Client(client_id.clone()),
+                    );
+                    // test-hygiene: allow-wall-clock-deadline A real frame bounds the transport contract.
+                    let received = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    if mode != "text" && seq == 2 {
+                        let WireMessage::Binary(bytes) = received else {
+                            panic!("expected splice frame");
+                        };
+                        assert_eq!(bytes[4], channel);
+                        assert_eq!(&bytes[5..13], &1_u64.to_le_bytes());
+                        assert_eq!(&bytes[13..21], &2_u64.to_le_bytes());
+                        assert_eq!(projection_splice::replay(&frame(1), &bytes), next);
+                    } else {
+                        let WireMessage::Text(text) = received else {
+                            panic!("expected the original projection text for channel {channel}, sequence {seq}");
+                        };
+                        assert_eq!(text.as_str(), next.as_str());
+                    }
+                }
+
+                let roster = |revision| BackendEvent::AgentRoster {
+                    request_id: Some(format!("roster-{revision}")),
+                    roster: crate::AgentRosterView {
+                        tuning_choices: None,
+                        project_key: project_a().to_string(),
+                        revision,
+                        revision_decimal: revision.to_string(),
+                        members: Vec::new(),
+                        capacity: 0,
+                        total_enabled: 0,
+                        recommended_capacity: None,
+                        past_contributors: vec![crate::AgentPastContributorView {
+                            session_id: "test-session".into(),
+                            name: "日本語🫧".repeat(64),
+                            kind: "implementation".into(),
+                            issue_numbers: vec![42],
+                            first_posted_at: None,
+                            last_posted_at: None,
+                            post_count: Some(0),
+                        }],
+                        past_complete: true,
+                        by_session: Default::default(),
+                        error: None,
+                    },
+                };
+                let event = roster(seq);
+                let raw = serde_json::to_string(&event).unwrap();
+                clients.dispatch(vec![super::OutboundEvent::reply(&client_id, event)]);
+                // test-hygiene: allow-wall-clock-deadline A real roster frame establishes progress.
+                let received = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                if mode == "2" && seq == 2 {
+                    let WireMessage::Binary(bytes) = received else {
+                        panic!("expected a v2 roster splice");
+                    };
+                    assert_eq!(bytes[4], 3);
+                    assert_eq!(&bytes[5..13], &1_u64.to_le_bytes());
+                    assert_eq!(&bytes[13..21], &2_u64.to_le_bytes());
+                    let base = serde_json::to_string(&roster(1)).unwrap();
+                    assert_eq!(projection_splice::replay(&base, &bytes), raw);
+                } else {
+                    let WireMessage::Text(text) = received else {
+                        panic!("expected the original roster JSON for this capability/sequence");
+                    };
+                    assert_eq!(text.as_str(), raw);
+                }
+
+                let usage = BackendEvent::ProviderUsage {
+                    accounts: Vec::new(),
+                    sessions: Vec::new(),
+                    consumption: Vec::new(),
+                    providers: Vec::new(),
+                };
+                let raw_usage = serde_json::to_string(&usage).unwrap();
+                clients.dispatch(vec![super::OutboundEvent::reply(&client_id, usage)]);
+                // test-hygiene: allow-wall-clock-deadline Provider usage stays text at both levels.
+                let received = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(received, WireMessage::Text(text) if text.as_str() == raw_usage));
+            }
+            socket.close(None).await.unwrap();
+        }
+        server.abort();
+    }
+
     fn project_a() -> ProjectKey {
         ProjectKey::parse("0123456789abcdef").unwrap()
     }
@@ -3580,8 +3994,9 @@ mod tests {
         );
         let grant = issuer.issue(project.path(), "transport-session").unwrap();
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let clients = ClientHub::default();
         let state = TransportState::new(
-            ClientHub::default(),
+            clients.clone(),
             registry,
             "test-host".into(),
             std::sync::Arc::new(move |event| {
@@ -3617,10 +4032,11 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
         assert!(matches!(
+            // test-hygiene: allow-wall-clock-deadline Bound delivery of the actual authenticated HTTP request; channel receipt establishes progress.
             tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
                 .await
                 .unwrap(),
-            Some(TransportEvent::RuntimeHook(_))
+            Some(TransportEvent::AuthenticatedRuntimeHook { .. })
         ));
         let text = std::fs::read_to_string(hook_log.path()).unwrap();
         let records: Vec<serde_json::Value> = text
@@ -3653,13 +4069,16 @@ mod tests {
             "Authorization",
             format!("Bearer {}", grant.token).parse().unwrap(),
         );
-        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(request.clone())
+            .await
+            .unwrap();
         socket
             .send(WireMessage::Text(r#"{"kind":"frontend_ready"}"#.into()))
             .await
             .unwrap();
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; receipt of the frontend-ready event decides the verdict.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, received.recv())
                 .await
                 .unwrap(),
             Some(TransportEvent::AgentFrontend {
@@ -3667,7 +4086,132 @@ mod tests {
                 ..
             })
         ));
-        socket.close(None).await.unwrap();
+        let fixture_deadline = std::time::Duration::from_secs(5);
+        let pane_id = "test-tab::own";
+        let workspace = serde_json::json!({
+            "kind": "workspace_state",
+            "workspace": {
+                "app_version": "test",
+                "active_tab_id": "test-tab",
+                "recent_projects": [],
+                "tabs": [{
+                    "id": "test-tab",
+                    "project_root": project.path(),
+                    "workspace": { "windows": [{ "id": pane_id }] }
+                }]
+            }
+        });
+        assert!(!clients
+            .first_agent_queue_for_test()
+            .unwrap()
+            .enqueue_workspace_for_test(workspace.to_string().into()));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while workspace receipt establishes progress.
+        let workspace_reply = tokio::time::timeout(fixture_deadline, socket.next())
+            .await
+            .expect("pane workspace reply deadline")
+            .expect("transport closed before pane workspace")
+            .unwrap();
+        let workspace_reply: serde_json::Value =
+            serde_json::from_str(workspace_reply.to_text().unwrap()).unwrap();
+        assert_eq!(workspace_reply["kind"], "workspace_state");
+        assert!(!clients
+            .first_agent_queue_for_test()
+            .unwrap()
+            .enqueue(&prepare_outbound(&BackendEvent::PaneSyncComplete {
+                empty_window_ids: vec![pane_id.into()],
+                busy_window_ids: vec![],
+                unavailable_window_ids: vec![],
+                failed_window_ids: vec![],
+            })));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while waiting for the completion frame.
+        let completion = tokio::time::timeout(fixture_deadline, socket.next())
+            .await
+            .expect("pane sync completion deadline")
+            .expect("transport closed before pane sync completion")
+            .unwrap();
+        let completion: serde_json::Value =
+            serde_json::from_str(completion.to_text().unwrap()).unwrap();
+        assert_eq!(completion["kind"], "pane_sync_complete");
+        assert_eq!(completion["empty_window_ids"], serde_json::json!([pane_id]));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+
+        socket
+            .send(WireMessage::Text(
+                serde_json::json!({
+                    "kind": "close_window",
+                    "id": pane_id,
+                    "request_id": "stalled-close"
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while the queued request establishes progress.
+        let close_event = tokio::time::timeout(fixture_deadline, received.recv())
+            .await
+            .expect("pane close dispatch deadline");
+        let Some(TransportEvent::AgentFrontend {
+            request:
+                crate::agent_capability::AgentFrontendRequest::CloseWindow {
+                    responder: Some(stalled_owner),
+                    ..
+                },
+            ..
+        }) = close_event
+        else {
+            panic!("the correlated pane close must reach the Owner queue");
+        };
+        // Hold the responder without accepting the close, as a stalled Owner would.
+        // The transport is responsible for ending the wait with a failure reply.
+        // test-hygiene: allow-wall-clock-deadline Exercise the production WebSocket acceptance timeout.
+        let reply = tokio::time::timeout(fixture_deadline, socket.next())
+            .await
+            .expect("pane close reply deadline")
+            .expect("transport closed without a pane close result")
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply["kind"], "pane_close_result");
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["window_id"], pane_id);
+        assert_eq!(reply["reason"], "pane_close_acceptance_timeout");
+        assert!(!stalled_owner.refuse(pane_id.into(), "late result".into()));
+
+        let (mut reader, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        reader
+            .send(WireMessage::Text(r#"{"kind":"frontend_ready"}"#.into()))
+            .await
+            .unwrap();
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while dispatch establishes the timer start.
+        let read_event = tokio::time::timeout(fixture_deadline, received.recv())
+            .await
+            .expect("stalled pane sync dispatch deadline");
+        let Some(TransportEvent::AgentFrontend {
+            client_id: reader_id,
+            request: crate::agent_capability::AgentFrontendRequest::Ready,
+            ..
+        }) = read_event
+        else {
+            panic!("expected pane sync dispatch");
+        };
+        assert!(clients.scope(&reader_id).is_some());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O after advancing the transport timer.
+        let reply = tokio::time::timeout(fixture_deadline, reader.next())
+            .await
+            .expect("stalled pane sync must receive a transport response")
+            .expect("transport must send a close frame")
+            .unwrap();
+        let WireMessage::Close(Some(frame)) = reply else {
+            panic!("expected a pane sync timeout close frame, got {reply:?}");
+        };
+        assert_eq!(u16::from(frame.code), 1013);
+        assert_eq!(frame.reason, "pane_sync_timeout");
+        assert!(clients.scope(&reader_id).is_none());
         server.abort();
     }
     #[test]
@@ -4190,9 +4734,11 @@ mod tests {
         assert!(matches!(
             scope.filter_inbound(FrontendEvent::AgentIssueMonitorScanNow {
                 expected_project_scope: "scope-123".to_string(),
+                launch_now: Some(42),
             }),
             Some(AgentFrontendRequest::IssueMonitorScanNow {
                 expected_project_scope,
+                launch_now: Some(42),
             }) if expected_project_scope == "scope-123"
         ));
         assert!(scope
@@ -4458,6 +5004,7 @@ mod tests {
         BackendEvent::AttachmentProgress {
             id: pane.to_string(),
             operation_id: operation_id.to_string(),
+            expected_target: None,
             phase,
             file_index: Some(0),
             file_count: 1,
@@ -4476,6 +5023,7 @@ mod tests {
                 DrainStep::Message {
                     payload,
                     repair_panes,
+                    ..
                 } => {
                     payloads.push(payload);
                     repairs.extend(repair_panes);
@@ -4528,6 +5076,11 @@ mod tests {
                 state: crate::WindowProcessStatus::Stopped,
             },
             BackendEvent::IssueMonitorInbox { items: Vec::new() },
+            BackendEvent::BoardEntries {
+                id: "board".into(),
+                entries: Vec::new(),
+                has_more_before: false,
+            },
             BackendEvent::IssueMonitorStatus {
                 status: Box::new(
                     crate::IssueMonitorState::new(crate::IssueMonitorConfig::default())
@@ -4563,7 +5116,11 @@ mod tests {
         // these new kinds directly so eager encoding cannot pass with zero.
         for queue in [&first, &second] {
             let state = queue.state.lock().unwrap();
-            for kind in ["issue_monitor_inbox", "issue_monitor_status"] {
+            for kind in [
+                "issue_monitor_inbox",
+                "issue_monitor_status",
+                "board_entries",
+            ] {
                 let queued = state
                     .entries
                     .iter()
@@ -4576,7 +5133,7 @@ mod tests {
             }
         }
 
-        for (queue, encodings) in [(first, 3), (second, 0)] {
+        for (queue, encodings) in [(first, 4), (second, 0)] {
             let expected = expected.clone();
             std::thread::spawn(move || {
                 DEFERRED_SERIALIZATIONS.with(|count| count.set(0));
@@ -4633,11 +5190,57 @@ mod tests {
     }
 
     #[test]
+    fn terminal_queue_keeps_source_project_with_the_materialized_payload() {
+        let hub = ClientHub::default();
+        let project = project_a();
+        let queue = hub.register_scoped("client".into(), ClientScope::Project(project.clone()));
+
+        let output = terminal_output("pane", "QQ==");
+        let snapshot = terminal_snapshot("pane", "QUJD");
+        let preview = |id: &str, text: &str| BackendEvent::TerminalPreview {
+            id: id.into(),
+            text: text.into(),
+        };
+        let expected = [
+            (&output, Some(&project)),
+            (&snapshot, Some(&project)),
+            (&preview("pane", "retained"), Some(&project)),
+            (&preview("other-pane", "replacement"), None),
+        ];
+
+        DEFERRED_SERIALIZATIONS.with(|count| count.set(0));
+        hub.dispatch(vec![
+            OutboundEvent::project(project.clone(), output.clone()),
+            OutboundEvent::project(project.clone(), snapshot.clone()),
+            OutboundEvent::project(project.clone(), preview("pane", "retained")),
+            OutboundEvent::project(project.clone(), preview("other-pane", "original")),
+            OutboundEvent::reply("client", preview("other-pane", "replacement")),
+        ]);
+        assert_eq!(DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get), 0);
+
+        for (event, project) in expected {
+            let Some(DrainStep::Message {
+                payload,
+                source_project,
+                ..
+            }) = queue.try_next()
+            else {
+                panic!("expected a terminal event");
+            };
+            assert_eq!(payload, serde_json::to_string(event).unwrap());
+            assert_eq!(source_project.as_deref(), project);
+        }
+        assert!(queue.try_next().is_none());
+        assert_eq!(DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
     fn prepared_active_work_enqueue_reuses_the_background_payload_allocation() {
         let queue = ClientQueue::default();
         let payload: Arc<str> = Arc::from("x".repeat(4 * 1024 * 1024));
         let prepared = PreparedOutbound {
             payload: SharedOutboundPayload::Serialized(payload.clone()),
+            source_project: None,
             kind: "active_work_projection",
             coalesce_key: None,
             repair_pane_id: None,
@@ -4872,6 +5475,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let event = BackendEvent::IssueMonitorToast {
+            host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
             level: "error".into(),
@@ -5067,6 +5671,41 @@ mod tests {
         assert!(
             payloads[0].contains("project_index_status"),
             "replacement keeps the original queue position"
+        );
+    }
+
+    // Issue #5561: every inbox broadcast carries every Issue body. A client
+    // that stops draining must hold only the newest inbox, not one per scan.
+    #[test]
+    fn client_queue_keeps_only_the_latest_issue_monitor_inbox() {
+        let queue = ClientQueue::default();
+        let mut latest = None;
+        for _ in 0..3 {
+            let prepared = prepare_owned_outbound(OutboundEvent::project(
+                project_a(),
+                BackendEvent::IssueMonitorInbox { items: Vec::new() },
+            ));
+            latest = Some(prepared.payload.clone());
+            queue.enqueue(&prepared);
+        }
+
+        let state = queue.state.lock().unwrap();
+        let inboxes: Vec<_> = state
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "issue_monitor_inbox")
+            .collect();
+        assert_eq!(inboxes.len(), 1, "queued inboxes must not accumulate");
+        let (
+            SharedOutboundPayload::Deferred(queued),
+            Some(SharedOutboundPayload::Deferred(latest)),
+        ) = (&inboxes[0].payload, latest.as_ref())
+        else {
+            panic!("inbox encoding must stay deferred");
+        };
+        assert!(
+            Arc::ptr_eq(queued, latest),
+            "the queued inbox is the newest one"
         );
     }
 
@@ -5842,11 +6481,10 @@ mod tests {
             })]);
         });
 
-        let dispatch_paused = dispatch_paused_rx.recv_timeout(Duration::from_secs(5));
-        if dispatch_paused.is_err() {
-            let _ = release_dispatch_tx.send(());
-        }
-        dispatch_paused.expect("dispatch should pause after releasing the client registry lock");
+        gwt_core::test_support::recv_event(
+            &dispatch_paused_rx,
+            "dispatch pausing after it released the client registry lock",
+        );
 
         let register_hub = hub.clone();
         let (register_done_tx, register_done_rx) = std::sync::mpsc::sync_channel(1);
@@ -5857,10 +6495,13 @@ mod tests {
                 .expect("report concurrent registration");
         });
 
-        let registered = register_done_rx.recv_timeout(Duration::from_secs(5));
+        // Dispatch is still paused here: a registration that needs the lock it
+        // holds never reports, and the hang guard ends the test.
+        let _intruder_rx = gwt_core::test_support::recv_event(
+            &register_done_rx,
+            "registration completing while dispatch enqueue work is paused",
+        );
         let _ = release_dispatch_tx.send(());
-        let _intruder_rx =
-            registered.expect("register must complete while dispatch enqueue work is paused");
         register_handle.join().expect("register thread joins");
         dispatch_handle.join().expect("dispatch thread joins");
     }
@@ -5899,7 +6540,11 @@ mod tests {
             for (queue, count) in queues.iter().zip(expected) {
                 assert_eq!(drain_all(queue).0.len(), count);
             }
-            hub.dispatch_prepared_active_work(Arc::from("{}"), target);
+            hub.dispatch_prepared_active_work(
+                PreparedActiveWorkKind::Full,
+                Arc::from("{}"),
+                target,
+            );
             for (queue, count) in queues.iter().zip(expected) {
                 assert_eq!(drain_all(queue).0.len(), count);
             }
@@ -5909,5 +6554,30 @@ mod tests {
         assert_eq!(hub.scope("a"), None);
         hub.register("a".into());
         assert_eq!(hub.scope("a"), Some(ClientScope::Hub));
+    }
+}
+
+#[cfg(test)]
+mod tuning_parse_tests {
+    use super::*;
+    #[test]
+    fn malformed_tuning_correlates_only_the_authenticated_browser_project() {
+        let key = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+        let scope = ClientSessionScope::Browser(ClientScope::Project(key.clone()));
+        let request = serde_json::json!({"kind":"agent_roster","project_key":key.as_str(),"request_id":"tune-1",
+            "action":{"kind":"set_tuning","member_id":"member","model":null,"expected_core_revision":"token","authority":"forged"}});
+        assert!(decode_frontend_event(&request.to_string()).is_err());
+        let event = rejected_tuning_parse(&scope, &request.to_string()).unwrap();
+        assert!(
+            matches!(event, BackendEvent::AgentRosterError { project_key, request_id: Some(id), .. } if project_key == key.as_str() && id == "tune-1")
+        );
+        assert!(rejected_tuning_parse(
+            &ClientSessionScope::Browser(ClientScope::Hub),
+            &request.to_string()
+        )
+        .is_none());
+        let mut foreign = request;
+        foreign["project_key"] = serde_json::json!("fedcba9876543210");
+        assert!(rejected_tuning_parse(&scope, &foreign.to_string()).is_none());
     }
 }

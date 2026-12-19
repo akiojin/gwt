@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::{config::BareProjectConfig, GwtError, Result};
 
 pub mod git_health;
@@ -303,7 +304,7 @@ fn clone_project_as_nested_bare_inner(
     BareProjectConfig {
         bare_repo_name: format!("{}.git", target.repo_name),
         remote_url: Some(url.to_string()),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: UtcTimestamp::now().to_rfc3339(),
         migrated_from: None,
     }
     .save(&target.workspace_home)?;
@@ -761,8 +762,22 @@ mod tests {
 
     #[test]
     fn clone_repo_fails_with_missing_local_repository() {
-        let _lock = gwt_core::test_support::env_lock().lock().unwrap();
-        let _protocol = gwt_core::test_support::ScopedEnvVar::set("GIT_ALLOW_PROTOCOL", "file");
+        if std::env::var("GIT_ALLOW_PROTOCOL").as_deref() != Ok("file") {
+            let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "repository::tests::clone_repo_fails_with_missing_local_repository",
+                ])
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .output()
+                .expect("run isolated local clone fixture");
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated local clone fixture failed: {output:?}"
+            );
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("clone-target");
         let missing = tmp.path().join("missing.git");

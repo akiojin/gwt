@@ -353,7 +353,7 @@ fn real_e5_all_scopes_build_and_search() {
             harness.project.join(format!("docs/{name}.md")),
             format!("# {topic}\n\nDocumentation about {topic}.\n"),
         );
-        for (offset, labels) in [(100, json!(["bug"])), (200, json!(["gwt-spec"]))] {
+        for (offset, labels) in [(100, json!(["bug"])), (200, json!([]))] {
             let number = offset + index;
             let cache = harness
                 .home
@@ -366,7 +366,15 @@ fn real_e5_all_scopes_build_and_search() {
                     "state": "OPEN", "updated_at": "2026-10-15T00:00:00Z"})
                 .to_string(),
             );
-            write(cache.join("body.md"), format!("# {topic}\n\n{topic}\n"));
+            let header = if offset == 200 {
+                format!("<!-- gwt-spec id={number} version=1 -->\n")
+            } else {
+                String::new()
+            };
+            write(
+                cache.join("body.md"),
+                format!("{header}# {topic}\n\n{topic}\n"),
+            );
             if offset == 200 {
                 write(
                     cache.join("sections/spec.md"),
@@ -518,12 +526,11 @@ fn real_e5_all_scopes_build_and_search() {
     }
     // Drive the same broker → background runner action as the GUI drain, after a
     // real pm.report.post. This keeps the fixture isolated from resident PM/GUI work.
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    // The rebuild runner receives the pinned home and these pins from the executor.
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     let _home = ScopedGwtHome::set(&harness.home);
-    let _env_home = ScopedEnvVar::set("HOME", &harness.home);
-    let _env_profile = ScopedEnvVar::set("USERPROFILE", &harness.home);
-    let _hf = ScopedEnvVar::set("HF_HOME", &harness.hf_home);
-    let _real_model = ScopedEnvVar::set("GWT_INDEX_FAKE_EMBEDDING", "0");
+    let _hf = ScopedEnvOverride::set("HF_HOME", &harness.hf_home);
+    let _real_model = ScopedEnvOverride::set("GWT_INDEX_FAKE_EMBEDDING", "0");
     // Reuse the prepared interpreter's packages in a disposable runtime venv.
     // Only this fixture HOME receives the versioned checkout runner and policy.
     let package_paths = gwt_core::process::hidden_command(&harness.python)
@@ -531,7 +538,8 @@ fn real_e5_all_scopes_build_and_search() {
         .output().unwrap();
     assert!(package_paths.status.success());
     let package_paths: Vec<PathBuf> = serde_json::from_slice(&package_paths.stdout).unwrap();
-    let _packages = ScopedEnvVar::set("PYTHONPATH", std::env::join_paths(package_paths).unwrap());
+    let _packages =
+        ScopedEnvOverride::set("PYTHONPATH", std::env::join_paths(package_paths).unwrap());
     let runtime_python = gwt_core::runtime::project_index_python_path();
     let runtime_venv = runtime_python.parent().unwrap().parent().unwrap();
     let venv = gwt_core::process::hidden_command(&harness.python)
@@ -975,4 +983,144 @@ fn real_e5_runner_stays_within_resource_ceilings() {
         violations.is_empty(),
         "resource ceilings exceeded: {violations:#?}"
     );
+}
+
+/// SPEC #3820 AC-4 (inventory P08): the production search route, driven through
+/// `gwtd search` with real E5, stays inside its #3700 budget.
+///
+/// `perf.summary` judges it, so the budget stays in `crates/gwt/src/perf` and a
+/// route that stops recording fails as well. The index venv comes from the
+/// caller's `~/.gwt/runtime/venvs`; everything else lives in a temporary HOME.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn real_e5_search_route_stays_within_its_budget() {
+    const SEARCHES: usize = 20;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let project = tmp.path().join("project");
+    let runtime = home.join(".gwt/runtime");
+    let venvs = dirs::home_dir().unwrap().join(".gwt/runtime/venvs");
+    assert!(venvs.is_dir(), "provision the index venv at {venvs:?}");
+    fs::create_dir_all(&runtime).unwrap();
+    std::os::unix::fs::symlink(&venvs, runtime.join("venvs")).unwrap();
+    fs::create_dir_all(project.join("src")).unwrap();
+    for (index, topic) in [
+        "filesystem watcher debounce",
+        "sourdough bread baking recipe",
+        "distant galaxy astronomy telescope",
+    ]
+    .iter()
+    .enumerate()
+    {
+        fs::write(
+            project.join(format!("src/topic_{index}.rs")),
+            format!("//! {topic}\npub fn topic_{index}() {{}}\n"),
+        )
+        .unwrap();
+    }
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/search-route-budget.git",
+        ],
+    ] {
+        assert!(gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(&project)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let gwtd = |operation: &str, params: serde_json::Value| -> serde_json::Value {
+        use std::io::Write;
+        let mut command = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"));
+        // An agent session's GWT_* variables would point gwtd at that session.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GWT_") {
+                command.env_remove(name);
+            }
+        }
+        let mut child = command
+            .current_dir(&project)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("HF_HOME", huggingface_cache())
+            .env("GWT_INDEX_FAKE_EMBEDDING", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn gwtd");
+        let request = json!({"schema_version": 1, "operation": operation, "params": params});
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "{operation}: {error}; stderr={}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    };
+
+    let built = gwtd("index.rebuild", json!({"scope": "files"}));
+    assert_eq!(built["ok"], true, "{built}");
+    // gwtd only appends to a perf log the GUI has established (Issue #4145).
+    fs::create_dir_all(home.join(".gwt/logs/perf")).unwrap();
+
+    let mut workers = Vec::new();
+    for index in 0..SEARCHES {
+        let search = || {
+            gwtd(
+                "search",
+                json!({"query": "filesystem watcher debounce", "scopes": ["files"]}),
+            )
+        };
+        let mut result = search();
+        // A cold model load may outlive one attempt; the worker it started stays.
+        for _ in 0..3 {
+            if result["data"]["retryable"] != true {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+            result = search();
+        }
+        assert_eq!(result["ok"], true, "search {index}: {result}");
+        assert_eq!(
+            result["data"]["results"][0]["target"]["path"], "src/topic_0.rs",
+            "search {index}: {result}"
+        );
+        if workers.is_empty() {
+            // The resident worker holds the model; release it before HOME goes.
+            for entry in fs::read_dir(runtime.join("search-workers")).unwrap() {
+                let endpoint: serde_json::Value = serde_json::from_slice(
+                    &fs::read(entry.unwrap().path().join("endpoint.json")).unwrap(),
+                )
+                .unwrap();
+                workers.push(HarnessWorker::new(
+                    u32::try_from(endpoint["pid"].as_u64().unwrap()).unwrap(),
+                ));
+            }
+        }
+    }
+
+    let summary = gwtd("perf.summary", json!({"target": "route:search"}));
+    let route = summary["data"]["targets"]
+        .as_array()
+        .and_then(|targets| {
+            targets
+                .iter()
+                .find(|target| target["target"] == "route:search")
+        })
+        .unwrap_or_else(|| panic!("route:search was not recorded: {summary}"));
+    println!("search route budget report: {route:#}");
+    assert!(
+        route["count"].as_u64().unwrap() >= SEARCHES as u64,
+        "{route}"
+    );
+    assert!(route["budget"].as_f64().unwrap() > 0.0, "{route}");
+    assert_eq!(route["over_budget"], false, "{route}");
 }

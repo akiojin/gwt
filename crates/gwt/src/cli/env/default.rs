@@ -271,6 +271,9 @@ impl CliEnv for DefaultCliEnv {
     fn repo_path(&self) -> &std::path::Path {
         &self.repo_path
     }
+    fn github_writer(&self) -> Option<crate::session_launch::GithubWriter> {
+        crate::session_launch::current_github_writer(self.repo_path())
+    }
     fn stdout(&mut self) -> &mut dyn io::Write {
         &mut self.stdout
     }
@@ -356,7 +359,7 @@ impl CliEnv for DefaultCliEnv {
         // guard. Legacy callers without an execution still need passing,
         // integrity-checked evidence, not just a SHA saved by a failed run.
         if crate::cli::execution_state::load(&self.repo_path)?.is_none() {
-            let session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+            let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
             let evidence =
                 crate::cli::verification_record::evaluate_evidence(&self.repo_path, &session, None);
             if evidence != crate::cli::verification_record::EvidenceStatus::Fresh {
@@ -460,7 +463,7 @@ impl CliEnv for DefaultCliEnv {
         );
         if !outcome.is_success() {
             return Err(io::Error::other(format!(
-                "external fork auto-merge failed: {outcome:?}; inspect remote state before retrying. If this scoped route is unavailable, human merge required: repository automation may exclude external forks"
+                "auto-merge failed: {outcome:?}; inspect remote state before retrying. If this scoped route is unavailable, human merge required: repository automation may exclude external forks or fail to start"
             )));
         }
         match pr_status::fetch_pr_auto_merge_remote_state_in_repository(&self.repo_path, &repository, number) {
@@ -940,14 +943,13 @@ mod runtime_factory_tests {
     #[test]
     fn issue_4979_failed_unmanaged_verification_cannot_supply_a_ready_head() {
         use crate::cli::verification_record as verification;
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "failed-head-session");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "failed-head-session");
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(&repo);
@@ -965,7 +967,7 @@ mod runtime_factory_tests {
                 generated_outputs: Vec::new(),
                 quarantines: Vec::new(),
                 worktree_fingerprint: String::new(),
-                created_at: chrono::Utc::now(),
+                created_at: gwt_core::timestamp::UtcTimestamp::now(),
                 content_hash: String::new(),
             }),
         )
@@ -989,19 +991,21 @@ mod runtime_factory_tests {
     }
     #[test]
     fn runtime_factory_override_cli_rejects_partial_and_reaches_loopback() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar};
         use std::io::{Read, Write};
 
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only-token");
+        let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only-token");
+        // test-hygiene: allow-process-env #4072 reqwest reads the proxy bypass list from the process environment
         let _no_proxy = ScopedEnvVar::set("NO_PROXY", "127.0.0.1,localhost");
+        // test-hygiene: allow-process-env #4072 reqwest reads the proxy bypass list from the process environment
         let _no_proxy_lower = ScopedEnvVar::set("no_proxy", "127.0.0.1,localhost");
-        let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-        let _rest = ScopedEnvVar::unset("GWT_OWNER_GITHUB_REST_BASE");
-        let _graphql = ScopedEnvVar::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
-        let _owner_token = ScopedEnvVar::unset("GWT_OWNER_GITHUB_TOKEN");
+        let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+        let _rest = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_REST_BASE");
+        let _graphql = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
+        let _owner_token = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_TOKEN");
         let repo = tempfile::tempdir().expect("repo");
         let env = DefaultCliEnv::new("fixture", "repo", repo.path().to_path_buf());
         // Check construction first: the old factory must fail this assertion
@@ -1013,9 +1017,10 @@ mod runtime_factory_tests {
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let _rest = ScopedEnvVar::set("GWT_OWNER_GITHUB_REST_BASE", &base);
-        let _graphql = ScopedEnvVar::set("GWT_OWNER_GITHUB_GRAPHQL_URL", format!("{base}/graphql"));
-        let _owner_token = ScopedEnvVar::set("GWT_OWNER_GITHUB_TOKEN", "loopback-token");
+        let _rest = ScopedEnvOverride::set("GWT_OWNER_GITHUB_REST_BASE", &base);
+        let _graphql =
+            ScopedEnvOverride::set("GWT_OWNER_GITHUB_GRAPHQL_URL", format!("{base}/graphql"));
+        let _owner_token = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TOKEN", "loopback-token");
         if !cfg!(debug_assertions) {
             assert!(matches!(
                 (env.client_factory)("fixture", "repo"),

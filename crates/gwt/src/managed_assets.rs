@@ -155,7 +155,10 @@ pub fn process_stable_codex_config_path_with(
             home.join(".codex")
         }
     };
-    Some(gwt_core::paths::normalize_windows_child_process_path(&codex_home).join("config.toml"))
+    Some(gwt_config::home::test_isolated_config_path(
+        gwt_core::paths::normalize_windows_child_process_path(&codex_home).join("config.toml"),
+        Path::new(".codex/config.toml"),
+    ))
 }
 
 /// Resolve the shared Host Codex config for one managed worktree.
@@ -247,8 +250,8 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 ) -> io::Result<T> {
     let Some(config_path) = process_stable_codex_config_path_for_worktree_with(
         worktree,
-        std::env::var_os("CODEX_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
     ) else {
         return cleanup();
     };
@@ -273,8 +276,8 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 /// Relative process homes keep their existing user-owned lifecycle.
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {
     let Some(config_path) = process_stable_codex_config_path_with(
-        std::env::var_os("CODEX_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
     ) else {
         return Ok(0);
     };
@@ -398,7 +401,7 @@ fn materialize_pm_project_policy(
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::other("PM worktree has no project store"))?
-        .join("project-state/pm.json");
+        .join("project-state/agents.json");
     let prefs = crate::pm_registry::load_pm_prefs(&prefs_path)?;
     let mut policy = String::new();
     for relative in prefs.settings.project_policy_files {
@@ -1517,37 +1520,8 @@ fn copy_pm_managed_asset_symlink(
     ))
 }
 
-#[cfg(windows)]
 fn reject_pm_managed_asset_indirection(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    if metadata.file_type().is_symlink()
-        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "indirect node is not allowed in PM managed asset transaction: {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn reject_pm_managed_asset_indirection(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    if metadata.file_type().is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "symlink is not allowed in PM managed asset transaction: {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
+    gwt_skills::asset_io::reject_indirection(path, metadata)
 }
 
 /// What one managed-asset materialization committed to disk that a caller
@@ -1929,7 +1903,7 @@ pub fn managed_hook_bin() -> io::Result<String> {
     if let Some(hook_bin) = gwt_skills::settings_local::hook_bin_override() {
         return Ok(hook_bin);
     }
-    if let Some(hook_bin) = std::env::var_os("GWT_HOOK_BIN")
+    if let Some(hook_bin) = gwt_core::env::var_os("GWT_HOOK_BIN")
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string_lossy().into_owned())
     {
@@ -1952,7 +1926,7 @@ pub fn resolve_public_gwt_bin_path() -> io::Result<PathBuf> {
         .map_err(|error| io::Error::other(format!("current_exe: {error}")))?;
     Ok(resolve_public_gwt_bin_with_lookup(
         &current_exe,
-        |command| which::which(command).ok(),
+        crate::cli::gwtd_resolver::hook_binary_on_path,
     ))
 }
 
@@ -2078,6 +2052,8 @@ fn same_path(left: &Path, right: &Path) -> bool {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use gwt_core::test_support::ScopedEnvOverride;
+
     use super::{
         is_bunx_temp_executable, is_named_gwt_binary, is_named_gwtd_binary,
         is_worktree_local_build_binary, normalized_path_segments,
@@ -2144,7 +2120,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         std::fs::write(
             &prefs,
             r#"{"settings":{"project_policy_files":["AGENTS.md"]}}"#,
@@ -2758,12 +2734,9 @@ mod tests {
 
     #[test]
     fn shared_codex_hook_collection_uses_the_process_home() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let codex_home = dir.path().join("shared-codex");
-        let _codex_home = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
         let worktree = tempfile::tempdir().unwrap();
         gwt_skills::generate_codex_hooks(worktree.path()).unwrap();
         let config = codex_home.join("config.toml");
@@ -2819,17 +2792,13 @@ mod tests {
 
     #[test]
     fn cleanup_ignores_a_process_codex_home_inside_the_removed_worktree() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let worktree = dir.path().join("worktree");
         let nested_codex_home = worktree.join(".codex");
         std::fs::create_dir_all(&nested_codex_home).expect("create nested Codex home");
         std::fs::write(nested_codex_home.join("config.toml"), "projects = [\n")
             .expect("write malformed nested config");
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &nested_codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &nested_codex_home);
 
         super::cleanup_worktree_with_codex_project_trust(&worktree, || {
             std::fs::remove_dir_all(&worktree)
@@ -2842,9 +2811,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cleanup_detects_an_uncreated_nested_codex_home_through_a_symlink_alias() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let real_parent = dir.path().join("real");
         let worktree = real_parent.join("worktree");
@@ -2852,8 +2818,7 @@ mod tests {
         let alias_parent = dir.path().join("alias");
         std::os::unix::fs::symlink(&real_parent, &alias_parent).expect("create parent alias");
         let aliased_codex_home = alias_parent.join("worktree/.codex");
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &aliased_codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &aliased_codex_home);
 
         super::cleanup_worktree_with_codex_project_trust(&worktree, || {
             if worktree.join(".codex").exists() {
@@ -3184,6 +3149,7 @@ mod tests {
         let env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // test-hygiene: allow-process-env #4072 asserts a thread-local hook pin ignores another thread's process env
         let ambient = ScopedEnvVar::unset("GWT_HOOK_BIN");
         let (ready_tx, ready_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -3200,6 +3166,7 @@ mod tests {
 
         let selected = ready_rx.recv().expect("materialization selected its pin");
         let explicit_pin = "gwt-3839-explicit-pin";
+        // test-hygiene: allow-process-env #4072 asserts a thread-local hook pin ignores another thread's process env
         let competing = ScopedEnvVar::set("GWT_HOOK_BIN", explicit_pin);
         release_tx.send(()).expect("release materialization");
         let result = worker.join();

@@ -250,6 +250,7 @@ fn legacy_holder_can_still_be_observed_and_released() {
         // writer back to a plain `fs::write`.
         let deadline = Instant::now() + Duration::from_secs(10);
         while !release_path.exists() && Instant::now() < deadline {
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(10));
         }
         let reason = std::fs::read_to_string(release_path).unwrap();
@@ -415,7 +416,9 @@ fn refresh_fixture_reservation(
     reservation: &mut gwt_core::index_coordinator::HeavyReservation,
     arrival: (u64, u64),
 ) {
-    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let now = gwt_core::timestamp::UtcTimestamp::now()
+        .timestamp_millis()
+        .max(0) as u64;
     assert!(
         now < reservation.expires_at_ms,
         "a fixture waiter must still be alive before renewal"

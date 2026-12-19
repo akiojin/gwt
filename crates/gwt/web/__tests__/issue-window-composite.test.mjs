@@ -38,7 +38,7 @@ function knowledgeEntry(number, overrides = {}) {
     number,
     title: `Issue ${number}`,
     state: "open",
-    labels: ["gwt-spec"],
+    labels: ["design"],
     is_spec: true,
     monitor_state: null,
     queue_position: null,

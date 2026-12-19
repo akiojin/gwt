@@ -18,8 +18,8 @@ use gwt_core::{
         runtime::{reconcile_repo, PythonRunnerSpawner, ReconcileOptions, RunnerSpawner},
     },
     index_coordinator::{
-        HeavyHolderContext, IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
-        INDEX_HEAVY_LEASE_TTL,
+        HeavyHolderContext, HeavyWaitCause, IndexCoordinator, JobAdmission, JobOutcome,
+        JobPriority, TargetKey, INDEX_HEAVY_LEASE_TTL,
     },
     repo_hash::RepoHash,
     worktree_hash::compute_worktree_hash,
@@ -284,7 +284,7 @@ pub struct ScopeHealthView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_residue_detected: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_repair_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_repair_at: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
 impl ScopeHealthView {
@@ -387,7 +387,7 @@ pub struct ProjectIndexStatusView {
     pub state: ProjectIndexStatusState,
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub repair_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub repair_started_at: Option<gwt_core::timestamp::UtcTimestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<RebuildProgress>,
     #[serde(skip_serializing_if = "ProjectIndexScopes::is_empty", default)]
@@ -480,8 +480,7 @@ pub fn parse_scope_health(payload: &serde_json::Value) -> Option<ScopeHealthView
     let last_repair_at = obj
         .get("last_repair_at")
         .and_then(serde_json::Value::as_str)
-        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-        .map(|dt| dt.with_timezone(&chrono::Utc));
+        .and_then(|raw| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(raw).ok());
     Some(ScopeHealthView {
         healthy,
         repair_required,
@@ -659,7 +658,7 @@ pub const GWT_INDEX_TEST_FIXTURE_ENV: &str = "GWT_INDEX_TEST_FIXTURE";
 /// surface as a synthetic `Error` status so the GUI / orchestrator path
 /// behaves the same as a real runner failure.
 fn test_fixture_status_path() -> Option<String> {
-    let path = std::env::var(GWT_INDEX_TEST_FIXTURE_ENV).ok()?;
+    let path = gwt_core::env::var(GWT_INDEX_TEST_FIXTURE_ENV).ok()?;
     if path.trim().is_empty() {
         return None;
     }
@@ -765,7 +764,7 @@ struct ProbeInputSelection {
 const DEFAULT_ALL_WORKTREE_STATUS_BATCH_LIMIT: usize = 32;
 
 fn all_worktree_status_batch_limit() -> usize {
-    std::env::var("GWT_INDEX_STATUS_WORKTREE_BATCH_LIMIT")
+    gwt_core::env::var("GWT_INDEX_STATUS_WORKTREE_BATCH_LIMIT")
         .ok()
         .and_then(|raw| raw.parse::<usize>().ok())
         .filter(|limit| *limit > 0)
@@ -1082,6 +1081,11 @@ pub trait IndexRebuildSpawner: Send + 'static {
 pub type IndexRebuildRunnerFn =
     dyn Fn(&Path, IndexRebuildScope, Option<&str>) -> Result<(), String> + Send + Sync;
 
+/// Perf-log operation the index build phases are recorded under (Issue
+/// #8112 AC-1): `<scope>.total` for one rebuild request end to end, and
+/// `<scope>.heavy_wait[.<cause>]` for each lease wait inside it.
+const INDEX_REBUILD_PERF_OPERATION: &str = "index.rebuild";
+
 /// How long a caller waits for job admission metadata operations.
 const INDEX_JOB_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a job owner waits for the host-wide heavy lease. Rebuilds queue
@@ -1181,9 +1185,35 @@ fn run_coordinated_index_job_with_coordinator<T>(
                     } else {
                         INDEX_HEAVY_LEASE_TTL
                     };
-                    let mut heavy = guard
-                        .acquire_heavy_with_ttl(heavy_timeout, lease_ttl)
-                        .map_err(|err| format!("index heavy lease failed: {err}"))?;
+                    // Issue #8112 AC-1: the lease wait of this build round,
+                    // and the same wait under the holder that caused it.
+                    let wait_started = Instant::now();
+                    let acquired = guard.acquire_heavy_with_ttl(heavy_timeout, lease_ttl);
+                    let waited = wait_started.elapsed();
+                    let waited_behind = match &acquired {
+                        Ok(heavy) => heavy.waited_behind(),
+                        Err(_) => Some(
+                            coordinator
+                                .heavy_lease_status()
+                                .ok()
+                                .and_then(|status| status.wait_cause())
+                                .unwrap_or(HeavyWaitCause::Other),
+                        ),
+                    };
+                    crate::perf::record_operation_phase(
+                        INDEX_REBUILD_PERF_OPERATION,
+                        &format!("{scope_label}.heavy_wait"),
+                        waited,
+                    );
+                    if let Some(cause) = waited_behind {
+                        crate::perf::record_operation_phase(
+                            INDEX_REBUILD_PERF_OPERATION,
+                            &format!("{scope_label}.heavy_wait.{}", cause.as_str()),
+                            waited,
+                        );
+                    }
+                    let mut heavy =
+                        acquired.map_err(|err| format!("index heavy lease failed: {err}"))?;
                     if let Some(context) = holder_context {
                         heavy.record_runner_context(
                             &context.project_root,
@@ -1315,6 +1345,9 @@ fn run_rebuild_runner_observing_deadline(
     ))
     .current_dir(&context.project_root)
     .forward_output(false);
+    options
+        .envs
+        .extend(crate::cli::index::runtime::runner_home_env());
     let run_id = deadline.filter(|_| qos == "background").map(|deadline| {
         let remaining = deadline.saturating_duration_since(gwt_core::operation_deadline::now());
         let soft_millis = remaining
@@ -1441,6 +1474,7 @@ fn run_rebuild_runner_for_target(
             let args = crate::cli::index::runtime::rebuild_runner_fixture_args().unwrap_or(args);
             return gwt_core::process::hidden_command(&context.python)
                 .args(&args)
+                .envs(crate::cli::index::runtime::runner_home_env())
                 .current_dir(&context.project_root)
                 .output()
                 .map(RebuildRunnerOutput::Canonical)
@@ -1551,7 +1585,7 @@ pub fn rebuild_index_target(
         "GWT_INDEX_TEST_REBUILD_FAILURE",
     ]
     .iter()
-    .any(|key| std::env::var_os(key).as_deref() == Some(OsStr::new("1")))
+    .any(|key| gwt_core::env::var_os(key).as_deref() == Some(OsStr::new("1")))
     {
         // Keep the deadline fixture away from the user's shared project-index
         // runtime. The local runner seam launches this test binary only.
@@ -1571,6 +1605,7 @@ pub fn rebuild_index_target(
     let coordinator_worktree = action
         .needs_worktree_hash
         .then(|| ctx.worktree_hash.clone());
+    let request_started = Instant::now();
     let qos = match priority {
         JobPriority::Background => "background",
         JobPriority::ManualRebuild | JobPriority::InteractiveSearch => "interactive",
@@ -1636,7 +1671,14 @@ pub fn rebuild_index_target(
             );
             Ok(BuildStep::Done(()))
         },
-    )?;
+    );
+    // A failed or coalesced request waited too, so it is recorded as well.
+    crate::perf::record_operation_phase(
+        INDEX_REBUILD_PERF_OPERATION,
+        &format!("{}.total", action.label),
+        request_started.elapsed(),
+    );
+    let run = run?;
     if let CoordinatedRun::Coalesced = run {
         tracing::info!(
             target: "gwt::index",
@@ -1846,7 +1888,7 @@ where
         return None;
     }
     let total = targets.len() as u32;
-    let started_at = chrono::Utc::now();
+    let started_at = gwt_core::timestamp::UtcTimestamp::now();
     let initial_scopes = initial_status.scopes.clone();
     let initial_worktrees = initial_status.worktrees.clone();
 
@@ -2107,7 +2149,11 @@ fn repo_scope_source_paths(scope: RefreshScope, root: &Path, repo_hash: &RepoHas
             for name in ["works.json", "work_items.json"] {
                 let projection = state.join(name);
                 if projection.is_file() {
-                    return vec![projection];
+                    // Issue #8121: a host appends Work updates beside it.
+                    let overlay = gwt_core::workspace_projection::workspace_work_items_overlay_path(
+                        &projection,
+                    );
+                    return vec![projection, overlay];
                 }
             }
             vec![
@@ -2890,15 +2936,15 @@ fn run_project_index_git_probe(
     gwt_core::operation_deadline::ensure_remaining("project index git probe")?;
 
     #[cfg(test)]
-    let (program, args) = if std::env::var_os("GWT_INDEX_TEST_GIT_SPAWN_FAILURE").as_deref()
+    let (program, args) = if gwt_core::env::var_os("GWT_INDEX_TEST_GIT_SPAWN_FAILURE").as_deref()
         == Some(OsStr::new("1"))
     {
         (
             OsString::from("gwt-definitely-missing-git-fixture"),
             Vec::new(),
         )
-    } else if std::env::var_os("GWT_INDEX_TEST_GIT_HANG").as_deref() == Some(OsStr::new("1")) {
-        if let Some(delay_ms) = std::env::var("GWT_INDEX_TEST_GIT_PRESPAWN_MS")
+    } else if gwt_core::env::var_os("GWT_INDEX_TEST_GIT_HANG").as_deref() == Some(OsStr::new("1")) {
+        if let Some(delay_ms) = gwt_core::env::var("GWT_INDEX_TEST_GIT_PRESPAWN_MS")
             .ok()
             .and_then(|raw| raw.parse::<u64>().ok())
         {
@@ -3199,7 +3245,7 @@ mod tests {
 
     #[test]
     fn background_issue_runner_backstop_marks_its_owned_interruption() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3212,9 +3258,9 @@ mod tests {
             .join(repo_hash.as_str())
             .join("issues/repair.json");
         let ready = temp.path().join("ready");
-        let _hang = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
-        let _ready = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_MARKER", ready.as_os_str());
-        let _repair = ScopedEnvVar::set("GWT_INDEX_TEST_REPAIR_PATH", repair.as_os_str());
+        let _hang = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_HANG", "1");
+        let _ready = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_MARKER", ready.as_os_str());
+        let _repair = ScopedEnvOverride::set("GWT_INDEX_TEST_REPAIR_PATH", repair.as_os_str());
         let context = crate::cli::index::runtime::IndexContext {
             project_root: temp.path().to_path_buf(),
             repo_hash,
@@ -3456,8 +3502,56 @@ mod tests {
             return;
         }
         println!("fixture stdout");
+        println!(
+            "fixture home={:?} userprofile={:?}",
+            std::env::var_os("HOME"),
+            std::env::var_os("USERPROFILE")
+        );
         eprintln!("fixture stderr");
         std::process::exit(7);
+    }
+
+    /// SPEC #4072: the runner derives `~/.gwt` from HOME / USERPROFILE, so a
+    /// rebuild started under a pinned home has to hand that home to the child.
+    #[test]
+    fn rebuild_runner_receives_the_callers_pinned_home() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        let _home = ScopedGwtHome::set(&home);
+        let _failure = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_FAILURE", "1");
+        let context = crate::cli::index::runtime::IndexContext {
+            project_root: temp.path().to_path_buf(),
+            repo_hash: gwt_core::repo_hash::compute_repo_hash(
+                "https://github.com/example/pinned-home.git",
+            ),
+            worktree_hash: "wt-pinned-home".to_string(),
+            python: std::env::current_exe().expect("fixture binary"),
+            runner: PathBuf::from("--ignored"),
+        };
+        let expected = format!(
+            "fixture home={:?} userprofile={:?}",
+            Some(home.as_os_str()),
+            Some(home.as_os_str())
+        );
+        // Deadline-observing, file-index v2 and canonical CLI spawn paths.
+        for (scope, qos, deadline) in [
+            (IndexRebuildScope::Issues, "background", true),
+            (IndexRebuildScope::Files, "interactive", false),
+            (IndexRebuildScope::Specs, "interactive", false),
+        ] {
+            let _deadline = deadline.then(|| {
+                gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                    // test-hygiene: allow-wall-clock-deadline The deadline only selects the deadline-observing spawn path; the fixture exits at once.
+                    Instant::now() + gwt_core::deadline_budget::HANG_GUARD,
+                )
+            });
+            let output =
+                run_rebuild_runner_for_target(&context, rebuild_action_for_scope(scope), qos)
+                    .expect("fixture runner starts");
+            let stdout = String::from_utf8_lossy(output.stdout());
+            assert!(stdout.contains(&expected), "{scope:?} {qos}: {stdout}");
+        }
     }
 
     #[test]
@@ -3492,7 +3586,7 @@ mod tests {
 
     #[test]
     fn no_deadline_manual_rebuild_uses_canonical_cli_runner() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3500,7 +3594,7 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo directory");
         init_git_repo_with_origin(&repo);
-        let _failure = ScopedEnvVar::set("GWT_INDEX_TEST_REBUILD_FAILURE", "1");
+        let _failure = ScopedEnvOverride::set("GWT_INDEX_TEST_REBUILD_FAILURE", "1");
         crate::cli::index::runtime::reset_legacy_rebuild_runner_calls();
 
         let error = manual_rebuild_runner(&repo, IndexRebuildScope::Issues, None)
@@ -3516,31 +3610,6 @@ mod tests {
             error.starts_with("runner exit=") && error.contains("7") && error.contains(" detail="),
             "legacy ExitStatus formatting changed: {error}"
         );
-    }
-
-    struct FixtureEnvGuard {
-        previous: Option<String>,
-    }
-
-    impl FixtureEnvGuard {
-        fn set(path: &Path) -> Self {
-            let previous = std::env::var(GWT_INDEX_TEST_FIXTURE_ENV).ok();
-            unsafe {
-                std::env::set_var(GWT_INDEX_TEST_FIXTURE_ENV, path);
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for FixtureEnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.previous.take() {
-                    Some(value) => std::env::set_var(GWT_INDEX_TEST_FIXTURE_ENV, value),
-                    None => std::env::remove_var(GWT_INDEX_TEST_FIXTURE_ENV),
-                }
-            }
-        }
     }
 
     #[test]
@@ -3705,7 +3774,7 @@ mod tests {
         let _env_guard = GWT_INDEX_TEST_FIXTURE_ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _fixture = gwt_core::test_support::ScopedEnvVar::unset("GWT_INDEX_TEST_FIXTURE");
+        let _fixture = gwt_core::test_support::ScopedEnvOverride::unset("GWT_INDEX_TEST_FIXTURE");
         let temp = tempfile::tempdir().expect("tempdir");
         let (bare, develop) = make_bare_workspace_with_origin(&temp.path().join("ws"));
         let feature = temp.path().join("ws").join("feature");
@@ -3904,7 +3973,10 @@ mod tests {
             // Known checkout roots must use their existing git metadata rather
             // than launching Git twice for every warmed search.
             let _git_unavailable = path.join(".git").exists().then(|| {
-                gwt_core::test_support::ScopedEnvVar::set("GWT_INDEX_TEST_GIT_SPAWN_FAILURE", "1")
+                gwt_core::test_support::ScopedEnvOverride::set(
+                    "GWT_INDEX_TEST_GIT_SPAWN_FAILURE",
+                    "1",
+                )
             });
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 Instant::now() + Duration::from_secs(10),
@@ -3975,11 +4047,8 @@ mod tests {
 
     #[test]
     fn project_index_status_view_emits_repair_progress_when_present() {
-        let started = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-            chrono::NaiveDateTime::parse_from_str("2026-05-07T01:23:45", "%Y-%m-%dT%H:%M:%S")
-                .expect("parse fixed timestamp"),
-            chrono::Utc,
-        );
+        let started = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-05-07T01:23:45Z")
+            .expect("parse fixed timestamp");
         let view = ProjectIndexStatusView {
             state: ProjectIndexStatusState::Repairing,
             detail: "rebuilding 1/4: issues".to_string(),
@@ -4373,7 +4442,10 @@ mod tests {
             ProjectIndexStatusState::RepairRequired,
             "fixture-driven repair_required",
         );
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
         let view = aggregate_project_index_status_for_path(temp.path());
 
         assert_eq!(view.state, ProjectIndexStatusState::RepairRequired);
@@ -4392,7 +4464,10 @@ mod tests {
             ProjectIndexStatusState::RepairRequired,
             "fixture-driven repair_required",
         );
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
 
         let view = project_index_status_for_path(temp.path());
 
@@ -4419,7 +4494,10 @@ mod tests {
             ProjectIndexStatusState::RepairRequired,
             "fixture-driven repair_required",
         );
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
 
         let broker = RefreshBroker::open(temp.path().join("broker"), Duration::from_secs(30))
             .expect("open refresh broker");
@@ -4738,7 +4816,7 @@ mod tests {
         let meta_path = issue_dir.join("meta.json");
         std::fs::write(
             &meta_path,
-            r#"{"title":"Legacy SPEC","state":"open","labels":["gwt-spec"],"generation":"initial"}"#,
+            r#"{"title":"Legacy SPEC","state":"open","labels":["design"],"generation":"initial"}"#,
         )
         .unwrap();
         let body = format!("{}original ending", "x".repeat(2000));
@@ -4754,7 +4832,7 @@ mod tests {
             .clone();
         std::fs::write(
             &meta_path,
-            r#"{"title":"Legacy SPEC","state":"open","labels":["gwt-spec"],"generation":"refreshed transport"}"#,
+            r#"{"title":"Legacy SPEC","state":"open","labels":["design"],"generation":"refreshed transport"}"#,
         )
         .unwrap();
         std::fs::write(cache_root.join("refresh-meta.json"), "{\"refreshed\":2}").unwrap();
@@ -4890,7 +4968,10 @@ mod tests {
         let fixture_path = temp.path().join("status.json");
         std::fs::write(&fixture_path, "{ this is not json }").expect("write fixture");
 
-        let _fixture_env = FixtureEnvGuard::set(&fixture_path);
+        let _fixture_env = gwt_core::test_support::ScopedEnvOverride::set(
+            GWT_INDEX_TEST_FIXTURE_ENV,
+            fixture_path.as_os_str(),
+        );
         let view = aggregate_project_index_status_for_path(temp.path());
 
         assert_eq!(view.state, ProjectIndexStatusState::Error);
@@ -4941,14 +5022,14 @@ mod tests {
 
     #[test]
     fn aggregated_status_cache_recomputes_after_ttl_expires() {
-        let cache = AggregatedStatusCache::new(Duration::from_millis(0));
+        // An entry is fresh only while `elapsed < ttl`, which no elapsed time
+        // satisfies for a zero ttl: the entry is expired the moment it lands.
+        let cache = AggregatedStatusCache::new(Duration::ZERO);
         let temp = tempfile::tempdir().expect("tempdir");
 
         let _initial = cache.get_or_compute(temp.path(), |_| {
             ProjectIndexStatusView::new(ProjectIndexStatusState::Ready, "initial")
         });
-        // Sleep 1ms to ensure elapsed > ttl=0 in all environments.
-        std::thread::sleep(Duration::from_millis(1));
         let next = cache.get_or_compute(temp.path(), |_| {
             ProjectIndexStatusView::new(ProjectIndexStatusState::Ready, "next")
         });
@@ -5163,6 +5244,41 @@ mod tests {
         assert!(events[1].detail.contains("synthetic failure"));
     }
 
+    /// Issue #8121: every Issues-window reload chains this refresh. While the
+    /// marker is inside its TTL no sync runs, so the corpus must not be scanned.
+    #[test]
+    fn fresh_knowledge_refresh_reads_only_the_marker() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        let repo_hash = detect_repo_hash(&repo).expect("repo hash");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
+        std::fs::create_dir_all(cache_root.join("7")).unwrap();
+        std::fs::write(
+            cache_root.join("refresh-meta.json"),
+            serde_json::json!({
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(), "ttl_minutes": 15,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        crate::issue_cache::take_issue_source_fingerprint_scans();
+        let refreshed = crate::knowledge_bridge::refresh_knowledge_bridge_cache(&repo, false)
+            .expect("fresh refresh");
+        assert!(!refreshed, "a fresh marker runs no sync");
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            0,
+            "a fresh marker requires no complete Issue payload scan"
+        );
+    }
+
     #[test]
     fn fresh_issue_claim_uses_canonical_revision_without_full_payload_scans() {
         let _lock = crate::env_test_lock()
@@ -5203,7 +5319,7 @@ mod tests {
         std::fs::write(
             cache_root.join("refresh-meta.json"),
             serde_json::json!({
-                "last_full_refresh": chrono::Utc::now().to_rfc3339(), "ttl_minutes": 15,
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(), "ttl_minutes": 15,
             })
             .to_string(),
         )
@@ -5266,7 +5382,7 @@ mod tests {
             issues_dir.join("meta.json"),
             serde_json::json!({
                 "schema_version": 1,
-                "last_full_refresh": chrono::Utc::now().to_rfc3339(),
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 "ttl_minutes": 15,
                 "source_cache_fingerprint": "stale",
                 "source_document_count": 1,
@@ -5550,6 +5666,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(20);
             while guard.waiter_count().expect("waiter count") == 0 {
                 assert!(Instant::now() < deadline, "joiner never registered");
+                // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the registered joiner decides.
                 std::thread::sleep(Duration::from_millis(10));
             }
             guard.complete(JobOutcome::Completed).expect("complete");
@@ -5558,6 +5675,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !started.exists() {
             assert!(Instant::now() < deadline, "owner never started");
+            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the start marker decides.
             std::thread::sleep(Duration::from_millis(10));
         }
         let run = run_coordinated_index_job_with_coordinator::<()>(

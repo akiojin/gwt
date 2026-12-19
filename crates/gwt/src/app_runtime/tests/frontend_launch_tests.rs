@@ -285,6 +285,73 @@ fn agent_launch_success_dispatches_launch_complete_before_project_index_status()
 }
 
 #[test]
+fn add_agent_submit_keeps_the_live_linked_holder() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, recorded, owner, source, holder_window) =
+        actual_manual_holder_fixture(temp.path());
+    let context = runtime.test_context();
+    let ready = runtime.take_launch_wizard(&context).unwrap();
+    let branch = &source.session.as_ref().unwrap().branch;
+    runtime.open_active_work_launch_wizard(&context, "client", branch, Some(42));
+    runtime.launch_wizard_for_mut(&context).unwrap().wizard = ready.wizard;
+    runtime.handle_launch_wizard_action(&context, LaunchWizardAction::Submit);
+    assert!(runtime
+        .launch_wizard_for(&context)
+        .unwrap()
+        .wizard
+        .holder_decision
+        .is_none());
+    let (_, _, request) = take_manual_materialization(&recorded);
+    assert!(
+        matches!(request, gwt::LaunchWizardLaunchRequest::Agent(config)
+        if matches!(config.execution_intent, gwt_agent::ExecutionLaunchIntent::Automatic))
+    );
+    assert!(runtime.active_agent_sessions.contains_key(&holder_window));
+    drop(runtime);
+    owner_fixture_block_on(Arc::try_unwrap(owner).ok().unwrap().shutdown());
+}
+
+#[test]
+fn add_agent_owner_creates_a_second_session_for_the_same_tool_and_worktree() {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&root);
+    seed_owner_fixture_roster(&root, 8);
+    configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
+    let owner = owner_fixture_block_on(
+        gwt::project_runtime::test_support::ProjectOwnerHarness::start(&root),
+    )
+    .unwrap();
+    let mut config = pane_control_tests::control_launch_config(&root, 42);
+    config.linked_issue_number = None;
+    let first = pane_control_tests::control_owner_launch(&owner, "first", config.clone());
+    let launch = |name: &str, metadata: OwnerLaunchMetadata| {
+        let id = owner.pane_id(name);
+        owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
+            tab_id: id.split_once("::").unwrap().0.into(),
+            id,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(metadata),
+            cols: 80,
+            rows: 24,
+        }))
+        .unwrap()
+    };
+    assert_eq!(launch("automatic", Default::default())["id"], first.id);
+    let mut request = serde_json::to_value(OwnerLaunchMetadata::default()).unwrap();
+    request["explicit_alongside"] = true.into();
+    let second = launch("second", serde_json::from_value(request).unwrap());
+    assert_eq!(second["id"], owner.pane_id("second"));
+    assert_ne!(second["session_id"], first.session.as_ref().unwrap().id);
+    assert!(owner_fixture_block_on(owner.probe(&first.id, first.incarnation)).is_ok());
+    owner_fixture_block_on(owner.shutdown());
+}
+
+#[test]
 fn manual_launch_live_local_holder_requires_typed_decision_before_materialization() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
@@ -1675,8 +1742,7 @@ fn manual_launch_completed_and_blocked_use_typed_successor_routes_without_holder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempdir().expect("home tempdir");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+    let _home = ScopedGwtHome::set(home.path());
     for (suffix, settlement, expected_kind) in [
         (
             "completed",
@@ -1832,8 +1898,7 @@ fn manual_launch_replays_existing_prepared_owner_successor_after_response_loss()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1874,7 +1939,7 @@ fn manual_launch_replays_existing_prepared_owner_successor_after_response_loss()
         session_binding_id: "manual-existing-prepared-binding".to_string(),
         initial_session_id: "manual-existing-prepared-candidate".to_string(),
         entrypoint: "$gwt-execute #3547".to_string(),
-        requested_at: Utc::now(),
+        requested_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     gwt::cli::execution_state::prepare_exact_manual_launch_successor(
         &repo,
@@ -2104,13 +2169,13 @@ fn manual_update_check_coalesces_and_publishes_without_staging() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _api = ScopedEnvVar::set("GWT_UPDATE_API_BASE_URL", "http://127.0.0.1:1");
+    let _api = ScopedEnvOverride::set("GWT_UPDATE_API_BASE_URL", "http://127.0.0.1:1");
     let cache = gwt_core::paths::gwt_update_cache_path();
     fs::create_dir_all(cache.parent().unwrap()).unwrap();
     fs::write(
         &cache,
         serde_json::to_vec(&serde_json::json!({
-            "checked_at": chrono::Utc::now(), "latest_version": "999.0.0",
+            "checked_at": gwt_core::timestamp::UtcTimestamp::now(), "latest_version": "999.0.0",
             "release_url": "https://example.invalid/cached-release"
         }))
         .unwrap(),
@@ -2140,7 +2205,7 @@ fn manual_update_check_coalesces_and_publishes_without_staging() {
         latest: "99.0.0".into(),
         release_url: "https://github.com/akiojin/gwt/releases/tag/v99.0.0".into(),
         asset_url: Some("https://example.invalid/gwt.dmg".into()),
-        checked_at: chrono::Utc::now(),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     let failure = gwt_core::update::UpdateApplyResult {
         outcome: gwt_core::update::UpdateApplyOutcome::Failure,
@@ -2148,8 +2213,9 @@ fn manual_update_check_coalesces_and_publishes_without_staging() {
         to_version: "9.150.0".into(),
         observed_version: "9.149.0".into(),
         attempt: 1,
-        recorded_at: chrono::Utc::now().to_rfc3339(),
+        recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         message: Some("version mismatch".into()),
+        notify_on_gui_startup: false,
     };
     let completed = runtime.complete_manual_update_check(state.clone(), Some(failure.clone()));
     assert!(!runtime.update_check_in_flight);
@@ -2221,7 +2287,7 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
         &gwt::IssueMonitorPrefs {
             update_drain: Some(gwt::IssueMonitorUpdateDrain {
                 version: "99.0.0".into(),
-                since: chrono::Utc::now().to_rfc3339(),
+                since: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 reason: gwt::IssueMonitorUpdateDrainReason::Auto,
                 automatic: None,
                 blocking: Vec::new(),
@@ -2240,9 +2306,10 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
         version: "99.0.0".into(),
         asset_url: "https://example.invalid/gwt.tar.gz".into(),
         payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
-        downloaded_at: chrono::Utc::now().to_rfc3339(),
+        downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     };
     gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
     let replacement = gwt_core::update::UpdateState::Available {
@@ -2250,7 +2317,7 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
         latest: "100.0.0".into(),
         release_url: "https://example.invalid/release".into(),
         asset_url: Some(manifest.asset_url.clone()),
-        checked_at: chrono::Utc::now(),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     let mut old = replacement.clone();
     if let gwt_core::update::UpdateState::Available { latest, .. } = &mut old {
@@ -2333,9 +2400,10 @@ fn manual_update_check_preserves_pending_release_when_cleanup_fails() {
         version: "99.0.0".into(),
         asset_url: "https://example.invalid/gwt.tar.gz".into(),
         payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
-        downloaded_at: chrono::Utc::now().to_rfc3339(),
+        downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: None,
     };
     gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
     let old = gwt_core::update::UpdateState::Available {
@@ -2343,7 +2411,7 @@ fn manual_update_check_preserves_pending_release_when_cleanup_fails() {
         latest: "99.0.0".into(),
         release_url: "https://example.invalid/release".into(),
         asset_url: Some(manifest.asset_url.clone()),
-        checked_at: chrono::Utc::now(),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     runtime.pending_update = Some(old.clone());
     let mut replacement = old.clone();
@@ -2421,7 +2489,7 @@ fn app_runtime_apply_update_uses_pending_available_update_state() {
         latest: "9.20.2".to_string(),
         release_url: "https://example.invalid/releases/v9.20.2".to_string(),
         asset_url: Some("https://example.invalid/gwt-macos-arm64.dmg".to_string()),
-        checked_at: chrono::Utc::now(),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
 
     let outbound =
@@ -2464,7 +2532,7 @@ fn app_runtime_apply_update_without_applicable_pending_update_reports_error() {
         latest: "9.20.2".to_string(),
         release_url: "https://example.invalid/releases/v9.20.2".to_string(),
         asset_url: None,
-        checked_at: chrono::Utc::now(),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
 
     let outbound =
@@ -3015,8 +3083,7 @@ fn app_runtime_open_agent_kanban_launch_wizard_records_launch_target() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -3081,8 +3148,7 @@ fn app_runtime_spawn_agent_window_in_agent_kanban_places_new_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3137,8 +3203,7 @@ fn app_runtime_spawn_agent_window_in_agent_kanban_falls_back_to_canvas_when_boar
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3187,8 +3252,7 @@ fn app_runtime_issue_monitor_launch_places_agent_window_in_issue_preview() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3245,8 +3309,7 @@ fn app_runtime_issue_monitor_launch_falls_back_to_canvas_without_issue_window() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3288,8 +3351,7 @@ fn app_runtime_manual_launch_keeps_canvas_placement_with_issue_window_open() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3342,6 +3404,7 @@ fn app_runtime_manual_launch_keeps_canvas_placement_with_issue_window_open() {
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
             },
         )
         .expect("manual launch with feedback");
@@ -3371,8 +3434,7 @@ fn app_runtime_issue_monitor_tracks_launched_window_id_for_issue_preview() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3448,7 +3510,7 @@ fn owner_launch_failure_does_not_reconstruct_the_failed_delivery() {
         WindowProcessStatus::Starting,
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    let now = Utc::now().to_rfc3339();
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let mut monitor = test_monitor_with_prefs(
         gwt::IssueMonitorConfig {
             enabled: true,

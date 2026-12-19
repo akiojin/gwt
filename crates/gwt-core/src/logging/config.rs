@@ -127,7 +127,7 @@ impl LoggingConfig {
     /// 2. `config_file_level` from `config.toml`
     /// 3. `default_level`
     pub fn initial_filter_directive(&self) -> String {
-        if let Ok(raw) = std::env::var("RUST_LOG") {
+        if let Ok(raw) = crate::env::var("RUST_LOG") {
             if !raw.trim().is_empty() {
                 return raw;
             }
@@ -141,13 +141,8 @@ impl LoggingConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    // Serialize all tests that mutate RUST_LOG so they do not stomp on
-    // each other. `cargo test` runs tests in parallel by default.
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
+    use crate::test_support::ScopedEnvOverride;
 
     #[test]
     fn ordering_debug_less_than_error() {
@@ -191,44 +186,22 @@ mod tests {
 
     #[test]
     fn initial_filter_directive_prefers_rust_log_env() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let original = std::env::var("RUST_LOG").ok();
-        std::env::set_var("RUST_LOG", "gwt=trace");
+        let _rust_log = ScopedEnvOverride::set("RUST_LOG", "gwt=trace");
         let cfg = LoggingConfig::new("/tmp".into()).with_config_file_level(Some(LogLevel::Warn));
         assert_eq!(cfg.initial_filter_directive(), "gwt=trace");
-        match original {
-            Some(value) => std::env::set_var("RUST_LOG", value),
-            None => std::env::remove_var("RUST_LOG"),
-        }
     }
 
     #[test]
     fn initial_filter_directive_falls_back_to_config_file_level() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let original = std::env::var("RUST_LOG").ok();
-        std::env::remove_var("RUST_LOG");
+        let _rust_log = ScopedEnvOverride::unset("RUST_LOG");
         let cfg = LoggingConfig::new("/tmp".into()).with_config_file_level(Some(LogLevel::Debug));
         assert_eq!(cfg.initial_filter_directive(), "debug");
-        if let Some(value) = original {
-            std::env::set_var("RUST_LOG", value);
-        }
     }
 
     #[test]
     fn initial_filter_directive_uses_default_when_neither_set() {
-        let _lock = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let original = std::env::var("RUST_LOG").ok();
-        std::env::remove_var("RUST_LOG");
+        let _rust_log = ScopedEnvOverride::unset("RUST_LOG");
         let cfg = LoggingConfig::new("/tmp".into());
         assert_eq!(cfg.initial_filter_directive(), "info");
-        if let Some(value) = original {
-            std::env::set_var("RUST_LOG", value);
-        }
     }
 }

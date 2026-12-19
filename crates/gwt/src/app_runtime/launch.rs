@@ -37,7 +37,6 @@ pub(super) use gwt::session_launch::{
     apply_resume_identity_to_session, resume_handle_unavailable_reason,
 };
 
-use super::agent_maintenance;
 use super::{
     active_agent_session_matches_work, combined_window_id, normalize_branch_name,
     ActiveAgentSession, AgentKanbanLaunchTarget, AppRuntime, LaunchFeedbackContext,
@@ -61,6 +60,7 @@ pub(crate) struct PendingLaunchCompletion {
     pub(crate) owner_pane_id: String,
     pub(crate) client_cell: super::RemoteLaunchClientCell,
     pub(crate) cancel_ack: super::RemoteLaunchCancelAck,
+    pub(crate) pm_restart_resume: bool,
     pub(crate) manual_request: Option<super::RemoteOwnerLaunchRequest>,
     pub(crate) manual_wizard: Option<super::LaunchWizardSession>,
 }
@@ -113,6 +113,7 @@ pub(super) use gwt::project_runtime::installation::{
 
 #[derive(Debug, Clone, Default)]
 struct AgentWindowSpawnOptions {
+    explicit_alongside: bool,
     selected_agent_member_id: Option<String>,
     inherited_agent_name: Option<String>,
     workspace_resume_context: Option<WorkspaceResumeContext>,
@@ -358,8 +359,18 @@ impl AppRuntime {
         }
         self.register_window(tab_id, raw_id);
         let window_id = combined_window_id(tab_id, raw_id);
-        if preset.is_agent_terminal() && self.agent_maintenance.busy {
-            let detail = agent_maintenance::AGENT_MAINTENANCE_BUSY.to_string();
+        let agent = self
+            .tab(tab_id)
+            .and_then(|tab| tab.workspace.window(raw_id))
+            .and_then(|window| window.agent_id.clone());
+        if let Some(detail) = preset
+            .is_agent_terminal()
+            .then(|| {
+                self.agent_maintenance_launch_block(agent.as_deref().or(preset.command_name()))
+            })
+            .flatten()
+        {
+            let detail = detail.to_string();
             self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
             self.window_details
                 .insert(window_id.clone(), detail.clone());
@@ -424,6 +435,7 @@ impl AppRuntime {
                     window_id.clone(),
                     generation,
                     Box::new(config),
+                    true,
                 )
             }
             _ => Err(format!("{} cannot be launched directly", preset.title())),
@@ -485,6 +497,30 @@ impl AppRuntime {
                 agent_kanban_target: None,
                 continuation: None,
                 prepared_monitor_admission: None,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Keep the selected member and the explicit Add Agent intent across
+    /// permission checks and the owner boundary.
+    pub(super) fn spawn_requested_agent_window(
+        &mut self,
+        tab_id: &str,
+        config: gwt_agent::LaunchConfig,
+        workspace_resume_context: Option<WorkspaceResumeContext>,
+        launch_feedback_context: Option<LaunchFeedbackContext>,
+        selected_agent_member_id: Option<String>,
+        explicit_alongside: bool,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        self.spawn_agent_window_with_options(
+            tab_id,
+            config,
+            AgentWindowSpawnOptions {
+                selected_agent_member_id,
+                explicit_alongside,
+                workspace_resume_context,
+                launch_feedback_context,
                 ..Default::default()
             },
         )
@@ -658,8 +694,9 @@ impl AppRuntime {
         permission_checked: bool,
     ) -> Result<Vec<OutboundEvent>, String> {
         use gwt::project_runtime::launch_payload::{ManualSuccessorChoice, OwnerLaunchMetadata};
-        if self.agent_maintenance.busy {
-            return Err(agent_maintenance::AGENT_MAINTENANCE_BUSY.to_string());
+        if let Some(message) = self.agent_maintenance_launch_block(Some(config.agent_id.command()))
+        {
+            return Err(message.to_string());
         }
         let context = self
             .project_context(tab_id)
@@ -709,6 +746,7 @@ impl AppRuntime {
             }
         }
         let AgentWindowSpawnOptions {
+            explicit_alongside,
             selected_agent_member_id,
             inherited_agent_name,
             workspace_resume_context,
@@ -735,6 +773,7 @@ impl AppRuntime {
             workspace_resume_context
         };
         let metadata = OwnerLaunchMetadata {
+            explicit_alongside,
             selected_agent_member_id,
             inherited_agent_name: inherited_agent_name.clone(),
             workspace_resume_context: resume_context.clone(),
@@ -745,17 +784,21 @@ impl AppRuntime {
         };
         // Focus and layout are GUI projections. Admission, names, claims,
         // Session creation and the physical launch belong to the owner.
-        if issue_number.is_none() && metadata.manual_successor.is_none() {
-            if let Some(window_id) = self.live_agent_window_for_work(
-                tab_id,
-                config.branch.as_deref(),
-                config.working_dir.as_deref(),
-            ) {
-                return Ok(self.focus_existing_live_work_agent_events(&window_id));
-            }
-        }
+        // Mirror owner reuse before creating a placeholder. Explicit Add
+        // Agent starts a new session, but Board resumes focus the live pane.
         let inflight_key = inflight_launch_key(tab_id, &config);
         if issue_number.is_none() && metadata.manual_successor.is_none() {
+            let alongside = metadata.explicit_alongside
+                && config.session_mode == gwt_agent::SessionMode::Normal;
+            if !is_review && !alongside {
+                if let Some(window_id) = self.live_agent_window_for_work(
+                    tab_id,
+                    config.branch.as_deref(),
+                    config.working_dir.as_deref(),
+                ) {
+                    return Ok(self.focus_existing_live_work_agent_events(&window_id));
+                }
+            }
             if let Some((window_id, _)) = inflight_key
                 .as_deref()
                 .and_then(|key| self.inflight_launches.get(key))
@@ -1024,6 +1067,7 @@ impl AppRuntime {
             vec![OutboundEvent::project(
                 context.project_key,
                 gwt::BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     level: "error".into(),
                     message,
                     issue_number: None,
@@ -1104,6 +1148,7 @@ impl AppRuntime {
                 prepared_manual_launch_claim,
                 issue_monitor_trust_candidate,
                 issue_monitor_launch,
+                pm_restore_prior: None,
             },
             move |event| match event {
                 AgentLaunchEvent::Progress { message } => {
@@ -1125,6 +1170,7 @@ impl AppRuntime {
                 } => event_proxy.send(UserEvent::Dispatch(vec![OutboundEvent::project(
                     project_key.clone(),
                     gwt::protocol::BackendEvent::IssueMonitorToast {
+                        host_notice: false,
                         level,
                         message,
                         issue_number,

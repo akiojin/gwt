@@ -47,9 +47,18 @@ fn every_pull_request_rust_cache_disables_pr_cache_saves() {
                     .unwrap_or_default()
                     .starts_with(RUST_CACHE_ACTION)
                 {
+                    // Only the warm job may publish the complete macOS graph.
+                    let expected = if step["with"]["shared-key"]
+                        .as_str()
+                        .is_some_and(|key| key.starts_with("macos-workspace"))
+                    {
+                        "false"
+                    } else {
+                        "${{ github.ref == 'refs/heads/develop' }}"
+                    };
                     assert_eq!(
                         step["with"]["save-if"].as_str(),
-                        Some("${{ github.ref == 'refs/heads/develop' }}"),
+                        Some(expected),
                         "{} / {name:?} must not save a PR cache",
                         path.display()
                     );
@@ -202,6 +211,44 @@ fn pr_rust_cache_steps_name_their_scope_with_a_shared_key() {
 /// identical key rather than two keys that merely look alike.
 #[test]
 fn every_pr_cache_scope_is_warmed_by_a_matching_job() {
+    let warm = read_workflow(WARM_WORKFLOW);
+    let macos = &warm["jobs"]["warm-macos"];
+    let steps = macos["steps"].as_sequence().unwrap();
+    let cache = steps
+        .iter()
+        .find(|step| step["uses"].as_str() == Some("Swatinem/rust-cache@v2"))
+        .unwrap();
+    // An exact key is immutable, so a change to what the warm job builds has to
+    // rotate it: v2 left the partial Clippy archive behind, v3 adds the
+    // check-mode dependency artifacts (Issue #5170).
+    assert_eq!(
+        cache["with"]["shared-key"].as_str(),
+        Some("macos-workspace-v3")
+    );
+    assert!(cache["with"]["save-if"].is_null());
+    // `Check (macOS)` and `Clippy (macOS)` restored an exact hit and still
+    // re-checked ~355 dependencies (86 s and 67 s), because a test build leaves
+    // no check-mode artifacts. The warm job builds what its consumers run.
+    let cache_id = cache["id"].as_str().expect("the cache step needs an id");
+    let on_miss = format!("steps.{cache_id}.outputs.cache-hit != 'true'");
+    for command in [
+        "cargo test --workspace --all-features --no-run",
+        "cargo check -p gwt-core -p gwt",
+        "cargo check --workspace --all-targets --all-features",
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step["run"].as_str() == Some(command))
+            .unwrap_or_else(|| panic!("warm-macos must run `{command}`"));
+        // This job is the key's only writer and rust-cache never rewrites an
+        // exact hit, so rebuilding on one produced nothing: six consecutive
+        // runs spent 630-1075 s each (2026-12-10).
+        assert_eq!(
+            step["if"].as_str(),
+            Some(on_miss.as_str()),
+            "`{command}` must be skipped when the cache is already complete"
+        );
+    }
     let warmed: BTreeSet<(String, String)> = cache_sites(WARM_WORKFLOW)
         .into_iter()
         .filter(|site| {

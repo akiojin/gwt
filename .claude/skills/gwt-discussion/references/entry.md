@@ -24,8 +24,8 @@ command as `"$GWT_BIN" ...`; if none exists, stop with an actionable
 - An existing SPEC or plan feels incomplete or wrong
 - Mid-implementation work uncovered a gap, inconsistency, or dependency chain
 - The next step is unclear and needs investigation before `gwt-plan-spec` or
-  `gwt-build-spec`
+  `gwt-execute`
 
 Do not use this when the work is already decision-complete and ready for
-planning or implementation. Use `gwt-plan-spec` or `gwt-build-spec` directly in
+planning or implementation. Use `gwt-plan-spec` or `gwt-execute` directly in
 that case.

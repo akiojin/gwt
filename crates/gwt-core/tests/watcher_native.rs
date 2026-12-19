@@ -21,6 +21,7 @@ async fn native_watcher_delivers_fifty_files() {
         .collect();
     let mut observed = HashSet::new();
     while observed.len() < expected.len() {
+        // test-hygiene: allow-wall-clock-deadline Diagnostic budget of an ignored, explicitly run OS probe; never part of a default gate.
         let batch = tokio::time::timeout(Duration::from_secs(30), handle.recv_batch())
             .await
             .expect("native probe did not observe delivery within its diagnostic budget")

@@ -13,6 +13,32 @@ use gwt_core::{
     repo_hash::compute_repo_hash,
 };
 
+#[cfg(unix)]
+// test-hygiene: allow-short-duration Polling interval inside wait_for; the observed condition decides.
+const POLL: Duration = Duration::from_millis(25);
+
+/// Wait for something the detached issue index worker produces.
+///
+/// The observed condition decides the verdict. The worker is a detached
+/// thread with no handle to join, so a worker that never produces it is
+/// stopped by the shared hang guard instead of a per-test time limit.
+#[cfg(unix)]
+#[track_caller]
+fn wait_for<T>(what: &str, mut observe: impl FnMut() -> Option<T>) -> T {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(value) = observe() {
+            return value;
+        }
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed condition decides the verdict.
+            started.elapsed() < gwt_core::deadline_budget::HANG_GUARD,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
 /// A test double that records calls instead of actually spawning the python runner.
 #[derive(Clone, Default)]
 struct RecordingSpawner {
@@ -42,7 +68,7 @@ impl RunnerSpawner for RecordingSpawner {
 fn write_meta(index_root: &std::path::Path, repo_hash: &str, minutes_ago: i64) {
     let dir = index_root.join(repo_hash).join("issues");
     std::fs::create_dir_all(&dir).unwrap();
-    let now = chrono::Utc::now() - chrono::Duration::minutes(minutes_ago);
+    let now = gwt_core::timestamp::UtcTimestamp::now() - time::Duration::minutes(minutes_ago);
     let meta = serde_json::json!({
         "schema_version": 1,
         "last_full_refresh": now.to_rfc3339(),
@@ -289,7 +315,7 @@ fn issue_index_refreshed_since_detects_completed_duplicate() {
     std::fs::create_dir_all(&issues_dir).unwrap();
 
     // No meta yet: nothing was refreshed.
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     assert!(!issue_index_refreshed_since(
         &index_root,
         "abc1234567890def",
@@ -313,7 +339,7 @@ fn issue_index_refreshed_since_detects_completed_duplicate() {
         issue_index_refreshed_since(
             &index_root,
             "abc1234567890def",
-            now - chrono::Duration::minutes(1)
+            now - time::Duration::minutes(1)
         ),
         "a refresh completed after our request must be detected"
     );
@@ -321,7 +347,7 @@ fn issue_index_refreshed_since_detects_completed_duplicate() {
         !issue_index_refreshed_since(
             &index_root,
             "abc1234567890def",
-            now + chrono::Duration::minutes(1)
+            now + time::Duration::minutes(1)
         ),
         "an older refresh must not satisfy a newer request"
     );
@@ -334,7 +360,6 @@ fn issue_index_refreshed_since_detects_completed_duplicate() {
 #[test]
 fn python_runner_spawner_runs_issue_index_through_the_coordinator() {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     let tmp = tempfile::tempdir().unwrap();
     let coordinator_root = tmp.path().join("coordinator");
@@ -367,18 +392,10 @@ fn python_runner_spawner_runs_issue_index_through_the_coordinator() {
 
     // The detached worker acquires the coordinator lease, runs the runner
     // with background QoS, and drains it. Poll for its completion.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let contents = loop {
+    let contents = wait_for("the coordinated issue index runner to run", || {
         let contents = std::fs::read_to_string(&log).unwrap_or_default();
-        if !contents.is_empty() {
-            break contents;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "coordinated issue index runner did not run"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    };
+        (!contents.is_empty()).then_some(contents)
+    });
     assert!(contents.contains("--action index-issues"), "{contents}");
     assert!(contents.contains("--qos background"), "{contents}");
     assert!(contents.contains("cafe0123cafe0123"), "{contents}");
@@ -405,7 +422,6 @@ fn coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run()
         IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
     };
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     let tmp = tempfile::tempdir().unwrap();
     let coordinator_root = tmp.path().join("coordinator");
@@ -440,11 +456,9 @@ fn coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run()
         )
         .expect("spawn detaches");
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !started.exists() {
-        assert!(Instant::now() < deadline, "the fake runner never started");
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_for("the fake runner to start", || {
+        started.exists().then_some(())
+    });
 
     let coordinator = IndexCoordinator::open(&coordinator_root).expect("open coordinator");
     let key = TargetKey::verification("cafe0123cafe0123", "wt-1");
@@ -479,7 +493,6 @@ fn coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run()
 #[test]
 fn python_runner_spawner_survives_runner_failure() {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     let tmp = tempfile::tempdir().unwrap();
     let coordinator_root = tmp.path().join("coordinator");
@@ -508,14 +521,9 @@ fn python_runner_spawner_survives_runner_failure() {
         )
         .expect("spawn detaches");
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "failing runner must still be executed and drained"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_for("the failing runner to be executed", || {
+        marker.exists().then_some(())
+    });
 }
 
 /// A concurrent equivalent refresh coalesces instead of double-spawning
@@ -527,7 +535,6 @@ fn python_runner_spawner_coalesces_into_a_running_issue_job() {
         IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
     };
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     let tmp = tempfile::tempdir().unwrap();
     let coordinator_root = tmp.path().join("coordinator");
@@ -564,32 +571,22 @@ fn python_runner_spawner_coalesces_into_a_running_issue_job() {
         .expect("spawn detaches");
 
     // The worker joins the running job instead of starting a second runner.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while guard.waiter_count().expect("waiter count") == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "detached worker must join the running issue job"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_for("the detached worker to join the running issue job", || {
+        (guard.waiter_count().expect("waiter count") > 0).then_some(())
+    });
     guard.complete(JobOutcome::Completed).expect("complete");
 
     // The joined worker leaves after observing the shared completion...
     let waiters_dir = coordinator.target_waiters_dir(&key);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let live = std::fs::read_dir(&waiters_dir)
-            .map(|entries| entries.count())
-            .unwrap_or(0);
-        if live == 0 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "coalesced worker must deregister after the shared outcome"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_for(
+        "the coalesced worker to deregister after the shared outcome",
+        || {
+            let live = std::fs::read_dir(&waiters_dir)
+                .map(|entries| entries.count())
+                .unwrap_or(0);
+            (live == 0).then_some(())
+        },
+    );
     // ...and never spawned its own runner.
     assert!(
         std::fs::read_to_string(&log).unwrap_or_default().is_empty(),
@@ -603,7 +600,6 @@ fn python_runner_spawner_coalesces_into_a_running_issue_job() {
 #[test]
 fn python_runner_spawner_publishes_failure_when_spawn_is_impossible() {
     use gwt_core::index_coordinator::IndexCoordinator;
-    use std::time::Instant;
 
     let tmp = tempfile::tempdir().unwrap();
     let coordinator_root = tmp.path().join("coordinator");
@@ -627,18 +623,12 @@ fn python_runner_spawner_publishes_failure_when_spawn_is_impossible() {
     let coordinator = IndexCoordinator::open(&coordinator_root).expect("open isolated coordinator");
     let key = gwt_core::index_coordinator::TargetKey::repo_shared("f00d0123f00d0123", "issues");
     let state_path = coordinator.target_state_path(&key);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let raw = std::fs::read_to_string(&state_path).unwrap_or_default();
-        if raw.contains("failed") {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "spawn failure must publish a failed outcome, state: {raw}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_for("the spawn failure to publish a failed outcome", || {
+        std::fs::read_to_string(&state_path)
+            .unwrap_or_default()
+            .contains("failed")
+            .then_some(())
+    });
 }
 
 #[test]
@@ -662,6 +652,6 @@ fn issue_index_refreshed_since_rejects_unparseable_timestamps() {
     assert!(!issue_index_refreshed_since(
         &index_root,
         "baadf00dbaadf00d",
-        chrono::Utc::now()
+        gwt_core::timestamp::UtcTimestamp::now()
     ));
 }

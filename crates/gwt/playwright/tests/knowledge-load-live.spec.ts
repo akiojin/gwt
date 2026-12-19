@@ -173,7 +173,7 @@ test.describe("Issue cache load (live backend, Issue #5543)", () => {
         expect(fixture.pid).toBe(Number(process.env.GWT_PLAYWRIGHT_PID));
         expect(await realpath(fixture.project)).toBe(await realpath(process.env.GWT_PLAYWRIGHT_PROJECT_ROOT!));
         const state = join(CHECK_HOME, ".gwt/projects", fixture.repo_hash, "project-state");
-        expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+        expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
         expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
         const served = (await readFile(join(CHECK_HOME, "url.txt"), "utf8")).trim();
         expect(new URL(BASE).origin).toBe(new URL(served).origin);

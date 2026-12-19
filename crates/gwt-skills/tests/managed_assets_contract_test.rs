@@ -92,16 +92,34 @@ fn distribute_to_worktree_materializes_claude_and_codex_skill_bundles() {
     let dir = tempfile::tempdir().expect("tempdir");
     init_git_repo(dir.path());
 
+    let mut retired_assets = Vec::new();
+    for provider in [".claude", ".codex", ".gwt/hermes"] {
+        for alias in ["gwt-build-spec", "gwt-fix-issue", "gwt-register-spec"] {
+            retired_assets.push(
+                dir.path()
+                    .join(format!("{provider}/skills/{alias}/SKILL.md")),
+            );
+        }
+    }
+    for alias in ["gwt-build-spec", "gwt-fix-issue"] {
+        retired_assets.push(dir.path().join(format!(".claude/commands/{alias}.md")));
+    }
+    for asset in &retired_assets {
+        fs::create_dir_all(asset.parent().unwrap()).unwrap();
+        fs::write(asset, "previously distributed alias").unwrap();
+    }
+
     let report = distribute_to_worktree(dir.path()).expect("distribute bundle");
 
     assert!(report.files_written > 0, "bundle must write files");
-    for skill in [
-        "gwt-execute",
-        "gwt-verify",
-        "gwt-manage-pr",
-        "gwt-build-spec",
-        "gwt-fix-issue",
-    ] {
+    for asset in retired_assets {
+        assert!(
+            !asset.exists(),
+            "retired alias remains at {}",
+            asset.display()
+        );
+    }
+    for skill in ["gwt-execute", "gwt-verify", "gwt-manage-pr"] {
         let relative = format!("skills/{skill}/SKILL.md");
         let claude =
             skill_contract_text(dir.path().join(".claude").join(&relative).parent().unwrap());
@@ -1432,6 +1450,31 @@ fn autonomous_investigation_continues_in_scope_root_cause_fixes() {
         assert!(ownership.contains("generated `gwt-coordination` skill's `references/board.md`"));
         assert!(ownership.contains("In-scope root-cause fixes follow that contract"));
         assert!(ownership.contains("first apply the launch-route authority below"));
+    }
+}
+
+#[test]
+fn build_complete_guidance_names_the_delivered_pr() {
+    // Issue #7338 / #6352: an owner whose head branch has 100+ PRs makes
+    // `build.complete` refuse a spec-only call as a truncated candidate list.
+    let dir = tempfile::tempdir().expect("tempdir");
+    init_git_repo(dir.path());
+    distribute_to_worktree(dir.path()).expect("distribute bundle");
+
+    for provider in [".claude", ".codex"] {
+        let skills = dir.path().join(provider).join("skills");
+        let reference = "gwt-execute/references/lifecycle-recovery.md";
+        let text = fs::read_to_string(skills.join(reference)).expect("lifecycle reference");
+        let line = text
+            .lines()
+            .find(|line| line.contains("`build.complete`") && line.contains("`params.spec"))
+            .unwrap_or_else(|| panic!("{provider}/{reference}: no build.complete step"));
+        let step = &text[text.find(line).unwrap()..];
+        let step = &step[..step.find("\n- ").unwrap_or(step.len())];
+        assert!(
+            step.contains("`params.pr:<number>`"),
+            "{provider}/{reference}: build.complete step must name the delivered PR: {step}"
+        );
     }
 }
 

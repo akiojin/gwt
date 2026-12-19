@@ -255,7 +255,7 @@ fn close_project_authorization_is_client_scoped_single_use_and_generation_bound(
         .project_views
         .seed_fixture_view(gwt::project_execution_policy::ActualViewReceipt {
             receipt_id: uuid::Uuid::new_v4().to_string(),
-            accepted_at: chrono::Utc::now(),
+            accepted_at: gwt_core::timestamp::UtcTimestamp::now(),
             admitted_policy_revision: 0,
         });
     assert_eq!(
@@ -385,7 +385,7 @@ fn close_project_reopen_registers_restored_windows_without_changing_other_projec
     let other_id = combined_window_id("b", "window-b");
     let other_generation = runtime.window_lifecycle_generations.lock().unwrap()[&other_id];
     runtime.persist().unwrap();
-    assert!(runtime.persist_dispatcher.wait_idle(Duration::from_secs(5)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     runtime.close_project_tab_events("a");
     assert!(!runtime
         .window_lookup

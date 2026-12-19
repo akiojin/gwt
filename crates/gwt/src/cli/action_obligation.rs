@@ -31,7 +31,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
+use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -69,7 +69,7 @@ impl ObligationKind {
 pub struct ObligationSettlement {
     /// The canonical operation (or `deferred: <reason>`) that settled it.
     pub evidence: String,
-    pub settled_at: DateTime<Utc>,
+    pub settled_at: UtcTimestamp,
 }
 
 /// One typed obligation created by a producing prompt.
@@ -78,7 +78,7 @@ pub struct ActionObligation {
     pub kind: ObligationKind,
     /// sha256 (16 hex) of the prompt — digests only, never raw text.
     pub prompt_digest: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<ObligationSettlement>,
 }
@@ -106,7 +106,7 @@ pub enum ObligationRevivalOutcome {
 pub struct ObligationRevivalRecord {
     pub session_id: String,
     pub result: ObligationRevivalOutcome,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     pub content_hash: String,
 }
 
@@ -148,7 +148,7 @@ fn save_revival_record(
     let mut record = ObligationRevivalRecord {
         session_id: session_id.to_string(),
         result: result.clone(),
-        recorded_at: Utc::now(),
+        recorded_at: gwt_core::timestamp::UtcTimestamp::now(),
         content_hash: String::new(),
     };
     record.content_hash = revival_record_hash(&record);
@@ -480,7 +480,7 @@ fn mark_locked(
     state.obligations.push(ActionObligation {
         kind,
         prompt_digest: digest,
-        created_at: Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
         settled: None,
     });
     save(worktree, &state)
@@ -543,7 +543,7 @@ pub(crate) fn prepare_delivered_settlement(
         if obligation.settled.is_none() {
             obligation.settled = Some(ObligationSettlement {
                 evidence: evidence.to_string(),
-                settled_at: Utc::now(),
+                settled_at: gwt_core::timestamp::UtcTimestamp::now(),
             });
             changed = true;
         }
@@ -572,7 +572,7 @@ pub fn settle_kinds_best_effort(
             if entry.settled.is_none() && kinds.contains(&entry.kind) {
                 entry.settled = Some(ObligationSettlement {
                     evidence: evidence.to_string(),
-                    settled_at: Utc::now(),
+                    settled_at: gwt_core::timestamp::UtcTimestamp::now(),
                 });
                 changed = true;
             }
@@ -749,18 +749,19 @@ mod tests {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&held_worktree, || {
                 acquired_tx.send(()).expect("signal acquired lease");
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .expect("release lease");
+                // The test thread decides when this ends: it sends the release
+                // or drops the sender when it fails.
+                release_rx.recv().expect("release lease");
                 Ok(())
             })
             .expect("hold write lease");
         });
         acquired_rx.recv().expect("lease acquired");
+        // test-hygiene: allow-short-duration Hook deadline the call waits out against a lease held until release; a late start only shortens the wait.
+        let hook_budget = std::time::Duration::from_millis(40);
         let started = std::time::Instant::now();
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            started + std::time::Duration::from_millis(40),
-        );
+        let _deadline =
+            gwt_core::operation_deadline::ScopedOperationDeadline::enter(started + hook_budget);
 
         let armed = mark_from_prompt(worktree.path(), "session-deadline", "バグを修正して")
             .expect("WouldBlock fallback remains fail-open");
@@ -774,7 +775,7 @@ mod tests {
         // `prompt_write_lease_wait` is a pure function of the ambient deadline,
         // so checking it proves the clamp that the timing was only a proxy for.
         assert!(
-            prompt_write_lease_wait() <= std::time::Duration::from_millis(40),
+            prompt_write_lease_wait() <= hook_budget,
             "the lease wait must be clamped to the hook deadline, not the \
              standalone 300ms wait: {:?}",
             prompt_write_lease_wait()
@@ -940,8 +941,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let active = tempfile::tempdir().expect("Active obligation repository");
         materialize_execution(active.path(), 3442, "session-active-handoff", false);
@@ -986,8 +986,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("transitioning obligation repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let session_id = "session-transitioning-handoff";
@@ -1007,7 +1006,7 @@ mod tests {
                 .expect("load execution during classification race")
                 .expect("execution exists during classification race");
             execution.status = crate::cli::execution_state::ExecutionControlStatus::Completed;
-            execution.settled_at = Some(Utc::now());
+            execution.settled_at = Some(gwt_core::timestamp::UtcTimestamp::now());
             crate::cli::execution_state::save(&transitioning_worktree, &execution)
                 .expect("complete flat execution while the prompt writer owns the lease");
         });
@@ -1027,8 +1026,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("tampered Completed obligation repository");
         let session_id = "session-tampered-completed-handoff";
         materialize_execution(worktree.path(), 3442, session_id, true);
@@ -1061,8 +1059,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let completed = tempfile::tempdir().expect("Completed obligation repository");
         let session_id = "session-completed-retry";
         materialize_execution(completed.path(), 3442, session_id, true);

@@ -572,7 +572,7 @@ fn bump_signature(path: &Path, signature: &str) -> Option<u32> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let now = chrono::Local::now().to_rfc3339();
+    let now = gwt_core::timestamp::UtcTimestamp::now_local_rfc3339();
     let record = ledger
         .signatures
         .entry(signature.to_string())
@@ -738,25 +738,22 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
 
-        let started = std::time::Instant::now();
+        // The lookup cannot finish before the denial is back: it waits for a
+        // release that is only sent below. A denial that waited for the lookup
+        // would never return, so returning is itself the observation.
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let augmented = augment_denial_with(
             AdvisoryPaths::for_repo(temp.path()),
             denial(),
-            // The budget is the premise, not a wait: it must stay far below
-            // the 2s bound asserted below and far above a loaded runner's
-            // scheduling jitter.
             Duration::from_millis(200),
-            Box::new(|_paths, _tokens| {
-                std::thread::sleep(Duration::from_secs(5));
+            Box::new(move |_paths, _tokens| {
+                let _ = released.recv();
                 Ok(vec![memory_candidate_hit("too late", "never rendered")])
             }),
         );
 
         assert_eq!(augmented, denial());
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "the denial must not wait for the abandoned lookup"
-        );
+        drop(release);
     }
 
     /// AC-3: the same signature accumulates, and the count reaches the denial

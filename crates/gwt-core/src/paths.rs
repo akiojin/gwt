@@ -14,6 +14,9 @@ use crate::{
     },
 };
 
+/// `dirs::home_dir` that honours a test's `ScopedGwtHome` pin (SPEC #4072).
+pub use gwt_config::home::home_dir;
+
 /// Return the gwt home directory (`~/.gwt/`), sharing settings' test isolation.
 pub fn gwt_home() -> PathBuf {
     let home = gwt_config::home::user_home().expect("home directory must be resolvable");
@@ -664,7 +667,7 @@ pub fn gwt_repo_local_discussions_path(repo_root: &Path) -> PathBuf {
 /// scratch, stored branch-independently in the home project dir (the same
 /// placement convention as Board / Work state) and shared by every worktree
 /// of the repository. Durable team-shared outcomes belong to GitHub
-/// (Issue / `gwt-spec` Issue), not to these files.
+/// (Issue / SPEC Issue), not to these files.
 pub fn gwt_work_notes_dir(repo_path: &Path) -> PathBuf {
     gwt_project_dir_for_repo_path(repo_path).join("work-notes")
 }
@@ -680,10 +683,18 @@ pub fn gwt_work_notes_memory_path(repo_path: &Path) -> PathBuf {
 /// (`~/.gwt/projects/<repo-hash>/work-notes/discussions.md`). See
 /// [`gwt_work_notes_dir`].
 pub fn gwt_work_notes_discussions_path(repo_path: &Path) -> PathBuf {
-    gwt_work_notes_dir(repo_path).join("discussions.md")
+    gwt_work_notes_discussions_path_for_hash(&project_scope_hash(repo_path))
 }
 
-/// Return the machine-local record of the PM's last `gwt-spec` survey
+/// [`gwt_work_notes_discussions_path`] for a project scope hash the caller
+/// already resolved, so the repository identity is not resolved again.
+pub fn gwt_work_notes_discussions_path_for_hash(repo_hash: &RepoHash) -> PathBuf {
+    gwt_project_dir(repo_hash)
+        .join("work-notes")
+        .join("discussions.md")
+}
+
+/// Return the machine-local record of the PM's last SPEC survey
 /// (`~/.gwt/projects/<repo-hash>/pm/spec-survey.json`).
 ///
 /// Issue #4680: the registration gate has to know whether this PM ran
@@ -842,7 +853,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_temporary_home_allows_missing_descendants() {
-        use crate::test_support::ScopedEnvVar;
+        use crate::test_support::ScopedEnvOverride;
 
         let _guard = env_lock()
             .lock()
@@ -851,8 +862,8 @@ mod tests {
         let canonical_temp = temp.path().canonicalize().unwrap();
         for root in [temp.path(), canonical_temp.as_path()] {
             let home = root.join("uncreated-profile");
-            let _home = ScopedEnvVar::set("HOME", &home);
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+            let _home = ScopedEnvOverride::set("HOME", &home);
+            let _userprofile = ScopedEnvOverride::set("USERPROFILE", &home);
             assert_eq!(
                 gwt_home(),
                 home.join(".gwt"),

@@ -169,9 +169,12 @@ pub struct PersistedWindowState {
     /// SPEC-3431 FR-020: wire-only marker for the project's resident PM
     /// window, recomputed per broadcast from the durable PM registration. It
     /// is never deserialized from disk — a stored flag would drift from
-    /// `pm.json` — matching the `agent_color` wire-only convention above.
+    /// `agents.json` — matching the `agent_color` wire-only convention above.
     #[serde(default, skip_deserializing)]
     pub is_pm: bool,
+    /// The current PM runtime's operation-derived title activity; never restored.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub pm_activity: Option<crate::pm_activity::PmActivity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,6 +342,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 runtime_started_at_ms: None,
                 surface_owner: None,
                 is_pm: false,
+                pm_activity: None,
             },
             PersistedWindowState {
                 id: "codex-1".to_string(),
@@ -360,6 +364,7 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 runtime_started_at_ms: None,
                 surface_owner: None,
                 is_pm: false,
+                pm_activity: None,
             },
         ],
         next_z_index: 3,
@@ -387,11 +392,29 @@ pub fn pause_process_windows_for_restore(state: &mut PersistedWindowRegistry) {
     }
 }
 
+pub const OWNER_OPERATION_PANE_PREFIX: &str = "project-pane";
+
+pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
+    id.strip_prefix(OWNER_OPERATION_PANE_PREFIX)
+        .and_then(|suffix| suffix.strip_prefix('-'))
+        .is_some_and(|digest| {
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
 fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
     state
         .windows
         .retain(|window| {
-            if window.preset.is_removed_legacy() {
+            if window.preset == WindowPreset::Shell
+                && window.status == WindowState::Stopped
+                && window.session_id.is_none()
+                && window.agent_id.is_none()
+                && is_owner_operation_pane_id(&window.id)
+            {
+                // Older owners retained their launch-scoped Shell rows after exit.
+                false
+            } else if window.preset.is_removed_legacy() {
                 tracing::info!(id = %window.id, preset = ?window.preset, "Dropping retired legacy surface during workspace restore");
                 false
             } else {
@@ -540,7 +563,11 @@ pub fn save_workspace_state_durable(
             .map_err(|error| std::io::Error::other(error.to_string()))?;
     }
     let content = serde_json::to_string_pretty(state)?;
-    durable_atomic_write_with_parent_sync(path, content.as_bytes(), sync_parent_directory)
+    write_durable_bytes(path, content.as_bytes())
+}
+
+pub(crate) fn write_durable_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    durable_atomic_write_with_parent_sync(path, bytes, sync_parent_directory)
 }
 
 fn durable_atomic_write_with_parent_sync(
@@ -700,6 +727,40 @@ mod tests {
         let state = empty_workspace_state();
         assert!(state.windows.is_empty());
         assert_eq!(state.next_z_index, 1);
+    }
+
+    #[test]
+    fn workspace_load_discards_stopped_operation_shells_only() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut registry = crate::WindowRegistry::from_persisted(empty_workspace_state());
+        let ordinary = registry.add_window(WindowPreset::Shell);
+        let mut stopped = ordinary.clone();
+        stopped.id = format!("project-pane-{}", "a".repeat(64));
+        stopped.status = WindowState::Stopped;
+        let mut running = stopped.clone();
+        running.id = format!("project-pane-{}", "b".repeat(64));
+        running.status = WindowState::Running;
+        let mut agent = stopped.clone();
+        agent.id = format!("project-pane-{}", "c".repeat(64));
+        agent.preset = WindowPreset::Agent;
+        agent.session_id = Some("resumable-session".into());
+        registry.set_status(&ordinary.id, WindowState::Stopped);
+        let mut workspace = registry.persistable_state();
+        workspace
+            .windows
+            .extend([stopped, running.clone(), agent.clone()]);
+        save_workspace_state(&path, &workspace).unwrap();
+
+        let restored = load_workspace_state(&path).unwrap();
+        assert_eq!(
+            restored
+                .windows
+                .iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>(),
+            [ordinary.id.as_str(), running.id.as_str(), agent.id.as_str()]
+        );
     }
 
     #[test]
@@ -953,6 +1014,7 @@ mod tests {
                     runtime_started_at_ms: None,
                     surface_owner: None,
                     is_pm: false,
+                    pm_activity: None,
                 },
                 PersistedWindowState {
                     id: "settings-1".to_string(),
@@ -974,6 +1036,7 @@ mod tests {
                     runtime_started_at_ms: None,
                     surface_owner: None,
                     is_pm: false,
+                    pm_activity: None,
                 },
             ],
             next_z_index: 6,
@@ -1655,6 +1718,7 @@ mod tests {
                 runtime_started_at_ms: None,
                 surface_owner: None,
                 is_pm: false,
+                pm_activity: None,
             }],
             next_z_index: 2,
         };
@@ -1730,6 +1794,7 @@ mod tests {
             runtime_started_at_ms: None,
             surface_owner: None,
             is_pm: false,
+            pm_activity: None,
         };
         let json = serde_json::to_string(&original).expect("serialize");
         assert!(
@@ -1818,6 +1883,7 @@ mod tests {
                     runtime_started_at_ms: None,
                     surface_owner: None,
                     is_pm: false,
+                    pm_activity: None,
                 },
                 PersistedWindowState {
                     id: "board-1".to_string(),
@@ -1839,6 +1905,7 @@ mod tests {
                     runtime_started_at_ms: None,
                     surface_owner: None,
                     is_pm: false,
+                    pm_activity: None,
                 },
             ],
             next_z_index: 3,
@@ -2043,6 +2110,7 @@ mod tests {
                     runtime_started_at_ms: None,
                     surface_owner: None,
                     is_pm: false,
+                    pm_activity: None,
                 },
                 PersistedWindowState {
                     id: "branches-1".to_string(),
@@ -2064,6 +2132,7 @@ mod tests {
                     runtime_started_at_ms: None,
                     surface_owner: None,
                     is_pm: false,
+                    pm_activity: None,
                 },
             ],
             next_z_index: 3,
