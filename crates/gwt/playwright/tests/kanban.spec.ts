@@ -1528,6 +1528,7 @@ test.describe("Issue Related Work Resume", () => {
     const row = modal.locator('.workspace-resume-picker-row[data-session-id="resume-list-session"]');
     await expect(row.locator(".workspace-resume-picker-row-name")).toHaveText("Fixture Resume");
     await row.focus();
+    const originalRow = await row.elementHandle();
     await page.evaluate(() => {
       const payload = (window as any).__resumeListOriginal;
       payload.agents[0].display_name = "Updated Resume";
@@ -1535,6 +1536,7 @@ test.describe("Issue Related Work Resume", () => {
     });
     await expect(row.locator(".workspace-resume-picker-row-name")).toHaveText("Updated Resume");
     await expect(row).toBeFocused();
+    expect(await row.evaluate((current, original) => current === original, originalRow)).toBe(true);
     expect(await page.evaluate(() => {
       const original = (window as any).__resumeListOriginal;
       const receipts = (window as any).__resumeListReceipts;
