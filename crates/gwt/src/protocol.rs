@@ -2447,6 +2447,11 @@ pub struct LocalAgentActivityAgentView {
     pub is_pm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_task: Option<String>,
+    /// Present only with a fresh PM report. Without a trigger, action is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_action: Option<String>,
     /// Issue #7035 AC-1: an independent review window holds an Issues slot
     /// without a roster member, so the Agents surface lists it separately.
     #[serde(default)]

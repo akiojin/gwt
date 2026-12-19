@@ -143,12 +143,12 @@ test('completed Task Reopen exposes a labelled reason and retains drafts on conf
   update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'completed' })]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read, { detail: { ...selectedDetail(), status: 'completed' } }));
-  const reopen = [...root.querySelectorAll('button')].find(node => node.textContent === 'Reopen task');
+  const reopen = [...root.querySelectorAll('button')].find(node => node.textContent === 'Reopen theme');
   assert.ok(reopen);
   assert.equal(reopen.hidden, false);
   reopen.click();
   assert.equal(sent.length, 0);
-  const reason = root.querySelector('[aria-label="Reason for this task change"]');
+  const reason = root.querySelector('[aria-label="Reason for this theme change"]');
   reason.value = 'The original outcome is not met';
   reason.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
   root.querySelector('.pm-chat__draft').value = 'Keep my conversation draft';
@@ -161,7 +161,7 @@ test('completed Task Reopen exposes a labelled reason and retains drafts on conf
   assert.equal(reason.value, 'The original outcome is not met');
   assert.equal(root.querySelector('.pm-chat__draft').value, 'Keep my conversation draft');
   assert.equal(reopen.getAttribute('aria-disabled'), 'true');
-  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /task changed/);
+  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /theme changed/);
 });
 
 test('Task cancellation requires a fresh selected read and correlates only its own receipt', () => {
@@ -213,9 +213,9 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read));
-  const reason = root.querySelector('[aria-label="Reason for this task change"]');
+  const reason = root.querySelector('[aria-label="Reason for this theme change"]');
   assert.ok(reason, 'the selected detail exposes a labelled reason field');
-  const cancel = [...root.querySelectorAll('button')].find(node => node.textContent === 'Cancel task');
+  const cancel = [...root.querySelectorAll('button')].find(node => node.textContent === 'Cancel theme');
   cancel.click();
   assert.equal(sent.length, 0, 'empty reason cannot submit');
   reason.value = 'Withdraw this request';
@@ -228,7 +228,7 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   model.applyPmWindowReceiveEvent({ kind: 'pm_request_task', id: 'pm', request_id: sent[0].request_id,
     result: { state: 'error', code: 'conflict', message: 'The task changed. Reload details.' } });
   assert.equal(reason.value, 'Withdraw this request');
-  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /task changed/);
+  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /theme changed/);
   assert.equal(root.querySelector('.pm-chat__draft').value, 'Keep my chat draft');
   update([], null, { request_tasks: { state: 'error', message: 'The list read failed' } });
   const reload = model.requestPmTaskDetail('pm', 'one');
@@ -277,13 +277,13 @@ test('Tasks and Chat expose literal bounded selected detail with reload, Close a
   view.showChat();
   const draft = root.querySelector('.pm-chat__draft');
   draft.value = 'Keep my draft';
-  const button = [...root.querySelectorAll('.pm-chat__task button')].find(node => node.textContent === 'View task details');
+  const button = [...root.querySelectorAll('.pm-chat__task button')].find(node => node.textContent === 'View theme details');
   assert.ok(button, 'selected details are reachable from the shared row');
   button.click();
   const request = sent.at(-1);
   model.applyPmWindowReceiveEvent(detailReply(request));
   const detail = root.querySelector('.pm-chat__task-detail');
-  assert.equal(detail.getAttribute('aria-label'), 'Selected task details');
+  assert.equal(detail.getAttribute('aria-label'), 'Selected theme details');
   assert.match(detail.textContent, /Exact <original>\nrequest/);
   assert.match(detail.textContent, /Showing 1 of 2 completion criteria/);
   assert.match(detail.textContent, /Showing 1 of 2 evidence references/);
@@ -291,7 +291,7 @@ test('Tasks and Chat expose literal bounded selected detail with reload, Close a
   assert.match(detail.textContent, /Verified <outcome>/);
   assert.equal(detail.querySelectorAll('original,criterion,literal,outcome').length, 0);
   assert.equal(draft.value, 'Keep my draft');
-  const tasks = [...root.querySelectorAll('.pm-chat__toolbar button')].find(node => node.textContent === 'Tasks');
+  const tasks = [...root.querySelectorAll('.pm-chat__toolbar button')].find(node => node.textContent === 'Themes');
   tasks.click();
   assert.equal(detail.hidden, false);
   const reload = [...detail.querySelectorAll('button')].find(node => node.textContent === 'Reload details');
@@ -444,7 +444,7 @@ test('Task criteria disclose bounded literal previews and retain the same Task d
   assert.ok(disclosure().textContent.includes('Updated purpose'));
   model.applyPmWindowReceiveEvent(conversation([{ id: 'original', role: 'user', text: 'Original request', source_key: 'source' }]));
   assert.equal(disclosure().hasAttribute('open'), true, 'source-link arrival retains the disclosure');
-  update([], null, { request_tasks: { state: 'error', message: 'Unreadable task store' } });
+  update([], null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(disclosure().hasAttribute('open'), true, 'a stale confirmed preview stays expanded');
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list/);
   assert.equal(draft.value, 'Keep my unfinished request');
@@ -492,17 +492,17 @@ test('Task read errors preserve confirmed data in the shared immutable model and
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, before);
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*unavailable/is);
   assert.match(root.querySelector('.pm-chat__tasks').textContent,
-    /Last confirmed summary \(stale\): 1 of 83 recorded tasks shown \(preview limited to 50; unfinished first\)\. 7 requests await classification\./);
-  update([], null, { request_tasks: { state: 'error', message: 'Unreadable task store' } });
+    /Last confirmed summary \(stale\): 1 of 83 recorded themes shown \(preview limited to 50; unfinished first\)\. 7 requests await classification\./);
+  update([], null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, before);
   assert.equal(root.querySelectorAll('.pm-chat__task').length, 1);
-  assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*Unreadable task store/s);
+  assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*Themes could not be read.*saved theme store/s);
   update([], 'Unreadable reports', { request_tasks: taskOverview([trackedTask('fresh')]) });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks.tasks[0].key, 'fresh',
     'Reports failure cannot hide independently confirmed Task data');
   update([], null, { request_tasks: { state: 'absent' } });
   assert.equal(root.querySelectorAll('.pm-chat__task').length, 0);
-  assert.match(root.querySelector('.pm-chat__tasks').textContent, /No request tasks have been recorded/);
+  assert.match(root.querySelector('.pm-chat__tasks').textContent, /No themes have been recorded/);
   model.bindPmWindowState('pm', 'replacement');
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, null, 'a new session clears the old projection');
 });
@@ -641,7 +641,7 @@ test('current card stays above history and distinguishes PM explanation from aut
   const facts = card.querySelector('[aria-label="Live facts"]');
   assert.match(facts.textContent, /#5349.*PM current state/s);
   assert.match(facts.textContent, /#5342.*Instruction memory/s);
-  assert.match(facts.textContent, /needs_human: 2/);
+  assert.match(facts.textContent, /Needs your attention: 2/);
   assert.match(facts.textContent, /Release v9.117.2/);
   assert.match(facts.textContent, /Pending update: v9.117.2/);
   assert.equal(root.querySelectorAll('article').length, 1, 'current state is outside chronological reports');
@@ -662,8 +662,8 @@ test('current card marks unknown automatic data instead of claiming an empty fle
     needs_human_count: null, release: null, release_observed_at: null, pending_update: null, error: 'Issues unavailable' } });
   const facts = root.querySelector('[aria-label="Live facts"]');
   assert.match(facts.textContent, /Issues unavailable/);
-  assert.match(facts.textContent, /needs_human: Unknown/);
-  assert.match(facts.textContent, /Release: Unknown/);
+  assert.doesNotMatch(facts.textContent, /Unknown|needs_human|Release:|Queue head:|Pending update:|Active windows:/);
+  assert.doesNotMatch(root.querySelector('.pm-chat__current-summary').textContent, /Updated:|0 working|0 waiting/);
 });
 
 // SPEC #5016 HSF (AC-HS1/HS2): Live facts shows the shared needs_human
@@ -673,11 +673,15 @@ test('Live facts needs_human reads the shared attention count, not the facts fie
   update([], null, { status: null, facts: { source: 'daemon', active_windows: [], queue_head: null,
     needs_human_count: 5, release: null, release_observed_at: null, pending_update: null, error: null } });
   const facts = () => root.querySelector('[aria-label="Live facts"]').textContent;
-  assert.match(facts(), /needs_human: Unknown/, 'the raw facts count is not a second definition');
+  assert.doesNotMatch(facts(), /needs_human|Needs your attention/, 'the raw facts count is not a second definition');
+  view.receiveHumanAttention(0);
+  assert.match(facts(), /Needs your attention: 0/);
+  assert.match(facts(), /Active windows: 0/);
+  assert.match(facts(), /Queue head: None/);
   view.receiveHumanAttention(1);
-  assert.match(facts(), /needs_human: 1/);
+  assert.match(facts(), /Needs your attention: 1/);
   view.receiveHumanAttention(null);
-  assert.match(facts(), /needs_human: Unknown/);
+  assert.doesNotMatch(facts(), /needs_human|Needs your attention/);
 });
 
 test('Reports renders shared Markdown, metadata and copy, with no input or submit surface', async () => {
@@ -861,7 +865,7 @@ test('report kind filter retains its selection on polling and hides with the exe
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 2);
   choose('progress');
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1);
-  assert.equal(root.querySelector('.pm-chat__author span').textContent, 'progress');
+  assert.equal(root.querySelector('.pm-chat__author span').textContent, 'Progress');
   choose('blocker');
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 0);
   assert.match(root.querySelector('.pm-chat__body [role="status"]').textContent, /No Blocker reports yet/);
@@ -1755,6 +1759,26 @@ const untypedItem = (id = 'untyped') => queueItem(id, { question: 'Approve the r
 const chatDecision = (root, id = 'decision-1') =>
   root.querySelector(`.pm-chat__conversation .pm-chat__decision[data-decision-id="${id}"]`);
 
+test('Decide distinguishes an unconfirmed request from a refusal', () => {
+  const { root, view, queue, model } = fixture();
+  queue([queueItem()]);
+  view.showDecisions();
+  root.querySelector('.task-decisions__option').click();
+  model.expirePmDecision('pm');
+  const message = root.querySelector('.task-decisions__send-error').textContent;
+  assert.match(message, /not confirmed.*may have.*Reload/);
+  assert.doesNotMatch(message, /not recorded/);
+});
+
+test('Decide explains a failed refresh without exposing the report error', () => {
+  const { root, view, update } = fixture();
+  view.showDecisions();
+  update([], 'TypeError: internal_id');
+  const text = root.querySelector('.task-decisions').textContent;
+  assert.match(text, /refresh decisions.*unavailable.*Reload/i);
+  assert.doesNotMatch(text, /TypeError|internal_id/);
+});
+
 // SPEC #7007 T-016 (Issue #7634): a decision answered elsewhere first is
 // refused by the queue. The result carries the current queue, so the stale
 // decision leaves both surfaces at once, and the notice says it was already
@@ -1771,7 +1795,7 @@ test('a decision answered elsewhere first leaves both surfaces with a plain noti
     'the settled decision leaves Decide and the conversation');
   assert.equal(root.querySelectorAll('.task-decisions__card').length, 1);
   assert.equal(root.querySelector('.task-decisions__notice').textContent,
-    'This decision was already settled elsewhere. Your answer was not recorded.');
+    'This decision was already settled elsewhere. Your answer was not recorded. No further action is needed.');
   assert.equal(root.querySelector('.task-decisions__send-error'), null);
   assert.doesNotMatch(root.textContent, /Config error|no longer open|decision-1/);
 });
@@ -1793,6 +1817,7 @@ test('Decide and the PM conversation share answer pending, failure, retry and co
     'the decision is drawn exactly twice: Decide and the conversation');
   const message = chatDecision(root);
   assert.ok(message.classList.contains('pm-chat__bubble--assistant'), 'the decision reads as a PM message');
+  assert.ok(message.hasAttribute('data-decision-waiting'));
   assert.match(message.querySelector('.pm-chat__decision-meta').textContent, /Decision waiting/);
   assert.deepEqual([...message.querySelectorAll('.pm-chat__decision-text p')].map(node => node.textContent), [
     'The launch error task is waiting for a wording choice.',
@@ -2102,7 +2127,7 @@ test('Progress view lists request tasks from the snapshot with snapshot totals',
   assert.match(card.textContent, /Maya/);
   const progress = root.querySelector('.task-progress');
   assert.equal(progress.parentElement.hidden, false, 'the Progress surface is visible');
-  assert.match(progress.textContent, /57 tasks/);
+  assert.match(progress.textContent, /57 themes/);
   const progressButton = [...root.querySelectorAll('.pm-chat__toolbar button')]
     .find(button => button.textContent === 'Progress');
   assert.ok(progressButton, 'the toolbar carries a Progress view button');
@@ -2121,12 +2146,12 @@ test('Home View progress opens the Progress surface', async () => {
   view.dispose();
 });
 
-test('Progress View task details switches to the Tasks view and requests the detail', async () => {
+test('Progress View theme details switches to the Tasks view and requests the detail', async () => {
   const { root, view, update, sent } = fixture();
   update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'in_progress' })]) });
   view.showProgress();
   const details = await waitForPm(() => [...root.querySelectorAll('.task-card button')]
-    .find(node => node.textContent === 'View task details'), 'the Progress detail action');
+    .find(node => node.textContent === 'View theme details'), 'the Progress detail action');
   details.click();
   assert.equal(root.querySelector('.task-progress').parentElement.hidden, true);
   assert.equal(sent.filter(request => request.kind === 'load_pm_request_task').length, 1,
@@ -2226,7 +2251,7 @@ test('#8715 retained empty queues and absent task lists keep their last successf
   assert.doesNotMatch(root.textContent, /0 working · 0 waiting/);
   queue([]);
   await waitForPm(() => root.querySelector('.task-home')?.textContent.includes('No decisions waiting'), 'queue independent of tasks');
-  assert.match(root.querySelector('.task-home').textContent, /Task counts unavailable/);
+  assert.match(root.querySelector('.task-home').textContent, /Theme counts unavailable/);
   const empty = { request_tasks: { state: 'absent' } };
   queue([], empty);
   const confirmed = state();
@@ -2240,4 +2265,18 @@ test('#8715 retained empty queues and absent task lists keep their last successf
   assert.equal(state().decisionsUpdatedAt, confirmed.decisionsUpdatedAt);
   queue([], empty);
   await waitForPm(() => !root.querySelector('.task-decisions').textContent.includes('Last updated'), 'fresh queue');
+});
+
+test('PM reports omit unobserved activity and use labels for report kinds', () => {
+  const { root, update } = fixture();
+  update([report(), { ...report('two'), kind: 'private_operation' }], null, { status: null, facts: {
+    source: 'daemon', active_windows: [{ issue_number: 42 }], update_known: true,
+    release_observed_at: '2026-12-01T12:00:00Z' } });
+  const facts = root.querySelector('[aria-label="Live facts"]').textContent;
+  assert.match(facts, /#42.*Release: No active PR.*Pending update: None/);
+  assert.doesNotMatch(facts, /Unknown|Last activity/);
+  const headers = [...root.querySelectorAll('.pm-chat__author span')].map(node => node.textContent);
+  assert.ok(headers.includes('Progress'));
+  assert.ok(headers.includes('Report'));
+  assert.doesNotMatch(root.textContent, /private_operation/);
 });

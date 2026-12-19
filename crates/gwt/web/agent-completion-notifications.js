@@ -1,3 +1,5 @@
+import { projectDisplayName } from "./project-page-metadata.js";
+
 function normalizeState(value) {
   return String(value || "").toLowerCase();
 }
@@ -7,17 +9,18 @@ function windowLabel(windowData) {
     windowData?.dynamic_title,
     windowData?.purpose_title,
     windowData?.title,
-    windowData?.agent_id,
+    windowData?.display_name,
+    windowData?.agent_name,
   ];
   for (const candidate of candidates) {
     const label = String(candidate || "").trim();
-    if (label) return label;
+    if (label && label !== windowData.agent_id && label !== windowData.id) return label;
   }
   return "Agent";
 }
 
 function projectLabel(projectTab) {
-  const title = String(projectTab?.title || "").trim();
+  const title = projectDisplayName(projectTab, "");
   if (title) return title;
   const root = String(projectTab?.project_root || "").trim();
   if (root) return root;
@@ -29,7 +32,7 @@ function projectLabel(projectTab) {
 const PROJECT_NOTICE_NAME_MAX = 24;
 export function projectNoticeTitle(title, projectTab) {
   const root = String(projectTab?.project_root || "").replace(/[\\/]+$/, "");
-  const name = String(projectTab?.title || "").trim() || root.split(/[\\/]/).pop() || "";
+  const name = projectDisplayName(projectTab, "") || root.split(/[\\/]/).pop() || "";
   if (!name) return title;
   const shown = name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
   return `[${shown}] ${title}`;
@@ -119,8 +122,14 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
     : normalized;
   const phase = (!stalled && stage) || raw.match(/scan failed at ([\w-]+) stage:/)?.[1] || "monitor";
   const source = stalled ? "scan_stall" : kind || (phase === "monitor" ? "monitor" : "scan_failure");
+  let problem = "An Issues request failed.";
+  if (stalled) problem = "The Issues scan stalled.";
+  else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "The Issues scan failed.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
-    message: stalled ? identity : raw, stalled };
+    message: source === "needs_human"
+      ? "A decision is needed. Work is waiting for your input. Open the issue to review it."
+      : `${problem} Issue information may be out of date. Check Issues before starting more work.`,
+    details: raw, stalled };
 }
 
 // The server owns runtime timing, attention suppression, and recipient election.

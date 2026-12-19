@@ -422,6 +422,8 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-162: FR-5616-01 の補足。追跡済みの起動予約がなくても、対応する Session の生存が確認できる間は、マージの完了判定で有効な待機宣言を解除しない。待機を status に投影し続け、Stop は従来どおり待機主体と期限を検証する。Session 終了後は既存の完了処理が待機を解除する。（元は ID なし、転記時に付番。原典「Issue #7343 — マージ後も生存中の Session の待機」）
 - FR-163: US-3620-A の補足。CPU 制約は P コア数から GUI CPU を差し引いて求める。GUI CPU の観測値が上がった場合は、1 回の測定更新でその差の一部（6 分の 1）だけを反映し、持続した負荷は約 2 分で収束させる。観測値が下がった場合は直ちに反映する。GUI プロセスの同一性が変わった場合や前回の測定が失効している場合は、平滑化せずに新しい測定値を使う。これにより一度の負荷スパイクで新規起動枠が 0 まで落ちて分単位で戻る揺れを防ぐ。観測不能を小さい容量として扱わない既存の扱い（直前に受理した上限の維持）は変えない。受け入れは実装 owner #7922 に記録する。（元は ID なし、転記時に付番。原典「Issue #7922 — GUI CPU の一時的な急上昇で容量が揺れない」）
 - FR-164: An unattended saved Session marked as an independent review must enter the existing locked physical-spawn machine fence during automatic restore. A fresh observed Auto limit holds the restore when the live process count is full or cannot be established. The hold starts no child and keeps the exact saved review Session, conversation and existing stopped window eligible for a later automatic restore without changing the implementation binding. After capacity becomes available, a new restore request for the same source may proceed. Manual restart, answered handoff, pre-claim scheduling and release/main/other-host criteria are outside this slice.（元は ID なし、転記時に付番。原典「T-188c — Automatic independent review restore admission」）
+- FR-165: #8640 による FR-015・FR-020・FR-024・FR-161 の補足。独立レビューは受け入れ条件の外でも失敗経路を探し、根拠を伴う指摘を文字列の配列 findings に返す。指摘なしは空配列とし、旧 v1 の欄省略も空配列として読む。指摘が残る判定は overall や外部検証の扱いによらず通さない。条件ごとの失敗と指摘一覧を対象 SHA に束縛して保存・表示する。
+- FR-166: #8640 の指摘だけが残り必須チェックが成功した場合、監視側は本人性と生存を確認した実装席に指摘を未信頼の資料として返す。修正後の新しい HEAD を別セッションで再レビューする。通常の条件不合格・CI 失敗・実装席不在では自動で実装を再起動しない。モデル数・ベンダー数は追加条件としない。Deliver の自動修正は同じ PR の間、再起動・HEAD 更新をまたいで deliver_fix_loop_cap 回まで（既定 5、0 なら自動修正なし）。さらに修正が必要なら PM 判断待ちとし、再レビューの起動失敗とは別に数える。
 
 ### 2026-12-10 のオーナー裁定（自律モードの既定値）
 
@@ -649,6 +651,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-170: **受け入れシナリオ**: 設計成果を記録した実行に対応する PR がなく、過去の PR の head が検証済み HEAD と一致しない状態で、`execution.complete` が現在の実行を完了する。製品ソースの差分、証明不足、または明示 PR がある場合は通常の PR 判定を行う。（元は ID なし、転記時に付番。原典「Issue #7362 — 設計のみの実行完了」）
 - AC-171: Acceptance — 通常の実装・Fix の確定済みキュー配信では、機械の Auto 上限が観測済みの場合、子プロセス起動の直前に既存の共有ロックの下で現在の生存数を照合する。別プロジェクトの稼働と同じ Issue の別レビューをそれぞれ数える。上限では起動処理に入らず、exact claim を既存経路で解放し、試行を増やさず再キューする。別の子が終了したら空き枠を再利用する。同じペインで続く Fix は追加のプロセスを作らない。（元は ID なし、転記時に付番。原典「T-188a — 実装・Fix の起動境界で確定済み Auto 上限を再確認」）
 - AC-172: Acceptance — A fresh autonomous independent review uses the final Auto machine admission fence and exact live-process count. If another live process occupies the last slot, close the exact unspawned candidate and keep the original Issue, PR, reviewed SHA, and evidence authorization queued without a failed attempt or a change to the implementation binding. A later attempt may start when the measured capacity allows it. Apply the existing refusal for a stale dispatch. Review restore, answered handoff and pre-claim scheduling are separate FR-029 slices.（元は ID なし、転記時に付番。原典「T-188b — Fresh independent review admission」）
+- AC-173: #8640。条件をすべて満たしても指摘があれば通過しない。上限 1 の場合、最初の指摘を実装席に一度返し、再起動後に修正 SHA で指摘が再発しても二度目の修正を出さず PM 判断を求める。修正 SHA で指摘が解消したときは通常のゲート判定に戻る。
 
 ## 非機能要件
 

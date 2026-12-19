@@ -43,10 +43,10 @@ export function TaskProgress({
     <section className="task-progress" aria-label="Progress">
       <div className="task-progress__header">
         <div>
-          <p className="task-progress__eyebrow">Counts include all tasks</p>
+          <p className="task-progress__eyebrow">Counts include all themes</p>
           <h1>Progress</h1>
         </div>
-        <button type="button" className="task-progress__primary" onClick={onCreateTask}>+ Create task</button>
+        <button type="button" className="task-progress__primary" onClick={onCreateTask}>+ Create theme</button>
       </div>
 
       {!loaded || (!overview && !error) ? <p role="status">Loading progress…</p> : null}
@@ -59,20 +59,20 @@ export function TaskProgress({
       {ready ? (
         <>
           <p className="task-progress__summary" role="status">
-            {`${overview.total} task${overview.total === 1 ? "" : "s"} · ${overview.pending_intake || 0} awaiting classification`}
-            {previewLimited ? `. Showing ${tasks.length} of ${overview.total} tasks (unfinished first).` : ""}
+            {`${overview.total} theme${overview.total === 1 ? "" : "s"} · ${overview.pending_intake || 0} awaiting classification`}
+            {previewLimited ? `. Showing ${tasks.length} of ${overview.total} themes (unfinished first).` : ""}
           </p>
           {active.map(cardFor)}
           {queued.length ? <h2 className="task-progress__section">Queued</h2> : null}
           {queued.map(cardFor)}
           {finished.length ? (
             <p className="task-progress__meta">
-              {`${finished.length} completed or cancelled task${finished.length === 1 ? " is" : "s are"} kept in the full task list.`}
+              {`${finished.length} completed or cancelled theme${finished.length === 1 ? " is" : "s are"} kept in the full theme list.`}
             </p>
           ) : null}
           {previewLimited || finished.length ? (
             <div className="task-progress__actions">
-              <button type="button" onClick={onViewAllTasks}>View all tasks</button>
+              <button type="button" onClick={onViewAllTasks}>View all themes</button>
             </div>
           ) : null}
         </>
@@ -80,8 +80,8 @@ export function TaskProgress({
 
       {overview?.state === "absent" ? (
         <div className="task-progress__empty">
-          <h2>No request tasks yet</h2>
-          <p>No request tasks have been recorded yet. Create a task from Home or Chat and its progress will appear here.</p>
+          <h2>No themes yet</h2>
+          <p>No themes have been recorded yet. Create a theme from Home or Chat and its progress will appear here.</p>
         </div>
       ) : null}
 
@@ -97,15 +97,19 @@ export function TaskProgress({
         <section className="task-progress__other" aria-label="Other active work">
           <h2>Other active work</h2>
           <p className="task-progress__meta">
-            Agent windows the PM reports as active right now. These live facts are separate from the request tasks above and are not merged into them.
+            Agent windows the PM reports as active right now. These live facts are separate from the themes above and are not merged into them.
           </p>
           <ul>
-            {activeWindows.map((item, index) => (
-              <li key={`${item.issueNumber ?? "unassigned"}-${index}`}>
-                {`${item.issueNumber ? `#${item.issueNumber}` : "Unassigned issue"} ${item.title || "Unknown title"} — Last activity `}
-                <time datetime={item.lastActivityAt || undefined}>{relativeTimeLabel(item.lastActivityAt) || "Unknown"}</time>
-              </li>
-            ))}
+            {activeWindows.map((item, index) => {
+              const activity = relativeTimeLabel(item.lastActivityAt);
+              const label = [item.issueNumber ? `#${item.issueNumber}` : "", item.title].filter(Boolean).join(" ");
+              return (
+                <li key={`${item.issueNumber ?? "unassigned"}-${index}`}>
+                  {label || "Agent window"}
+                  {activity ? <> — Last activity <time dateTime={item.lastActivityAt}>{activity}</time></> : null}
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}

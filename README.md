@@ -215,6 +215,8 @@ difference to PM Reports once.
 The selected member's ID stays visible while names change. The project's **Agents**
 surface shows recorded sessions under **Agent history**.
 
+In **Works**, the PM row shows what triggers the next step under **Next** and any request for you under **User action**. **None** means the PM reported no request. **—** means no current report is available.
+
 Select the PM’s name in the **Works** list or full-screen terminal to go to the PM row in **Agents**. Select the PM’s name there to return to the same live terminal in **Works**. **Open PM terminal** opens the dedicated PM view.
 
 An independent review appears on the assigned reviewer’s row. If gwt cannot
@@ -428,6 +430,14 @@ not connected to the running server. Mobile pairing, encrypted remote transport,
 automatic Direct/Relay selection, and validation on physical phones are not available yet.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
+
+To disable mobile access in the running GUI, run this on the same PC.
+The command requires a loopback HTTP address and reports success only after
+the GUI confirms shutdown. Saved device records are preserved.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
 
 The planned self-hosted connection has these prerequisites:
 

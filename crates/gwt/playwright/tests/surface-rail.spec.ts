@@ -178,6 +178,8 @@ test.describe("Surface rail", () => {
       await assertFixed();
       if (id === "pm-window") {
         const header = content.locator(".titlebar");
+        await expect(header.locator(':scope > [data-action="pm-home"]:first-child')).toBeVisible();
+        await expect(header.locator(':scope > [data-action="pm-agents"]:nth-child(2)')).toBeVisible();
         const before = await content.boundingBox();
         await header.click();
         const box = await header.boundingBox();
@@ -225,8 +227,9 @@ test.describe("Surface rail", () => {
     await expectSurfaceOnly(page);
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
-    const notice = page.locator(".toast-alerts__item").filter({ hasText: "agent-one" });
+    const notice = page.locator(".toast-alerts__item").filter({ hasText: "Aster is waiting for your input." });
     await expect(notice).toBeVisible();
+    await expect(notice).not.toContainText("agent-one");
     await notice.click();
     await expect(main).toHaveAttribute("data-surface", "works");
     await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
@@ -1512,7 +1515,7 @@ test("#8715 the shared header does not present a partial queue total as zero", a
   await installSurfaceAssets(page);
   await installSurfaceRailBackend(page);
   await page.goto(surfaceAppUrl);
-  const pm = page.getByRole("navigation", { name: "App", exact: true }).getByRole("button").first();
+  const pm = page.locator('.app-head [data-destination="pm"]');
   await expect(pm).toBeVisible();
   const counts = (id: number, other: number | null) => page.evaluate(({ id, other }) => {
     (window as any).__surfaceRailSocket().emit({ kind: "decision_counts", request_id: id, projects: [

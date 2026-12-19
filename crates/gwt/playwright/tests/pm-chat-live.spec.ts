@@ -83,7 +83,7 @@ test.describe('PM reports', () => {
         await expect(messages).toHaveCount(37);
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
         await pane.getByRole('button', { name: 'Execution log', exact: true }).click();
-        await pane.getByRole('button', { name: 'Tasks', exact: true }).click();
+        await pane.getByRole('button', { name: 'Themes', exact: true }).click();
         await pane.getByRole('button', { name: 'Reports', exact: true }).click();
         await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(reading);
 
@@ -463,7 +463,7 @@ test.describe('PM reports', () => {
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
       await pane.getByRole('button', { name: 'Reports', exact: true }).click();
       await emit('terminal_snapshot', 220);
-      await pane.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await pane.getByRole('button', { name: 'Themes', exact: true }).click();
       await pane.getByRole('button', { name: 'Execution log', exact: true }).click();
       await expect.poll(() => page.evaluate(id => window.__gwtTerminalTestApi!.bufferText(id!), id)).toContain('Execution line 220');
       await expect.poll(async () => (await metrics()).viewportY).toBe(reading);
@@ -1890,19 +1890,19 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       const reopenDraft = reopenChat.locator('.pm-chat__draft');
       const preservedDraft = 'Keep this chat draft while reopening the completed task';
       await reopenDraft.fill(preservedDraft);
-      await reopenChat.getByRole('button', { name: 'Tasks', exact: true }).click();
-      const reopenTasksView = reopenChat.getByRole('region', { name: 'Request tasks', exact: true });
+      await reopenChat.getByRole('button', { name: 'Themes', exact: true }).click();
+      const reopenTasksView = reopenChat.getByRole('region', { name: 'Themes', exact: true });
       await reopenTasksView.getByRole('button', { name: 'Include completed', exact: true }).focus();
       await page.keyboard.press('Enter');
       const reopenRow = reopenTasksView.locator(`[data-task-key="${taskKey}"]`);
-      await reopenRow.getByRole('button', { name: 'View task details', exact: true }).focus();
+      await reopenRow.getByRole('button', { name: 'View theme details', exact: true }).focus();
       await page.keyboard.press('Enter');
-      const reopenDetail = reopenTasksView.getByRole('region', { name: 'Selected task details', exact: true });
+      const reopenDetail = reopenTasksView.getByRole('region', { name: 'Selected theme details', exact: true });
       await expect(reopenDetail).toContainText('Selected snapshot revision 5.');
       await expect(reopenDetail).toContainText(original);
       await expect(reopenDetail).toContainText(completeRequest.evidence[0]);
-      const reopenReason = reopenDetail.getByRole('textbox', { name: 'Reason for this task change', exact: true });
-      const reopenButton = reopenDetail.getByRole('button', { name: 'Reopen task', exact: true });
+      const reopenReason = reopenDetail.getByRole('textbox', { name: 'Reason for this theme change', exact: true });
+      const reopenButton = reopenDetail.getByRole('button', { name: 'Reopen theme', exact: true });
       await page.setViewportSize({ width: 404, height: 1000 });
       const reopenPane = page.locator('.workspace-window').filter({ has: reopenChat });
       await expect.poll(async () => Math.round((await reopenPane.boundingBox())!.width)).toBe(400);
@@ -1948,7 +1948,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       request = { ...request, operation_id: heldReopen.request.operation_id };
       await expect(reopenButton).toHaveAttribute('aria-disabled', 'true');
       await expect(reopenReason).toHaveAttribute('readonly', '');
-      await expect(reopenDetail.locator('.pm-chat__task-cancel-status')).toContainText('Reopening task…');
+      await expect(reopenDetail.locator('.pm-chat__task-cancel-status')).toContainText('Reopening theme…');
       await expect(reopenRow.locator('.pm-chat__task-meta').first()).toContainText('Completed');
       await expect(reopenDetail).toContainText(completeRequest.evidence[0]);
       await page.keyboard.press('Enter');
@@ -2158,9 +2158,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       appendFileSync(sessionPath, `\ndisplay_name = "PM"\nagent_session_id = "${nativeConversation}"\n`);
       await gotoPmReports(page, undefined, target.url, true);
       const chat = page.locator('.pm-chat');
-      const tasksView = chat.getByRole('region', { name: 'Request tasks' });
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
-      await expect(chat.getByRole('button', { name: 'Tasks', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      const tasksView = chat.getByRole('region', { name: 'Themes' });
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
+      await expect(chat.getByRole('button', { name: 'Themes', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(tasksView).toBeVisible();
       await expect(tasksView.locator('.pm-chat__task')).toHaveCount(2);
       await expect(tasksView).toContainText('Part of: Original request still pending');
@@ -2176,13 +2176,13 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await chat.getByRole('button', { name: 'Chat', exact: true }).click();
       const criteriaDraft = chat.locator('.pm-chat__draft');
       await criteriaDraft.fill('Keep this draft while reviewing the original request');
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
       const rootKey = createHash('sha256').update(rootTask.draft.id).digest('hex');
       const rootRow = tasksView.locator(`[data-task-key="${rootKey}"]`);
-      const detailButton = rootRow.getByRole('button', { name: 'View task details', exact: true });
+      const detailButton = rootRow.getByRole('button', { name: 'View theme details', exact: true });
       await detailButton.focus();
       await page.keyboard.press('Enter');
-      const taskDetail = tasksView.getByRole('region', { name: 'Selected task details' });
+      const taskDetail = tasksView.getByRole('region', { name: 'Selected theme details' });
       await expect(taskDetail).toBeVisible();
       await expect(taskDetail).toContainText(original);
       await expect(taskDetail).toContainText('Showing 6 of 6 completion criteria');
@@ -2198,7 +2198,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(rootRow.locator('.pm-chat__task-meta').first()).toContainText('Pending');
       await chat.getByRole('button', { name: 'Chat', exact: true }).click();
       await expect(progress).toBeVisible();
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
       const criteria = rootRow.locator('details.pm-chat__task-criteria');
       const criteriaSummary = criteria.locator('summary');
       await expect(criteriaSummary).toHaveText('Purpose and completion criteria');
@@ -2257,8 +2257,8 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
             && entry.payload.kind === 'pm_request_task' && entry.payload.id === id)?.payload,
         { cursor: detailErrorCursor, id: scopedWindowId }).then(handle => handle.jsonValue());
         expect(detailError.result).toMatchObject({ state: 'error', code: 'unreadable_store' });
-        await expect(taskDetail).toContainText('Request task details could not be read.');
-        await expect(taskDetail).not.toContainText('Loading task details');
+        await expect(taskDetail).toContainText('Theme details could not be read.');
+        await expect(taskDetail).not.toContainText('Loading theme details');
         await expect(taskDetail.getByRole('button', { name: 'Reload details', exact: true })).toBeFocused();
         await expect(taskDetail).toContainText('last confirmed');
         await expect(taskDetail).toContainText(original);
@@ -2267,7 +2267,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         writeFileSync(statePath, overviewBytes);
       }
       await refreshPmReports(page);
-      await expect(tasksView.getByRole('status')).toContainText('4 of 4 recorded tasks shown');
+      await expect(tasksView.getByRole('status')).toContainText('4 of 4 recorded themes shown');
       const detailRecoveryCursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence || 0);
       await taskDetail.getByRole('button', { name: 'Reload details', exact: true }).click();
       const detailRecovery = await page.waitForFunction(({ cursor, id }) =>
@@ -2277,7 +2277,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       expect(detailRecovery.result).toMatchObject({ state: 'detail', revision: criteriaUpdate.revision, key: rootKey });
       await expect(taskDetail).toContainText('Selected snapshot revision');
       await expect(taskDetail).not.toContainText('last confirmed');
-      await expect(taskDetail).not.toContainText('Loading task details');
+      await expect(taskDetail).not.toContainText('Loading theme details');
       await expect(taskDetail.getByRole('button', { name: 'Reload details', exact: true })).toBeFocused();
       await taskDetail.getByRole('button', { name: 'Close details', exact: true }).click();
       await expect(detailButton).toBeFocused();
@@ -2333,7 +2333,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(chat.locator('.pm-chat__body')).toBeVisible();
       await chat.getByRole('button', { name: 'Execution log', exact: true }).click();
       await expect(page.locator('.pm-conversation-log')).toBeVisible();
-      await chat.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await chat.getByRole('button', { name: 'Themes', exact: true }).click();
       await expect(completedFilter).toHaveAttribute('aria-pressed', 'true');
       await page.setViewportSize({ width: 720, height: 1000 });
       await expect(tasksView).toBeVisible();
@@ -2343,7 +2343,7 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       const criteriaPane = page.locator('.workspace-window').filter({ has: chat });
       await expect.poll(async () => Math.round((await criteriaPane.boundingBox())!.width)).toBe(400);
       const doneKey = createHash('sha256').update(doneChild.draft.id).digest('hex');
-      await tasksView.locator(`[data-task-key="${doneKey}"]`).getByRole('button', { name: 'View task details', exact: true }).focus();
+      await tasksView.locator(`[data-task-key="${doneKey}"]`).getByRole('button', { name: 'View theme details', exact: true }).focus();
       await page.keyboard.press('Enter');
       await expect(taskDetail).toContainText('synthetic:verified-child-outcome');
       await expect(taskDetail).toContainText('Showing 1 of 1 evidence references');
@@ -2396,8 +2396,8 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(criteriaSummary).toBeInViewport({ ratio: 1 });
       await info.attach(`T-TASK-CHILDREN ${theme} 400px`, { body: await criteriaPane.screenshot(), contentType: 'image/png' });
       await detailButton.click();
-      const cancelReason = taskDetail.getByRole('textbox', { name: 'Reason for this task change', exact: true });
-      const cancelButton = taskDetail.getByRole('button', { name: 'Cancel task', exact: true });
+      const cancelReason = taskDetail.getByRole('textbox', { name: 'Reason for this theme change', exact: true });
+      const cancelButton = taskDetail.getByRole('button', { name: 'Cancel theme', exact: true });
       await expect(cancelReason).toBeVisible();
       await expect(cancelButton).toHaveAttribute('aria-disabled', 'true');
       const beforeCancel = readFileSync(statePath, 'utf8');
@@ -2467,9 +2467,9 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
       await expect(cancelReason).toHaveValue(cancelReasonText);
       await cancelButton.focus();
       await page.keyboard.press('Enter');
-      await expect(taskDetail.locator('.pm-chat__task-cancel-status')).toContainText('This task is cancelled.');
+      await expect(taskDetail.locator('.pm-chat__task-cancel-status')).toContainText('This theme is cancelled.');
       await expect(cancelReason).not.toBeVisible();
-      await expect(taskDetail.getByRole('button', { name: 'Reopen task', exact: true })).not.toBeVisible();
+      await expect(taskDetail.getByRole('button', { name: 'Reopen theme', exact: true })).not.toBeVisible();
       const afterCancel = JSON.parse(readFileSync(statePath, 'utf8'));
       const beforeConfirmedCancel = JSON.parse(competingBytes);
       expect(afterCancel.revision).toBe(competingUpdate.revision + 1);
@@ -2732,24 +2732,24 @@ test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ 
     const composer = page.getByRole('textbox', { name: 'Message to the Project Manager' });
     await composer.fill('Keep this draft');
     await page.locator('[data-home-tasks]').click();
-    const tasks = page.getByRole('region', { name: 'Request tasks' });
+    const tasks = page.getByRole('region', { name: 'Themes' });
     await expect(tasks.getByText('Prepare the fixture report').first()).toBeVisible();
     const policies = tasks.getByRole('region', { name: 'Standing instructions' });
     await expect(policies.getByText('Keep the user informed')).toBeVisible();
     await expect(policies.getByRole('checkbox')).toHaveCount(0);
     await expect(tasks.getByText('Deliver source data')).toBeVisible();
     await expect(tasks.getByText('Subtasks: 1 of 1 completed')).toBeVisible();
-    await tasks.locator('article').filter({ has: page.getByRole('heading', { name: 'Prepare the fixture report', exact: true }) }).getByRole('button', { name: 'View task details' }).click();
+    await tasks.locator('article').filter({ has: page.getByRole('heading', { name: 'Prepare the fixture report', exact: true }) }).getByRole('button', { name: 'View theme details' }).click();
     await expect(tasks.getByRole('heading', { name: 'Purpose' })).toBeVisible();
     await tasks.getByLabel('Reason').fill('Verified delivery');
     await tasks.getByLabel('Evidence').fill('Fixture report delivered');
     await tasks.getByRole('button', { name: 'Mark complete' }).click();
     await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].status).toBe('completed');
-    await expect(tasks.getByText(/Task change recorded/)).toBeVisible();
+    await expect(tasks.getByText(/Theme change recorded/)).toBeVisible();
     await expect(tasks.getByLabel('Completed: Prepare the fixture report')).toBeChecked();
     await tasks.getByRole('button', { name: 'Reload details' }).click();
-    await expect(tasks.getByLabel('Task title')).toHaveValue('Prepare the fixture report');
-    await tasks.getByLabel('Task title').fill('Corrected fixture report');
+    await expect(tasks.getByLabel('Theme title')).toHaveValue('Prepare the fixture report');
+    await tasks.getByLabel('Theme title').fill('Corrected fixture report');
     await tasks.getByLabel('Reason').fill('Correct the task title');
     await tasks.getByRole('button', { name: 'Save correction' }).click();
     await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId].draft.title).toBe('Corrected fixture report');

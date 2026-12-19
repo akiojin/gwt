@@ -219,6 +219,23 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.querySelector(".work-purpose").textContent = purposeFor(work);
     row.querySelector(".work-purpose").title = windowDisplayTitle(work.data);
     row.querySelector(".work-identity").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`;
+    const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
+      ? work.assignment : null;
+    for (const [key, label, value] of [["next", "Next", report?.next_trigger], ["action", "User action", report && (report.user_action ?? "None")]]) {
+      let field = row.querySelector(`[data-stat="${key}"]`);
+      if (!work.assignment.is_pm) {
+        field?.parentElement.remove();
+        continue;
+      }
+      if (!field) {
+        const item = document.createElement("span");
+        field = document.createElement("b");
+        field.dataset.stat = key;
+        item.append(label + " ", field);
+        row.querySelector(".work-stats").append(item);
+      }
+      field.textContent = value ?? "—";
+    }
     row.querySelector(".work-state").textContent = labelFor(work.state);
     row.querySelector(".work-elapsed").textContent = seconds(t.elapsed_seconds);
     row.querySelector(".work-model").textContent = work.member?.model || t.model || "—";

@@ -69,6 +69,20 @@ test("AC-1: the setup opens again on the step a Settings link names and never cl
   assert.match(setup().querySelector("[data-setup-pm]").textContent, /Aoi/);
 });
 
+test("Issue #8704 setup leads with Back only on the steps that can return", () => {
+  const { socket, setup } = fixture("?view=setup&step=project");
+  socket.deliver(snapshot({ pm: { member_id: "m1", name: "Aoi" } }));
+  for (const step of ["project", "pm", "tools"]) {
+    assert.equal(setup().dataset.setupStep, step);
+    const back = setup().querySelector("header").firstElementChild;
+    assert.ok(back.hasAttribute("data-setup-back"));
+    assert.equal(setup().querySelectorAll("[data-setup-back]").length, 1);
+    back.click();
+  }
+  assert.equal(setup().dataset.setupStep, "welcome");
+  assert.equal(setup().querySelectorAll("[data-setup-back]").length, 0);
+});
+
 test("AC-4: without a registered tool the setup does not go on and says why", () => {
   const { socket, setup, next, app } = fixture();
   socket.deliver(snapshot({ tools: [{ name: "Codex 1", tool: "codex", installed: false }], needs_setup: true }));
@@ -152,6 +166,7 @@ test("AC-3: a new machine finishes with a registered tool and a named Project Ma
   assert.equal(setup().dataset.setupStep, "project");
   next().click();
   assert.equal(setup().dataset.setupStep, "done");
+  assert.equal(setup().querySelectorAll("[data-setup-back]").length, 0);
   assert.match(setup().textContent, /1 tool registered\./);
   assert.match(setup().textContent, /Aoi serves as Project Manager\./);
   setup().querySelector("[data-setup-home]").click();
