@@ -153,7 +153,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
             | FrontendEvent::CheckKnowledgeRevision { .. } => AppEventPriority::Background,
             _ => AppEventPriority::Foreground,
         },
-        UserEvent::DisableMobile(_)
+        UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
