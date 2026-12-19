@@ -2739,7 +2739,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "done":
             return "Done";
           default:
-            return "Unknown";
+            return "";
         }
       }
 

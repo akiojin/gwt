@@ -227,8 +227,9 @@ test.describe("Surface rail", () => {
     await expectSurfaceOnly(page);
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
-    const notice = page.locator(".toast-alerts__item").filter({ hasText: "agent-one" });
+    const notice = page.locator(".toast-alerts__item").filter({ hasText: "Aster is waiting for your input." });
     await expect(notice).toBeVisible();
+    await expect(notice).not.toContainText("agent-one");
     await notice.click();
     await expect(main).toHaveAttribute("data-surface", "works");
     await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
