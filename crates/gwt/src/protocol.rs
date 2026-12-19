@@ -4117,10 +4117,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::EphemeralStatus,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: the only reply to a refresh/reap request; when the
+    // worker cannot start, dropping it leaves Retry disabled.
     BackendEventPolicy::new(
         "orphan_daemon_result",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::PreserveOrder,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "hub_state",
