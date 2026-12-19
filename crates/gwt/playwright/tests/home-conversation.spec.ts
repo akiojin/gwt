@@ -718,6 +718,7 @@ async function openThemePanel(page: Page, theme: string, origin: string) {
 }
 
 test("#3431 a late correction receipt preserves another theme's draft", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const errors = collectBrowserErrors(page);
   const server = await serveEmbeddedFrontend();
   try {
@@ -733,7 +734,13 @@ test("#3431 a late correction receipt preserves another theme's draft", async ({
     const title = page.getByRole("textbox", { name: "Theme title" });
     const save = page.getByRole("button", { name: "Save correction" });
     const edit = async (key: string, revision: number) => {
-      await page.getByRole("article").filter({ hasText: key }).getByText("View theme details").click();
+      const details = page.getByRole("button", { name: `View theme details: ${key}`, exact: true });
+      await details.focus();
+      await expect(details).toBeFocused();
+      await details.press("Enter");
+      expect(await page.evaluate(() => (window as any).__homeSent.at(-1))).toMatchObject({
+        kind: "load_pm_request_task", task_key: key,
+      });
       await page.evaluate(({ key, revision }) => {
         const win = window as any;
         win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: win.__homeSent.at(-1).request_id,
