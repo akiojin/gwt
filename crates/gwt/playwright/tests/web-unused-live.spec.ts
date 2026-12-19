@@ -62,8 +62,8 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
 
       const rail = page.locator("#op-rail");
       const entry = (surface: string) => rail.locator(`[data-surface="${surface}"]`);
-      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Issues", "Agents", "Board", "Settings"]);
-      await entry("settings").click();
+      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agents", "Board", "Index"]);
+      await page.locator('#app-tools [data-surface="settings"]').click();
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings).toBeVisible({ timeout: 30_000 });
       await settings.getByRole("tab", { name: "System", exact: true }).click();
@@ -78,7 +78,7 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
       await expect(entry("agents")).toHaveAttribute("aria-pressed", "true");
       await entry("issues").click();
       await expect(entry("issues")).toHaveAttribute("aria-pressed", "true");
-      await entry("settings").click();
+      await page.locator('#app-tools [data-surface="settings"]').click();
       await expect(settings).toBeVisible();
       await expect(settings).toHaveCount(1);
       await expect(page.locator("#split-surfaces")).toBeVisible();

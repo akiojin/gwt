@@ -642,7 +642,7 @@ body {
   color: var(--color-text-muted);
 }
 
-.op-rail {
+.workspace-tools {
   grid-area: rail;
   display: flex;
   flex-direction: column;
@@ -665,12 +665,16 @@ body {
   flex-shrink: 0;
 }
 
-.op-rail__divider {
-  width: 24px;
-  height: 1px;
-  flex-shrink: 0;
-  background: var(--color-border-strong);
-  margin: var(--space-1) 0;
+.app-tools {
+  margin-top: auto;
+  border-top: 1px solid var(--color-border-strong);
+  padding-top: var(--space-2);
+}
+
+.app-tools__label {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 600;
 }
 
 .op-rail__spacer {
@@ -731,7 +735,7 @@ body {
    pressed entry is the surface the focused window belongs to, marked by a
    2px accent edge so the state never rests on color alone. */
 .op-rail__group--surfaces,
-.op-rail__group[aria-label="Navigate"] {
+.app-tools {
   align-self: stretch;
   gap: 2px;
 }
@@ -782,7 +786,7 @@ body {
       "appfoot";
   }
 
-  .op-rail {
+  .workspace-tools {
     flex-direction: row;
     flex-wrap: wrap;
     padding: 0 var(--space-1);
@@ -800,10 +804,12 @@ body {
     max-width: 100%;
   }
 
-  .op-rail__divider {
-    width: 1px;
-    height: 24px;
-    margin: 0 var(--space-1);
+  .app-tools {
+    align-self: auto;
+    margin: 0 0 0 auto;
+    padding: 0;
+    border: 0;
+    gap: 0;
   }
 
   .op-rail__surface {
@@ -1081,22 +1087,21 @@ body {
     height: auto;
   }
 
-  /* T-005r: each rail group wrapped on its own, so the strip took three
-     rows of a phone screen. Flow every entry through one wrapping row set at
-     the 44px touch height; every entry stays visible without scrolling. */
-  .op-rail {
+  /* One row per scope, with room for the PM gear and touch targets. */
+  .workspace-tools {
     align-content: flex-start;
-    row-gap: 0;
+    gap: 0;
     padding: 0;
   }
 
-  .op-rail__group {
-    display: contents;
+  .workspace-tools .op-rail__group {
+    width: 100%;
+    justify-content: space-evenly;
+    gap: 0;
   }
 
-  .op-rail__divider,
-  .op-rail__spacer {
-    display: none;
+  .app-tools {
+    border-top: 1px solid var(--color-border);
   }
 
   .op-rail__item {
@@ -1105,9 +1110,8 @@ body {
     min-height: 44px;
   }
 
-  /* Six entries to a 390px row: with Themes in the rail (Issue 7643) the
-     64px entries of the wider strip would wrap into a third row. */
-  .op-rail .op-rail__surface,
+  /* Five project screens fit a 320px viewport. */
+  .workspace-tools .op-rail__surface,
   #op-pm-entry {
     width: 60px;
     padding-block: var(--space-1);
@@ -1115,7 +1119,7 @@ body {
 }
 
 @media (forced-colors: active) {
-  .op-rail {
+  .workspace-tools {
     border-right: 1px solid CanvasText;
   }
 
@@ -3546,7 +3550,7 @@ button.workspace-board-ref:focus-visible {
    chrome doesn't snap; surface backgrounds + text colours fade through
    the change in 200ms. reduced-motion / forced-colors keep the snap. */
 :root[data-theme] body,
-:root[data-theme] .op-rail,
+:root[data-theme] .workspace-tools,
 :root[data-theme] .op-status-strip,
 :root[data-theme] .project-bar,
 :root[data-theme] .modal-shell,
@@ -3559,7 +3563,7 @@ button.workspace-board-ref:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme] body,
-  :root[data-theme] .op-rail,
+  :root[data-theme] .workspace-tools,
   :root[data-theme] .op-status-strip,
   :root[data-theme] .project-bar,
   :root[data-theme] .modal-shell,
@@ -5261,17 +5265,11 @@ button.workspace-board-ref:focus-visible {
    SPEC-3431 — Project Manager surfaces.
 
    The PM is the user's single conversational window, so it gets one identity
-   colour (--color-role-pm) shared by the rail launcher and PM window chrome. The colour is a ROLE, not a
+   colour (--color-role-pm) shared by the App shortcut and PM window chrome. The colour is a ROLE, not a
    runtime state, so it never replaces the status chip or the agent colour.
    --------------------------------------------------------------------------- */
 
-/* Rail launcher (FR-018). The PM is the one rail item that is a *destination*
-   rather than a command, and review (2026-08-05) showed a plain icon does not
-   read as "this is the PM". It therefore carries a persistent accent chip so
-   it stands apart from the command icons at a glance, in every state. */
-/* Issue 4777: the PM sits alone above the rule, laid out like a surface
-   entry (icon over a visible label) but keeping its role color whether or not
-   it is pressed, so it never reads as one of the agents. */
+/* The PM shortcut in App tools keeps its role color in every state. */
 .op-rail__item--pm {
   flex-direction: column;
   gap: 3px;
