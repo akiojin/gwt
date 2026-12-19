@@ -28,11 +28,19 @@ test("close project React dialog traps focus and reconciles the saved choice", a
   await expect(origin).toBeFocused();
   await origin.click();
   await dialog.getByRole("button", { name: "Continue" }).click();
-  await page.evaluate(() => (window as any).controller.connectionLost());
+  await page.evaluate(() => {
+    const intent = (window as any).sent.find((event: any) => event.kind === "confirm_close_project");
+    (window as any).controller.receive({ kind: "close_project_error", project_key: "project", operation_id: intent.operation_id, retry_same_intent: true, message: "Not saved" });
+  });
   const reconcile = page.getByRole("dialog", { name: "Check Project Choice" });
   await expect(reconcile).toBeVisible();
   await expect(reconcile.getByRole("button", { name: "Check status" })).toBeFocused();
   await reconcile.getByRole("button", { name: "Check status" }).click();
+  const retry = reconcile.getByRole("button", { name: "Retry same choice" });
+  await retry.focus();
+  await page.evaluate(() => (window as any).controller.receive({ kind: "project_execution_status", status: { project_key: "project", generation: 1, operation_outcome: null } }));
+  await expect(retry).toHaveCount(0);
+  await expect(reconcile.getByRole("button", { name: "Check status" })).toBeFocused();
   const sent = await page.evaluate(() => (window as any).sent);
   expect(sent.filter((event: any) => event.kind === "confirm_close_project")).toHaveLength(1);
   expect(sent.at(-1).kind).toBe("get_project_execution_status");

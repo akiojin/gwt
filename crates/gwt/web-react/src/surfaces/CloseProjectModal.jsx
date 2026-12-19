@@ -1,5 +1,6 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
+import { useFallbackFocus } from "../hosts/useFallbackFocus.js";
 
 const selectState = state => state;
 
@@ -8,6 +9,7 @@ export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onR
   const showPreview = Boolean(preview?.choice_required);
   const showReconcile = !showPreview && Boolean(intent && unknown);
   const open = showPreview || showReconcile;
+  const { fallback, optionalRef } = useFallbackFocus();
   const dialog = useFocusTrap(showPreview ? "preview" : showReconcile ? "reconcile" : null, createTrap);
   return <div id="close-project-modal" className={`modal-backdrop${open ? " open" : ""}`}
     aria-hidden={open ? undefined : "true"} onClick={event => { if (event.target === event.currentTarget && showPreview) onCancel(); }}>
@@ -23,8 +25,8 @@ export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onR
         <button type="button" className="wizard-button primary" data-role="close-project-continue" onClick={() => onConfirm("continue")}>Continue</button>
         <button type="button" className="wizard-button destructive" data-role="close-project-stop" onClick={() => onConfirm("stop")}>Stop</button>
       </> : <>
-        <button type="button" className="wizard-button" onClick={onReconcile}>Check status</button>
-        {retrySameIntent && <button type="button" className="wizard-button" onClick={() => onRetry(intent)}>Retry same choice</button>}
+        <button type="button" className="wizard-button" ref={fallback} onClick={onReconcile}>Check status</button>
+        {retrySameIntent && <button type="button" className="wizard-button" ref={optionalRef} onClick={() => onRetry(intent)}>Retry same choice</button>}
       </>}</footer>
     </div>}
   </div>;
