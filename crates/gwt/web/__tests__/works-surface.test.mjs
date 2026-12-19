@@ -170,6 +170,14 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(rows[0].querySelector(".window-role-badge").textContent, "PM");
   assert.equal(rows[0].querySelector(".work-purpose").textContent, "Coordinate the current project work");
   assert.equal(rows[0].querySelector(".work-identity").textContent, "PM · claude");
+  assert.match(rows[0].textContent, /Next —.*User action —/s);
+  assert.doesNotMatch(rows[1].textContent, /User action/);
+  for (const action of ["Confirm scope", null]) {
+    activityModel.update(old => ({ ...old, agents: live.map(agent => agent.is_pm
+      ? { ...agent, next_trigger: "Next scan", user_action: action } : agent) })); flush();
+    assert.equal(rows[0].querySelector('[data-stat="next"]').textContent, "Next scan");
+    assert.equal(rows[0].querySelector('[data-stat="action"]').textContent, action ?? "None");
+  }
   rows[1].querySelector(".work-member").click();
   assert.deepEqual(selected, ["m1"]);
   assert.equal(document.querySelectorAll(".work-runtime-cache textarea").length, 2, "list hosts fit the existing native runtimes without accepting input");

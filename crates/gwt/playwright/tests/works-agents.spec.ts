@@ -455,6 +455,20 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
   });
 
+  test("Works PM status shows the next trigger and requested action", async ({ page }, info) => {
+    const row = workRow(page, "pm-window");
+    for (const width of [1440, 400]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const next = row.getByText("Next Scan queue", { exact: true });
+      const action = row.getByText("User action Confirm scope", { exact: true });
+      await action.scrollIntoViewIfNeeded();
+      await expect(next).toBeInViewport({ ratio: 1 });
+      await expect(action).toBeInViewport({ ratio: 1 });
+      await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`works-pm-status-${width}.png`) });
+    }
+  });
+
   test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 1000 });
@@ -1655,7 +1669,7 @@ async function installWorksAgentsBackend(page: Page) {
     let agents: any[] = [
       { window_id: "agent-two", session_id: "s-two", runtime_incarnation: 2, issue_number: 4001, is_pm: false },
       { window_id: "agent-one", session_id: "s-one", runtime_incarnation: 1, issue_number: 4777, is_pm: false },
-      { window_id: "pm-window", session_id: "s-pm", runtime_incarnation: 3, issue_number: null, is_pm: true },
+      { window_id: "pm-window", session_id: "s-pm", runtime_incarnation: 3, issue_number: null, is_pm: true, next_trigger: "Scan queue", user_action: "Confirm scope" },
     ];
     const sentMessages: any[] = [], rejectedRevisions: any[] = [];
     const rejectedScheduleRevisions: any[] = [];
