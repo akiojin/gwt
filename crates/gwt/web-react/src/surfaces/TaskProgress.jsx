@@ -1,7 +1,7 @@
 import React from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskCard } from "../components/TaskCard.jsx";
-import { relativeTimeLabel } from "./time-labels.js";
+import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // Task-centered Progress surface (SPEC #7007 T-012, US-4). The subject is
 // the request-task overview from the PM window snapshot: headline counts
@@ -51,15 +51,17 @@ export function TaskProgress({
 
       {!loaded || (!overview && !error) ? <p role="status">Loading progress…</p> : null}
 
+      {error && overview ? (
+        <p className="task-progress__error" role="alert">
+          {error} Showing the last confirmed progress.{model.tasksUpdatedAt && ` Last updated: ${localTimeLabel(model.tasksUpdatedAt)}`}
+        </p>
+      ) : null}
       {ready ? (
         <>
           <p className="task-progress__summary" role="status">
             {`${overview.total} theme${overview.total === 1 ? "" : "s"} · ${overview.pending_intake || 0} awaiting classification`}
             {previewLimited ? `. Showing ${tasks.length} of ${overview.total} themes (unfinished first).` : ""}
           </p>
-          {error ? (
-            <p className="task-progress__error" role="alert">{`${error} Showing the last confirmed progress.`}</p>
-          ) : null}
           {active.map(cardFor)}
           {queued.length ? <h2 className="task-progress__section">Queued</h2> : null}
           {queued.map(cardFor)}

@@ -6115,11 +6115,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // A reply older than the newest one applied changes nothing.
       function decisionCountsFrom(current, event) {
         if (!Number.isSafeInteger(event.request_id) || event.request_id <= current.applied) return current;
-        const known = (event.projects || []).filter(project => Number.isSafeInteger(project.waiting_count));
+        const projects = event.projects || [];
+        const known = projects.filter(project => Number.isSafeInteger(project.waiting_count) && project.waiting_count >= 0);
         const own = known.find(project => project.project_key === routeProjectKey);
         return {
           applied: event.request_id,
-          total: known.length ? known.reduce((sum, project) => sum + project.waiting_count, 0) : null,
+          total: known.length && known.length === projects.length
+            ? known.reduce((sum, project) => sum + project.waiting_count, 0) : null,
           own: own ? own.waiting_count : null,
         };
       }

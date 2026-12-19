@@ -614,3 +614,14 @@ test('Home Tasks sends a bounded title correction through the selected key', asy
   await settle();
   assert.equal(panel.querySelector('[aria-label="Theme title"]').value, 'Current title');
 });
+
+test("#8715 Home distinguishes loading, partial failure and a confirmed empty queue", () => {
+  const { home, load, topics } = fixture();
+  const label = () => home().querySelector("[data-home-waitjump]").textContent;
+  assert.match(label(), /Loading/);
+  load([alpha, beta], [project(alpha, [dNew]), project(beta, [], { error: "Unavailable" })]);
+  assert.match(label(), /count unavailable/i);
+  assert.equal(topics().length, 1);
+  load([alpha], [project(alpha, [])]);
+  assert.equal(label(), "No decisions waiting");
+});

@@ -96,7 +96,9 @@ async function installHomeBackend(page: Page, backend: Backend) {
       }
       send(raw: string) {
         const message = JSON.parse(raw);
-        if (message.kind === "frontend_ready") {
+        if (message.kind === "load_pm_reports") {
+          state.sent.push(message);
+        } else if (message.kind === "frontend_ready") {
           this.reply({ kind: "hub_state", hub: { app_version: "9.9.9", projects: backend.projects, recent_projects: backend.recent || [] } });
         } else if (message.kind === "load_home_conversation") {
           if (message.history) state.sent.push(message);
@@ -301,6 +303,7 @@ test.describe("Home conversation with the Project Manager", () => {
       await expect(alert).toContainText(/could not be read.*incomplete.*Open/);
       await expect(alert).not.toContainText("Home read deferred");
     }
+    await expect(page.locator("[data-home-waitjump]")).toHaveText("Decision count unavailable");
     await expect(faces.locator("img")).toHaveCount(3);
     expect(errors).toEqual([]);
   });
@@ -704,6 +707,33 @@ test("Issue #8086 two tabs show both sides of the PM conversation and the PM nam
   }
   await other.screenshot({ path: testInfo.outputPath(`home-two-tabs-${theme}.png`) });
   expect(errors.flat()).toEqual([]);
+});
+
+test("#8715 Home Tasks dates a retained zero and clears the warning on recovery", async ({ page }, info) => {
+  await openHome(page, themeOf(info.project.name), twoProjects);
+  await page.locator("[data-home-tasks]").click();
+  await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
+    tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
+  } }), alpha.project_key);
+  const panel = page.getByRole("region", { name: "Themes" });
+  const reply = async (revision: number, failed = false) => {
+    await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length === n, revision);
+    await page.evaluate(({ revision, failed }) => {
+      const request = (window as any).__homeSent.at(-1);
+      (window as any).__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
+        version: { epoch: "tasks", revision }, snapshot: true, reports: [],
+        current: { request_tasks: failed ? { state: "error", message: "Offline" } : { state: "ready", total: 0, tasks: [] } } });
+    }, { revision, failed });
+  };
+  await expect(panel).toContainText("Loading themes");
+  await reply(1);
+  await expect(panel).toContainText("0 themes");
+  await panel.getByText("Reload themes").click();
+  await reply(2, true);
+  await expect(panel).toContainText(/Offline.*Last updated: .*\d+:\d+.*0 themes/);
+  await panel.getByText("Reload themes").click();
+  await reply(3);
+  await expect(panel).not.toContainText("Last updated");
 });
 
 test("Issue #8694 unnamed projects hide the key while decisions reach the right project", async ({ page }, info) => {
