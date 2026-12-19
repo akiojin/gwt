@@ -13668,6 +13668,9 @@ impl AppRuntime {
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)
             }
+            FrontendEvent::LoadLandedMetric { request_id } => {
+                self.landed_metric_events(context, request_id)
+            }
             FrontendEvent::GetProjectEnvironmentSet => {
                 self.project_environment_set_events(&client_id, &context.project_root, None)
             }

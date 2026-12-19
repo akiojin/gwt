@@ -1,6 +1,54 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createMemberTuningModel } from "../agent-activity-model.js";
+import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createMemberTuningModel, createLandedMetricModel } from "../agent-activity-model.js";
+
+test("Landed metrics reject foreign, late and disconnected responses and expire conservatively", () => {
+  let mono = 1000, wall = 10000, project = "project", timer;
+  const sent = [], ids = ["one", "two", "three"];
+  const metric = createLandedMetricModel({
+    projectKey: () => project, now: () => mono, wallNow: () => wall,
+    requestId: () => ids.shift(), send: message => { sent.push(message); return "sent"; },
+    setTimer: (callback, delay) => { timer = { callback, delay }; return timer; },
+    clearTimer: () => {},
+  });
+  assert.equal(metric.request(), true);
+  assert.equal(metric.apply({ project_key: "other", request_id: "one", count: 3, valid_for_ms: 1000 }), false);
+  assert.equal(metric.apply({ project_key: "project", request_id: "old", count: 3, valid_for_ms: 1000 }), false);
+  mono += 200; wall += 200;
+  assert.equal(metric.apply({ project_key: "project", request_id: "one", count: 0, valid_for_ms: 1000 }), true);
+  assert.equal(metric.model.read().count, 0);
+  assert.equal(timer.delay, 800, "subtract the full request/response duration");
+  mono += 800; wall += 800; timer.callback();
+  assert.equal(metric.model.read().count, null);
+  assert.equal(metric.request(), true);
+  metric.clear();
+  assert.equal(metric.apply({ project_key: "project", request_id: "two", count: 2, valid_for_ms: 1000 }), false);
+  assert.equal(metric.request(), true);
+  project = "another";
+  assert.equal(metric.apply({ project_key: "project", request_id: "three", count: 2, valid_for_ms: 1000 }), false);
+  assert.equal(metric.model.read().count, null);
+});
+
+test("Landed expiry preserves a newer request and send failures remain unknown", () => {
+  let mono = 0, wall = 10000, timer, calls = 0;
+  const metric = createLandedMetricModel({
+    projectKey: () => "project", now: () => mono, wallNow: () => wall,
+    requestId: () => String(++calls), send: () => "sent",
+    setTimer: callback => { timer = callback; return callback; }, clearTimer: () => {},
+  });
+  metric.request();
+  assert.equal(metric.apply({ project_key: "project", request_id: "1", count: 1, valid_for_ms: 1000 }), true);
+  mono = 900; wall += 900;
+  metric.request();
+  mono = 1000; wall += 100; timer();
+  assert.equal(metric.model.read().count, null);
+  assert.equal(metric.apply({ project_key: "project", request_id: "2", count: 2, valid_for_ms: 1000 }), true);
+  assert.equal(metric.model.read().count, 2);
+  const unavailable = createLandedMetricModel({ projectKey: () => "project", requestId: () => "x",
+    now: () => 0, wallNow: () => 0, send: () => { throw new Error("closed"); } });
+  assert.equal(unavailable.request(), false);
+  assert.equal(unavailable.model.read().count, null);
+});
 
 test("plans accept only canonical project revisions and keep the current plan until readback", () => {
   const { model, applyAgentScheduleSnapshot, applyAgentScheduleError,

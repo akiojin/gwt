@@ -154,8 +154,9 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.deepEqual(["running", "block", "idle", "error"].map(key => surface.element.querySelector(`[data-count="${key}"]`).textContent), ["5", "2", "1", "0"]);
   assert.match(surface.element.querySelector(".works-counts").textContent, /RUNNING 5\s*BLOCK 2\s*IDLE 1\s*ERROR 0/);
   assert.match(surface.element.textContent, /Today.*Input.*Cache.*Output/s);
-  assert.equal(surface.element.querySelector('[data-metric="today-cost"], [data-metric="today-landed"]'), null);
-  assert.doesNotMatch(surface.element.querySelector(".works-today").textContent, /Cost|Landed PRs/);
+  assert.equal(surface.element.querySelector('[data-metric="today-cost"]'), null);
+  assert.equal(surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "—");
+  assert.doesNotMatch(surface.element.querySelector(".works-today").textContent, /Cost/);
   assert.equal(surface.element.querySelector('[data-metric="today-total"]')?.textContent, "—");
   assert.match(surface.element.querySelector('[data-availability="today"]')?.textContent || "", /No data/);
   assert.match(surface.element.querySelector('[data-availability="fleet"]')?.textContent || "", /No data/);
@@ -174,6 +175,15 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(surface.element.querySelector(".works-empty").textContent, "Local agent activity is unavailable.");
   assert.equal(surface.element.querySelector('[data-count="running"]').textContent, "5", "an unavailable census does not hide the server summary");
   surface.dispose();
+});
+
+test("Works distinguishes a measured zero landed count from unknown", async () => {
+  const telemetry = { landed: 0 };
+  const f = await fixture(telemetry);
+  assert.equal(f.surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "0");
+  telemetry.landed = null; f.surface.sync(false);
+  assert.equal(f.surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "—");
+  f.surface.dispose();
 });
 
 test("Works links only the live PM incarnation to its dedicated Agents row", async () => {
@@ -737,6 +747,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     nativeIdentity: { projectKey: "project", window_id: "one", session_id: "s1", hostId: "host" }, cleanup() { events.push("cleanup"); } };
   const terminalMap = new Map([["one", runtime]]), windowMap = new Map([["one", shell]]), noop = () => {};
   const env = { document, routeProjectKey: "project", appState: initial, worksHost: document.querySelector("main"), worksSurface: null,
+    landedMetric: { clear: noop, request: noop },
     worksPreviousHosts: previous, terminalMap, windowMap, windowCatalogModel: catalog, agentActivityModel: activity.model, focusedId: null,
     reconcilingWindowCatalog: false, workspaceRenderSync: createWorkspaceRenderSync({ onDegraded: errors => failures.push(...errors.map(item => String(item.error))) }),
     traceMeasure: (_kind, _meta, run) => run(), UI_TRACE_EVENT: { renderWorkspace: "workspace", renderAppState: "app" },

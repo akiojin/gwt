@@ -82,6 +82,16 @@ test.describe("Works and Agents approved baseline", () => {
     if (failures.length > 1) throw new AggregateError(failures, "Works assertions and source post proof failed");
   });
 
+  test("Landed PRs show measured zero and clear on disconnect at narrow width", async ({ page }, info) => {
+    await page.setViewportSize({ width: 400, height: 900 });
+    const landed = works(page).locator('[data-metric="today-landed"]');
+    await expect(landed).toHaveText("0");
+    await expectNoHorizontalOverflow(page, ".works-surface:not(.works-surface--preview)");
+    await page.screenshot({ path: info.outputPath("landed-prs.png") });
+    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
+    await expect(landed).toHaveText("—");
+  });
+
   test("a workspace snapshot cannot roll back a later runtime status in the same burst", async ({ page }) => {
     await page.evaluate(() => {
       const fixture = (window as any).__worksAgentsFixture;
@@ -475,7 +485,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-metric="today-input"]')).toHaveText("—");
     await expect(works(page).locator('[data-metric="today-cache"]')).toHaveText("—");
     await expect(works(page).locator('[data-metric="today-output"]')).toHaveText("—");
-    await expect(works(page).locator('[data-metric="today-cost"], [data-metric="today-landed"]')).toHaveCount(0);
+    await expect(works(page).locator('[data-metric="today-cost"]')).toHaveCount(0);
+    await expect(works(page).locator('[data-metric="today-landed"]')).toHaveText("0");
     await expect(works(page).locator('[data-availability="today"]')).toContainText("No data");
     await expect(works(page).locator('[data-availability="fleet"]')).toContainText("No data");
     await expect(works(page).locator(".works-source-note")).toHaveCount(0);
@@ -723,7 +734,7 @@ test.describe("Works and Agents approved baseline", () => {
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
         await expect(surface.locator(".work-row")).toHaveCount(3);
         await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
-        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(4);
+        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
         await expect(surface.locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
       }
@@ -1685,6 +1696,8 @@ async function installWorksAgentsBackend(page: Page) {
           windows.push(baseWindow("settings-window", { title: "Settings", preset: "settings", z_index: 101, surface_owner: message.surface_owner }));
           this.emit(workspace());
         }
+        if (message.kind === "load_landed_metric") this.emit({ kind: "landed_metric", project_key: projectKey,
+          request_id: message.request_id, count: 0, valid_for_ms: 120000 });
         if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto", works_preview_lines: worksPreviewLines });
         if (message.kind === "update_system_settings") {
           if (Number.isInteger(message.works_preview_lines) && message.works_preview_lines >= 3 && message.works_preview_lines <= 10) {
