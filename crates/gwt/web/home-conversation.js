@@ -1,4 +1,5 @@
 import { uploadAttachmentFile } from "./attachment-upload.js";
+import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
@@ -69,13 +70,16 @@ const EMPTY_STATE = Object.freeze({
 function withDecisions(state, event) {
   if (!Number.isSafeInteger(event.request_id) || event.request_id <= state.appliedRequest) return state;
   const priorProjects = new Map(state.projects.map(project => [project.key, project]));
-  const projects = (event.projects || []).map(project => ({
-    key: project.project_key, title: project.title || project.project_key,
-    pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
-    decisions: project.decisions || [], waitingCount: project.waiting_count ?? 0,
-    conversation: project.conversation,
-    ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
-  }));
+  const projects = (event.projects || []).map((project, index) => {
+    const name = projectDisplayName(project, "");
+    return {
+      key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
+      pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
+      decisions: project.decisions || [], waitingCount: project.waiting_count ?? 0,
+      conversation: project.conversation,
+      ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
+    };
+  });
   // A rejected worker reply has queues with errors but no fresh PM view.
   const pm = event.pm === undefined ? state.pm : event.pm;
   return withProjects({
@@ -196,7 +200,7 @@ function decisionsOf(state) {
 function homeConversationView(state, route) {
   const settled = new Set(state.settled.map(entry => entry.id));
   const projects = state.projects.map(project => ({
-    key: project.key, title: project.title, pmAvailable: project.pmAvailable,
+    key: project.key, title: project.title, mentionable: project.mentionable, pmAvailable: project.pmAvailable,
   }));
   const pending = state.pending;
   const waiting = decisionsOf(state)

@@ -536,6 +536,7 @@ export function HomeConversation({ store, actions }) {
 function mentionProject(text, projects) {
   const lower = String(text ?? "").toLowerCase();
   return [...projects].sort((a, b) => b.title.length - a.title.length).find(project => {
+    if (project.mentionable === false) return false;
     const needle = `@${project.title.toLowerCase()}`;
     const at = lower.indexOf(needle);
     if (at < 0) return false;

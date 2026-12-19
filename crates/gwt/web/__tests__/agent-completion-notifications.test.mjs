@@ -318,3 +318,10 @@ test("Issue #3922: projectNoticeTitle prefixes a bounded project name and falls 
     assert.equal(projectNoticeTitle("Issues #7", missing), "Issues #7");
   }
 });
+
+test("agent notifications never use routing IDs as display names", () => {
+  const notice = notifications.notificationForTransition({ source: "runtime", state: "stopped",
+    windowData: { agent_id: "agent_key_123", title: "agent_key_123" },
+    projectTab: { project_key: "0123456789abcdef", title: "0123456789abcdef" } });
+  assert.equal(notice.body, "Agent stopped in Project.");
+});

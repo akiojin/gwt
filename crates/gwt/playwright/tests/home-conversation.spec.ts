@@ -638,3 +638,24 @@ test("Issue #8086 two tabs show both sides of the PM conversation and the PM nam
   await other.screenshot({ path: testInfo.outputPath(`home-two-tabs-${theme}.png`) });
   expect(errors.flat()).toEqual([]);
 });
+
+test("Issue #8694 unnamed projects hide the key while decisions reach the right project", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
+  await openHome(page, themeOf(info.project.name), {
+    projects: [{ ...alpha, title: "" }, beta],
+    conversation: [{ ...twoProjects.conversation[0], title: alpha.project_key }, twoProjects.conversation[1]],
+  });
+  const home = page.locator("[data-home]");
+  const topic = home.locator("[data-home-topic]").filter({ hasText: "Approve the plan for the refresh?" });
+  await expect(topic).toBeVisible();
+  await expect(topic).toContainText("Untitled project");
+  await expect(home).not.toContainText(alpha.project_key);
+  const draft = home.getByRole("textbox", { name: "Message to the Project Manager" });
+  const label = await home.locator("[data-home-project] option").filter({ hasText: "Untitled project" }).innerText();
+  await draft.fill(`@${label} Check this`);
+  await expect(home.locator("[data-home-send]")).toBeDisabled();
+  await draft.clear();
+  await topic.locator('[data-home-option="0"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__homeSent.find((m: any) => m.kind === "home_answer_decision")?.project_key)).toBe(alpha.project_key);
+  expect(errors).toEqual([]);
+});

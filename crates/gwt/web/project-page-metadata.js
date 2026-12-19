@@ -1,5 +1,11 @@
 import { createUiStateStore } from "./ui-state-store.js";
 
+// A route key can also arrive as the title when project metadata is incomplete.
+export function projectDisplayName(project, fallback = "Untitled project") {
+  const title = project?.title?.trim();
+  return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
+}
+
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 
 // SPEC 5016 AC-HS1: the single projection of the server aggregate. The tab

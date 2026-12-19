@@ -640,7 +640,7 @@ test('current card stays above history and distinguishes PM explanation from aut
   const facts = card.querySelector('[aria-label="Live facts"]');
   assert.match(facts.textContent, /#5349.*PM current state/s);
   assert.match(facts.textContent, /#5342.*Instruction memory/s);
-  assert.match(facts.textContent, /needs_human: 2/);
+  assert.match(facts.textContent, /Needs your attention: 2/);
   assert.match(facts.textContent, /Release v9.117.2/);
   assert.match(facts.textContent, /Pending update: v9.117.2/);
   assert.equal(root.querySelectorAll('article').length, 1, 'current state is outside chronological reports');
@@ -661,8 +661,8 @@ test('current card marks unknown automatic data instead of claiming an empty fle
     needs_human_count: null, release: null, release_observed_at: null, pending_update: null, error: 'Issues unavailable' } });
   const facts = root.querySelector('[aria-label="Live facts"]');
   assert.match(facts.textContent, /Issues unavailable/);
-  assert.match(facts.textContent, /needs_human: Unknown/);
-  assert.match(facts.textContent, /Release: Unknown/);
+  assert.doesNotMatch(facts.textContent, /Unknown|needs_human|Release:|Queue head:|Pending update:|Active windows:/);
+  assert.doesNotMatch(root.querySelector('.pm-chat__current-summary').textContent, /Updated:|0 working|0 waiting/);
 });
 
 // SPEC #5016 HSF (AC-HS1/HS2): Live facts shows the shared needs_human
@@ -672,11 +672,15 @@ test('Live facts needs_human reads the shared attention count, not the facts fie
   update([], null, { status: null, facts: { source: 'daemon', active_windows: [], queue_head: null,
     needs_human_count: 5, release: null, release_observed_at: null, pending_update: null, error: null } });
   const facts = () => root.querySelector('[aria-label="Live facts"]').textContent;
-  assert.match(facts(), /needs_human: Unknown/, 'the raw facts count is not a second definition');
+  assert.doesNotMatch(facts(), /needs_human|Needs your attention/, 'the raw facts count is not a second definition');
+  view.receiveHumanAttention(0);
+  assert.match(facts(), /Needs your attention: 0/);
+  assert.match(facts(), /Active windows: 0/);
+  assert.match(facts(), /Queue head: None/);
   view.receiveHumanAttention(1);
-  assert.match(facts(), /needs_human: 1/);
+  assert.match(facts(), /Needs your attention: 1/);
   view.receiveHumanAttention(null);
-  assert.match(facts(), /needs_human: Unknown/);
+  assert.doesNotMatch(facts(), /needs_human|Needs your attention/);
 });
 
 test('Reports renders shared Markdown, metadata and copy, with no input or submit surface', async () => {
@@ -860,7 +864,7 @@ test('report kind filter retains its selection on polling and hides with the exe
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 2);
   choose('progress');
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1);
-  assert.equal(root.querySelector('.pm-chat__author span').textContent, 'progress');
+  assert.equal(root.querySelector('.pm-chat__author span').textContent, 'Progress');
   choose('blocker');
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 0);
   assert.match(root.querySelector('.pm-chat__body [role="status"]').textContent, /No Blocker reports yet/);
@@ -2214,4 +2218,18 @@ test('Task correction sends a complete bounded draft through its selected key', 
   assert.equal(request.request.task.id, '');
   assert.deepEqual(request.request.task.issue_numbers, [3431]);
   assert.equal(request.request.expected_revision, 4);
+});
+
+test('PM reports omit unobserved activity and use labels for report kinds', () => {
+  const { root, update } = fixture();
+  update([report(), { ...report('two'), kind: 'private_operation' }], null, { status: null, facts: {
+    source: 'daemon', active_windows: [{ issue_number: 42 }], update_known: true,
+    release_observed_at: '2026-12-01T12:00:00Z' } });
+  const facts = root.querySelector('[aria-label="Live facts"]').textContent;
+  assert.match(facts, /#42.*Release: No active PR.*Pending update: None/);
+  assert.doesNotMatch(facts, /Unknown|Last activity/);
+  const headers = [...root.querySelectorAll('.pm-chat__author span')].map(node => node.textContent);
+  assert.ok(headers.includes('Progress'));
+  assert.ok(headers.includes('Report'));
+  assert.doesNotMatch(root.textContent, /private_operation/);
 });

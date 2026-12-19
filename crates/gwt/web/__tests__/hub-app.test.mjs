@@ -658,3 +658,18 @@ test("the Hub opens the execution environments screen and asks for its definitio
   app.showView("home");
   assert.equal(screen.hidden, true);
 });
+
+test("unnamed projects keep their links without displaying their keys", () => {
+  const { document, sockets } = fixture();
+  sockets[0].open();
+  const unnamed = { ...projectA, title: projectA.project_key };
+  sockets[0].deliver(hubState([unnamed], [{ ...projectB, title: "" }]));
+  for (const project of [projectA, projectB]) {
+    const link = document.querySelector(`a[data-project-key="${project.project_key}"]`);
+    assert.match(link.textContent, /Untitled project/);
+    assert.equal(link.getAttribute("href"), `/p/${project.project_key}`);
+  }
+  sockets[0].deliver({ ...unnamed, kind: "project_opened" });
+  assert.match(document.querySelector(".gwt-hub__notice").textContent, /Opened Untitled project/);
+  assert.doesNotMatch(document.body.textContent, /0123456789abcdef|fedcba9876543210/);
+});

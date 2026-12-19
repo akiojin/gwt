@@ -1,3 +1,5 @@
+import { projectDisplayName } from "./project-page-metadata.js";
+
 function normalizeState(value) {
   return String(value || "").toLowerCase();
 }
@@ -7,17 +9,17 @@ function windowLabel(windowData) {
     windowData?.dynamic_title,
     windowData?.purpose_title,
     windowData?.title,
-    windowData?.agent_id,
+    windowData?.display_name,
   ];
   for (const candidate of candidates) {
     const label = String(candidate || "").trim();
-    if (label) return label;
+    if (label && label !== windowData.agent_id && label !== windowData.id) return label;
   }
   return "Agent";
 }
 
 function projectLabel(projectTab) {
-  const title = String(projectTab?.title || "").trim();
+  const title = projectDisplayName(projectTab, "");
   if (title) return title;
   const root = String(projectTab?.project_root || "").trim();
   if (root) return root;
@@ -29,7 +31,7 @@ function projectLabel(projectTab) {
 const PROJECT_NOTICE_NAME_MAX = 24;
 export function projectNoticeTitle(title, projectTab) {
   const root = String(projectTab?.project_root || "").replace(/[\\/]+$/, "");
-  const name = String(projectTab?.title || "").trim() || root.split(/[\\/]/).pop() || "";
+  const name = projectDisplayName(projectTab, "") || root.split(/[\\/]/).pop() || "";
   if (!name) return title;
   const shown = name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
   return `[${shown}] ${title}`;
