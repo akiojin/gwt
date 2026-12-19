@@ -1677,15 +1677,29 @@ tracking and selected native intake; automatic intake, other user
 mutations and the Tasks UI remain separate work. Tracking itself does not launch
 Issues or change delivery gates.
 
+To find a past request, the registered PM can run `search` with
+`scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
+`memory`, wait for the refresh and search again. Search results cover only
+matches. Leave missing or unreadable requests unresolved. For each match,
+review the original purpose in `target.user_instruction` and check the linked
+Issues for evidence of completion. Use the record’s `id` to check for an existing source with
+`pm.request_tasks.read` and `selector: {kind: "source", id: "<id>"}`.
+
 The registered PM can import one historical request with the `import_history`
 action of `pm.request_tasks.apply`. Supply a `root` task draft with the original
 purpose, goal IDs and Issue numbers, and a `source` containing the original `id`,
 `project_key`, `original` (preserve redactions, use null for missing text),
 `status` (`incomplete`, `unknown`, or `completed`) and a `completion_evidence`
 list. Only completed requests with nonblank evidence are skipped. Other requests
-start pending. Retrying the same source with a fresh revision and operation ID
-keeps the existing task. The source selector reports `unverified_history` and
+start pending. The source selector reports `unverified_history` and
 `body_missing`. Historical text never grants approval or execution authority.
+
+If the import response is lost, use `pm.request_tasks.read` with
+`selector: {kind: "receipt", operation_id: "<original operation ID>"}` and
+check the source again. A missing receipt alone does not prove failure.
+If a retry is needed, keep the same source ID and contents and use the latest
+revision and a new operation ID. An identical source keeps its existing task.
+Changing the source under the same ID is rejected.
 
 The project-scoped browser protocol supports `load_pm_request_task` for one
 saved `task_id` and an optional `receipt_operation_id`, and

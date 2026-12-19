@@ -1530,14 +1530,26 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 受付です。自動受付・他のユーザー操作・Tasks UI は別の作業として
 残ります。追跡自体は Issue の起動や配信ゲートの変更を行いません。
 
+登録済み PM は `search` に `scopes: ["memory"]` と依頼の目的に関する検索語を指定して、
+過去の依頼を探せます。`stale_scopes` に `memory` が含まれる場合は更新後に再検索します。
+検索結果は条件に合う履歴に限られます。見つからない依頼や読めない依頼は未確認のまま残します。
+各結果の `target.user_instruction` で元の目的を読み、関連 Issue で完了の根拠を確認します。
+その `id` を使い、`pm.request_tasks.read` に `selector: {kind: "source", id: "<id>"}`
+を指定して、出所が登録済みか調べます。
+
 登録済み PM は `pm.request_tasks.apply` の `import_history` で過去の依頼を 1 件ずつ
 取り込めます。`root` に元の目的・goal ID・Issue 番号を保持した Task 案を、
 `source` に元の `id`、`project_key`、`original`（伏字は維持し、本文欠損時は null）、
 `status`（`incomplete`、`unknown`、`completed`）、`completion_evidence` の一覧を
 指定します。空白以外の根拠がある完了済み依頼だけを除外し、残りは未完了で登録します。
-最新の revision と別の操作 ID で同じ出所を再送しても Task は増えません。
 source の詳細で未検証の出所（`unverified_history`）と本文欠損（`body_missing`）を
 確認できます。履歴は承認や実行権限の根拠にはなりません。
+
+取込結果を受信できなかった場合は、`pm.request_tasks.read` に
+`selector: {kind: "receipt", operation_id: "<元の操作 ID>"}` を指定し、出所も再確認します。
+操作記録が見つからないだけでは失敗と判断できません。再試行が必要な場合は、
+出所の ID と内容を保ち、最新の revision と新しい操作 ID で再送します。
+同じ出所を再送しても Task は増えません。同じ ID で出所の内容を変えると拒否されます。
 
 project に紐づくブラウザ protocol の `load_pm_request_task` は、1 件の `task_id` と
 任意の `receipt_operation_id` を読み取ります。`reopen_pm_request_task` は
