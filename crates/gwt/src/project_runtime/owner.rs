@@ -455,12 +455,12 @@ pub(crate) struct ClosingRuntime {
 fn escalate_pm_account_dialog(
     root: &std::path::Path,
     session: &str,
-    is_current: impl FnOnce() -> bool,
+    is_current: impl Fn() -> bool,
 ) -> Result<(), String> {
     use gwt_core::coordination::{self, AuthorKind, BoardEntry, BoardEntryKind};
-    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + std::time::Duration::from_secs(5),
-    );
+    use gwt_core::operation_deadline::{self, ScopedOperationDeadline};
+    let budget = std::time::Duration::from_secs(5);
+    let deadline = ScopedOperationDeadline::enter(operation_deadline::now() + budget);
     let path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
     let prefs = crate::pm_registry::load_pm_prefs(&path).map_err(|error| error.to_string())?;
     if prefs.registration.is_none_or(|pm| pm.session_id != session) {
@@ -471,10 +471,33 @@ fn escalate_pm_account_dialog(
         "Symptom: PM is waiting for Claude account confirmation.\nCause: The conversation belongs to another account.\nRequest: Sign in with the original account or start a fresh PM conversation.\nResume condition: Claude accepts input without the account dialog.",
         None, None, vec![], vec![],
     ).with_origin_session_id(session);
+    let entry_id = entry.id.clone();
     // A committed entry survives a failed snapshot refresh. Never repost it.
-    coordination::post_entry_if_current(root, entry, is_current)
+    let posted = coordination::post_entry_if_current(root, entry, &is_current)
+        .map_err(|error| error.to_string())?;
+    if posted.is_none() || is_current() {
+        return Ok(());
+    }
+
+    // The episode ended between the locked check and the durable append.
+    // Give the resolution its own I/O budget on this same worker.
+    drop(deadline);
+    let _deadline = ScopedOperationDeadline::enter(operation_deadline::now() + budget);
+    let mut resolution = BoardEntry::new(
+        AuthorKind::Agent,
+        "Claude Code",
+        BoardEntryKind::Status,
+        "The PM account confirmation is no longer waiting for input.",
+        None,
+        None,
+        vec![],
+        vec![],
+    )
+    .with_origin_session_id(session);
+    resolution.resolves_entry_ids.push(entry_id);
+    coordination::post_entry_outcome(root, resolution)
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("Could not resolve the stale PM account escalation: {error}"))
 }
 
 fn runtime_uses_pm_worktree(runtime: &WindowRuntime) -> bool {
@@ -2523,7 +2546,7 @@ impl OwnerState {
                 } => {
                     self.input_jobs -= 1;
                     if let Err(error) = result {
-                        tracing::warn!(%error, "PM account escalation was not committed");
+                        tracing::warn!(%error, "PM account escalation worker failed");
                         if let Some(runtime) = self
                             .runtimes
                             .get_mut(&id)
@@ -14155,7 +14178,7 @@ mod worker_tests {
         let root = home.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         let path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
-        let prefs = crate::pm_registry::PmPrefs {
+        let mut prefs = crate::pm_registry::PmPrefs {
             registration: Some(crate::pm_registry::PmRegistration {
                 session_id: "pm".into(),
                 agent_id: "claude".into(),
@@ -14180,6 +14203,25 @@ mod worker_tests {
         escalate_pm_account_dialog(&root, "pm", || true).unwrap();
         assert_eq!(open().len(), 1);
         gwt_core::board_escalation::validate_escalation_body(&open()[0].body).unwrap();
+        let earlier_id = open()[0].entry_id.clone();
+
+        // Give the next incident a different session. The Board intentionally
+        // treats same-session posts about the same owners as restatements.
+        let replacement = "replacement-pm";
+        prefs.registration.as_mut().unwrap().session_id = replacement.into();
+        crate::pm_registry::save_pm_prefs(&path, &prefs).unwrap();
+        // The check observes waiting, then the episode is cancelled before
+        // the append proceeds. Any resolution must target only this append.
+        let waiting = std::cell::Cell::new(true);
+        escalate_pm_account_dialog(&root, replacement, || waiting.replace(false)).unwrap();
+        let remaining = open();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].entry_id, earlier_id);
+        let store = gwt_core::coordination::load_escalation_store(&root).unwrap();
+        assert_eq!(store.escalations.len(), 2);
+        assert!(store.escalations.iter().any(
+            |escalation| escalation.entry_id != earlier_id && escalation.resolved_at.is_some()
+        ));
     }
 
     #[test]
