@@ -1,4 +1,5 @@
 import { createFocusTrap } from './focus-trap.js';
+import { createDetachedIslandContainer, mountIsland } from './react/islands.js';
 import { createUiStateStore } from './ui-state-store.js';
 import { createProjectOperationId } from './project-execution-policy-model.js';
 
@@ -15,20 +16,9 @@ export function createCloseProjectController({ document: doc, send, onClosed = (
     if (navigationType === 'reload' && saved?.operation_id && saved?.token?.project_key && ['continue', 'stop'].includes(saved.choice)
       && (!projectKey || saved.token.project_key === projectKey)) restored = saved;
   } catch { /* an invalid saved receipt grants no authority */ }
-  const node = (tag, className, text) => {
-    const element = doc.createElement(tag); element.className = className;
-    if (text !== undefined) element.textContent = text;
-    return element;
-  };
-  const modal = node('div', 'modal-backdrop'); modal.id = 'close-project-modal'; modal.setAttribute('aria-hidden', 'true');
-  const dialog = node('div', 'modal-shell'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', 'close-project-title'); dialog.tabIndex = -1; modal.append(dialog);
+  const modal = createDetachedIslandContainer(doc);
   const model = createUiStateStore({ preview: null, intent: restored, unknown: Boolean(restored), absent: false, retrySameIntent: false, error: null, closed: null });
-  let previewPending = null, releaseTrap = null, returnFocus = null, freshIntentId = null;
-  function hide() {
-    modal.classList.remove('open'); modal.setAttribute('aria-hidden', 'true'); releaseTrap?.(); releaseTrap = null;
-    returnFocus?.focus?.(); returnFocus = null;
-  }
+  let previewPending = null, freshIntentId = null;
   function cancel() {
     const current = model.read().preview?.token;
     model.update(state => ({ ...state, preview: null }));
@@ -57,7 +47,6 @@ export function createCloseProjectController({ document: doc, send, onClosed = (
     model.update(state => ({ ...state, preview: state.preview?.token.project_key === key ? null : state.preview,
       intent: matches ? null : state.intent, unknown: matches ? false : state.unknown, closed: { projectKey: key } }));
   }
-  modal.addEventListener('click', event => { if (event.target === modal && model.read().preview) cancel(); });
   doc.addEventListener('keydown', event => {
     if (model.read().preview && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
   });
@@ -97,49 +86,18 @@ export function createCloseProjectController({ document: doc, send, onClosed = (
   }
   model.subscribe(state => state.intent, persist);
   model.subscribe(state => state.preview, preview => {
-    hide();
-    if (!preview) return;
-    if (!preview.choice_required) { confirm(null); return; }
-    returnFocus = doc.activeElement;
-    const header = node('header', 'modal-header'), title = node('h2', '', 'Close Project?'); title.id = 'close-project-title'; header.append(title);
-    const body = node('div', 'modal-body');
-    body.append(node('p', '', `${preview.title}: ${preview.project_wide ? `close all ${preview.view_count ?? 'observed'} project views` : 'close the last project view'}.`));
-    body.append(node('p', '', 'Continue keeps requested work running. Stop saves and drains this project. Cancel keeps this view open.'));
-    const list = node('ul', '');
-    for (const agent of preview.running_agents) list.append(node('li', '', `${agent.display_name}${agent.branch ? ` (${agent.branch})` : ''}`));
-    body.append(list);
-    const footer = node('footer', 'modal-footer');
-    const button = (label, role, action, className = 'wizard-button') => {
-      const element = node('button', className, label); element.type = 'button'; element.dataset.role = `close-project-${role}`;
-      element.addEventListener('click', action); footer.append(element); return element;
-    };
-    const cancelButton = button('Cancel', 'cancel', cancel, 'text-button');
-    button('Continue', 'continue', () => confirm('continue'), 'wizard-button primary');
-    button('Stop', 'stop', () => confirm('stop'), 'wizard-button destructive');
-    dialog.replaceChildren(header, body, footer); modal.classList.add('open'); modal.removeAttribute('aria-hidden');
-    releaseTrap = createFocusTrap(dialog, { document: doc }); cancelButton.focus();
+    if (preview && !preview.choice_required) confirm(null);
   });
-  model.subscribe(state => [state.intent, state.unknown, state.absent, state.retrySameIntent], ([intent, unknown, absent, retrySameIntent]) => {
-    if (!intent || !unknown) { if (!model.read().preview) hide(); return; }
-    hide(); returnFocus = doc.activeElement;
-    const header = node('header', 'modal-header'), title = node('h2', '', 'Check Project Choice'); title.id = 'close-project-title'; header.append(title);
-    const body = node('div', 'modal-body');
-    body.append(node('p', '', absent ? 'No saved receipt was observed. The request may still be in flight. Check status before continuing.' : 'The result is unconfirmed. Check the saved choice before retrying.'));
-    const footer = node('footer', 'modal-footer'), check = node('button', 'wizard-button', 'Check status'); check.type = 'button'; check.addEventListener('click', reconcile); footer.append(check);
-    if (retrySameIntent) {
-      const retry = node('button', 'wizard-button', 'Retry same choice'); retry.type = 'button';
-      retry.addEventListener('click', () => {
-        const state = model.read();
-        if (!state.retrySameIntent || freshIntentId !== intent.operation_id || state.intent !== intent) return;
-        model.update(current => ({ ...current, unknown: false, retrySameIntent: false }));
-        if (send(intent) !== 'sent') model.update(current => ({ ...current, unknown: true }));
-      }); footer.append(retry);
-    }
-    dialog.replaceChildren(header, body, footer); modal.classList.add('open'); modal.removeAttribute('aria-hidden');
-    releaseTrap = createFocusTrap(dialog, { document: doc }); check.focus();
-  });
+  function retry(intent) {
+    const state = model.read();
+    if (!state.retrySameIntent || !intent || state.intent !== intent || freshIntentId !== intent.operation_id) return;
+    model.update(current => ({ ...current, unknown: false, retrySameIntent: false }));
+    if (send(intent) !== 'sent') model.update(current => ({ ...current, unknown: true }));
+  }
+  mountIsland('close-project-modal', modal, { store: model, onCancel: cancel, onConfirm: confirm,
+    onReconcile: reconcile, onRetry: retry, createTrap: createFocusTrap });
   model.subscribe(state => state.error, error => { if (error) onError(error.message); });
-  model.subscribe(state => state.closed, value => { if (value) { if (!model.read().intent && !model.read().preview) hide(); onClosed(value.projectKey); } });
+  model.subscribe(state => state.closed, value => { if (value) { onClosed(value.projectKey); } });
   function request(key, { projectWide = false } = {}) {
     if (model.read().intent) { model.update(state => ({ ...state, unknown: true })); reconcile(); return; }
     if (previewPending) return;

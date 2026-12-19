@@ -35,7 +35,7 @@ test('last view always offers Continue Stop Cancel, including an idle project', 
 });
 test('ordinary multi-view close detaches only this view without fabricating a choice', () => {
   const current = fixture(); preview(current, { choice_required: false, view_count: 2 });
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
   assert.equal(current.sent.at(-1).choice, null);
   assert.equal(current.sent.at(-1).kind, 'confirm_close_project');
   current.controller.receive({ kind: 'project_view_closed', project_key: token.project_key });
@@ -50,7 +50,7 @@ test('Cancel changes no policy and Hub requests an explicit project-wide close',
   assert.match(current.controller.modal.textContent, /2.*view/i);
   current.document.querySelector('[data-role="close-project-cancel"]').click();
   assert.deepEqual(current.sent.at(-1), { kind: 'cancel_close_project', token });
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
 });
 test('ACK loss preserves the immutable exact intent and reconciles status without resending', () => {
   const current = fixture(), payload = { ...token };
@@ -85,7 +85,7 @@ test('repeated requests and disconnected previews cannot retain stale authority'
   current.controller.connectionLost(); current.controller.request(token.project_key);
   assert.equal(current.sent.length, 2);
   current.controller.receive({ kind: 'close_project_preview', token: { ...token, project_key: 'foreign' }, title: 'Foreign', choice_required: true });
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
 });
 test('an unsent choice clears only its local intent and permits a fresh preview', () => {
   let available = true;
@@ -94,7 +94,7 @@ test('an unsent choice clears only its local intent and permits a fresh preview'
   available = false;
   current.document.querySelector('[data-role="close-project-stop"]').click();
   assert.equal(current.sessionStorage.getItem('gwt:project-close-intent'), undefined);
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
   assert.deepEqual(current.closed, []);
   available = true;
   current.controller.request(token.project_key);
@@ -109,7 +109,7 @@ test('an unsent preview does not block another Close request', () => {
   current.controller.request(token.project_key);
   assert.equal(current.sent.length, 2);
   current.controller.receive({ kind: 'close_project_preview', token, title: 'Alpha', choice_required: true });
-  assert.equal(current.controller.modal.classList.contains('open'), true);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), true);
 });
 test('a missing or degraded receipt never reallocates the unanswered choice', () => {
   const current = fixture(); preview(current);
