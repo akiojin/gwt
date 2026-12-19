@@ -19,10 +19,9 @@ function Rows({ rows }) {
   ));
 }
 
-function Buttons({ back, onBack, children }) {
+function Buttons({ children }) {
   return (
     <div className="gwt-setup__buttons">
-      {onBack ? <button type="button" className="wizard-button" data-setup-back onClick={onBack}>{back}</button> : null}
       {children}
     </div>
   );
@@ -40,6 +39,7 @@ export function FirstRunSetup({ store, actions }) {
   }, [view.step]);
 
   const title = text => <h2 className="gwt-setup__title" tabIndex={-1} ref={titleRef}>{text}</h2>;
+  let previousStep = null;
   let body = null;
   if (!view.loaded) {
     body = null;
@@ -59,6 +59,7 @@ export function FirstRunSetup({ store, actions }) {
       </>
     );
   } else if (view.step === "tools") {
+    previousStep = "welcome";
     const tools = view.tools;
     body = (
       <>
@@ -81,7 +82,7 @@ export function FirstRunSetup({ store, actions }) {
             </div>
           )}
         </div>
-        <Buttons back={view.back} onBack={() => actions.goTo("welcome")}>
+        <Buttons>
           <button
             type="button"
             className="wizard-button primary"
@@ -97,6 +98,7 @@ export function FirstRunSetup({ store, actions }) {
       </>
     );
   } else if (view.step === "pm") {
+    previousStep = "tools";
     const pm = view.pm;
     body = (
       <form onSubmit={event => { event.preventDefault(); actions.save(); }}>
@@ -127,7 +129,7 @@ export function FirstRunSetup({ store, actions }) {
           </div>
         </div>
         {pm.note ? <p className="gwt-setup__note">{pm.note}</p> : null}
-        <Buttons back={view.back} onBack={() => actions.goTo("tools")}>
+        <Buttons>
           <button
             type="submit"
             className="wizard-button primary"
@@ -142,6 +144,7 @@ export function FirstRunSetup({ store, actions }) {
       </form>
     );
   } else if (view.step === "project") {
+    previousStep = "pm";
     const project = view.project;
     body = (
       <>
@@ -155,7 +158,7 @@ export function FirstRunSetup({ store, actions }) {
             {project.clone.label}<small>{project.clone.detail}</small>
           </button>
         </div>
-        <Buttons back={view.back} onBack={() => actions.goTo("pm")}>
+        <Buttons>
           <button type="button" className="wizard-button primary" data-setup-next onClick={() => actions.goTo("done")}>
             {project.next}
           </button>
@@ -179,6 +182,11 @@ export function FirstRunSetup({ store, actions }) {
   return (
     <section className="gwt-setup" data-setup data-setup-step={view.step} aria-labelledby="gwt-setup-heading">
       <header className="gwt-setup__head">
+        {previousStep ? (
+          <button type="button" className="wizard-button" data-setup-back onClick={() => actions.goTo(previousStep)}>
+            {view.back}
+          </button>
+        ) : null}
         <h1 className="gwt-setup__heading" id="gwt-setup-heading">{view.heading}</h1>
         <p className="gwt-setup__lead">{view.lead}</p>
       </header>

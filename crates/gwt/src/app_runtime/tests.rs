@@ -2835,6 +2835,7 @@ fn issue_monitor_autonomous_record(
         last_failure_message: None,
         transient_retry_streak: 0,
         delivering_since: None,
+        deliver_fix_loops: 0,
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,

@@ -269,7 +269,13 @@ test("a failed open is reported without a link", () => {
   const alert = document.querySelector(".gwt-hub__error");
   assert.equal(alert.hidden, false);
   assert.equal(alert.getAttribute("role"), "alert");
-  assert.equal(alert.textContent, "not a git repository");
+  assert.match(alert.textContent, /could not open.*not a Git repository.*Choose/i);
+  sockets[0].deliver({ kind: "project_open_error", message: "TypeError: repo_0x56" });
+  assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
+  assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
+  sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
+  assert.match(alert.textContent, /Issues.*failed.*out of date.*Open/i);
+  assert.doesNotMatch(alert.textContent, /raw_id/);
   sockets[0].deliver(hubState([projectA]));
   assert.equal(document.querySelector(".gwt-hub__notice").hidden, true);
 });

@@ -122,8 +122,14 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
     : normalized;
   const phase = (!stalled && stage) || raw.match(/scan failed at ([\w-]+) stage:/)?.[1] || "monitor";
   const source = stalled ? "scan_stall" : kind || (phase === "monitor" ? "monitor" : "scan_failure");
+  let problem = "An Issues request failed.";
+  if (stalled) problem = "The Issues scan stalled.";
+  else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "The Issues scan failed.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
-    message: stalled ? identity : raw, stalled };
+    message: source === "needs_human"
+      ? "A decision is needed. Work is waiting for your input. Open the issue to review it."
+      : `${problem} Issue information may be out of date. Check Issues before starting more work.`,
+    details: raw, stalled };
 }
 
 // The server owns runtime timing, attention suppression, and recipient election.

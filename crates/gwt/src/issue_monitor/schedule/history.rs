@@ -39,6 +39,25 @@ pub(super) fn lookup(root: &Path) -> Option<Arc<Reader>> {
         .upgrade()
 }
 
+/// Keep the reader alive independently of the mutable scan while prefs are rebased.
+pub(crate) struct Publication {
+    reader: Option<Arc<Reader>>,
+    revision: u64,
+}
+
+impl Publication {
+    pub(super) fn new(root: &Path, revision: u64) -> Self {
+        Self {
+            reader: lookup(root),
+            revision,
+        }
+    }
+
+    pub(crate) fn try_guard(&self) -> Option<impl Drop + '_> {
+        self.reader.as_ref()?.lock_current(self.revision)
+    }
+}
+
 impl Reader {
     pub(crate) fn install(root: &Path) -> Arc<Self> {
         let reader = Arc::new(Self::default());
@@ -85,9 +104,12 @@ impl Reader {
     }
 
     pub(super) fn current(&self, revision: u64) -> bool {
-        self.state
-            .try_lock()
-            .is_ok_and(|state| state.revision == revision && state.published.is_some())
+        self.lock_current(revision).is_some()
+    }
+
+    fn lock_current(&self, revision: u64) -> Option<std::sync::MutexGuard<'_, State>> {
+        let state = self.state.try_lock().ok()?;
+        (state.revision == revision && state.published.is_some()).then_some(state)
     }
 
     pub(super) fn invalidate(&self, issue: Option<u64>, reset: bool) {
@@ -109,6 +131,7 @@ impl Reader {
         cache: &Path,
     ) -> notify::Result<notify::RecommendedWatcher> {
         let weak = Arc::downgrade(self);
+        let cache_root = cache.to_path_buf();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let Some(reader) = weak.upgrade() else { return };
@@ -141,7 +164,11 @@ impl Reader {
                         .and_then(|s| s.to_str())
                         .and_then(|s| s.parse().ok())
                     {
-                        reader.invalidate(Some(n), false);
+                        // Numeric request files are not Issue directories. Writing
+                        // a request must not invalidate the batch that issued it.
+                        if path.parent() == Some(cache_root.as_path()) {
+                            reader.invalidate(Some(n), false);
+                        }
                     } else if path.ends_with("working-set.json") {
                         reader.invalidate(None, false);
                     }
@@ -224,7 +251,7 @@ impl Index {
             .and_then(|(owner, repo)| {
                 crate::issue_cache::load_monitor_working_set(&cache, &format!("{owner}/{repo}"))
             });
-        let cache = gwt_github::Cache::new(cache);
+        let summaries = gwt_github::Cache::new(cache.clone());
         let mut reads = 0usize;
         let mut owner_for = |issue| -> io::Result<Option<u64>> {
             if let Some(row) = working.as_ref().and_then(|set| set.rows.get(&issue)) {
@@ -244,9 +271,15 @@ impl Index {
                 ));
             }
             reads += 1;
-            let summary = cache
-                .load_summary(gwt_github::IssueNumber(issue))
-                .ok_or_else(|| io::Error::other("unobserved Issue"))?;
+            let Some(summary) = summaries.load_summary(gwt_github::IssueNumber(issue)) else {
+                // A past session may be outside every queue. Only the resident
+                // working-set reader fetches it; absence is not a negative lookup.
+                crate::issue_cache::request_monitor_working_set_issue(&cache, issue)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "unobserved Issue",
+                ));
+            };
             let owner = if gwt_github::body::is_spec_body(&summary.body) {
                 Some(issue)
             } else {
@@ -303,6 +336,140 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_8651_history_commit_excludes_invalidation_until_prefs_save() {
+        use crate::cli::daemon::server::commit_issue_monitor_scan_if_current;
+        use crate::issue_monitor::{IssueMonitorConfig, IssueMonitorState, BEFORE_PREFS_SAVE};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+        let reader = Reader::install(root);
+        reader.request(&[41]);
+        reader.state.lock().unwrap().published = Some(HistoryBatch::default());
+        let revision = reader.request(&[41]).1.unwrap();
+        let mut monitor = IssueMonitorState::new(IssueMonitorConfig::default());
+        let epoch = monitor.effect_authority_epoch();
+        let mut scanned = monitor.clone();
+        scanned.agent_history_source = Some((root.into(), revision));
+        scanned.last_scan_at = Some("2026-12-19T00:00:00Z".into());
+        let probe = reader.clone();
+        BEFORE_PREFS_SAVE.set(Some(Box::new(move || {
+            assert!(
+                matches!(
+                    probe.state.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ),
+                "history can be invalidated between validation and the actual prefs write"
+            );
+        })));
+        assert!(commit_issue_monitor_scan_if_current(
+            root,
+            &path,
+            &mut monitor,
+            scanned,
+            epoch
+        ));
+        assert!(BEFORE_PREFS_SAVE.take().is_none());
+        assert!(reader.current(revision));
+        let mut stale = monitor.clone();
+        stale.last_scan_at = Some("2026-12-19T01:00:00Z".into());
+        reader.invalidate(Some(901), false);
+        assert!(!commit_issue_monitor_scan_if_current(
+            root,
+            &path,
+            &mut monitor,
+            stale,
+            epoch
+        ));
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&path)
+                .unwrap()
+                .last_scan_at
+                .as_deref(),
+            Some("2026-12-19T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn issue_8651_history_requests_an_uncached_session_issue_and_resumes_after_publication() {
+        use crate::issue_cache::{refresh_monitor_working_set_with, MonitorWorkingSetReaders};
+        use gwt_github::{IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/fixture/schedule.git",
+            ],
+        ] {
+            assert!(gwt_core::test_support::fixture_git_command(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        let mut session =
+            gwt_agent::Session::new(&root, "work/issue-901", gwt_agent::AgentId::Codex);
+        session.linked_issue_number = Some(901);
+        let member = roster.members[0].agent_member_id.clone();
+        session.agent_member_id = Some(member.clone());
+        session.save(&sessions).unwrap();
+        let cache = crate::issue_cache::issue_cache_root_for_repo_path(&root).unwrap();
+        let reader = Reader::install(&root);
+        reader.request(&[41]);
+        // Inject the publication event below; keep OS callbacks out of this test.
+        let mut index = Index {
+            watcher: Some(notify::recommended_watcher(|_| {}).unwrap()),
+            ..Default::default()
+        };
+        index.owners.insert(41, Some(900));
+        index.refresh(&reader, &root).unwrap();
+        assert!(reader.request(&[41]).0.pending.contains(&41));
+        let pass = refresh_monitor_working_set_with(
+            &cache,
+            "fixture/schedule",
+            &Default::default(),
+            gwt_core::timestamp::UtcTimestamp::now(),
+            MonitorWorkingSetReaders {
+                page: &mut |_| panic!("cold reader"),
+                issue: &mut |number| {
+                    Ok(IssueSnapshot {
+                        number: IssueNumber(number),
+                        author_login: None,
+                        title: "Old task".into(),
+                        body: "## Related SPECs\n\n#900\n".into(),
+                        labels: vec!["bug".into()],
+                        state: IssueState::Closed,
+                        updated_at: UpdatedAt::new("t1"),
+                        comments: vec![],
+                    })
+                },
+                linked_prs: &mut |_| Ok(Default::default()),
+            },
+            &mut |_| reader.invalidate(None, false),
+        )
+        .unwrap();
+        assert_eq!(pass.filled, [901]);
+        assert_eq!(index.refresh(&reader, &root).unwrap(), (true, false));
+        let batch = reader.request(&[41]).0;
+        assert!(batch.pending.is_empty());
+        assert_eq!(batch.data.1.get(&900), Some(&member));
+    }
 
     #[test]
     fn issue_8651_stale_ledger_or_issue_membership_invalidates_automatic_assignments() {

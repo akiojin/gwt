@@ -54,7 +54,10 @@ export function HomeTasks({ store, projects, actions, epoch }) {
   const status = !projects.length ? 'Open a project to view its tasks.' : state.error || current?.requestTasksError || (!current?.loaded ? 'Loading tasks…' : '');
 
   return <section className="task-progress home-tasks" aria-label="Request tasks">
-    <header><h1>Tasks</h1><button type="button" className="wizard-button" onClick={actions.back}>Back to Home</button></header>
+    <header>
+      <button type="button" className="wizard-button" onClick={actions.back}>Back to Home</button>
+      <h1>Tasks</h1>
+    </header>
     <label>Project <select aria-label="Project" value={state.projectKey || ''} onChange={event => chooseProject(event.target.value)}>
       {projects.map((project, index) => <option key={project.project_key} value={project.project_key}>{projectDisplayName(project, `Untitled project ${index + 1}`)}</option>)}
     </select></label>

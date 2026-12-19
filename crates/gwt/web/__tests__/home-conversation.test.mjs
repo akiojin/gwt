@@ -59,6 +59,7 @@ function fixture(search = "") {
     addEventListener(kind, handler) { this.handlers[kind] = handler; }
     send(raw) { this.sent.push(JSON.parse(raw)); }
     open() { this.readyState = 1; this.handlers.open(); }
+    close() { this.readyState = 3; }
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const timers = [];
@@ -155,9 +156,21 @@ test("AC-2: a refused answer keeps the decision open and says why", async () => 
     decision_id: "d-old", action: "answer", ok: false, error: "decision d-old is no longer open (answered)" });
   await settle();
   assert.equal(topics().length, 2);
-  assert.match(topics()[0].querySelector('[role="alert"]').textContent, /no longer open/);
+  const error = topics()[0].querySelector('[role="alert"]').textContent;
+  assert.match(error, /no longer open.*not recorded.*Check/);
+  assert.doesNotMatch(error, /d-old|answered/);
   assert.equal(topics()[0].querySelector('[data-home-option="1"]').disabled, false);
   assert.equal(home().querySelector("[data-home-resolved]"), null);
+});
+
+test("a rejected answer remains visible when the decision leaves the refreshed queue", async () => {
+  const { load, topics, answers, socket, home } = fixture();
+  load([alpha], [twoProjects[0]]);
+  await click(topics()[0].querySelector('[data-home-option="1"]'));
+  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: answers()[0].request_id,
+    decision_id: "d-old", action: "answer", ok: false, error: "decision d-old is no longer open", decisions: queue([]) });
+  await settle();
+  assert.match(home().querySelector('[role="alert"]')?.textContent || "", /no longer open.*not recorded.*Check/);
 });
 
 test("an unconfirmed answer is released after its bounded wait", async () => {
@@ -166,8 +179,37 @@ test("an unconfirmed answer is released after its bounded wait", async () => {
   await click(topics()[0].querySelector('[data-home-option="0"]'));
   timers.at(-1)();
   await settle();
-  assert.match(topics()[0].querySelector('[role="alert"]').textContent, /Delivery was not confirmed/);
+  assert.match(topics()[0].querySelector('[role="alert"]').textContent, /Delivery was not confirmed.*may have.*Check/);
   assert.equal(topics().length, 2);
+});
+
+test("a PM timeout leaves delivery uncertain rather than claiming the message was not sent", async () => {
+  const { app, home, load, timers } = fixture();
+  load([alpha], [twoProjects[0]]);
+  app.home.actions.submit("Please check", alpha.project_key);
+  timers.at(-1)();
+  await settle();
+  const status = home().querySelector(".gwt-home__composer-status").textContent;
+  assert.match(status, /Delivery was not confirmed.*may have.*Check/);
+  assert.doesNotMatch(status, /Not sent/);
+});
+
+test("Home keeps failed deferrals and PM sends actionable without exposing diagnostics", async () => {
+  const { app, home, load, sends, defers, socket, topics } = fixture();
+  load([alpha], [twoProjects[0]]);
+  await click(topics()[0].querySelector("[data-home-defer]"));
+  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: defers()[0].request_id,
+    decision_id: "d-old", action: "defer", ok: false, error: "TypeError: d-old" });
+  await settle();
+  const error = topics()[0].querySelector('[role="alert"]').textContent;
+  assert.match(error, /not deferred.*order.*Check/);
+  assert.doesNotMatch(error, /TypeError|d-old/);
+  app.home.actions.submit("Please check", alpha.project_key);
+  socket.deliver({ kind: "pane_send_result", ok: false, error: "TypeError: pane_id", request_id: sends()[0].request_id });
+  await settle();
+  const status = home().querySelector(".gwt-home__composer-status").textContent;
+  assert.match(status, /Not sent.*Project Manager.*Open/);
+  assert.doesNotMatch(status, /TypeError|pane_id/);
 });
 
 test("AC-4: Decide later moves the decision to the queue's tail and keeps it counted", async () => {
@@ -337,7 +379,10 @@ test("a late or repeated decisions snapshot never replaces a newer one", () => {
 test("a project whose decisions cannot be read is named, not hidden", () => {
   const { home, load } = fixture();
   load([alpha], [project(alpha, [], { pm_available: false, error: "store locked" })]);
-  assert.equal(home().querySelector('.gwt-home__note[role="alert"]').textContent, "Decisions of Alpha could not be read: store locked");
+  const error = home().querySelector('.gwt-home__note[role="alert"]').textContent;
+  assert.match(error, /Decisions.*Alpha.*could not be read.*incomplete.*Open/);
+  assert.doesNotMatch(error, /store locked/);
+  assert.doesNotMatch(home().textContent, /No decisions waiting|Nothing needs a decision/);
 });
 
 test("Home attachment controls use Operator tokens and wrap at narrow widths", () => {
@@ -409,6 +454,25 @@ test('Home opens request tasks in one action without replacing the conversation'
   assert.ok(home().querySelector('[role="log"]'), 'conversation remains mounted');
 });
 
+
+test("Issue #8704 Tasks puts the existing Home action before the heading", async () => {
+  const { document, home, load } = fixture();
+  load([alpha, beta], twoProjects);
+  assert.equal(home().querySelectorAll("header a[href='/']").length, 0);
+  await click(home().querySelector("[data-home-tasks]"));
+  const back = document.querySelector(".home-tasks > header").firstElementChild;
+  assert.equal(back.textContent, "Back to Home");
+  await click(back);
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
+});
+
+test("Issue #8704 Decisions starts with the Home link", () => {
+  const { home, load } = fixture("?view=decisions");
+  load([alpha, beta], twoProjects);
+  const back = home().querySelector(".gwt-home__head").firstElementChild;
+  assert.equal(back.getAttribute("href"), "/");
+  assert.equal(back.textContent, "Back to Home");
+});
 
 test("Home Tasks loads project details and submits completion with fresh evidence", async () => {
   const { document, home, load, sockets } = fixture();

@@ -42,12 +42,14 @@ const COPY = {
   deferring: "Moving to the end of the queue…",
   deferred: "Kept waiting. Nothing was decided.",
   delivered: project => `Delivered to the Project Manager of ${project}.`,
-  notConfirmed: "Delivery was not confirmed. Check the project before sending again.",
-  disconnected: "Home is not connected. Reconnect, then send again.",
-  refused: "The Project Manager did not accept the message.",
-  answerRefused: "The answer could not be recorded.",
-  deferRefused: "The decision could not be deferred.",
-  loadFailed: (project, error) => `Decisions of ${project} could not be read: ${error}`,
+  notConfirmed: "Delivery was not confirmed. The request may have reached the project. Check the project before trying again.",
+  disconnected: "Home is not connected. The request was not sent. Reconnect, then try again.",
+  refused: "Not sent: The Project Manager did not accept the message. Open the project and check the conversation before trying again.",
+  noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
+  closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
+  answerRefused: "The project rejected the answer. The decision may still be waiting. Check it in the project before trying again.",
+  deferRefused: "The decision was not deferred. The queue order may be out of date. Check the decision in the project.",
+  loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
 };
 
 const SEND_TIMEOUT_MS = 15_000;
@@ -122,7 +124,7 @@ function withDecisionResult(state, event) {
     : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count ?? 0 })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
-      message: event.error || (pending.defer ? COPY.deferRefused : COPY.answerRefused) } };
+      message: pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
   }
   if (pending.defer) return { ...next, pending: null, failure: null };
   return {
@@ -170,7 +172,8 @@ function withSendResult(state, requestId, ok, error) {
   const pending = state.pending;
   if (!pending || pending.decisionId || pending.requestId !== requestId) return state;
   if (!ok) {
-    return { ...state, pending: null, failure: { topicId: null, message: error || COPY.refused } };
+    const message = /^No Project Manager is running for this project\./.test(error) ? COPY.noManager : COPY.refused;
+    return { ...state, pending: null, failure: { topicId: null, message } };
   }
   const receipt = {
     id: `sent-${requestId}`, projectKey: pending.projectKey, project: pending.project,
@@ -248,10 +251,18 @@ function homeConversationView(state, route) {
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
   const count = state.loaded ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
+  const notices = state.projects.filter(project => project.error)
+    .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
+  const incomplete = notices.length > 0;
+  // A refreshed queue can remove the card that would otherwise carry this error.
+  if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
+    notices.push(state.failure.message);
+  }
   const greeting = !state.catalogLoaded || !state.loaded ? COPY.loading
     : !state.hasProjects ? COPY.greeting.noProjects
       : !projects.length ? COPY.greeting.noneOpen
-        : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
+        : count ? COPY.greeting.waiting(count)
+          : incomplete ? "Some decisions could not be checked." : COPY.greeting.clear;
   const replyTo = waiting.find(topic => topic.id === state.replyTo) ?? null;
   return {
     pm: { name: state.pm?.name || COPY.pmName, role: COPY.pmRole,
@@ -260,13 +271,12 @@ function homeConversationView(state, route) {
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
     waiting: count,
-    waitingLabel: count ? COPY.waiting(count) : COPY.noneWaiting,
+    waitingLabel: count ? COPY.waiting(count) : incomplete ? "Count unavailable" : COPY.noneWaiting,
     // The first decision down the timeline that has not been put off.
     firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
     greeting,
-    notices: state.projects.filter(project => project.error)
-      .map(project => COPY.loadFailed(project.title, project.error)),
+    notices,
     resolved: state.settled.filter(entry => !state.hidden.includes(entry.id))
       .map(entry => ({ ...entry, answeredAt: isoTime(entry.answeredAt) })),
     topics,

@@ -1758,6 +1758,26 @@ const untypedItem = (id = 'untyped') => queueItem(id, { question: 'Approve the r
 const chatDecision = (root, id = 'decision-1') =>
   root.querySelector(`.pm-chat__conversation .pm-chat__decision[data-decision-id="${id}"]`);
 
+test('Decide distinguishes an unconfirmed request from a refusal', () => {
+  const { root, view, queue, model } = fixture();
+  queue([queueItem()]);
+  view.showDecisions();
+  root.querySelector('.task-decisions__option').click();
+  model.expirePmDecision('pm');
+  const message = root.querySelector('.task-decisions__send-error').textContent;
+  assert.match(message, /not confirmed.*may have.*Reload/);
+  assert.doesNotMatch(message, /not recorded/);
+});
+
+test('Decide explains a failed refresh without exposing the report error', () => {
+  const { root, view, update } = fixture();
+  view.showDecisions();
+  update([], 'TypeError: internal_id');
+  const text = root.querySelector('.task-decisions').textContent;
+  assert.match(text, /refresh decisions.*unavailable.*Reload/i);
+  assert.doesNotMatch(text, /TypeError|internal_id/);
+});
+
 // SPEC #7007 T-016 (Issue #7634): a decision answered elsewhere first is
 // refused by the queue. The result carries the current queue, so the stale
 // decision leaves both surfaces at once, and the notice says it was already
@@ -1774,7 +1794,7 @@ test('a decision answered elsewhere first leaves both surfaces with a plain noti
     'the settled decision leaves Decide and the conversation');
   assert.equal(root.querySelectorAll('.task-decisions__card').length, 1);
   assert.equal(root.querySelector('.task-decisions__notice').textContent,
-    'This decision was already settled elsewhere. Your answer was not recorded.');
+    'This decision was already settled elsewhere. Your answer was not recorded. No further action is needed.');
   assert.equal(root.querySelector('.task-decisions__send-error'), null);
   assert.doesNotMatch(root.textContent, /Config error|no longer open|decision-1/);
 });

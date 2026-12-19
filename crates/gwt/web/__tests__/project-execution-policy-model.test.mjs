@@ -101,3 +101,16 @@ test('a fresh connection accepts a restarted backend incarnation without losing 
   assert.equal(policy.model.read().snapshot.generation, 1);
   assert.equal(policy.model.read().disconnected, false);
 });
+
+test('project status explains stale observations until a healthy snapshot arrives', () => {
+  const { document } = parseHTML('<html><body></body></html>');
+  const policy = createProjectExecutionPolicyModel(key);
+  mountProjectExecutionStatus(document.body, policy.model);
+  policy.applyStatus(status());
+  policy.connectionLost();
+  assert.match(document.body.textContent, /Connection lost.*out of date.*Reload/);
+  policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'runtime_status_unavailable' }));
+  assert.match(document.body.textContent, /could not be verified.*out of date.*Reload/);
+  policy.applyStatus(status({ revision: 5 }));
+  assert.doesNotMatch(document.body.textContent, /Reload/);
+});
