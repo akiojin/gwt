@@ -1883,7 +1883,9 @@ fn reserve_project_member_inner(
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
     let host = crate::process::current_hostname();
     let seed = initial_project_members(root, &path, sessions_dir)?;
-    let historical_member = if inherited_member_id.is_none() {
+    // The scheduled choice falls back to the selected ID, so neither an
+    // inherited nor an explicitly selected member can use the history fallback.
+    let historical_member = if inherited_member_id.is_none() && selected_member_id.is_none() {
         spec_number.and_then(|spec| previous_spec_member(root, sessions_dir, spec))
     } else {
         None
@@ -3866,6 +3868,71 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(identities(before), identities(after));
+    }
+
+    #[test]
+    fn selected_member_skips_unrelated_spec_history() {
+        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
+        use gwt_core::test_support::{fixture_git_command, ScopedGwtHome};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/fixture/roster.git",
+            ],
+        ] {
+            assert!(fixture_git_command(&root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let member = &roster.members[0].agent_member_id;
+        let mut old = gwt_agent::Session::new(&root, "work/old", gwt_agent::AgentId::Codex);
+        old.project_state_root = Some(root.clone());
+        old.agent_member_id = Some(member.clone());
+        old.linked_issue_number = Some(901);
+        old.update_status(gwt_agent::AgentStatus::Stopped);
+        old.save(&sessions).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.execution_environments =
+                vec![crate::issue_monitor::ProjectExecutionEnvironment {
+                    environment_id: "codex".into(),
+                    tool: "codex".into(),
+                }];
+            Ok(())
+        })
+        .unwrap();
+
+        // Verify the fixture reaches the history lookup without a selection.
+        SPEC_OWNER_PROBES.take();
+        previous_spec_member(&root, &sessions, 42);
+        assert_eq!(SPEC_OWNER_PROBES.take(), vec![901]);
+        let reserved = reserve_project_member_for_agent(
+            &root,
+            &sessions,
+            "selected",
+            Some(42),
+            Some(42),
+            None,
+            None,
+            "codex",
+            Some(member),
+        )
+        .unwrap();
+        assert_eq!(&reserved.agent_member_id, member);
+        assert_eq!(SPEC_OWNER_PROBES.take(), Vec::<u64>::new());
     }
 
     #[test]
