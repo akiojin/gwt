@@ -81,6 +81,10 @@ export function mountProjectExecutionStatus(container, model, { projectTitle = '
     line.title = observed.title;
     line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · Observed ${time}${snapshot?.degraded ? ' · Degraded' : ''}`;
     line.dataset.state = unknown ? 'unknown' : snapshot.effective_state;
+    if (state.disconnected || (snapshot && unknown)) {
+      const problem = state.disconnected ? 'Connection lost.' : 'Project activity could not be verified.';
+      line.textContent += ` · ${problem} The status may be out of date. Reload the project to check it.`;
+    }
   });
   if (onSettings) {
     const button = doc.createElement('button'); button.type = 'button'; button.className = 'text-button';

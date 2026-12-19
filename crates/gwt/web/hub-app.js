@@ -583,8 +583,14 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   openResults.subscribe(state => state, result => {
     if (!result) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result" || result.kind === "issue_monitor_toast") showError(result.message);
-    else showError(result.message || "Could not open the project.");
+    else if (result.kind === "orphan_daemon_result") showError(result.message);
+    else if (result.kind === "issue_monitor_toast") {
+      showError("An Issues request failed. Issue information may be out of date. Open the project and check Issues.");
+    } else if (/not a git repository/i.test(result.message)) {
+      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+    } else {
+      showError("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
+    }
   });
 
   function receive(event) {
