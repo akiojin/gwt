@@ -357,6 +357,10 @@ impl EmbeddedServer {
                 "/internal/attachments/upload",
                 post(attachment_upload_handler),
             )
+            .route(
+                "/internal/mobile/control",
+                post(mobile_control_handler).layer(DefaultBodyLimit::max(1024)),
+            )
             .route("/ws", get(websocket_handler))
             // Issue #4538 AC-1: per-project URLs share the entrypoint.
             .route(
@@ -842,6 +846,53 @@ async fn project_open_control_handler(
         )
             .into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum MobileControl {
+    Disable {},
+}
+
+async fn mobile_control_handler(
+    State(state): State<ServerState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    request: Request,
+) -> StatusCode {
+    let headers = request.headers();
+    if !peer.ip().is_loopback() || headers.contains_key(ORIGIN) {
+        return StatusCode::FORBIDDEN;
+    }
+    let mut tokens = headers.get_all(AUTHORIZATION).iter();
+    let token = tokens.next().and_then(|value| value.to_str().ok());
+    if tokens.next().is_some()
+        || gwt::project_open_control::authorize_control_request(
+            token,
+            state.control_token.as_deref(),
+        )
+        .is_err()
+    {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let Ok(Json(MobileControl::Disable {})) = Json::from_request(request, &state).await else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let (reply, mut result) = tokio::sync::mpsc::channel(1);
+    state.proxy.send(UserEvent::DisableMobile(reply));
+    match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
+        Ok(Some(())) => StatusCode::NO_CONTENT,
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE,
+        Err(_) => StatusCode::GATEWAY_TIMEOUT,
+    }
+}
+
+pub(super) fn disable_mobile(
+    host: &mut gwt::mobile_host::MobileHost,
+    reply: tokio::sync::mpsc::Sender<()>,
+) {
+    // Drop revokes retained input authority and closes the registration lifetime.
+    *host = Default::default();
+    let _ = reply.try_send(());
 }
 
 async fn pane_layout_place_control_handler(
@@ -5623,6 +5674,96 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
         })
+    }
+
+    #[test]
+    fn mobile_control_only_disables_from_authenticated_pc() {
+        let runtime = Runtime::new().unwrap();
+        let (inner, events) = AppEventProxy::stub();
+        let (sent, received) = std::sync::mpsc::channel();
+        let proxy = AppEventProxy::Notifying {
+            inner: Box::new(inner),
+            sent: sent.clone(),
+        };
+        let mut server = EmbeddedServer::start_with_control_token(
+            &runtime,
+            proxy,
+            "pc-token",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let client = reqwest::blocking::Client::new();
+        let endpoint = format!("{}internal/mobile/control", server.url());
+        let request = || client.post(&endpoint).bearer_auth("pc-token");
+        let disable = serde_json::json!({"operation":"disable"});
+        for (request, status) in [
+            (
+                client.post(&endpoint).json(&disable),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request()
+                    .header(AUTHORIZATION, "Bearer other")
+                    .json(&disable),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&disable),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"enable"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"disable","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request.send().unwrap().status(), status);
+        }
+        assert!(events.lock().unwrap().is_empty());
+
+        let valid = request().json(&disable);
+        let response = std::thread::spawn(move || {
+            let response = valid.send();
+            // Wake the test even if the server rejects before dispatch.
+            let _ = sent.send(());
+            response.unwrap().status()
+        });
+        received.recv().unwrap();
+        let Some(UserEvent::DisableMobile(reply)) = events.lock().unwrap().pop() else {
+            panic!("expected PC disable");
+        };
+        let mut host = gwt::mobile_host::MobileHost::default();
+        let prior = host.authorization().clone();
+        prior.write().unwrap().enable();
+        assert!(prior.read().unwrap().is_enabled());
+        super::disable_mobile(&mut host, reply);
+        assert_eq!(response.join().unwrap(), StatusCode::NO_CONTENT);
+        assert!(!prior.read().unwrap().is_enabled());
+        assert!(!host.authorization().read().unwrap().is_enabled());
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn mobile_control_ignores_forwarded_loopback() {
+        let (mut state, events) = sample_server_state();
+        state.control_token = Some("pc-token".into());
+        let request = axum::http::Request::builder()
+            .header(AUTHORIZATION, "Bearer pc-token")
+            .header("x-forwarded-for", "127.0.0.1")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"operation":"disable"}"#))
+            .unwrap();
+        let response = super::mobile_control_handler(
+            axum::extract::State(state),
+            axum::extract::ConnectInfo("192.0.2.1:1234".parse().unwrap()),
+            request,
+        )
+        .await;
+        assert_eq!(response, StatusCode::FORBIDDEN);
+        assert!(events.lock().unwrap().is_empty());
     }
 
     // Issue #4538 AC-4 / AC-5: the control request is authorized and fully
