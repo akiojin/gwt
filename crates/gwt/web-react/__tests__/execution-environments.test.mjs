@@ -128,6 +128,25 @@ async function mount(reported, {
   return { document, model, calls, click, button, focused };
 }
 
+test("Issue #8713 keeps the six tool sections in order and marks the parent of each detail", async () => {
+  const { document, model, calls, click } = await mount({ accounts: [] });
+  const nav = document.querySelector('nav[aria-label="Tool sections"]');
+  assert.ok(nav);
+  const items = [...nav.querySelectorAll("button")];
+  assert.deepEqual(items.map(item => item.textContent), ["Agents", "Tools", "Accounts", "Execution environments", "Distribution", "Hooks"]);
+  assert.equal(items[4].getAttribute("aria-disabled"), "true");
+  assert.match(items[4].title, /not available/i);
+  await click(items[1]);
+  assert.equal(calls.tools, 1);
+  await click(items[2]);
+  assert.equal(model.read().view.name, "accounts");
+  for (const name of ["account", "add", "edit", "delete", "environments"]) {
+    await act(async () => model.update(state => ({ ...state, view: { name, key: "missing" } })));
+    assert.deepEqual([...nav.querySelectorAll('[aria-current="page"]')].map(node => node.textContent),
+      [name === "account" ? "Accounts" : "Execution environments"]);
+  }
+});
+
 test("Copilot enrollment uses a masked token input instead of a login terminal", async () => {
   const { document, click, button, calls } = await mount({ accounts: [] }, {
     view: { name: "accounts", key: null },

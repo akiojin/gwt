@@ -2,7 +2,7 @@ import { createLaunchOperationId } from "/launch-pending-controller.js";
 import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from "/project-execution-policy-model.js";
 import { createCloseProjectController } from "/close-project-confirm-modal.js";
 import { createUiStateStore } from "/ui-state-store.js";
-import { createAgentActivityModel, createAgentRosterModel, createMemberTuningModel, createAgentScheduleModel, createAgentSwitchModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
+import { createAgentActivityModel, createAgentRosterModel, createMemberTuningModel, createAgentScheduleModel, createAgentSwitchModel, createLandedMetricModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
       import { Terminal } from "/assets/xterm/xterm.mjs";
       import { FitAddon } from "/assets/xterm/addon-fit.mjs";
       // SPEC-3064 Phase 3 (E7): the migration-modal / project-clone-modal /
@@ -43,7 +43,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         updateTerminalGridMessage,
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
-      import { createExecutionEnvironments } from "/execution-environments.js";
+      import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
@@ -157,7 +157,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/branch-list-state.js";
 
 
-      // Issue #4777 T-1: the rail picks Issues / Agents / Board / Settings.
+      // The project rail and App tools share window selection state.
       import {
         applySurfaceSelection,
         installSurfaceRail,
@@ -222,13 +222,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       };
 
       const uiTraceProfiler = createUiTraceProfiler();
-      const rail = document.getElementById("op-rail");
+      const rail = document.getElementById("workspace-tools");
       for (const control of rail.querySelectorAll("button[title]")) {
         setControlExplanation(control, control.title);
       }
       const railExplanations = bindControlExplanations({ document, root: rail, id: "rail-control-explanation", placement: "right", passThrough: true });
 
-      // The project rail leads to the agent ledger for PM operations.
+      // The application shortcut leads to the agent ledger for PM operations.
       for (const id of ["op-pm-entry"]) {
         document.getElementById(id)?.addEventListener("click", (event) => {
           event.preventDefault();
@@ -513,6 +513,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const { model: switchModel, beginAgentSwitchRequest, applyAgentSwitchSnapshot, applyAgentSwitchError, clearAgentSwitch } = createAgentSwitchModel(routeProjectKey);
       const worksTelemetryModel = createUiStateStore({ sessions: [] });
       const sessionUsageModel = createUiStateStore([]);
+      const landedReplyModel = createUiStateStore(null);
+      const landedMetric = createLandedMetricModel({ projectKey: () => activeProjectKey(), send });
       // Issue #7741: the execution environment definitions and the last refusal.
       const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null });
       const poolLoginEventModel = createUiStateStore(null);
@@ -1016,7 +1018,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         // Attention and acknowledgements describe this connection; never replay
         // stale focus, permission, or revisions after reconnect.
-        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention") return "unavailable";
+        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention" || message.kind === "load_landed_metric") return "unavailable";
         // Retain the origin across reconnects: switching projects must never
         // replay input or actions through another project's connection.
         pendingMessages.push({ projectKey: activeProjectKey(), message });
@@ -1165,7 +1167,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
 
       function setConnectionState(connected, recoverSnapshots = false) {
-        if (!connected) { clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); clearAgentRosterRename(); tuningController.disconnectTuning(); }
+        if (!connected) { landedMetric.clear(); clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); clearAgentRosterRename(); tuningController.disconnectTuning(); }
+        else if (worksHost) landedMetric.request();
         connectionOverlay.setConnected(connected);
         updateThemeConnection(connected);
         handleLaunchWizardTransportChange(connected);
@@ -3964,10 +3967,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 FR-017: surface errors become notification-center error
         // rows (dedup by key, occurrence count, auto-read on resolve). Lazy:
         // the center is constructed after this factory.
-        reportSurfaceError: (error) => notificationCenter.recordError(error),
-        resolveSurfaceError: (key) => notificationCenter.resolveError(key),
-        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice(notice),
-        openSurfaceNotice: (key) => notificationCenter.open(key),
+        reportSurfaceError: (error) => notificationCenter.recordError({ ...error, projectRoot: activeProjectTab()?.project_root }),
+        resolveSurfaceError: (key) => notificationCenter.resolveError(key, activeProjectTab()?.project_root),
+        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ ...notice, projectRoot: activeProjectTab()?.project_root }),
+        openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
       });
       subscribeIssueMonitorStatus(document, issueMonitorModel);
       issueMonitorModel.subscribe(model => model.status, status =>
@@ -4705,6 +4708,19 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // document-level <select> guard listeners, wired through this
       // factory.
       const projectEnvironmentSetsModel = createUiStateStore({});
+      // The project tools reuse the same ledger, Settings and environment
+      // routes as the header and the existing management links.
+      const openToolSettings = target => document.dispatchEvent(
+        new CustomEvent("settings:open", { detail: { target } }));
+      const toolActions = {
+        agents: () => openAgents("ledger"),
+        tools: () => openToolSettings("supported-agents"),
+        accounts: () => openExecutionEnvironments("accounts"),
+        envs: () => openExecutionEnvironments(),
+        hooks: () => openToolSettings("hooks"),
+      };
+      const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
+
       const {
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
@@ -4741,6 +4757,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         customAgentsModel,
         systemSettingsModel,
       } = createSettingsSurface({
+        mountToolNavigation,
         send,
         createNode,
         focusWindowLocally,
@@ -5164,13 +5181,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         if (!event) return;
         // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
-        const projectTitle = title => event.host_notice ? title : projectNoticeTitle(title, activeProjectTab());
+        const project = event.host_notice ? null : activeProjectTab();
+        const projectRoot = project?.project_root;
+        const projectTitle = title => projectNoticeTitle(title, project);
         if (event.level === "error") {
           const diagnostic = monitorDiagnostic({ ...event, kind: event.notification_transition });
           if (diagnostic) {
             const transition = notificationForTransition({ source: "monitor", state: event.notification_transition, issueNumber: event.issue_number });
-            const notice = { ...diagnostic, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
-            if (diagnostic.stalled) notificationCenter.recordSurfaceNotice(notice);
+            const notice = { ...diagnostic, projectRoot, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
+            if (diagnostic.stalled) notificationCenter.recordSurfaceNotice({
+              ...notice, occurrence: true, originalMessage: event.message,
+            });
             else notificationCenter.recordError(notice);
           }
           return;
@@ -5180,6 +5201,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           && event.message === "Issues launch requested"
           && Number.isInteger(event.issue_number) && event.issue_number > 0) {
           notificationCenter.recordSurfaceNotice({
+            projectRoot, occurrence: true,
             key: `issue-monitor:launch-requested:${event.issue_number}`,
             level: event.level,
             title: projectTitle(`Issues #${event.issue_number}`),
@@ -5200,6 +5222,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // inbox snapshots never generate a second notification.
         notificationCenter.record({
           kind: "issue-monitor",
+          projectRoot,
           transition: event?.notification_transition,
           level: event?.level,
           title: projectTitle(monitorNotice?.title || "Issues"),
@@ -5474,6 +5497,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               consumption: event.consumption || [],
               providers: event.providers || [],
             });
+            break;
+          case "landed_metric":
+            landedReplyModel.update(() => event);
             break;
           case "runtime_health":
             runtimeHealthModel.update(() => event.snapshot || {});
@@ -5970,8 +5996,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         area.classList.toggle("is-works", host === area);
         worksSurface.element.hidden = !host;
         (host || area).appendChild(worksSurface.element);
-        if (host) { worksSurface.sync(); requestAgentRoster(); }
+        if (host) { worksSurface.sync(); requestAgentRoster(); landedMetric.request(); }
         else {
+          landedMetric.clear();
           for (const [id, previous] of worksPreviousHosts) {
             if (worksPreviousHosts.get(id) === previous) {
               settleWorksTerminal(id, previous.root, previous.identity, "departure");
@@ -6024,7 +6051,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           openAgents("project");
           agentsSurface.selectReview(target);
         },
-        getTelemetry: () => worksTelemetryModel.read(),
+        getTelemetry: () => ({ ...worksTelemetryModel.read(), landed: landedMetric.model.read().count }),
         onFocus: focusWindowLocally,
         onPreviewFocus: (id) => {
           focusWindowLocally(id);
@@ -6050,6 +6077,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       worksSurface.element.hidden = true;
       document.querySelector(".surface-area").appendChild(worksSurface.element);
+      // Correlate each reply before frame batching can coalesce it with a stale one.
+      landedReplyModel.subscribe(reply => reply, reply => {
+        if (reply) landedMetric.apply(reply);
+      });
+      landedMetric.model.subscribeFrame(state => state.count, () => worksSurface.sync(false));
       let latestSessionUsage = [];
       function updateWorksTelemetry(sessions = latestSessionUsage) {
         latestSessionUsage = sessions;
@@ -6061,6 +6093,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         })));
       }
       sessionUsageModel.subscribe(state => state, sessions => {
+        if (worksHost) landedMetric.request();
         applyAgentRosterUsage(sessions, activeProjectTab()?.project_root);
         updateWorksTelemetry(sessions);
       });
@@ -6173,7 +6206,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         pmLauncherModel.update(previous => ({ ...previous, execution }));
       });
 
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         onRenameMember: editAgentMemberName,
@@ -6206,6 +6239,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
+        toolActions,
         document, usageModel, supportedAgentsModel, renderAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
@@ -6222,8 +6256,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             dispose: () => { input.dispose(); terminal.dispose(); },
           };
         },
-        onOpenToolManagement: () => document.dispatchEvent(
-          new CustomEvent("settings:open", { detail: { target: "supported-agents" } })),
+        onOpenToolManagement: toolActions.tools,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },
@@ -6281,6 +6314,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         getElement: (id) => windowMap.get(id),
         onWorksHost: setWorksHost,
         onAgentsHost: setRosterHost,
+        isAgentLedger: () => agentsSurface?.view === "ledger",
+        selectProjectAgents: () => agentsSurface.setView("project"),
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
 
@@ -6455,6 +6490,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         rearmVisibleTerminalViewportRefreshes();
         resumeKnowledgeEventRefresh();
         refreshVisibleKnowledgeWindows();
+      });
+      document.addEventListener("visibilitychange", () => {
+        landedMetric.clear();
+        if (!document.hidden && worksHost) landedMetric.request();
       });
       window.addEventListener("pageshow", () => requestVisiblePmReports(true));
       // SPEC-2356 — bridge rail + hotkey commands into existing
