@@ -2807,7 +2807,7 @@ mod tests {
     async fn registered_launcher_answers_an_approved_reconnect_and_disables_on_stop() {
         use crate::{
             agent_capability::AgentCapabilityRegistry,
-            mobile_host::MobileHost,
+            mobile_host::{credential::import_host_credential, MobileHostConfig},
             mobile_transport::{MobileSessionLauncher, ReconnectRegistration},
             project_transport::{ClientHub, TransportState},
         };
@@ -2820,8 +2820,43 @@ mod tests {
         let (credential, binding) = fixture.issue_credential(wall);
         let host_id = credential.identity().host_id;
         let (approved, device_id) = approved_phone(&fixture, &binding, wall);
-        let mut host = MobileHost::default();
-        *host.authorization().write().unwrap() = approved;
+        let directory = fixture.home.join(".gwt/mobile/host");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let source = fixture
+            .directory
+            .join(format!("host-{}.json", credential.identity().credential_id));
+        let imported =
+            import_host_credential(&fixture.home, &source, &binding, &project, || Ok(wall))
+                .unwrap();
+        let config = directory.join("config.json");
+        fs::write(&config, json!({
+            "schema_version":1, "binding":binding, "project":PROJECT, "identity":imported.identity
+        }).to_string()).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let home = fixture.home.clone();
+        let restore = || {
+            MobileHostConfig::load(&home, &binding, &project, || Ok(wall))
+                .unwrap()
+                .into_reconnect_host()
+        };
+        let devices = directory.join("devices.json");
+        assert!(restore().is_err());
+        fs::write(&devices, b"{").unwrap();
+        fs::set_permissions(&devices, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(restore().is_err());
+        let other =
+            HostBinding::new(&Uuid::new_v4().to_string(), "https://coordinator.example").unwrap();
+        MobileAuthorization::load_bound(&fixture.home.join("other.json"), &other)
+            .unwrap()
+            .save(&devices)
+            .unwrap();
+        assert!(restore().is_err());
+        approved.save(&devices).unwrap();
+        let (mut host, credential) = restore().unwrap();
+        assert!(!host.authorization().read().unwrap().is_enabled());
+        assert!(matches!(restore(), Err(StoreError::Busy)));
         let server = fixture.start_at(wall).await;
         let addr = server.local_addr().unwrap();
         let sessions = Arc::clone(&server.sessions);
@@ -2891,6 +2926,9 @@ mod tests {
         bounded(client).await.unwrap().unwrap();
         assert!(!host.authorization().read().unwrap().is_enabled());
         assert!(host.begin_registration().is_some());
+        assert!(matches!(restore(), Err(StoreError::Busy)));
+        drop(host);
+        assert!(restore().is_ok());
         wait_until_closed(&sessions).await;
         shutdown.send(()).unwrap();
         bounded(task).await.unwrap().unwrap();
