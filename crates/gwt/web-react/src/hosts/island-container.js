@@ -13,3 +13,7 @@ export function createDetachedIslandContainer(document) {
   container.className = "react-island";
   return container;
 }
+
+export function removeIslandContainer(container) {
+  container.remove();
+}

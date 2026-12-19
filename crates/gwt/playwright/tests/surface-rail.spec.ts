@@ -103,10 +103,21 @@ test.describe("Surface rail", () => {
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
     const strip = page.locator("#op-status-strip");
     await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
+    await page.locator("#op-strip-needs-human").evaluate(node => {
+      node.removeAttribute("hidden");
+      node.textContent = "Needs attention: 2";
+    });
+    await page.locator("#op-strip-runtime-health-value").evaluate(node => {
+      node.textContent = "High · CPU 100% · Memory 5.0 GiB";
+    });
+    await expect(strip.locator(".op-status-strip__cell--running")).not.toHaveCSS("border-radius", "0px");
     for (const width of [1278, 1024, 900]) {
       await page.setViewportSize({ width, height: 900 });
       const box = await strip.evaluate(node => ({ scroll: node.scrollWidth, client: node.clientWidth, height: node.getBoundingClientRect().height,
         line: parseFloat(getComputedStyle(node).fontSize) * 3 }));
+      const overflowing = await strip.locator(".op-status-strip__cell:visible").evaluateAll(cells =>
+        cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.className));
+      expect(overflowing, `card contents fit at ${width}px`).toEqual([]);
       expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeVisible({ visible: width > 1100 });
@@ -114,6 +125,11 @@ test.describe("Surface rail", () => {
     await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued Issues automatically/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
     await page.setViewportSize({ width: 1278, height: 900 });
+    const load = page.locator("#op-strip-runtime-health-value");
+    expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    // Dismiss transient notices before capturing the Load and Auto-run cards.
+    await page.locator(".toast-alerts__dismiss").evaluateAll(buttons => buttons.forEach(button => (button as HTMLElement).click()));
+    await expect(page.locator(".toast-alerts__item")).toHaveCount(0);
     await strip.screenshot({ path: testInfo.outputPath("status-strip-1278.png") });
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
     expect(errors).toEqual([]);

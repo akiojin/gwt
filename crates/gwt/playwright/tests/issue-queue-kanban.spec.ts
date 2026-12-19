@@ -208,7 +208,7 @@ test("Issue #6994 merged work awaits measurement in Backlog with an explicit req
   await expect(badge).toHaveText("Awaiting measurement");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only measurement evidence remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed/);
   await expect(column(page, "queued").locator('[data-issue-number="6994"]')).toHaveCount(0);
   await waiting.locator('[data-action="requeue-issue"]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
@@ -235,7 +235,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
   await expect(badge).toHaveText("Awaiting verification");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only release, main or another host verification remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed|Old dispatch hold|Old steering request/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed|Old dispatch hold|Old steering request/);
   await expect(page.locator(".knowledge-monitor-pill")).toHaveAttribute("title", /Awaiting attention 0/);
   await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
   await expect(column(page, "queued").locator('[data-issue-number="7536"]')).toHaveCount(0);
@@ -315,7 +315,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   const parent = column(page, "queued").locator('[data-issue-number="42"]');
   await expect(parent).toBeVisible();
   await expect(parent.locator(".knowledge-row-badge")).toHaveText("Queued");
-  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs human/);
+  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs (?:human|your attention)/);
   await expect(column(page, "done").locator('[data-issue-number="42"]')).toHaveCount(0);
   await parent.locator(".knowledge-row-select").click();
   await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
@@ -1020,7 +1020,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
-  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs human");
+  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
   await expect(row(page, 42).locator('[data-key="reason"]')).toHaveText(reason);
   await row(page, 42).locator(".knowledge-row-select").click();
   await expect(page.locator(".knowledge-detail-title")).toHaveText("Decision issue 42");
@@ -1121,7 +1121,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText("Released");
   await expect(row(page, 5).locator('[data-key="closed"]')).toHaveCount(0);
-  await expect(row(page, 5)).not.toContainText(/Needs human|Session cleanup pending/);
+  await expect(row(page, 5)).not.toContainText(/Needs (?:human|your attention)|Session cleanup pending/);
   await row(page, 5).locator(".knowledge-row-badge").hover();
   await expect(popup).toContainText("confirmed delivery");
   await expect(popup).toContainText("GitHub issue may remain open");

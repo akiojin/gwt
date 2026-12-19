@@ -1351,7 +1351,7 @@ test("Runtime health PERF detail uses structured diagnostic classes", () => {
   );
   assert.match(
     operatorShellSource,
-    /value\.textContent\s*=\s*`\$\{stateLabel\}\s+\$\{cpuLabel\}\s+\$\{memoryLabel\}`/,
+    /const readings = \[runtimeHealthStateLabel\(state, true\)\][\s\S]*readings\.push\(`CPU \$\{cpuLabel\}`\)[\s\S]*value\.textContent = readings\.join\(" · "\)/,
     "compact PERF value must remain severity-first and render the aggregate CPU label",
   );
   assert.match(
