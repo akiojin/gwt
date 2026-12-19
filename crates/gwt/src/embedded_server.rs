@@ -851,18 +851,24 @@ async fn project_open_control_handler(
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum MobileControl {
+    ListDevices {},
     Disable {},
     Revoke { device_id: Uuid },
+}
+
+pub(super) enum MobileControlReply {
+    Ack,
+    Devices(Vec<gwt::mobile_host::DeviceSummary>),
 }
 
 async fn mobile_control_handler(
     State(state): State<ServerState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     request: Request,
-) -> StatusCode {
+) -> Response {
     let headers = request.headers();
     if !peer.ip().is_loopback() || headers.contains_key(ORIGIN) {
-        return StatusCode::FORBIDDEN;
+        return StatusCode::FORBIDDEN.into_response();
     }
     let mut tokens = headers.get_all(AUTHORIZATION).iter();
     let token = tokens.next().and_then(|value| value.to_str().ok());
@@ -873,17 +879,22 @@ async fn mobile_control_handler(
         )
         .is_err()
     {
-        return StatusCode::UNAUTHORIZED;
+        return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(Json(command)) = Json::from_request(request, &state).await else {
-        return StatusCode::BAD_REQUEST;
+        return StatusCode::BAD_REQUEST.into_response();
     };
     let (reply, mut result) = tokio::sync::mpsc::channel(1);
     state.proxy.send(UserEvent::MobileControl(command, reply));
     match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
-        Ok(Some(())) => StatusCode::NO_CONTENT,
-        Ok(None) => StatusCode::SERVICE_UNAVAILABLE,
-        Err(_) => StatusCode::GATEWAY_TIMEOUT,
+        Ok(Some(MobileControlReply::Devices(devices))) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(devices),
+        )
+            .into_response(),
+        Ok(Some(MobileControlReply::Ack)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
     }
 }
 
@@ -891,9 +902,15 @@ impl MobileControl {
     pub(super) fn apply(
         self,
         host: &mut gwt::mobile_host::MobileHost,
-        reply: tokio::sync::mpsc::Sender<()>,
+        reply: tokio::sync::mpsc::Sender<MobileControlReply>,
     ) {
         match self {
+            Self::ListDevices {} => {
+                if let Ok(devices) = host.device_summaries() {
+                    let _ = reply.try_send(MobileControlReply::Devices(devices));
+                }
+                return;
+            }
             // Drop revokes retained input authority and closes the registration lifetime.
             Self::Disable {} => *host = Default::default(),
             Self::Revoke { device_id } => {
@@ -903,7 +920,7 @@ impl MobileControl {
                 }
             }
         }
-        let _ = reply.try_send(());
+        let _ = reply.try_send(MobileControlReply::Ack);
     }
 }
 
@@ -5710,7 +5727,17 @@ mod tests {
         let disable = serde_json::json!({"operation":"disable"});
         let device_id = uuid::Uuid::new_v4();
         let revoke = serde_json::json!({"operation":"revoke","device_id":device_id});
+        let list = serde_json::json!({"operation":"list_devices"});
         for (request, status) in [
+            (client.post(&endpoint).json(&list), StatusCode::UNAUTHORIZED),
+            (
+                request().header(ORIGIN, "null").json(&list),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"list_devices","path":"other"})),
+                StatusCode::BAD_REQUEST,
+            ),
             (
                 client.post(&endpoint).json(&revoke),
                 StatusCode::UNAUTHORIZED,
@@ -5763,7 +5790,7 @@ mod tests {
                 let response = valid.send();
                 // Wake the test even if the server rejects before dispatch.
                 let _ = wake.send(());
-                response.unwrap().status()
+                response.unwrap()
             });
             received.recv().unwrap();
             let Some(UserEvent::MobileControl(command, reply)) = events.lock().unwrap().pop()
@@ -5773,20 +5800,55 @@ mod tests {
             (command, reply, response)
         };
         let mut host = gwt::mobile_host::MobileHost::default();
+        let (command, reply, response) = dispatch(&list);
+        command.apply(&mut host, reply);
+        assert_eq!(
+            response.join().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        received.recv().unwrap();
+
+        let (command, reply, response) = dispatch(&list);
+        assert!(matches!(command, super::MobileControl::ListDevices {}));
+        reply
+            .try_send(super::MobileControlReply::Devices(vec![
+                gwt::mobile_host::DeviceSummary {
+                    device_id: device_id.to_string(),
+                    name: "Phone".into(),
+                    project: "project".into(),
+                    expires_at: 100,
+                    revoked: true,
+                },
+            ]))
+            .unwrap();
+        let response = response.join().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().unwrap(),
+            serde_json::json!([{
+                "device_id":device_id,"name":"Phone","project":"project","expires_at":100,"revoked":true
+            }])
+        );
+        received.recv().unwrap();
+
         let (command, reply, response) = dispatch(&revoke);
         assert!(
             matches!(command, super::MobileControl::Revoke { device_id: id } if id == device_id)
         );
         // No restored store: the runtime must not acknowledge a durable revocation.
         command.apply(&mut host, reply);
-        assert_eq!(response.join().unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.join().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         received.recv().unwrap(); // completion wake
         let (command, reply, response) = dispatch(&disable);
         let prior = host.authorization().clone();
         prior.write().unwrap().enable();
         assert!(prior.read().unwrap().is_enabled());
         command.apply(&mut host, reply);
-        assert_eq!(response.join().unwrap(), StatusCode::NO_CONTENT);
+        assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
         assert!(!prior.read().unwrap().is_enabled());
         assert!(!host.authorization().read().unwrap().is_enabled());
         server.shutdown();
@@ -5808,7 +5870,7 @@ mod tests {
             request,
         )
         .await;
-        assert_eq!(response, StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(events.lock().unwrap().is_empty());
     }
 
