@@ -55,6 +55,14 @@ test('structure measurement separates lexical sites, surface construction and re
   assert.equal(other.root, 'applyOtherReceiveEvent');
   assert.equal(other.if_statements, 1);
   assert.deepEqual(other.switch_labels.map(label => label.value), ['other_state']);
+  const moved = new Map(modules);
+  const renderer = moved.get('crates/gwt/web/ui-content.js');
+  moved.set('crates/gwt/web/ui-content.js', 'export { renderUiContent } from "./react/islands.js";');
+  const migrated = measureModules(moved, renderer);
+  const inventory = migrated.dom_scopes.find(scope => scope.scope.startsWith('renderUiContent'));
+  assert.equal(inventory.file, 'crates/gwt/web-react/src/hosts/renderUiContent.js');
+  assert.deepEqual(inventory.construction_sites.map(site => site.kind), ['createElement', 'innerHTML=']);
+  assert.equal(migrated.files, modules.size, 'keep the historical top-level web file count comparable');
   modules.set('crates/gwt/web/other.js', modules.get('crates/gwt/web/other.js')
     .replace('model.update(', 'document.body.textContent = event.value; model.update('));
   const bypass = measureModules(modules);

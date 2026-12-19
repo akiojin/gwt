@@ -1,3 +1,6 @@
+export { renderUiContent } from "../hosts/renderUiContent.js";
+export { focusWithoutScroll } from "../hosts/focus.js";
+import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
@@ -28,6 +31,7 @@ import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 
 const islands = Object.freeze({
+  "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
   "task-home": TaskHome,
   "theme-toggle": ThemeToggle,

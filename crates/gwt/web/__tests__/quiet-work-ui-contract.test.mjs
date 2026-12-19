@@ -50,7 +50,7 @@ test("Release Notes remains app-global and does not spawn a project workspace pr
 });
 
 test("Release Notes uses shared global window chrome instead of a custom fixed overlay rule", () => {
-  assert.match(releaseNotesSource, /op-global-window/);
+  assert.match(readFileSync(resolve(here, "../../web-react/src/surfaces/ReleaseNotesWindow.jsx"), "utf8"), /op-global-window/);
   assert.match(componentsCss, /\.op-global-window\s*\{/);
 
   const legacyRule = ruleFor(componentsCss, ".release-notes-window");
