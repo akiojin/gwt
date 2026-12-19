@@ -38,6 +38,20 @@ pub(crate) fn prepare_owner_shell_launch(
         .working_dir
         .clone()
         .unwrap_or_else(|| project_root.into());
+    if !current.load(Ordering::Acquire) {
+        return Err("shell launch cancelled after worktree resolution".into());
+    }
+    if worktree_path.join(".git").exists() {
+        crate::managed_assets::prepare_shell_git_hooks(&worktree_path, || {
+            current.load(Ordering::Acquire)
+        })
+        .map_err(|error| {
+            format!(
+                "Git hook preparation failed for {}: {error}",
+                worktree_path.display()
+            )
+        })?;
+    }
     gwt_agent::LaunchEnvironment::from_active_profile(
         &gwt_core::paths::gwt_config_path(),
         config.runtime_target,

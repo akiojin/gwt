@@ -1125,7 +1125,12 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         let exact_run = exact["run"].as_str().unwrap();
         assert!(exact_run.contains("\"$@\" | tee \"$RUNNER_TEMP/t453-exact.log\""));
         assert!(exact_run.contains("grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;'"));
-        let expected_exact_cases = if lib { 7 } else { 8 };
+        if !lib {
+            for suffix in ["to_explicit_hook_binary_pin", "without_a_runtime_guard"] {
+                assert!(exact_run.contains(&format!("exact node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_{suffix} -- --exact --test-threads=1 --nocapture")));
+            }
+        }
+        let expected_exact_cases = if lib { 7 } else { 10 };
         assert_eq!(
             exact_run
                 .matches("exact node scripts/ci-windows-tests.mjs")
@@ -1317,7 +1322,8 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt lib gwt cli::fleet_disposition::tests::orphan_process_handle_ -- --test-threads=1 --nocapture",
         "gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/diagnostic-issuer.log\"",
         "gwt lib gwt issue_cache::tests::targeted_issue_refresh_writes_one_snapshot_without_marking_full_cache_fresh -- --exact",
-        "gwt bin gwt app_runtime::tests::continuation_completion_tests::startup_self_heal_converges_legacy_config_without_a_runtime_guard -- --exact --test-threads=1",
+        "gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_without_a_runtime_guard -- --exact --test-threads=1 --nocapture",
+        "gwt test hook_contracts hook_health_test::codex_repair_migrates_only_the_legacy_dispatcher_in_a_shared_event -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::codex_hook_audit_and_repair_cover_worktree_local_and_workspace_home_copies -- --exact --test-threads=1",
         "gwt bin gwt dispatch_watchdog::tests:: -- --test-threads=1",
         "gwt-core test process_priority_roundtrip -- --nocapture",
@@ -1383,14 +1389,14 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt lib gwt cli::execution_state::tests::command::repair_recovers_malformed_mirror_only_ecr -- --exact --test-threads=1 --nocapture",
         "gwt bin gwt app_runtime::tests::continuation_authority_tests::continue_work_nonlocal_liveness_distinguishes_live_dead_and_stopped_owners -- --exact --test-threads=1 --nocapture",
         "gwt bin gwt tests::powershell_agent_wrapper_quotes_spaced_path_and_single_quotes -- --exact --test-threads=1 --nocapture",
-        "gwt bin gwt app_runtime::tests::continuation_completion_tests::startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin -- --exact --test-threads=1 --nocapture",
+        "gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_to_explicit_hook_binary_pin -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::managed_hook_health_understands_runtime_indirect_fallbacks -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::managed_hook_health_understands_all_provider_runtime_indirect_fallbacks -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts discussion_cli_test::discussion_update_creates_single_canonical_discussions_file -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts memory_cli_test::memory_add_writes_to_machine_local_work_notes -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts gwtd_cli_test::auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks -- --exact --test-threads=1 --nocapture",
     ];
-    assert_eq!(expected_filters.len(), 75);
+    assert_eq!(expected_filters.len(), 76);
     expected_filters.sort_unstable();
     actual_filters.sort_unstable();
     assert_eq!(actual_filters, expected_filters);

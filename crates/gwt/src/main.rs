@@ -10800,17 +10800,11 @@ impl Drop for PendingApp {
 }
 
 fn bootstrap_app(
-    startup_dir: &Path,
     proxy: AppEventProxy,
     attachment_uploads: AttachmentUploadStore,
     blocking_tasks: BlockingTaskSpawner,
     log_router: Option<gwt_core::logging::ProjectLogRouter>,
 ) -> std::io::Result<PendingApp> {
-    // Hook preparation discovers the repository through Git. It must precede
-    // project/agent bootstrap, but must not hold up native tray dispatch.
-    if let Err(error) = gwt::cli::hook::prepare_front_door_for_path(startup_dir) {
-        eprintln!("gwt front door preparation: {error}");
-    }
     // Run shared config maintenance on this bootstrap worker, outside the
     // native event loop and under the same lock used by agent launches.
     match gwt::managed_assets::garbage_collect_shared_codex_hook_trust() {
@@ -11098,7 +11092,6 @@ fn main() -> std::io::Result<()> {
     let bootstrap_router = log_handles.as_ref().map(|handles| handles.router());
     let mut bootstrap_job = Some(move || {
         bootstrap_app(
-            &startup_dir,
             bootstrap_proxy,
             bootstrap_uploads,
             bootstrap_tasks,

@@ -11613,6 +11613,13 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
     assert_native_pm_received_periodic_wake(&repo, &result, &pm);
 }
 
+fn missing_fixture_shim(root: &Path) -> PathBuf {
+    run_git(root, &["config", "core.hooksPath", ".husky/_"]);
+    fs::create_dir_all(root.join(".husky")).unwrap();
+    fs::write(root.join(".husky/pre-commit"), "exit 0").unwrap();
+    root.join(".husky/_/pre-commit")
+}
+
 fn assert_pm_ensure_spawns_from_default_branch(
     default_branch: &str,
     cached_default: bool,
@@ -11626,6 +11633,10 @@ fn assert_pm_ensure_spawns_from_default_branch(
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_default_branch(&repo, default_branch);
+    let unused = missing_fixture_shim(&repo);
+    run_git(&repo, &["add", "-f", ".husky/pre-commit"]);
+    run_git(&repo, &["commit", "-qm", "track hook source"]);
+    run_git(&repo, &["push", "origin", default_branch]);
     if !cached_default {
         run_git(
             &repo,
@@ -11695,6 +11706,11 @@ fn assert_pm_ensure_spawns_from_default_branch(
         "actual PM launch: {:?}",
         completion.result.as_ref().err()
     );
+    let pm = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let provider = gwt::pm_registry::pm_runtime_dir_for_pm_worktree(&pm).unwrap();
+    assert!(pm.join(".husky/_/pre-commit").is_file() && !unused.exists());
+    assert!(provider.join(".codex/hooks.json").exists());
+    assert!(!pm.join(".codex/hooks.json").exists());
     if supersede_before_completion {
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         runtime.blocking_tasks = spawner;
