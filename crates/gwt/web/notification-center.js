@@ -123,24 +123,34 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     const title = notice.title || "Notification";
     const message = notice.message == null ? null : String(notice.message);
     const key = surface && notice.key != null ? String(notice.key) : "";
+    const projectRoot = notice.projectRoot || null;
     const identity = surface ? null : JSON.stringify([
       notice.kind == null ? "" : String(notice.kind), notice.id == null ? "" : String(notice.id),
       level, title, notice.issueNumber || "", notice.identity == null ? message : ["identity", String(notice.identity)],
     ]);
-    const previous = state.rows.find(row => surface ? key && row.surface && row.key === key : !row.surface && row.identity === identity);
+    const previous = state.rows.find(row => row.projectRoot === projectRoot &&
+      (surface ? key && row.surface && row.key === key : !row.surface && row.identity === identity));
     const id = previous?.id ?? ++nextId;
     if (typeof notice.onActivate === "function") activations.set(id, notice.onActivate);
     else if (surface) activations.delete(id);
     const needsAttention = !surface || incrementOccurrence || !previous || previous.resolved
       || previous.level !== level || previous.title !== title || (previous.message ?? "") !== (message ?? "");
-    const row = { id, surface, key, identity,
+    // A keyed status refresh changes the live presentation, not the event history.
+    // A repeated stall is an occurrence even when it does not re-arm unread.
+    const latestAt = now().toISOString();
+    const append = !previous || !surface || incrementOccurrence || notice.occurrence === true;
+    const original = notice.originalMessage ?? message;
+    const occurrences = append ? [...(previous?.occurrences ?? []), {
+      at: latestAt, title, message: original, details: notice.details && notice.details !== original ? String(notice.details) : null,
+    }] : previous.occurrences;
+    const row = { id, surface, key, identity, projectRoot,
       kind: surface ? incrementOccurrence ? "error" : "surface-notice" : notice.kind == null ? "" : String(notice.kind),
       level, category: notificationCategory({ ...notice, level }),
       title: previous && incrementOccurrence && notice.title == null ? previous.title : title,
       message: previous && incrementOccurrence && notice.message == null ? previous.message : message,
       issueNumber: surface ? null : notice.issueNumber || null,
       details: surface && notice.details ? String(notice.details) : null,
-      latestAt: now().toISOString(), count: previous ? previous.count + (surface && !incrementOccurrence ? 0 : 1) : 1,
+      latestAt, occurrences, count: occurrences.length,
       resolved: false, unread: !!previous?.unread || (!state.open && needsAttention),
       activatable: activations.has(id) };
     const rows = surface && previous
@@ -157,8 +167,8 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     return true;
   }
 
-  function keyedRow(key) {
-    return key == null || String(key) === "" ? null : store.read().rows.find(row => row.surface && row.key === String(key));
+  function keyedRow(key, projectRoot = null) {
+    return key == null || String(key) === "" ? null : store.read().rows.find(row => row.surface && row.projectRoot === projectRoot && row.key === String(key));
   }
 
   return Object.freeze({
@@ -169,8 +179,8 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     activate: id => activations.get(id)?.(),
     dismiss,
     keyedRow,
-    resolveError(key) {
-      const row = keyedRow(key);
+    resolveError(key, projectRoot) {
+      const row = keyedRow(key, projectRoot);
       if (!row) return false;
       const state = store.read();
       publish({ ...state, rows: state.rows.map(entry => entry.id === row.id ? { ...entry, resolved: true, unread: false } : entry) });
@@ -379,7 +389,7 @@ export function createNotificationCenter({
         item.querySelector(".notification-center__title").textContent = `${row.title}${row.issueNumber ? ` #${row.issueNumber}` : ""}`;
         renderSeverity(item, row.level);
         renderCategory(item, row.category);
-        renderErrorCount(item, row.count);
+        renderCount(item, row.count);
         let time = item.querySelector(".notification-center__time");
         if (!time) {
           time = document.createElement("time");
@@ -413,6 +423,7 @@ export function createNotificationCenter({
           }
           details.querySelector(".notification-center__details-content").textContent = row.details;
         } else details?.remove();
+        if (view.row?.occurrences !== row.occurrences && row.count > 1) renderOccurrences(view, row);
         if (row.activatable && !view.activationBound) {
           stack.enableActivation(item, () => history.activate(row.id));
           view.activationBound = true;
@@ -466,7 +477,46 @@ export function createNotificationCenter({
     marker.textContent = SEVERITY_GLYPH[severity];
   }
 
-  function renderErrorCount(item, count) {
+  function renderOccurrences(view, row) {
+    if (!view.history) {
+      const details = document.createElement("details");
+      details.className = "notification-center__occurrences";
+      const summary = document.createElement("summary");
+      summary.textContent = "Occurrence history";
+      summary.tabIndex = 0;
+      const list = document.createElement("ol");
+      list.className = "notification-center__occurrence-list";
+      details.append(summary, list);
+      // Reading the history must not trigger the parent row's jump-to action.
+      details.addEventListener("click", event => event.stopPropagation());
+      details.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+      });
+      details.addEventListener("toggle", () => {
+        if (details.open) fillOccurrences(list, view.row.occurrences);
+        else list.replaceChildren();
+      });
+      view.item.appendChild(details);
+      view.history = { details, list };
+    }
+    if (view.history.details.open) fillOccurrences(view.history.list, row.occurrences);
+  }
+
+  function fillOccurrences(list, occurrences) {
+    // History is append-only for the lifetime of this row. Keep earlier entries
+    // in place when another notification arrives while the list is open.
+    for (let i = list.childElementCount; i < occurrences.length; i++) {
+      const entry = occurrences[i];
+      const item = document.createElement("li");
+      const time = document.createElement("time");
+      time.dateTime = entry.at;
+      time.textContent = new Date(entry.at).toLocaleString();
+      item.append(time, [entry.title, entry.message, entry.details].filter(Boolean).join("\n"));
+      list.appendChild(item);
+    }
+  }
+
+  function renderCount(item, count) {
     let badge = item.querySelector(".notification-center__count");
     if (count <= 1) {
       badge?.remove();
@@ -489,7 +539,7 @@ export function createNotificationCenter({
     return drawer ? renderedRows.get(history.recordError(notice))?.item ?? null : null;
   }
 
-  function open(key) {
+  function open(key, projectRoot) {
     if (!history.read().open) {
       history.setOpen(true);
       focusReturn = document.activeElement;
@@ -508,7 +558,7 @@ export function createNotificationCenter({
       notifyOpen();
     }
     if (key == null) return;
-    const row = history.keyedRow(key);
+    const row = history.keyedRow(key, projectRoot);
     const entry = row && renderedRows.get(row.id);
     if (!entry) return false;
     entry.item.setAttribute("tabindex", "-1");

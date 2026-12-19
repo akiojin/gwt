@@ -3964,10 +3964,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 FR-017: surface errors become notification-center error
         // rows (dedup by key, occurrence count, auto-read on resolve). Lazy:
         // the center is constructed after this factory.
-        reportSurfaceError: (error) => notificationCenter.recordError(error),
-        resolveSurfaceError: (key) => notificationCenter.resolveError(key),
-        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice(notice),
-        openSurfaceNotice: (key) => notificationCenter.open(key),
+        reportSurfaceError: (error) => notificationCenter.recordError({ ...error, projectRoot: activeProjectTab()?.project_root }),
+        resolveSurfaceError: (key) => notificationCenter.resolveError(key, activeProjectTab()?.project_root),
+        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ ...notice, projectRoot: activeProjectTab()?.project_root }),
+        openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
       });
       subscribeIssueMonitorStatus(document, issueMonitorModel);
       issueMonitorModel.subscribe(model => model.status, status =>
@@ -5164,13 +5164,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         if (!event) return;
         // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
-        const projectTitle = title => event.host_notice ? title : projectNoticeTitle(title, activeProjectTab());
+        const project = event.host_notice ? null : activeProjectTab();
+        const projectRoot = project?.project_root;
+        const projectTitle = title => projectNoticeTitle(title, project);
         if (event.level === "error") {
           const diagnostic = monitorDiagnostic({ ...event, kind: event.notification_transition });
           if (diagnostic) {
             const transition = notificationForTransition({ source: "monitor", state: event.notification_transition, issueNumber: event.issue_number });
-            const notice = { ...diagnostic, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
-            if (diagnostic.stalled) notificationCenter.recordSurfaceNotice(notice);
+            const notice = { ...diagnostic, projectRoot, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
+            if (diagnostic.stalled) notificationCenter.recordSurfaceNotice({
+              ...notice, occurrence: true, originalMessage: event.message,
+            });
             else notificationCenter.recordError(notice);
           }
           return;
@@ -5180,6 +5184,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           && event.message === "Issues launch requested"
           && Number.isInteger(event.issue_number) && event.issue_number > 0) {
           notificationCenter.recordSurfaceNotice({
+            projectRoot, occurrence: true,
             key: `issue-monitor:launch-requested:${event.issue_number}`,
             level: event.level,
             title: projectTitle(`Issues #${event.issue_number}`),
@@ -5200,6 +5205,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // inbox snapshots never generate a second notification.
         notificationCenter.record({
           kind: "issue-monitor",
+          projectRoot,
           transition: event?.notification_transition,
           level: event?.level,
           title: projectTitle(monitorNotice?.title || "Issues"),
