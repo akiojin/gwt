@@ -32,7 +32,7 @@ use crate::{
         },
         signal::{BrowserSignal, HostSignal, MAX_CANDIDATES},
         transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
-        MobileHost,
+        MobileHost, MobileHostConfig,
     },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
@@ -815,6 +815,16 @@ pub struct ReconnectRegistration {
     pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
+/// First start from an explicitly selected PC config. The device store
+/// and credential must come from that same selection.
+pub struct ConfiguredReconnect {
+    pub config: MobileHostConfig,
+    pub tls: Arc<rustls::ClientConfig>,
+    pub tcp: tokio::net::TcpStream,
+    pub bind_ip: IpAddr,
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
 /// Starts authenticated sessions on the Host runtime. Their terminal input
 /// goes to the Host transport (`TransportState::send_mobile_input`), whose
 /// final dispatch reaches the pane. Clones share one stop signal.
@@ -843,6 +853,35 @@ impl MobileSessionLauncher {
             stop,
             now,
         }
+    }
+
+    /// Install a restored Host only after the launcher accepts the start.
+    /// Later registrations on the same Host use start_reconnects directly:
+    /// the Host retains its device lock even after a network failure.
+    pub fn start_configured_reconnects(
+        &self,
+        host: &mut MobileHost,
+        selection: ConfiguredReconnect,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        if self.is_stopped() {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        if host.has_registration() {
+            return Err(RegistrationClientError::AlreadyRunning);
+        }
+        let (mut restored, credential) = selection.config.into_reconnect_host()?;
+        let task = self.start_reconnects(
+            &mut restored,
+            ReconnectRegistration {
+                credential,
+                tls: selection.tls,
+                tcp: selection.tcp,
+                bind_ip: selection.bind_ip,
+                allows_pane: selection.allows_pane,
+            },
+        )?;
+        *host = restored;
+        Ok(task)
     }
 
     /// Run one registration and its signal router together on the server
