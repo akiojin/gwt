@@ -854,6 +854,9 @@ impl ClientQueue {
                         // screen the client will never have.
                         state.torn_panes.insert(pane.clone());
                     }
+                    if message.kind == "log_entry_appended" {
+                        Self::queue_log_stream_gap(&mut state);
+                    }
                     return false;
                 }
                 state.entries.push_back(Self::queued(message));
@@ -870,6 +873,22 @@ impl ClientQueue {
         drop(state);
         self.notify.notify_one();
         false
+    }
+
+    /// Issue #5016 AC-14: the dropped append leaves a hole in the live Logs
+    /// slice that the receiver cannot see. Queue one gap notice behind the
+    /// appends that survived so the client re-reads that slice; a notice that
+    /// is still pending already covers every later drop.
+    fn queue_log_stream_gap(state: &mut ClientQueueState) {
+        if state
+            .entries
+            .iter()
+            .any(|entry| entry.kind == "log_stream_gap")
+        {
+            return;
+        }
+        let gap = prepare_outbound(&crate::BackendEvent::LogStreamGap {});
+        state.entries.push_back(Self::queued(&gap));
     }
 
     fn queued(message: &PreparedOutbound) -> QueuedOutbound {
@@ -5013,6 +5032,81 @@ mod tests {
             bytes_total: Some(16),
             message: None,
         }
+    }
+
+    fn log_appended(message: &str) -> BackendEvent {
+        BackendEvent::LogEntryAppended {
+            entry: gwt_core::logging::LogEvent::new(
+                gwt_core::logging::LogLevel::Info,
+                "test",
+                message,
+            ),
+        }
+    }
+
+    // Issue #5016 AC-14: a live Logs append dropped under queue pressure is a
+    // hole the receiver cannot see. The queue must hand the client exactly one
+    // gap notice, after every append that survived, so it re-reads the slice.
+    #[test]
+    fn client_queue_reports_one_log_stream_gap_after_dropped_appends() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("entry-{index}"))));
+        }
+
+        let (payloads, _) = drain_all(&queue);
+        let gaps: Vec<usize> = payloads
+            .iter()
+            .enumerate()
+            .filter(|(_, payload)| payload.contains("\"kind\":\"log_stream_gap\""))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(gaps.len(), 1, "one gap notice per saturated burst");
+        assert_eq!(
+            gaps[0],
+            payloads.len() - 1,
+            "gap follows the surviving appends"
+        );
+        assert_eq!(payloads.len(), LOSSY_HIGH_WATER + 1);
+
+        // A later burst that drops again reports again.
+        for index in 0..(LOSSY_HIGH_WATER + 1) {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("again-{index}"))));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert_eq!(
+            payloads
+                .iter()
+                .filter(|payload| payload.contains("\"kind\":\"log_stream_gap\""))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn client_queue_sends_no_log_stream_gap_without_a_dropped_append() {
+        let queue = ClientQueue::default();
+        for index in 0..LOSSY_HIGH_WATER {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("entry-{index}"))));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert!(payloads
+            .iter()
+            .all(|payload| !payload.contains("log_stream_gap")));
+
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert!(
+            payloads
+                .iter()
+                .all(|payload| !payload.contains("log_stream_gap")),
+            "terminal drops self-repair by snapshot, not by a Logs gap"
+        );
     }
 
     fn drain_all(queue: &ClientQueue) -> (Vec<String>, Vec<String>) {

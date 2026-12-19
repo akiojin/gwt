@@ -397,3 +397,38 @@ test("a burst of live log entries renders the timeline once per frame", async ()
   } });
   assert.equal(frames.length, 1, "a later entry schedules the next frame");
 });
+
+// Issue #5016 AC-14: the transport drops live Logs appends under queue
+// pressure and then sends one `log_stream_gap`. The surface must re-read the
+// Logs slice for every open Logs window, including one whose load is still in
+// flight, and must not reload unrelated Board slices.
+test("log_stream_gap re-reads every open Logs slice and leaves Board alone", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { body, sent, surface } = createFixture(createBoardLogsSurface);
+
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  const inFlight = surface.ensureLogState("logs-2");
+  inFlight.scope = "global";
+  surface.requestLogs("logs-2");
+  surface.ensureBoardState("board-1");
+  sent.length = 0;
+
+  surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
+
+  assert.deepEqual(
+    sent.map((message) => [message.kind, message.id, message.scope]).sort(),
+    [
+      ["load_logs", "logs-1", "project"],
+      ["load_logs", "logs-2", "global"],
+    ],
+  );
+  assert.equal(surface.ensureLogState("logs-1").loading, true);
+
+  surface.applyBoardLogsReceiveEvent({
+    kind: "log_entries",
+    id: "logs-1",
+    entries: [{ id: "recovered", severity: "info", source: "gwt", message: "recovered" }],
+  });
+  assert.deepEqual(surface.ensureLogState("logs-1").entries.map((entry) => entry.id), ["recovered"]);
+});

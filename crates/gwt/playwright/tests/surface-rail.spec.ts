@@ -1131,6 +1131,45 @@ test.describe("Surface rail", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  // Issue #5016 AC-14: the transport drops live Logs appends under queue
+  // pressure and then sends one log_stream_gap. The open Logs surface re-reads
+  // its slice and converges on the recovered snapshot.
+  test("Logs re-reads its slice after a transport gap notice", async ({ page }, info) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
+    await page.locator("#app-tools [data-cmd='open-logs']").click();
+    const logs = page.locator(".logs-root:visible");
+    await expect(logs.locator(".logs-search-input")).toBeVisible({ timeout: 10_000 });
+    const windowId = await page.locator(".workspace-window[data-preset='logs']").getAttribute("data-id");
+    const loadLogs = async () => (await sentMessages(page))
+      .filter(message => message.kind === "load_logs" && (message as { id?: string }).id === windowId).length;
+    const emit = (event: unknown) => page.evaluate(event => (window as any).__surfaceRailSocket().emit(event), event);
+    await emit({ kind: "log_entries", id: windowId, entries: [] });
+    await logs.locator(".logs-scope-select").selectOption("global");
+    await emit({ kind: "log_entries", id: windowId, entries: [] });
+    await emit({ kind: "log_entry_appended", entry:
+      { id: "lgap-live", severity: "info", source: "gwt::test", message: "Live before the gap", timestamp: "2026-12-20T00:00:00Z", fields: {} } });
+    await expect(logs.locator(".logs-entry")).toHaveCount(1);
+    const before = await loadLogs();
+    const boardLoads = async () => (await sentMessages(page)).filter(message => message.kind === "load_board").length;
+    const boardBefore = await boardLoads();
+
+    await emit({ kind: "log_stream_gap" });
+    await expect.poll(loadLogs, { message: "the gap re-requests this Logs slice" }).toBe(before + 1);
+    await emit({ kind: "log_entries", id: windowId, entries: [
+      { id: "lgap-1", severity: "warn", source: "gwt::test", message: "Dropped in transit", timestamp: "2026-12-20T00:00:01Z", fields: {} },
+      { id: "lgap-2", severity: "info", source: "gwt::test", message: "Recovered tail", timestamp: "2026-12-20T00:00:02Z", fields: {} },
+    ] });
+    await expect(logs.locator(".logs-entry")).toHaveCount(2);
+    await expect(logs).toContainText("Dropped in transit");
+    await expect(logs).not.toContainText("Live before the gap");
+    await expect(logs.locator(".logs-status")).toHaveText("2 visible / 2 total");
+    await expect(logs.locator(".logs-scope-select")).toHaveValue("global");
+    expect(await boardLoads(), "the gap leaves the Board slice alone").toBe(boardBefore);
+    await page.screenshot({ path: info.outputPath("logs-stream-gap.png") });
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   // SPEC #6476 T-005lg (AC-1): on a phone the Logs refresh was 24px and the
   // filters 32px tall, and the two-column timeline squeezed the detail pane.
   test.describe("Logs touch targets", () => {
