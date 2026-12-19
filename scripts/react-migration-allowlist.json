@@ -19,7 +19,6 @@
   "crates/gwt/web/knowledge-kanban-surface.js",
   "crates/gwt/web/launch-controls.js",
   "crates/gwt/web/launch-wizard-surface.js",
-  "crates/gwt/web/migration-modal.js",
   "crates/gwt/web/notification-center.js",
   "crates/gwt/web/operator-shell.js",
   "crates/gwt/web/pm-chat.js",
