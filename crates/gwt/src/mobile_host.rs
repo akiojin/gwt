@@ -28,6 +28,16 @@ use std::{
 };
 use uuid::Uuid;
 
+/// PC-only view of a paired device. Keep keys and storage fields out of the response.
+#[derive(serde::Serialize)]
+pub struct DeviceSummary {
+    pub device_id: String,
+    pub name: String,
+    pub project: String,
+    pub expires_at: u64,
+    pub revoked: bool,
+}
+
 /// One PC runtime's shared authority. Starts disabled and deliberately cannot
 /// be cloned. Trusted PC/transport adapters must use this same authority;
 /// obtaining it neither enables access nor authenticates a registration.
@@ -47,6 +57,31 @@ impl MobileHost {
 
     pub(crate) fn begin_registration(&mut self) -> Option<tokio::sync::watch::Receiver<()>> {
         (!self.has_registration()).then(|| self.registration.subscribe())
+    }
+
+    /// Read the live authority, which can retain revocations not yet saved to disk.
+    /// An unavailable store must not look like an empty device list.
+    pub fn device_summaries(&self) -> Result<Vec<DeviceSummary>, AuthorizationError> {
+        self.device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?
+            .checked_path()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let authority = self
+            .authorization
+            .read()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        Ok(authority
+            .devices()
+            .into_iter()
+            .map(|device| DeviceSummary {
+                device_id: device.id().to_owned(),
+                name: device.name().to_owned(),
+                project: device.project().to_owned(),
+                expires_at: device.expires_at(),
+                revoked: device.is_revoked(),
+            })
+            .collect())
     }
 
     /// Trusted PC only. Keep the revocation even if the private store fails.
