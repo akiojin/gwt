@@ -44,7 +44,7 @@ function createFakeTimers() {
 }
 
 function createFixture() {
-  const { document } = parseHTML("<body></body>");
+  const { document } = parseHTML("<html><body></body></html>");
   return { document };
 }
 
@@ -56,6 +56,7 @@ test("dispose cancels pending or visible overlays and prevents later reconnect U
     overlay.setConnected(false);
     if (visible) timers.fireAll();
     overlay.dispose();
+    assert.equal(document.querySelector(".react-island"), null);
     assert.equal(timers.size(), 0);
     assert.equal(document.querySelector('.connection-overlay'), null);
     overlay.setConnected(false);
@@ -85,6 +86,8 @@ test("disconnect shows the overlay only after the grace period", () => {
 
   const node = fixture.document.querySelector(".connection-overlay");
   assert.ok(node, "overlay appears once the grace period elapses");
+  assert.ok(node.closest(".react-island"));
+  assert.equal(node.getAttribute("role"), "alert");
   assert.match(node.textContent, /Reconnecting/);
 });
 
