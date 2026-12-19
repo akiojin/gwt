@@ -6863,6 +6863,12 @@ body.route-body--chat {
   min-height: 0;
 }
 
+/* Non-chat routes scroll the body. Keep the footer below the full content,
+   including the folder form when it expands. */
+.route-body:not(.route-body--chat) > .gwt-hub-page {
+  flex: 1 0 auto;
+}
+
 .gwt-hub-page > .gwt-hub__notice,
 .gwt-hub-page > .gwt-hub__error {
   width: min(760px, calc(100vw - 2 * var(--space-4)));
