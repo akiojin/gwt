@@ -557,6 +557,11 @@ impl ActiveWorkProjectionFingerprint {
                 .as_ref()
                 .map(|set| set.iter().map(String::as_str).collect())
         }
+        // A refresh may be superseded while loading Work or during the
+        // dependency walk. Never publish a partial manifest to its successor.
+        if input.overtaken() {
+            return None;
+        }
         let mut sessions = input.sessions.iter().collect::<Vec<_>>();
         sessions.sort_by(|left, right| left.window_id.cmp(&right.window_id));
         let runtime = serde_json::json!({
@@ -612,6 +617,9 @@ impl ActiveWorkProjectionFingerprint {
         let mut absent_roots = HashSet::new();
         let mut roots = Vec::with_capacity(root_paths.len());
         for root in root_paths {
+            if input.overtaken() {
+                return None;
+            }
             let absent = projection_dependency_stamp(root).ok()?.is_none();
             let scope = if root == input.project_root {
                 project_scope.clone()
@@ -656,6 +664,9 @@ impl ActiveWorkProjectionFingerprint {
             directories.extend(stamps);
         }
         for (root, scope) in &roots {
+            if input.overtaken() {
+                return None;
+            }
             if absent_roots.contains(root.as_path()) {
                 directories.push((root.clone(), None));
                 paths.push(root.clone());
@@ -697,14 +708,14 @@ impl ActiveWorkProjectionFingerprint {
         }
         paths.sort();
         paths.dedup();
-        let files = paths
-            .into_iter()
-            .map(|path| {
-                let stamp = projection_dependency_stamp(&path)?;
-                Ok((path, stamp))
-            })
-            .collect::<std::io::Result<Vec<_>>>()
-            .ok()?;
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            if input.overtaken() {
+                return None;
+            }
+            let stamp = projection_dependency_stamp(&path).ok()?;
+            files.push((path, stamp));
+        }
         let worktree_digests = worktree_files
             .into_iter()
             .map(|(root, mut own_files)| {
@@ -9113,6 +9124,37 @@ mod projection_fingerprint_manifest_tests {
 
     fn reset_enumerations() {
         PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(0));
+    }
+
+    #[test]
+    fn capture_abandons_a_generation_overtaken_during_work_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let mut input = prepare_input(temp.path());
+        let items = gwt_core::workspace_projection::WorkItemsProjection {
+            updated_at: gwt_core::timestamp::UtcTimestamp::now(),
+            work_items: Vec::new(),
+        };
+        input.run_generation = Some(1);
+        input
+            .latest_generation
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        reset_enumerations();
+        let stale =
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None);
+        assert_eq!(
+            enumerations(),
+            0,
+            "obsolete requests must skip dependency scans"
+        );
+        assert!(stale.is_none());
+
+        input.run_generation = Some(2);
+        assert!(
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .is_some()
+        );
+        assert!(enumerations() > 0);
     }
 
     /// Issue #8121: a capture leaves a dependency manifest behind; the next
