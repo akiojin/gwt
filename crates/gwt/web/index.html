@@ -104,44 +104,7 @@
                  retired. Open Folder / Clone from GitHub now live inside the
                  consolidated `Projects ▾` switcher (and Cmd+O opens a folder),
                  so the top bar carries a single project control. -->
-            <div
-              class="op-theme-toggle"
-              id="op-theme-toggle"
-              role="radiogroup"
-              aria-label="Theme: auto"
-            >
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="auto"
-                aria-checked="true"
-                tabindex="0"
-              >
-                <span class="op-theme-toggle__label">AUTO</span>
-                <span
-                  class="op-theme-toggle__indicator"
-                  id="op-theme-effective-indicator"
-                  aria-hidden="true"
-                >▯</span>
-              </button>
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="dark"
-                aria-checked="false"
-                tabindex="-1"
-              >DARK</button>
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="light"
-                aria-checked="false"
-                tabindex="-1"
-              >LIGHT</button>
-            </div>
+            <div class="react-island" id="theme-toggle-island"></div>
           </div>
           </div>
         </header>
