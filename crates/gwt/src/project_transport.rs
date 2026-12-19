@@ -5109,6 +5109,71 @@ mod tests {
         );
     }
 
+    // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
+    // mutates a model the UI never re-reads must survive a lossy flood.
+    // Dropping one left the surface waiting until the next reconnect.
+    const REQUEST_TERMINAL_RESPONSES: [&str; 11] = [
+        "branch_cleanup_result",
+        "clone_project_done",
+        "clone_project_parent_selected",
+        "github_repository_search_results",
+        "migration_done",
+        "custom_agent_saved",
+        "custom_agent_deleted",
+        "agent_backend_saved",
+        "agent_backend_deleted",
+        "system_settings_updated",
+        "ui_trace_saved",
+    ];
+
+    #[test]
+    fn request_terminal_responses_are_never_lossy() {
+        for kind in REQUEST_TERMINAL_RESPONSES {
+            assert_eq!(
+                queue_class_for_kind(kind),
+                QueueClass::Lossless,
+                "{kind} ends a pending request and must not be droppable"
+            );
+        }
+        // Pure progress and notices stay droppable.
+        for kind in [
+            "branch_cleanup_progress",
+            "issue_monitor_toast",
+            "terminal_status",
+        ] {
+            assert_eq!(queue_class_for_kind(kind), QueueClass::Lossy, "{kind}");
+        }
+    }
+
+    #[test]
+    fn client_queue_delivers_branch_cleanup_result_after_a_lossy_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        queue.enqueue(&prepare_outbound(
+            &crate::BackendEvent::BranchCleanupResult {
+                id: "branches-1".into(),
+                operation_id: "op-1".into(),
+                results: Vec::new(),
+            },
+        ));
+
+        assert!(!queue.is_dead(), "one reply must not disconnect the client");
+        let (payloads, _) = drain_all(&queue);
+        assert_eq!(
+            payloads
+                .iter()
+                .filter(|payload| payload.contains("\"kind\":\"branch_cleanup_result\""))
+                .count(),
+            1,
+            "the cleanup modal must leave its running stage"
+        );
+    }
+
     fn drain_all(queue: &ClientQueue) -> (Vec<String>, Vec<String>) {
         let mut payloads = Vec::new();
         let mut repairs = Vec::new();
