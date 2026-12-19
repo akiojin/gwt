@@ -468,7 +468,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       modalEl: cloneModal,
       dialogEl: cloneDialog,
       state: cloneState,
-      createNode: node,
       onClose: () => {
         if (cloneState.cloning) return;
         cloneState = { ...cloneState, open: false, searching: false, error: "", progress: "", existingProjectUrl: "" };
@@ -480,11 +479,16 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       },
       onUrlChange: (url) => {
         cloneState = { ...cloneState, url };
+        renderClone();
       },
       onParentSelect: () => picker.begin("clone_parent"),
-      onParentChange: (parentPath) => { cloneState = { ...cloneState, parentPath }; },
+      onParentChange: (parentPath) => {
+        cloneState = { ...cloneState, parentPath };
+        renderClone();
+      },
       onSearchQueryChange: (query) => {
         cloneState = { ...cloneState, query };
+        renderClone();
       },
       onSearch: () => {
         const query = cloneState.query.trim();

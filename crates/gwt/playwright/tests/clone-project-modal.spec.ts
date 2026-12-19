@@ -86,10 +86,11 @@ test("shared clone state preserves drafts, query fences and clone actions", asyn
   await inject({ kind: "clone_project_progress", message: "Receiving fixture objects 42%" });
   await expect(dialog).toContainText("Receiving fixture objects 42%");
   await dialog.hover();
-  await dialog.focus();
+  await parent.focus();
   const burst = (last: number, suspendRaf: boolean) => page.evaluate(async ({ last, suspendRaf }) => {
     const dialog = document.querySelector('#clone-project-modal .modal-shell')!;
     const before = dialog.innerHTML;
+    const progress = dialog.querySelector('.clone-project-progress')!;
     const focused = document.activeElement;
     const originalRaf = window.requestAnimationFrame;
     if (suspendRaf) window.requestAnimationFrame = () => 0;
@@ -100,11 +101,10 @@ test("shared clone state preserves drafts, query fences and clone actions", asyn
     try {
       const rendered = new Promise<void>((resolve, reject) => {
         observer = new MutationObserver(records => {
-          renders += records.reduce((count, record) => count + [...record.addedNodes]
-            .filter(node => node instanceof Element && node.classList.contains('clone-project-header')).length, 0);
+          renders += records.length;
           if (dialog.querySelector('.clone-project-progress')?.textContent === `Receiving fixture objects ${last}%`) resolve();
         });
-        observer.observe(dialog, { childList: true });
+        observer.observe(progress, { childList: true, characterData: true, subtree: true });
         timer = setTimeout(() => reject(new Error('clone frame did not render within one second')), 1000);
       });
       for (let n = last - 49; n <= last; n += 1) {
