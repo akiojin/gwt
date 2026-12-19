@@ -2113,7 +2113,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         }
         return true;
       }, { timeout: 45_000, message: "Today and Fleet match all five measured wire conversations" }).toBe(true);
-      await expect(main.locator('[data-metric="today-cost"], [data-metric="today-landed"]')).toHaveCount(0);
+      await expect(main.locator('[data-metric="today-cost"]')).toHaveCount(0);
+      await expect(main.locator('[data-metric="today-landed"]')).toHaveText("—");
       await expect(main.locator('[data-availability="today"]')).toHaveAttribute("data-state", "measured");
       await expect(main.locator('[data-availability="fleet"]')).toHaveAttribute("data-state", "partial");
       await expect(main.locator(".works-source-note")).toHaveCount(0);

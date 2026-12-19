@@ -59,7 +59,7 @@ const traitsSummary = member => {
 };
 const date = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "—";
 
-export function createAgentsSurface({ document, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
+export function createAgentsSurface({ document, mountToolNavigation, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
   tuningController, pmSettingsPanel, scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
   onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
   const element = document.createElement("section"); element.className = "agents-surface"; element.setAttribute("aria-label", "Agents");
@@ -113,6 +113,7 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   // "project" is the project's agents screen, which adds every member's
   // history and the assignment plan. "ledger" is the machine-wide ledger,
   // which shows no history, current work or planned assignment.
+  const toolNavigation = mountToolNavigation?.(element);
   let view = "project";
   const historyPlansStore = createUiStateStore({ members: [], pmMemberIds: [], rosterRevision: null, schedule: {} });
   const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore });
@@ -709,7 +710,9 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   }
   function setView(next) {
     if (next === view || !["ledger", "project"].includes(next)) return;
-    view = next; sync();
+    view = next;
+    toolNavigation?.show(view === "ledger" ? "agents" : null);
+    sync();
   }
   function syncPreview() {
     if (!previewElement) return;
@@ -960,5 +963,5 @@ export function createAgentsSurface({ document, storage, executionEnvironmentsMo
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

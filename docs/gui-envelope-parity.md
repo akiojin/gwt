@@ -147,6 +147,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetIssueMonitorProfiles` | 対応 | `issue.monitor.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
 | `IssueMonitorProfilesSet` | 対応 | `issue.monitor.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
 | `LoadThemes` | 読み取り | — | テーマ画面に出す、プロジェクトのテーマ（sub-issue を持つ Issue）と今日の完了数を読む（Issue #7643）。 |
+| `LoadLandedMetric` | 読み取り | — | Works に表示する、当日にプロジェクトの実装先ブランチへマージされた PR 数を既存の観測データから読む。 |
 | `DeleteTheme` | 対象外 | — | テーマを削除する（テーマの GitHub Issue を not planned で閉じる）。テーマ画面の確認ダイアログを経る操作に限る（Issue #7643）。 |
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 対象外 | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |

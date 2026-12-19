@@ -1,6 +1,6 @@
 /* Issue #4777 T-1 — the rail separates Works from the Agents roster.
  *
- * The PM sits alone above a rule; Issues / Works / Agents / Board / Settings follow
+ * The project rail and application tools share a dock
  * with an icon and a visible label. The pressed entry is the surface of the focused window, a
  * click opens (or focuses) that surface, and at 860px and below the rail is a
  * strip across the top of the surfaces. Runs against the embedded frontend with
@@ -33,6 +33,32 @@ test.describe("Surface rail", () => {
   test.use({
     deviceScaleFactor: 1,
     viewport: { width: 1440, height: 900 },
+  });
+
+  test("Issue #8708 keeps project navigation local after visiting the shared ledger", async ({ page }) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await expect(windowById(page, "board-window")).toBeVisible();
+    const rail = page.locator("#op-rail");
+    await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Agents", "Board", /Index/]);
+    await page.locator('[data-destination="agents"]').click();
+    await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
+    await page.locator("#split-view-button").click();
+    const selectors = page.locator(".split-pane__header select");
+    await expect(selectors).toHaveCount(2);
+    for (const picker of await selectors.all()) {
+      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Works", "Agents", "Board"]);
+    }
+    await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
+    await selectors.first().selectOption("agents");
+    await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
+    await expect(rail.locator('[data-surface="agents"]')).toHaveAttribute("aria-pressed", "true");
+    await page.locator('[data-destination="environments"]').click();
+    await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
+    await expect(rail.locator('[aria-pressed="true"]')).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 
   test.afterEach(async ({ page }) => {
@@ -152,6 +178,8 @@ test.describe("Surface rail", () => {
       await assertFixed();
       if (id === "pm-window") {
         const header = content.locator(".titlebar");
+        await expect(header.locator(':scope > [data-action="pm-home"]:first-child')).toBeVisible();
+        await expect(header.locator(':scope > [data-action="pm-agents"]:nth-child(2)')).toBeVisible();
         const before = await content.boundingBox();
         await header.click();
         const box = await header.boundingBox();
@@ -199,8 +227,9 @@ test.describe("Surface rail", () => {
     await expectSurfaceOnly(page);
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
-    const notice = page.locator(".toast-alerts__item").filter({ hasText: "agent-one" });
+    const notice = page.locator(".toast-alerts__item").filter({ hasText: "Aster is waiting for your input." });
     await expect(notice).toBeVisible();
+    await expect(notice).not.toContainText("agent-one");
     await notice.click();
     await expect(main).toHaveAttribute("data-surface", "works");
     await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
@@ -446,8 +475,13 @@ test.describe("Surface rail", () => {
     const left = page.getByRole("region", { name: "Left pane", exact: true });
     const right = page.getByRole("region", { name: "Right pane", exact: true });
     for (const surface of ["board", "issues", "settings"]) {
-      await left.getByRole("combobox", { name: "Left pane surface" }).selectOption(surface);
-      await right.getByRole("combobox", { name: "Right pane surface" }).selectOption(surface);
+      for (const pane of [left, right]) {
+        const selector = pane.locator(".split-pane__header select");
+        if (surface === "settings") {
+          await selector.focus();
+          await page.locator('#app-tools [data-surface="settings"]').click();
+        } else await selector.selectOption(surface);
+      }
       const preset = surface === "issues" ? "issue" : surface;
       const view = `.workspace-window[data-preset='${preset}']`;
       await expect(left.locator(view)).toBeVisible();
@@ -586,9 +620,9 @@ test.describe("Surface rail", () => {
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     const railPopup = page.locator("#rail-control-explanation");
     const systemTab = settings.getByRole("tab", { name: "System", exact: true });
-    // The rail entry level with the Settings tabs: its explanation overlaps
-    // the System tab. (Issues, since Themes leads the rail — Issue #7643.)
-    await page.locator('.op-rail__surface[data-surface="issues"]').hover();
+    // Agents now lines up with the System tab. Exercise click-through
+    // where the rail explanation covers that tab.
+    await page.locator('#op-rail [data-surface="agents"]').hover();
     await expect(railPopup).toBeVisible();
     const popupBounds = await railPopup.boundingBox(), tabBounds = await systemTab.boundingBox();
     expect(popupBounds && tabBounds).toBeTruthy();
@@ -744,7 +778,8 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Left pane surface" }).selectOption("settings");
+    await page.getByRole("combobox", { name: "Left pane surface" }).focus();
+    await page.locator('#app-tools [data-surface="settings"]').click();
     await expect(page.locator("#split-surfaces")).toBeVisible();
     await expect(page.locator(".split-pane[data-surface='settings'] [data-id='settings-grouped']")).toBeVisible();
     expect(errors).toEqual([]);
@@ -762,7 +797,8 @@ test.describe("Surface rail", () => {
     await page.getByRole("button", { name: "Split view", exact: true }).click();
     // Keep the other Settings view in the right pane while selecting the
     // inactive grouped view, then show its Board peer beside it.
-    await page.getByRole("combobox", { name: "Left pane surface" }).selectOption("settings");
+    await page.getByRole("combobox", { name: "Left pane surface" }).focus();
+    await page.locator('#app-tools [data-surface="settings"]').click();
     await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("board");
     await expect(page.locator(".split-pane[data-surface='settings'] [data-id='settings-grouped']")).toBeVisible();
     await expect(page.locator(".split-pane[data-surface='board'] [data-id='board-window']")).toBeVisible();
@@ -787,22 +823,13 @@ test.describe("Surface rail", () => {
     await installSurfaceRailBackend(page);
     await page.goto(surfaceAppUrl);
 
-    const rail = page.locator("#op-rail");
-    const surfaces = rail.locator(".op-rail__surface[data-surface]");
+    const rail = page.locator("#workspace-tools");
+    const surfaces = page.locator("#op-rail .op-rail__surface[data-surface]");
     const entry = (surface: string) => rail.locator(`[data-surface='${surface}']`);
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
-    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agents", "Board", "Settings"]);
-    // The PM leads the rail, cut off from the surfaces by a rule. Themes
-    // comes first: it groups the Issues below it (Issue #7643).
-    const railOrder = await rail.evaluate((element) =>
-      Array.from(element.querySelectorAll("[data-surface], .op-rail__divider")).map((node) =>
-        node.classList.contains("op-rail__divider")
-          ? "|"
-          : (node as HTMLElement).dataset.surface ?? "",
-      ),
-    );
-    expect(railOrder.slice(0, 7)).toEqual(["pm", "|", "themes", "issues", "agents", "board", "settings"]);
+    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agents", "Board"]);
+    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["PM", "Settings", "Logs", "Env vars"]);
     // Issue #7880 (design item 137): Works is folded into Issues.
     await expect(entry("works")).toHaveCount(0);
     await expect(entry("pm")).toHaveText("PM");
@@ -859,7 +886,8 @@ test.describe("Surface rail", () => {
     await page.getByRole("button", { name: "Open PM terminal" }).click();
     await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('[data-id="pm-window"]')).toBeVisible();
     await windowById(page, "pm-window").locator(".titlebar").click();
-    await expect.poll(() => pressedSurfaces(page)).toEqual(["pm"]);
+    await expect.poll(() => pressedSurfaces(page)).toEqual([]);
+    await expect(entry("pm")).toHaveAttribute("aria-pressed", "true");
 
     // Issues selects its own live host without Settings chrome.
     await clearMessages(page);
@@ -952,7 +980,7 @@ test.describe("Surface rail", () => {
       await installSurfaceAssets(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
-      await page.locator("#op-rail [data-surface='settings']").click();
+      await page.locator("#app-tools [data-surface='settings']").click();
       const settings = page.locator(".settings-root:visible");
       const tabs = settings.locator(".settings-tabs [role='tab']");
       await expect(tabs).toHaveCount(settingsPanelIds.length);
@@ -995,7 +1023,7 @@ test.describe("Surface rail", () => {
       await installSurfaceAssets(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
-      await page.locator("#op-rail [data-surface='settings']").click();
+      await page.locator("#app-tools [data-surface='settings']").click();
       const settings = page.locator(".settings-root:visible");
       const tabs = settings.locator(".settings-tabs [role='tab']");
       await expect(tabs).toHaveCount(settingsPanelIds.length);
@@ -1110,7 +1138,7 @@ test.describe("Surface rail", () => {
     test("Logs controls and entries are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-      await page.locator("#op-rail [data-cmd='open-logs']").click();
+      await page.locator("#app-tools [data-cmd='open-logs']").click();
       const logs = page.locator(".logs-root:visible");
       await expect(logs.locator(".logs-search-input")).toBeVisible({ timeout: 10_000 });
       const windowId = await page.locator(".workspace-window[data-preset='logs']").getAttribute("data-id");

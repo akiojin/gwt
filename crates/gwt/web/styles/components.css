@@ -642,7 +642,7 @@ body {
   color: var(--color-text-muted);
 }
 
-.op-rail {
+.workspace-tools {
   grid-area: rail;
   display: flex;
   flex-direction: column;
@@ -665,12 +665,16 @@ body {
   flex-shrink: 0;
 }
 
-.op-rail__divider {
-  width: 24px;
-  height: 1px;
-  flex-shrink: 0;
-  background: var(--color-border-strong);
-  margin: var(--space-1) 0;
+.app-tools {
+  margin-top: auto;
+  border-top: 1px solid var(--color-border-strong);
+  padding-top: var(--space-2);
+}
+
+.app-tools__label {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 600;
 }
 
 .op-rail__spacer {
@@ -731,7 +735,7 @@ body {
    pressed entry is the surface the focused window belongs to, marked by a
    2px accent edge so the state never rests on color alone. */
 .op-rail__group--surfaces,
-.op-rail__group[aria-label="Navigate"] {
+.app-tools {
   align-self: stretch;
   gap: 2px;
 }
@@ -782,7 +786,7 @@ body {
       "appfoot";
   }
 
-  .op-rail {
+  .workspace-tools {
     flex-direction: row;
     flex-wrap: wrap;
     padding: 0 var(--space-1);
@@ -800,10 +804,12 @@ body {
     max-width: 100%;
   }
 
-  .op-rail__divider {
-    width: 1px;
-    height: 24px;
-    margin: 0 var(--space-1);
+  .app-tools {
+    align-self: auto;
+    margin: 0 0 0 auto;
+    padding: 0;
+    border: 0;
+    gap: 0;
   }
 
   .op-rail__surface {
@@ -1081,22 +1087,21 @@ body {
     height: auto;
   }
 
-  /* T-005r: each rail group wrapped on its own, so the strip took three
-     rows of a phone screen. Flow every entry through one wrapping row set at
-     the 44px touch height; every entry stays visible without scrolling. */
-  .op-rail {
+  /* One row per scope, with room for the PM gear and touch targets. */
+  .workspace-tools {
     align-content: flex-start;
-    row-gap: 0;
+    gap: 0;
     padding: 0;
   }
 
-  .op-rail__group {
-    display: contents;
+  .workspace-tools .op-rail__group {
+    width: 100%;
+    justify-content: space-evenly;
+    gap: 0;
   }
 
-  .op-rail__divider,
-  .op-rail__spacer {
-    display: none;
+  .app-tools {
+    border-top: 1px solid var(--color-border);
   }
 
   .op-rail__item {
@@ -1105,9 +1110,8 @@ body {
     min-height: 44px;
   }
 
-  /* Six entries to a 390px row: with Themes in the rail (Issue 7643) the
-     64px entries of the wider strip would wrap into a third row. */
-  .op-rail .op-rail__surface,
+  /* Five project screens fit a 320px viewport. */
+  .workspace-tools .op-rail__surface,
   #op-pm-entry {
     width: 60px;
     padding-block: var(--space-1);
@@ -1115,7 +1119,7 @@ body {
 }
 
 @media (forced-colors: active) {
-  .op-rail {
+  .workspace-tools {
     border-right: 1px solid CanvasText;
   }
 
@@ -3546,7 +3550,7 @@ button.workspace-board-ref:focus-visible {
    chrome doesn't snap; surface backgrounds + text colours fade through
    the change in 200ms. reduced-motion / forced-colors keep the snap. */
 :root[data-theme] body,
-:root[data-theme] .op-rail,
+:root[data-theme] .workspace-tools,
 :root[data-theme] .op-status-strip,
 :root[data-theme] .project-bar,
 :root[data-theme] .modal-shell,
@@ -3559,7 +3563,7 @@ button.workspace-board-ref:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme] body,
-  :root[data-theme] .op-rail,
+  :root[data-theme] .workspace-tools,
   :root[data-theme] .op-status-strip,
   :root[data-theme] .project-bar,
   :root[data-theme] .modal-shell,
@@ -5261,17 +5265,11 @@ button.workspace-board-ref:focus-visible {
    SPEC-3431 — Project Manager surfaces.
 
    The PM is the user's single conversational window, so it gets one identity
-   colour (--color-role-pm) shared by the rail launcher and PM window chrome. The colour is a ROLE, not a
+   colour (--color-role-pm) shared by the App shortcut and PM window chrome. The colour is a ROLE, not a
    runtime state, so it never replaces the status chip or the agent colour.
    --------------------------------------------------------------------------- */
 
-/* Rail launcher (FR-018). The PM is the one rail item that is a *destination*
-   rather than a command, and review (2026-08-05) showed a plain icon does not
-   read as "this is the PM". It therefore carries a persistent accent chip so
-   it stands apart from the command icons at a glance, in every state. */
-/* Issue 4777: the PM sits alone above the rule, laid out like a surface
-   entry (icon over a visible label) but keeping its role color whether or not
-   it is pressed, so it never reads as one of the agents. */
+/* The PM shortcut in App tools keeps its role color in every state. */
 .op-rail__item--pm {
   flex-direction: column;
   gap: 3px;
@@ -5600,7 +5598,7 @@ button.workspace-board-ref:focus-visible {
 .task-progress[hidden] { display: none; }
 .home-tasks { max-width: 72rem; width: 100%; margin-inline: auto; }
 .home-tasks > * { flex-shrink: 0; }
-.home-tasks > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.home-tasks > header { display: flex; align-items: center; gap: var(--space-3); }
 .home-tasks > header h1 { margin: 0; font-size: var(--type-xl); }
 .home-tasks > button, .home-tasks__detail > button { align-self: flex-start; }
 .home-tasks > p:empty { display: none; }
@@ -5722,6 +5720,46 @@ button.workspace-board-ref:focus-visible {
 .project-themes__progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .project-themes button.project-themes__danger:not(:disabled) { color: var(--color-state-blocked); }
 .modal-body .project-themes__error { margin-top: var(--space-2); }
+
+/* Issue 8713: shared navigation for the machine-wide tools. */
+.tool-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-bottom: 1px solid var(--color-border);
+}
+
+:root[data-theme] .tool-navigation button {
+  padding: var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+:root[data-theme] .tool-navigation button[aria-current="page"] {
+  border-bottom-color: var(--color-state-active);
+  background: var(--color-surface-elevated);
+  font-weight: 600;
+}
+
+:root[data-theme] .tool-navigation button[aria-disabled="true"] {
+  color: var(--color-text-disabled);
+  cursor: not-allowed;
+}
+
+.tool-navigation button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+}
+
+@media (max-width: 600px) {
+  .tool-navigation button { min-height: 44px; }
+}
 
 /* Issue 7648 (SPEC 7007 T-030): Execution environments screen. */
 .exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); }

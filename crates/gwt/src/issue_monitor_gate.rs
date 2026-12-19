@@ -480,6 +480,33 @@ pub struct AutonomousGateInputs {
 pub fn evaluate_autonomous_gate(inputs: &AutonomousGateInputs) -> GateDecision {
     use crate::issue_monitor_review::ReviewGateOutcome;
 
+    let checks = evaluate_required_checks(inputs);
+    if checks != GateDecision::Pass {
+        return checks;
+    }
+    if inputs.review != ReviewGateOutcome::Pass {
+        return GateDecision::Fail("independent review did not pass".to_string());
+    }
+
+    if !inputs.acceptance_unchanged {
+        return GateDecision::Fail("acceptance criteria changed after launch".to_string());
+    }
+
+    if inputs.reviewed_sha.is_empty() || inputs.reviewed_sha != inputs.head_sha {
+        return GateDecision::Fail(format!(
+            "reviewed SHA {:?} is not the head SHA {:?} (TOCTOU)",
+            inputs.reviewed_sha, inputs.head_sha
+        ));
+    }
+
+    if let Some(reason) = unmergeable_reason(inputs.mergeability) {
+        return GateDecision::Fail(reason.to_string());
+    }
+
+    GateDecision::Pass
+}
+
+fn evaluate_required_checks(inputs: &AutonomousGateInputs) -> GateDecision {
     let required_checks = match &inputs.branch_protection {
         gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks }
             if !required_checks.is_empty() =>
@@ -509,25 +536,6 @@ pub fn evaluate_autonomous_gate(inputs: &AutonomousGateInputs) -> GateDecision {
         .find(|required| !passed_checks.iter().any(|passed| passed == *required))
     {
         return GateDecision::Fail(format!("required check {missing} did not pass"));
-    }
-
-    if inputs.review != ReviewGateOutcome::Pass {
-        return GateDecision::Fail("independent review did not pass".to_string());
-    }
-
-    if !inputs.acceptance_unchanged {
-        return GateDecision::Fail("acceptance criteria changed after launch".to_string());
-    }
-
-    if inputs.reviewed_sha.is_empty() || inputs.reviewed_sha != inputs.head_sha {
-        return GateDecision::Fail(format!(
-            "reviewed SHA {:?} is not the head SHA {:?} (TOCTOU)",
-            inputs.reviewed_sha, inputs.head_sha
-        ));
-    }
-
-    if let Some(reason) = unmergeable_reason(inputs.mergeability) {
-        return GateDecision::Fail(reason.to_string());
     }
 
     GateDecision::Pass
@@ -751,6 +759,13 @@ pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
         && inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Pass
     {
         return GateAction::WaitForCi;
+    }
+    if inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Findings
+        && evaluate_required_checks(inputs) == GateDecision::Pass
+    {
+        return GateAction::Remediate(
+            "Independent review found defects outside the acceptance criteria".into(),
+        );
     }
     GateAction::Hold(FAILED_CHECK_STEERING.to_string())
 }

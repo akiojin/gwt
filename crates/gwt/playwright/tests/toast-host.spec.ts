@@ -40,7 +40,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
   await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /Issues:/);
   await capture("issues");
 
-  await page.locator('#op-rail [data-surface="settings"]').click();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   await expect(settings).toBeVisible();
   await settings.getByRole("tab", { name: "Issues execution settings", exact: true }).click();
@@ -1140,7 +1140,15 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(row).toHaveCount(1);
     await expect(row).toHaveAttribute("data-level", "error");
     await expect(row.locator(".notification-center__count")).toHaveText("\u00d72");
-    await expect(row).toContainText("(retry)");
+    const summary = row.locator(".notification-center__message");
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText(/scan failed.*out of date.*Check Issues/);
+    await expect(summary).not.toContainText("github_rate_limited");
+    const details = row.locator(".notification-center__details");
+    await expect(details.locator("summary")).toBeVisible();
+    await details.locator("summary").click();
+    await expect(details.locator(".notification-center__details-content")).toBeVisible();
+    await expect(details).toContainText("github_rate_limited (retry)");
     await page.keyboard.press("Escape");
 
     // Recovery: the row falls to read/resolved and the badge clears.

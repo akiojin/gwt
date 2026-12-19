@@ -19,7 +19,7 @@ import { gotoLiveGwt } from './_helpers/live-gwt';
 
 const QUESTIONS = ['Which storage should the queue use?', 'Where should the task list live?', 'Should the release wait?'];
 
-// The project page's surfaces, opened from the rail, and what each shows.
+// The project page's surfaces, opened from the project rail and App tools, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="themes"]', /Themes/],
   ['[data-surface="issues"]', /Issues/i],
@@ -258,10 +258,10 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await compare(project, 'notifications', 'notifications', 'notifications-main');
       await project.keyboard.press('Escape');
 
-      // Every surface of the project page, from the rail.
+      // Every surface of the project page, from the project rail and App tools.
       const mockScreens = ['g-tasks', 'g-issues', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
-        await project.locator(`.op-rail ${selector}`).click();
+        await project.locator(`.workspace-tools ${selector}`).click();
         await expect(project.locator('.surface-area'), selector).toContainText(content);
         const mockScreen = mockScreens[index];
         if (mockScreen === 'g-board') {
@@ -281,7 +281,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(project.locator('.op-rail [data-surface="works"]')).toHaveCount(0);
 
       // The PM view (design decision 29) is retired: no PM chat window, no
-      // tab of it, and the rail's PM entry opens the Agents ledger.
+      // tab of it, and the PM shortcut in App tools opens the Agents ledger.
       await project.locator('#op-pm-entry').click();
       await expect(registeredMembers).toBeVisible();
       await expect(project.locator('.pm-chat')).toHaveCount(0);

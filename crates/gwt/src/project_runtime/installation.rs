@@ -3163,7 +3163,7 @@ pub(crate) struct OwnerAgentAdmissionInput<'a> {
     pub issue_link_cache_dir: &'a Path,
     pub window_id: &'a str,
     pub materializer_id: &'a str,
-    pub host_project_roots: &'a [PathBuf],
+    pub load_host_project_roots: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
     pub snapshot: crate::IssueMonitorWindowSnapshot,
     pub snapshot_tabs: std::collections::BTreeSet<String>,
     pub runtime_handles:
@@ -3290,11 +3290,19 @@ pub(crate) fn prepare_owner_agent_admission(
         &config.agent_id,
         launch_feedback_context.as_ref(),
     )?;
+    // Only Monitor admission and the execution update-drain fence need the
+    // host catalog. A resident PM uses neither, even on Session restore.
+    let host_project_roots =
+        if issue_monitor_issue_number.is_some() || !config.suppress_execution_control {
+            (input.load_host_project_roots)()?
+        } else {
+            Vec::new()
+        };
     let mut prepared = if let Some(issue_number) = issue_monitor_issue_number {
         Some(
             IssueMonitorSpawnAdmissionInput {
                 project_root: input.project_root.into(),
-                host_project_roots: input.host_project_roots.to_vec(),
+                host_project_roots: host_project_roots.clone(),
                 issue_number,
                 target_branch: config.branch.clone().unwrap_or_default(),
                 issue_link_cache_dir: input.issue_link_cache_dir.into(),
@@ -3305,7 +3313,7 @@ pub(crate) fn prepare_owner_agent_admission(
         None
     };
     if !config.suppress_execution_control && prepared.is_none() {
-        if let Some(hold) = prepare_host_update_drain_launch_hold(input.host_project_roots)? {
+        if let Some(hold) = prepare_host_update_drain_launch_hold(&host_project_roots)? {
             return Err(hold);
         }
     }
@@ -3357,7 +3365,7 @@ pub(crate) fn prepare_owner_agent_admission(
         let prepared = prepared.as_mut().expect("Monitor admission");
         prepared.revalidate_if_needed(&IssueMonitorSpawnAdmissionInput {
             project_root: input.project_root.into(),
-            host_project_roots: input.host_project_roots.to_vec(),
+            host_project_roots,
             issue_number,
             target_branch: config.branch.clone().unwrap_or_default(),
             issue_link_cache_dir: input.issue_link_cache_dir.into(),
@@ -5191,7 +5199,7 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         let admit = |tier: Option<u8>| {
@@ -5237,7 +5245,7 @@ mod owner_admission_tests {
                     issue_link_cache_dir: temp.path(),
                     window_id: "pane",
                     materializer_id: "test",
-                    host_project_roots: &roots,
+                    load_host_project_roots: &roots,
                     snapshot: crate::IssueMonitorWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5322,7 +5330,7 @@ mod owner_admission_tests {
             Ok(())
         })
         .unwrap();
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         // Fresh covers wizard, successor and requeue; Resume is the answered
@@ -5341,7 +5349,7 @@ mod owner_admission_tests {
                     issue_link_cache_dir: temp.path(),
                     window_id: "pane",
                     materializer_id: "test",
-                    host_project_roots: &roots,
+                    load_host_project_roots: &roots,
                     snapshot: crate::IssueMonitorWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5520,7 +5528,7 @@ mod owner_admission_tests {
             issue_monitor_review_dispatch: false,
             pending_review_dispatch: None,
         };
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         let input = OwnerAgentAdmissionInput {
@@ -5529,7 +5537,7 @@ mod owner_admission_tests {
             issue_link_cache_dir: temp.path(),
             window_id: "pane",
             materializer_id: "test",
-            host_project_roots: &roots,
+            load_host_project_roots: &roots,
             snapshot: crate::IssueMonitorWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5606,7 +5614,7 @@ mod owner_admission_tests {
             issue_monitor_review_dispatch: false,
             pending_review_dispatch: None,
         };
-        let roots = vec![root.clone()];
+        let roots = || Ok(vec![root.clone()]);
         let known = std::collections::HashSet::new();
         let runtime_handles = std::collections::HashMap::new();
         let make_input = || OwnerAgentAdmissionInput {
@@ -5615,7 +5623,7 @@ mod owner_admission_tests {
             issue_link_cache_dir: temp.path(),
             window_id: "pane",
             materializer_id: "test",
-            host_project_roots: &roots,
+            load_host_project_roots: &roots,
             snapshot: crate::IssueMonitorWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -5909,7 +5917,9 @@ mod owner_admission_tests {
             .is_none());
         let mut config = crate::session_launch::launch_config_from_persisted_session(&source);
         config.suppress_execution_control = true;
-        let roots = vec![root.clone()];
+        let roots = || {
+            panic!("non-Monitor restore without execution control must not scan the host catalog")
+        };
         let runtime_handles = std::collections::HashMap::new();
         let names = std::collections::HashSet::new();
         let before = std::fs::read(sessions.join(format!("{}.toml", source.id))).unwrap();
@@ -5919,7 +5929,7 @@ mod owner_admission_tests {
             issue_link_cache_dir: temp.path(),
             window_id: "restore",
             materializer_id: "test",
-            host_project_roots: &roots,
+            load_host_project_roots: &roots,
             snapshot: crate::IssueMonitorWindowSnapshot {
                 project_tab_id: "tab".into(),
                 observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -6207,7 +6217,7 @@ mod owner_admission_tests {
                     issue_link_cache_dir: &gwt_core::paths::gwt_cache_dir(),
                     window_id: "tab::agent",
                     materializer_id: "gui",
-                    host_project_roots: std::slice::from_ref(&repo),
+                    load_host_project_roots: &|| Ok(vec![repo.clone()]),
                     snapshot: crate::IssueMonitorWindowSnapshot {
                         project_tab_id: "tab".into(),
                         observed_at: now,

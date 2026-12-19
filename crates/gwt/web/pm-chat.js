@@ -294,7 +294,7 @@ export function createPmWindowModel() {
     const previous = model.read().windows[windowId], request = previous?.decisionRequest;
     if (request?.status !== 'pending' || (requestId !== null && requestId !== request.requestId)) return false;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
-      decisionRequest: { ...request, status: 'failed', error },
+      decisionRequest: { ...request, status: 'failed', error, unconfirmed: true },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
     return true;
   }
@@ -717,11 +717,18 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     // can name the decision's identifier; the surfaces say what happened and
     // the next step instead.
     if (request.status !== 'ok') {
-      if (!items.some(item => item.id === request.decisionId)) {
+      const stillListed = items.some(item => item.id === request.decisionId);
+      if (request.unconfirmed) {
+        const message = 'Delivery was not confirmed. The decision may have changed. Reload the project before trying again.';
+        if (stillListed) decisionSendError = { id: request.decisionId, message };
+        else deferNotice = { id: null, message };
+        return null;
+      }
+      if (!stillListed) {
         decisionSendError = null;
         deferNotice = { id: null, message: request.action === 'defer'
-          ? 'This decision was already settled elsewhere. Nothing was deferred.'
-          : 'This decision was already settled elsewhere. Your answer was not recorded.' };
+          ? 'This decision was already settled elsewhere. Nothing was deferred. No further action is needed.'
+          : 'This decision was already settled elsewhere. Your answer was not recorded. No further action is needed.' };
         return null;
       }
       decisionSendError = { id: request.decisionId, message: request.action === 'defer'
@@ -787,7 +794,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
   function renderDecisions(state, { items, answered, waiting }) {
     taskDecisions.receive({
       loaded: Boolean(state?.loaded),
-      error: state?.error ?? null,
+      error: state?.error ? (items.length
+        ? 'Decisions could not be refreshed. Reload the project before answering.'
+        : 'The current list is unavailable. Reload the project to check for decisions.') : null,
       decisions: items,
       waiting,
       sending: pendingDecision != null,
@@ -809,7 +818,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
       // keep the decision actionable and say why on its card.
       draftAnswer = null;
       decisionSendError = { id: item.id,
-        message: 'The answer could not be sent. Reconnect, then try again.' };
+        message: 'The answer could not be sent. The decision may still be waiting. Check the connection and try again.' };
     }
     renderDecisionSurfaces(latestState);
     syncComposer();
@@ -848,7 +857,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     deferFromChat = fromChat;
     if (onDeferDecision(item.id) === false) {
       decisionSendError = { id: item.id,
-        message: 'The decision could not be deferred. Reconnect, then try again.' };
+        message: 'The request could not be sent. The decision was not deferred. Check the connection and try again.' };
     }
     renderDecisionSurfaces(latestState);
   }
@@ -989,7 +998,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
           row.dataset.digest = digest;
           row.classList.toggle('pm-chat__task--child', !!task.parent_key);
           const title = element('h3', '', task.title);
-          const meta = element('p', 'pm-chat__task-meta', `${labels[task.status] || 'Unknown'} · ${task.assignee || 'Unassigned'}`);
+          const meta = element('p', 'pm-chat__task-meta', [labels[task.status], task.assignee || 'Unassigned'].filter(Boolean).join(' · '));
           const fields = [title, meta];
           const detail = element('button', 'pm-chat__task-detail-button', 'View task details');
           detail.type = 'button';
@@ -1215,40 +1224,43 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     const authored = element('section', 'pm-chat__current-authored');
     authored.setAttribute('aria-label', 'PM notes');
     authored.append(element('h3', '', 'PM notes'));
-    const time = value => {
-      const node = element('time', '', value ? new Date(value).toLocaleString() : 'Unknown');
+    const appendTime = (parent, label, value) => {
+      if (!value || !Number.isFinite(Date.parse(value))) return;
+      const node = element('time', '', new Date(value).toLocaleString());
       node.title = node.textContent;
-      if (value) node.setAttribute('datetime', value);
-      return node;
+      node.setAttribute('datetime', value);
+      parent.append(label, node);
     };
     const status = current?.status;
     const working = status?.items.filter(item => item.kind !== 'waiting').length || 0;
     const waiting = status?.items.filter(item => item.kind === 'waiting').length || 0;
     const heading = element('span', 'pm-chat__current-heading');
-    heading.append(element('strong', '', 'PM status'), element('span', '', `${working} working · ${waiting} waiting`));
+    heading.append(element('strong', '', 'PM status'));
+    if (status) heading.append(element('span', '', `${working} working · ${waiting} waiting`));
     const next = element('span', 'pm-chat__current-next');
     const trigger = element('span', '', status ? `Next: ${status.next_trigger}` : 'No current status reported yet.');
     trigger.title = trigger.textContent;
     next.append(trigger);
     if (status) next.append(element('span', '', ` · User action: ${status.user_action ? 'Requested' : 'None'}`));
-    const meta = element('span', 'pm-chat__current-meta', 'Updated: ');
-    meta.append(time(status?.updated_at));
+    const meta = element('span', 'pm-chat__current-meta');
+    appendTime(meta, 'Updated: ', status?.updated_at);
     if (current?.stale_minutes != null) {
-      meta.append(element('span', 'pm-chat__current-stale', ` · PM has not updated for ${current.stale_minutes} minutes`));
+      meta.append(element('span', 'pm-chat__current-stale', `${meta.textContent ? ' · ' : ''}PM has not updated for ${current.stale_minutes} minutes`));
     }
-    currentSummary.replaceChildren(heading, next, meta);
+    currentSummary.replaceChildren(heading, next);
+    if (meta.textContent) currentSummary.append(meta);
     if (status) {
       const items = element('ul', '');
       for (const item of status.items) {
-        const row = element('li', '', `${item.kind === 'waiting' ? 'Waiting' : 'Working'}: ${item.text} — Started `);
-        row.append(time(item.started_at));
+        const row = element('li', '', `${item.kind === 'waiting' ? 'Waiting' : 'Working'}: ${item.text}`);
+        appendTime(row, ' — Started ', item.started_at);
         items.append(row);
       }
       authored.append(items, element('p', '', `Next: ${status.next_trigger}`),
         element('p', '', `User action: ${status.user_action || 'None'}`));
-      const updated = element('p', 'pm-chat__current-meta', 'Updated: ');
-      updated.append(time(status.updated_at));
-      authored.append(updated);
+      const updated = element('p', 'pm-chat__current-meta');
+      appendTime(updated, 'Updated: ', status.updated_at);
+      if (updated.textContent) authored.append(updated);
       if (current.stale_minutes != null) {
         const stale = element('p', 'pm-chat__current-stale', `PM has not updated for ${current.stale_minutes} minutes`);
         stale.setAttribute('role', 'status');
@@ -1261,24 +1273,35 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
     const facts = current?.facts;
     if (!facts) automatic.append(element('p', '', 'Loading Issues facts…'));
     else {
-      const issueLabel = issue => `${issue.issue_number ? `#${issue.issue_number}` : 'Unassigned issue'} ${issue.title || 'Unknown title'}`;
-      automatic.append(element('p', 'pm-chat__current-meta', `Issues: ${facts.source === 'daemon' ? 'Connected' : facts.source === 'degraded_cache' ? 'Cached (Issues disconnected)' : 'Unavailable'}`));
-      if (facts.error) automatic.append(element('p', 'pm-chat__current-stale', facts.error));
-      const windows = element('ul', '');
-      for (const item of facts.active_windows || []) {
-        const row = element('li', '', `${issueLabel(item)} — Last activity `);
-        row.append(time(item.last_activity_at));
-        windows.append(row);
+      const issueLabel = issue => [issue.issue_number ? `#${issue.issue_number}` : '', issue.title].filter(Boolean).join(' ');
+      const fact = text => automatic.append(element('p', '', text));
+      if (facts.source === 'daemon' || facts.source === 'degraded_cache') {
+        automatic.append(element('p', 'pm-chat__current-meta', facts.source === 'daemon'
+          ? 'Issues: Connected' : 'Issues: Cached (Issues disconnected)'));
       }
-      automatic.append(element('p', '', `Active windows: ${(facts.active_windows || []).length}${facts.inventory_incomplete ? ' (incomplete observation)' : ''}`), windows,
-        element('p', '', `Queue head: ${facts.queue_head ? issueLabel(facts.queue_head) : facts.source === 'unavailable' ? 'Unknown' : 'None'}`),
-        element('p', '', `needs_human: ${humanAttention ?? 'Unknown'}`),
-        element('p', '', `Release: ${facts.release ? `#${facts.release.number} ${facts.release.title}` : facts.release_observed_at ? 'No active PR' : 'Unknown'}`),
-        element('p', '', `Pending update: ${facts.pending_update ? `v${facts.pending_update}` : facts.update_known ? 'None' : 'Unknown'}`));
+      if (facts.error) automatic.append(element('p', 'pm-chat__current-stale', facts.error));
+      const windows = facts.active_windows;
+      if (Array.isArray(windows) && (windows.length || (facts.source === 'daemon' && !facts.inventory_incomplete))) {
+        fact(`Active windows: ${windows.length}${facts.inventory_incomplete ? ' (partial list)' : ''}`);
+        const list = element('ul', '');
+        for (const item of windows) {
+          const row = element('li', '', issueLabel(item) || 'Agent window');
+          appendTime(row, ' — Last activity ', item.last_activity_at);
+          list.append(row);
+        }
+        if (windows.length) automatic.append(list);
+      }
+      if (facts.queue_head) fact(`Queue head: ${issueLabel(facts.queue_head) || 'Untitled issue'}`);
+      else if (facts.source === 'daemon' || facts.source === 'degraded_cache') fact('Queue head: None');
+      if (humanAttention != null) fact(`Needs your attention: ${humanAttention}`);
+      if (facts.release) fact(`Release: #${facts.release.number} ${facts.release.title}`);
+      else if (facts.release_observed_at) fact('Release: No active PR');
+      if (facts.pending_update) fact(`Pending update: v${facts.pending_update}`);
+      else if (facts.update_known) fact('Pending update: None');
       if (facts.release_observed_at) {
-        const observed = element('p', 'pm-chat__current-meta', 'Release PR observed: ');
-        observed.append(time(facts.release_observed_at));
-        automatic.append(observed);
+        const observed = element('p', 'pm-chat__current-meta');
+        appendTime(observed, 'Release PR observed: ', facts.release_observed_at);
+        if (observed.textContent) automatic.append(observed);
       }
     }
     currentContent.replaceChildren(authored, automatic);
@@ -1329,7 +1352,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
             }
           }
         });
-        header.append(element('span', '', qa ? 'Q&A' : report.kind), time, copy);
+        header.append(element('span', '', kindLabels[report.kind] || 'Report'), time, copy);
         row.append(header);
         const content = renderUiContent(document, report.content, 'pm-chat__text');
         if (qa) {

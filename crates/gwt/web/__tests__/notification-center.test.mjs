@@ -186,6 +186,7 @@ test("notification history owns immutable aggregation, time and retention withou
   const aggregate = history.read();
   assert.equal(aggregate.rows.length, 1);
   assert.equal(aggregate.rows[0].count, 2);
+  assert.deepEqual(aggregate.rows[0].occurrences.map(entry => entry.at), [original.rows[0].latestAt, new Date(clock).toISOString()]);
   assert.equal(aggregate.rows[0].latestAt, new Date(clock).toISOString());
   assert.equal(aggregate.unreadCount, 1);
   assert.equal(aggregate.unreadHasError, true);
@@ -528,7 +529,7 @@ test("surface status updates reuse one row with the latest severity and closed p
   assert.equal(row.dataset.severity, "critical");
   assert.equal(row.querySelector(".notification-center__severity").getAttribute("aria-label"), "Critical");
   assert.equal(row.querySelector(".notification-center__title").textContent, "Measurement failed×2");
-  assert.equal(row.querySelector("details"), null, "omitted details remove stale diagnostics");
+  assert.equal(row.querySelector("details.notification-center__details"), null, "omitted details remove stale diagnostics");
   assert.equal(center.unreadHasError(), true);
   center.recordSurfaceNotice({ key: "capacity", title: "Manual capacity", level: "info" });
   assert.equal(row.querySelector(".notification-center__count").textContent, "×2", "a status update keeps the occurrence count");
@@ -784,4 +785,38 @@ test("category badges are told apart by a token color and by their text", () => 
       `${category} badge needs a token-driven color`,
     );
   }
+});
+
+test("Issue #8700 same-named projects keep normal and keyed notices and resolution independent", () => {
+  const history = notificationCenter.createNotificationHistory();
+  const notice = { title: "[app] Issues", issueNumber: 7, message: "Retry", level: "info" };
+  for (const projectRoot of ["/a/app", "/b/app", "/a/app"]) {
+    history.record({ ...notice, projectRoot });
+    history.recordError({ ...notice, projectRoot, key: "issue-monitor:retry" });
+  }
+  assert.equal(history.read().rows.length, 4);
+  assert.equal(history.read().unreadCount, 4);
+  history.resolveError("issue-monitor:retry", "/b/app");
+  assert.equal(history.keyedRow("issue-monitor:retry", "/b/app").resolved, true);
+  assert.equal(history.keyedRow("issue-monitor:retry", "/a/app").resolved, false);
+  assert.equal(history.keyedRow("issue-monitor:retry", "/a/app").count, 2);
+});
+
+test("Issue #8700 expanding original reports does not activate the jump or count a repaint", () => {
+  const { document, center } = setup();
+  let jumps = 0;
+  const notice = { key: "check", title: "Check", onActivate: () => jumps++ };
+  const row = center.recordError({ ...notice, message: "<b>first</b>" });
+  center.recordError({ ...notice, message: "second" });
+  center.recordSurfaceNotice({ ...notice, message: "status" });
+  const details = row.querySelector(".notification-center__occurrences");
+  assert.ok(details);
+  details.querySelector("summary").dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
+  assert.equal(jumps, 0);
+  details.open = true;
+  details.dispatchEvent(new document.defaultView.Event("toggle"));
+  assert.equal(details.querySelectorAll("li").length, 2);
+  assert.ok(details.textContent.includes("<b>first</b>"));
+  assert.equal(details.querySelector("b"), null);
+  assert.ok(!details.textContent.includes("status"));
 });

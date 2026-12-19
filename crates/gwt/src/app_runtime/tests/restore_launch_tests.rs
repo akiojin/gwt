@@ -2616,13 +2616,18 @@ fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
         .startup_pm_wait_until
         .unwrap();
     runtime.retry_startup_pm_waits(deadline - std::time::Duration::from_secs(1));
-    assert!(!runtime.startup_auto_resume_admission_in_flight);
+    assert!(runtime.startup_admission_session_ids.is_empty());
     runtime.retry_startup_pm_waits(deadline);
     assert!(
-        runtime.startup_auto_resume_admission_in_flight,
+        !runtime.startup_admission_session_ids.is_empty(),
         "recheck policy before resuming"
     );
     assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+    assert_eq!(
+        runtime.restoring_session_ids(),
+        HashSet::from([saved.session.id.clone()]),
+        "scan reaping must protect the source while the admission worker owns it"
+    );
 
     // The project view closed while we waited. A refused admission keeps the
     // source queued, so a new delivery must still wait for this Issue.

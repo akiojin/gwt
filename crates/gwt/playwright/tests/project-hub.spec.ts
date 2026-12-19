@@ -275,7 +275,7 @@ test.describe("Project Hub and routes", () => {
       await expect(error).toBeHidden();
       await control.focus();
       await page.evaluate(message => (window as any).__gwtHubReply({ kind: "project_open_error", message }), message);
-      await expect(error).toHaveText(message || "Could not open the project.");
+      await expect(error).toHaveText("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
       await expect(error).toBeVisible();
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
@@ -349,6 +349,9 @@ test.describe("Project Hub and routes", () => {
     await page.goto(new URL(`/p/${projectA.project_key}`, base || ORIGIN_URL).href);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.locator("#close-project-button")).toBeVisible();
+    // The initial workspace also writes the version. Wait for it to render
+    // before delivering the two catalog updates under test.
+    await expect(page).toHaveTitle(/Alpha/);
     const control = page.locator('.op-rail__item[data-cmd="open-logs"]');
     await control.focus();
     await control.evaluate(element => { (window as any).__hubCatalogControl = element; });
@@ -754,6 +757,10 @@ test.describe("shared header and footer", () => {
     const screen = page.locator("[data-hub] .exec-env");
     await expect(screen.getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
+    const sections = screen.getByRole("navigation", { name: "Tool sections" });
+    await expect(sections.getByText("Hooks")).toBeDisabled();
+    await expect(sections.getByText("Hooks")).toHaveAttribute("title", /project/i);
+    await expect(sections.getByText("Distribution")).toBeDisabled();
     const card = screen.locator('[data-environment="codex"]');
     await expect(card).toContainText("Using Codex 1 · 1 account in pool · Via Codex");
     await expect(card).toContainText("42% used");

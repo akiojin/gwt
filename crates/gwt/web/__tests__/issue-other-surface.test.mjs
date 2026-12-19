@@ -3676,3 +3676,13 @@ test("Work detail retains separate sessions and Resume actions with the same ass
   assert.equal(fixture.body.querySelectorAll(".workspace-detail-session").length, 2);
   assert.deepEqual(resumes.map(button => button.dataset.sessionId), ["first", "second"]);
 });
+
+test("unassigned agent rows omit internal agent IDs and missing status", () => {
+  const fixture = createFixture();
+  const projection = sampleProjection();
+  projection.unassigned_agents = [{ agent_id: "agent_key_123", status_category: null, sessions: [] }];
+  createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
+  const row = fixture.body.querySelector(".workspace-overview-agent-row");
+  assert.match(row.textContent, /Agent/);
+  assert.doesNotMatch(row.textContent, /agent_key_123|unknown/i);
+});

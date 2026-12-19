@@ -178,6 +178,7 @@ test.describe("First-run setup", () => {
     await setup.getByRole("button", { name: "Next — Project" }).click();
     await expect(setup.getByRole("heading", { level: 2, name: "Open a project" })).toBeVisible();
     expect(await page.evaluate(() => (window as any).__setupSent)).toEqual([]);
+    await expect(setup.locator("header > [data-setup-back]:first-child")).toBeInViewport();
     await setup.getByRole("button", { name: "Back" }).click();
     await expect(setup.locator("[data-setup-pm]")).toContainText("Ren");
     expect(errors).toEqual([]);
