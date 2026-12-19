@@ -6,6 +6,9 @@
 // the outage state explicit and blocks interaction until the bridge is back.
 // A grace period keeps quick reconnect flaps from flashing it.
 
+import { createUiStateStore } from "./ui-state-store.js";
+import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
+
 export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 
 export function createConnectionOverlay({
@@ -15,7 +18,9 @@ export function createConnectionOverlay({
   onInputDropped = () => {},
 } = {}) {
   let graceTimer = null;
-  let overlayEl = null;
+  const store = createUiStateStore({ visible: false });
+  let container = null;
+  let island = null;
   let inputDropped = false;
   let disposed = false;
 
@@ -27,62 +32,43 @@ export function createConnectionOverlay({
 
   function show() {
     graceTimer = null;
-    if (disposed || overlayEl || !documentRef || !documentRef.body) return;
-    const overlay = documentRef.createElement("div");
-    overlay.className = "connection-overlay";
-    overlay.setAttribute("role", "alert");
-
-    const panel = documentRef.createElement("div");
-    panel.className = "connection-overlay__panel";
-
-    const spinner = documentRef.createElement("div");
-    spinner.className = "connection-overlay__spinner";
-    panel.appendChild(spinner);
-
-    const title = documentRef.createElement("div");
-    title.className = "connection-overlay__title";
-    title.textContent = "Reconnecting...";
-    panel.appendChild(title);
-
-    const detail = documentRef.createElement("div");
-    detail.className = "connection-overlay__detail";
-    detail.textContent =
-      "Connection to the gwt server was lost. Retrying automatically.";
-    panel.appendChild(detail);
-
-    overlay.appendChild(panel);
-    documentRef.body.appendChild(overlay);
-    overlayEl = overlay;
+    if (disposed || !documentRef?.body) return;
+    if (!island) {
+      container = createIslandContainer(documentRef.body);
+      island = mountIsland("connection-overlay", container, { store });
+    }
+    store.update(() => ({ visible: true }));
   }
 
-  function hide() {
+  function cancelGraceTimer() {
     if (graceTimer !== null) {
       clearTimeoutFn(graceTimer);
       graceTimer = null;
-    }
-    if (overlayEl) {
-      overlayEl.remove();
-      overlayEl = null;
     }
   }
 
   function setConnected(connected) {
     if (disposed) return;
     if (connected) {
-      hide();
+      cancelGraceTimer();
+      if (store.read().visible) store.update(() => ({ visible: false }));
       if (inputDropped) {
         inputDropped = false;
         onInputDropped(true);
       }
       return;
     }
-    if (overlayEl || graceTimer !== null) return;
+    if (store.read().visible || graceTimer !== null) return;
     graceTimer = setTimeoutFn(show, CONNECTION_OVERLAY_GRACE_MS);
   }
 
   function dispose() {
+    if (disposed) return;
     disposed = true;
-    hide();
+    cancelGraceTimer();
+    island?.unmount();
+    if (container) removeIslandContainer(container);
+    store.dispose();
   }
 
   return { setConnected, reportInputDropped, dispose };
