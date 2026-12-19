@@ -1527,8 +1527,17 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 `pm.request_tasks.apply` へ送ります。未初期化・読取不能・途中までの取得は degraded
 として保持し、依頼が残っていない根拠にはしません。一時復旧や Monitor の空キューで
 元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
-受付です。自動受付・過去の依頼の取込み・他のユーザー操作・Tasks UI は別の作業として
+受付です。自動受付・他のユーザー操作・Tasks UI は別の作業として
 残ります。追跡自体は Issue の起動や配信ゲートの変更を行いません。
+
+登録済み PM は `pm.request_tasks.apply` の `import_history` で過去の依頼を 1 件ずつ
+取り込めます。`root` に元の目的・goal ID・Issue 番号を保持した Task 案を、
+`source` に元の `id`、`project_key`、`original`（伏字は維持し、本文欠損時は null）、
+`status`（`incomplete`、`unknown`、`completed`）、`completion_evidence` の一覧を
+指定します。空白以外の根拠がある完了済み依頼だけを除外し、残りは未完了で登録します。
+最新の revision と別の操作 ID で同じ出所を再送しても Task は増えません。
+source の詳細で未検証の出所（`unverified_history`）と本文欠損（`body_missing`）を
+確認できます。履歴は承認や実行権限の根拠にはなりません。
 
 project に紐づくブラウザ protocol の `load_pm_request_task` は、1 件の `task_id` と
 任意の `receipt_operation_id` を読み取ります。`reopen_pm_request_task` は
