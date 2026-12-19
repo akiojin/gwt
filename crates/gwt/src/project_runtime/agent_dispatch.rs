@@ -3,11 +3,12 @@ use crate::{
     agent_capability::{
         AgentCapabilityGrant, AgentCapabilityIssuer, AgentPmSendResponder, AgentSessionPrincipal,
     },
+    monitor_duplicate_runtime::HeldMonitorPromptSession,
     project_transport::OutboundEvent,
     BackendEvent, ProjectTabView,
 };
 use base64::Engine as _;
-use gwt_terminal::{Pane, PtyHandle};
+use gwt_terminal::{Pane, PtyHandle, TerminalError};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -34,6 +35,9 @@ pub struct PmDeliveryReplayGuard {
     // A wake retains ordinary input until its exact provider turn ACK. Partial
     // body writes permit readback only; a complete body permits CR-only retry.
     pub retained_input: Option<(gwt_terminal::pty::PtyInputReservation, bool)>,
+    /// Issue #7701: retained input never outlives this instant, even when no
+    /// human input or turn boundary arrives to release it first.
+    pub retained_until: Instant,
 }
 
 pub type PtyWriterRegistry = Arc<RwLock<HashMap<String, Arc<PtyWriterEntry>>>>;
@@ -555,7 +559,7 @@ pub fn authenticated_pm_pane_send_input_events(
     let Some(body) = text.strip_suffix('\r') else {
         return finish(
             "failed",
-            Some("pm.message.send requires one line terminated by a carriage return".to_string()),
+            Some("pm.message.send payload requires a carriage return terminator".to_string()),
         );
     };
     if body.len() > PM_DELIVERY_MAX_BODY_BYTES {
@@ -616,7 +620,10 @@ pub fn authenticated_pm_pane_send_input_events(
                             let exact_prompt_ack =
                                 matches!(target_preset, WindowPreset::Claude | WindowPreset::Codex)
                                     || (*target_preset == WindowPreset::Agent
-                                        && matches!(session.agent_id.as_str(), "claude" | "codex"));
+                                        && matches!(
+                                            session.agent_id.as_str(),
+                                            "claude" | "codex" | "grok"
+                                        ));
                             exact_prompt_ack
                                 && session.window_id == window_id
                                 && session.tab_id == *target_tab_id
@@ -625,6 +632,13 @@ pub fn authenticated_pm_pane_send_input_events(
                 })
         },
     );
+    let target_is_grok = panes.iter().any(|pane| {
+        pane.window.id == window_id
+            && pane
+                .active
+                .as_ref()
+                .is_some_and(|session| session.agent_id == "grok")
+    });
     let expected_entry = if target_is_live_agent {
         writers
             .read()
@@ -710,9 +724,9 @@ pub fn authenticated_pm_pane_send_input_events(
                     }
                     let prepared = pm_registry::PmDeliveryReceipt {
                         operation_id: worker_operation_id.clone(),
-                        recorded_at: chrono::Utc::now()
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
                         status: pm_registry::PmDeliveryReceiptStatus::Prepared,
+                        grok_prompt: None,
                         principal_session_id: principal_session_id.clone(),
                         target_window_id: worker_window_id.clone(),
                         target_session_id: target_session_id.clone(),
@@ -736,15 +750,19 @@ pub fn authenticated_pm_pane_send_input_events(
             let expected_pty = expected_pty.as_ref().ok_or_else(|| {
                 "pm.message.send refused: target is not an authorized live agent pane".to_string()
             })?;
+            let target_entry = expected_entry.as_ref().ok_or_else(|| {
+                "pm.message.send refused: target has no captured physical writer".to_string()
+            })?;
+            let (current_revision, unsent_user_input, _) = expected_pty
+                .ordinary_input_observation()
+                .ok_or_else(|| "PM input revision is unavailable; readback-only".to_string())?;
             let ordinary_revision = replay
                 .as_ref()
-                .map(|guard| guard.ordinary_revision)
-                .or_else(|| expected_pty.ordinary_input_revision())
-                .ok_or_else(|| "PM input revision is unavailable; readback-only".to_string())?;
-            if expected_pty.ordinary_input_revision() != Some(ordinary_revision)
-                || expected_pty.has_unsent_user_input()
-            {
-                return Err("PM input changed; readback-only recovery".to_string());
+                .map_or(current_revision, |guard| guard.ordinary_revision);
+            if current_revision != ordinary_revision || unsent_user_input {
+                return Err(format!(
+                    "PM input blocks delivery; readback-only recovery (expected_revision={ordinary_revision}, current_revision={current_revision}, unsent_user_input={unsent_user_input})"
+                ));
             }
             let reservation = Arc::clone(expected_pty)
                 .reserve_input_transaction()
@@ -761,89 +779,146 @@ pub fn authenticated_pm_pane_send_input_events(
             // body is written through, so the paste wrapping and
             // the write see the same composer state.
             let bracketed_paste = reservation.bracketed_paste_enabled();
+            let multiline_body = split_pane_submit(payload).0.contains(['\r', '\n']);
+            const MULTILINE_PASTE_REQUIRED: &str =
+                "pm.message.send requires bracketed paste for a multiline body";
+            if multiline_body && !bracketed_paste {
+                return Err(MULTILINE_PASTE_REQUIRED.to_string());
+            }
             let outcome = drive_verified_pane_submit(
                 payload,
                 bracketed_paste,
                 2,
                 |bytes| {
+                    let owned_submit = bytes == b"\r" && (body_written || replay.is_some());
                     let written = reservation
                         .write_input_authorized(bytes, |commit| {
-                            if Instant::now() >= deadline
-                                || worker_responder
-                                    .as_ref()
-                                    .is_some_and(|responder| !responder.mutation_is_current())
-                            {
-                                return Err(gwt_terminal::TerminalError::PtyIoError {
-                                    details: "PM delivery deadline expired before input mutation"
-                                        .to_string(),
-                                });
-                            }
-                            let current_registration = pm_registry::load_pm_prefs(&prefs_path)
-                                .map_err(|error| gwt_terminal::TerminalError::PtyIoError {
-                                    details: format!(
-                                        "PM registration revalidation failed: {error}"
-                                    ),
-                                })?
-                                .registration;
-                            if current_registration.as_ref() != Some(&registration) {
-                                return Err(gwt_terminal::TerminalError::PtyIoError {
-                                    details:
-                                        "registered PM authority changed before input mutation"
-                                            .to_string(),
-                                });
-                            }
-                            {
-                                let current = writers.read().map_err(|_| {
-                                    gwt_terminal::TerminalError::PtyIoError {
-                                        details: "PM delivery PTY registry is unavailable"
-                                            .to_string(),
+                            let authorize = |commit_mutation: bool| {
+                                if target_is_grok {
+                                    if owned_submit {
+                                        expected_pty.ensure_grok_prompt_submit_ready()?;
+                                    } else {
+                                        expected_pty.ensure_grok_prompt_input_ready()?;
                                     }
-                                })?;
-                                if !current.get(&worker_window_id).is_some_and(|entry| {
-                                    expected_entry.as_ref().is_some_and(|expected| {
-                                        Arc::ptr_eq(entry, expected)
-                                            && entry
-                                                .current
-                                                .load(std::sync::atomic::Ordering::Acquire)
-                                    })
-                                }) || !current.get(&principal_window_id).is_some_and(|entry| {
-                                    Arc::ptr_eq(&entry.handle, &principal_pty)
-                                        && entry.current.load(std::sync::atomic::Ordering::Acquire)
-                                }) {
+                                }
+                                if Instant::now() >= deadline
+                                    || worker_responder
+                                        .as_ref()
+                                        .is_some_and(|responder| !responder.mutation_is_current())
+                                {
                                     return Err(gwt_terminal::TerminalError::PtyIoError {
-                                        details: "PM caller or target runtime generation changed"
+                                        details:
+                                            "PM delivery deadline expired before input mutation"
+                                                .to_string(),
+                                    });
+                                }
+                                let current_registration = pm_registry::load_pm_prefs(&prefs_path)
+                                    .map_err(|error| gwt_terminal::TerminalError::PtyIoError {
+                                        details: format!(
+                                            "PM registration revalidation failed: {error}"
+                                        ),
+                                    })?
+                                    .registration;
+                                if current_registration.as_ref() != Some(&registration) {
+                                    return Err(gwt_terminal::TerminalError::PtyIoError {
+                                        details:
+                                            "registered PM authority changed before input mutation"
+                                                .to_string(),
+                                    });
+                                }
+                                {
+                                    let current = writers.read().map_err(|_| {
+                                        gwt_terminal::TerminalError::PtyIoError {
+                                            details: "PM delivery PTY registry is unavailable"
+                                                .to_string(),
+                                        }
+                                    })?;
+                                    if !current.get(&worker_window_id).is_some_and(|entry| {
+                                        expected_entry.as_ref().is_some_and(|expected| {
+                                            Arc::ptr_eq(entry, expected)
+                                                && entry
+                                                    .current
+                                                    .load(std::sync::atomic::Ordering::Acquire)
+                                        })
+                                    }) || !current.get(&principal_window_id).is_some_and(
+                                        |entry| {
+                                            Arc::ptr_eq(&entry.handle, &principal_pty)
+                                                && entry
+                                                    .current
+                                                    .load(std::sync::atomic::Ordering::Acquire)
+                                        },
+                                    ) {
+                                        return Err(gwt_terminal::TerminalError::PtyIoError {
+                                            details:
+                                                "PM caller or target runtime generation changed"
+                                                    .to_string(),
+                                        });
+                                    }
+                                }
+                                if Instant::now() >= deadline
+                                    || worker_responder
+                                        .as_ref()
+                                        .is_some_and(|responder| !responder.mutation_is_current())
+                                {
+                                    return Err(gwt_terminal::TerminalError::PtyIoError {
+                                        details: "PM delivery deadline expired before input commit"
                                             .to_string(),
                                     });
                                 }
-                            }
-                            if Instant::now() >= deadline
-                                || worker_responder
-                                    .as_ref()
-                                    .is_some_and(|responder| !responder.mutation_is_current())
-                            {
-                                return Err(gwt_terminal::TerminalError::PtyIoError {
-                                    details: "PM delivery deadline expired before input commit"
-                                        .to_string(),
-                                });
-                            }
-                            if !issuer.commit_mutation_if_current(&grant, || {
-                                worker_responder
-                                    .as_ref()
-                                    .is_none_or(AgentPmSendResponder::try_commit_mutation)
-                            }) {
-                                return Err(gwt_terminal::TerminalError::PtyIoError {
-                                    details:
-                                        "PM capability or origin changed before input mutation"
-                                            .to_string(),
-                                });
-                            }
-                            let mut mark_attempted = || {
-                                if bytes != b"\r" {
-                                    body_attempted = true;
+                                let current_grant = if commit_mutation {
+                                    issuer.commit_mutation_if_current(&grant, || {
+                                        worker_responder
+                                            .as_ref()
+                                            .is_none_or(AgentPmSendResponder::try_commit_mutation)
+                                    })
+                                } else {
+                                    issuer.grant_is_current(&grant)
+                                };
+                                if !current_grant {
+                                    return Err(gwt_terminal::TerminalError::PtyIoError {
+                                        details:
+                                            "PM capability or origin changed before input mutation"
+                                                .to_string(),
+                                    });
                                 }
+                                Ok(())
                             };
-                            reservation.with_unchanged_ordinary_input(ordinary_revision, || {
-                                commit(&mut mark_attempted)
+                            if target_entry
+                                .monitor_runtime
+                                .as_ref()
+                                .is_some_and(|registration| !registration.review_dispatch)
+                            {
+                                authorize(false)?;
+                                #[cfg(any(test, feature = "test-gh-guard"))]
+                                super::agent_frontend::run_owner_agent_dispatch_test_hook(
+                                    &grant,
+                                    super::agent_frontend::OwnerAgentDispatchTestStage::BeforeMonitorPromptAcceptance,
+                                );
+                            }
+                            with_current_monitor_prompt_input(target_entry, None, || {
+                                authorize(true)?;
+                                let mut mark_attempted = || {
+                                    if bytes != b"\r" {
+                                        body_attempted = true;
+                                    }
+                                };
+                                reservation.with_unchanged_ordinary_input_diagnostics(ordinary_revision, || {
+                                    // Recheck after the body/submit settle and at
+                                    // every retry, including submit-only recovery.
+                                    if target_is_grok {
+                                        if owned_submit {
+                                            expected_pty.ensure_grok_prompt_submit_ready()?;
+                                        } else {
+                                            expected_pty.ensure_grok_prompt_input_ready()?;
+                                        }
+                                    }
+                                    if multiline_body && !owned_submit && !reservation.bracketed_paste_enabled() {
+                                        return Err(gwt_terminal::TerminalError::PtyIoError {
+                                            details: MULTILINE_PASTE_REQUIRED.to_string(),
+                                        });
+                                    }
+                                    commit(&mut mark_attempted)
+                                })
                             })
                         })
                         .map_err(|error| error.to_string());
@@ -883,6 +958,7 @@ pub fn authenticated_pm_pane_send_input_events(
                         ordinary_revision,
                         transaction_revision: reservation.transaction_revision(),
                         retained_input: None,
+                        retained_until: Instant::now(),
                     });
             }
             outcome
@@ -1264,7 +1340,18 @@ fn prepare_pane_name_for_window(
             .into_iter()
             .find(|member| member.agent_member_id == member_id)
             .ok_or("Registered Agent is missing")?;
-        if member.agent_id.as_deref() != session.as_ref().map(|session| session.agent_id.command())
+        let tool = session.as_ref().map(|session| session.agent_id.command());
+        // Issue #7647: an agent may run any of the project's environments.
+        if member.agent_id.as_deref() != tool
+            && !tool.is_some_and(|tool| {
+                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+                    &pane.project_root,
+                ))
+                .is_ok_and(|prefs| {
+                    prefs.environment_lists_tool(tool)
+                        || prefs.member_environment_overrides_tool(member_id, tool)
+                })
+            })
         {
             return Err("Registered Agent has a different fixed tool".into());
         }
@@ -1489,7 +1576,7 @@ pub fn agent_close_board_check(
         principal.session_id(),
         target_session,
         target_owner,
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     ) {
         Ok(entries) if !entries.is_empty() => Some(
             crate::board_read_receipts::read_required_message("pane.close", &entries),
@@ -1742,13 +1829,32 @@ pub fn pm_successor_recovery_checkout(
             }
         }
     }
+    // Issue #7102: portable history records only the owner branch and its
+    // member Sessions may be gone. Resolve such branch-only evidence through
+    // this project's own worktree list; the checks below still prove it.
+    let local_worktrees = if containers
+        .iter()
+        .any(|candidate| candidate.worktree_path.is_none() && candidate.branch.is_some())
+    {
+        gwt_git::worktree::main_worktree_root(project_root)
+            .and_then(|main| gwt_git::WorktreeManager::new(&main).list())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let mut selected = None;
     for candidate in containers {
-        let Some(path) = candidate
-            .worktree_path
-            .as_deref()
-            .and_then(|path| dunce::canonicalize(path).ok())
-        else {
+        let recorded_path = match candidate.worktree_path.as_deref() {
+            Some(path) => Some(path.to_path_buf()),
+            None => candidate.branch.as_deref().and_then(|branch| {
+                let branch = branch.trim_start_matches("refs/heads/");
+                local_worktrees
+                    .iter()
+                    .find(|entry| entry.branch.as_deref() == Some(branch))
+                    .map(|entry| entry.path.clone())
+            }),
+        };
+        let Some(path) = recorded_path.and_then(|path| dunce::canonicalize(path).ok()) else {
             continue;
         };
         let Ok(repo) = gwt_git::repository::Repository::discover(&path) else {
@@ -1841,12 +1947,16 @@ pub fn record_work_close(
 ) -> Result<bool, String> {
     use gwt_core::workspace_projection as work;
     let changed = match close_kind {
-        work::WorkCloseKind::Done => {
-            work::emit_workspace_done_event_if_absent(project_root, work_id, chrono::Utc::now())
-        }
-        work::WorkCloseKind::Discarded => {
-            work::emit_workspace_discard_event_if_absent(project_root, work_id, chrono::Utc::now())
-        }
+        work::WorkCloseKind::Done => work::emit_workspace_done_event_if_absent(
+            project_root,
+            work_id,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        ),
+        work::WorkCloseKind::Discarded => work::emit_workspace_discard_event_if_absent(
+            project_root,
+            work_id,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        ),
     }
     .map_err(|error| error.to_string())?;
     let items = work::load_workspace_work_items(project_root)
@@ -1965,7 +2075,7 @@ pub fn supersede_invalid_work_for_pm(
                             container.clone(),
                             super::workspace::SuccessorSupersessionAuthority::RegisteredPm,
                             live_session_ids,
-                            chrono::Utc::now(),
+                            gwt_core::timestamp::UtcTimestamp::now(),
                         )?;
                         if locked_target.events.iter().any(|event| {
                             event.work_item_id == locked_target.id
@@ -2489,6 +2599,93 @@ fn with_current_writer<T>(
     write(&entry.handle)
 }
 
+/// Invalidate only the Monitor's current hook observation before an explicit
+/// prompt commit. Existing callers supply their already-held Session context.
+pub(crate) fn with_current_monitor_prompt_input<T>(
+    entry: &PtyWriterEntry,
+    held_session: Option<HeldMonitorPromptSession<'_>>,
+    commit: impl FnOnce() -> Result<T, TerminalError>,
+) -> Result<T, TerminalError> {
+    let check_current = || {
+        if !entry.current.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(TerminalError::PtyIoError {
+                details: "pane runtime changed before prompt commit".into(),
+            });
+        }
+        Ok(())
+    };
+    check_current()?;
+    let commit = || {
+        check_current()?;
+        commit()
+    };
+    let Some(registration) = entry
+        .monitor_runtime
+        .as_ref()
+        .filter(|registration| !registration.review_dispatch)
+    else {
+        return commit();
+    };
+    let child_pid = entry
+        .handle
+        .process_id()
+        .ok_or_else(|| TerminalError::PtyIoError {
+            details: "Monitor prompt target process is unavailable".into(),
+        })?;
+    crate::monitor_duplicate_runtime::with_monitor_prompt_acceptance(
+        registration,
+        child_pid,
+        held_session,
+        || commit().map_err(std::io::Error::other),
+    )
+    .map_err(|error| TerminalError::PtyIoError {
+        details: error.to_string(),
+    })
+}
+
+/// Observe the real confirming-input path in an explicitly armed Switch fixture.
+/// No wait or authorization is added, and ordinary builds do not contain it.
+#[cfg(all(debug_assertions, feature = "test-gh-guard"))]
+fn observe_checkpoint_raw_input_for_test(
+    entry: &PtyWriterEntry,
+    phase: &str,
+) -> Result<(), TerminalError> {
+    let Some(path) = std::env::var_os("GWT_TEST_SWITCH_BODY_GATE").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let Some(registration) = &entry.monitor_runtime else {
+        return Ok(());
+    };
+    let observe = || -> std::io::Result<()> {
+        let armed: serde_json::Value = match std::fs::read(path.with_extension("claimed")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if armed["observe_raw"].as_bool() != Some(true)
+            || armed["root"].as_str() != registration.project_root.to_str()
+            || armed["session_id"].as_str() != Some(registration.session_id.as_str())
+            || armed["incarnation"].as_u64() != Some(registration.incarnation)
+        {
+            return Ok(());
+        }
+        let marker = path.with_extension(phase);
+        let temporary = path.with_extension(format!("{phase}.tmp"));
+        std::fs::write(
+            &temporary,
+            serde_json::to_vec(&serde_json::json!({
+                "operation": armed["operation"], "session_id": registration.session_id,
+                "incarnation": registration.incarnation, "host_pid": std::process::id(),
+                "input_revision": entry.handle.ordinary_input_revision(),
+            }))?,
+        )?;
+        std::fs::rename(temporary, marker)
+    };
+    observe().map_err(|error| TerminalError::PtyIoError {
+        details: error.to_string(),
+    })
+}
+
 /// The private GUI and agent commands use the same ordinary-input revision.
 /// A captured entry cannot target a same-address replacement.
 pub fn write_current_raw_input(
@@ -2497,9 +2694,110 @@ pub fn write_current_raw_input(
     entry: &Arc<PtyWriterEntry>,
     bytes: &[u8],
 ) -> Result<(), String> {
+    // Only record WebSocket submits. Raw keystrokes must not write to the perf log.
+    let _route = bytes
+        .iter()
+        .any(|byte| matches!(byte, b'\r' | b'\n'))
+        .then(|| crate::perf::RouteTimer::start(crate::perf::PerfRoute::PromptSend));
+    write_current_raw_input_with_session(writers, id, entry, bytes, None)
+}
+
+fn write_current_raw_input_with_session(
+    writers: &PtyWriterRegistry,
+    id: &str,
+    entry: &Arc<PtyWriterEntry>,
+    bytes: &[u8],
+    held_session: Option<HeldMonitorPromptSession<'_>>,
+) -> Result<(), String> {
     with_current_writer(writers, id, entry, |handle| {
-        handle.write_input(bytes).map_err(|error| error.to_string())
+        if entry
+            .monitor_runtime
+            .as_ref()
+            .is_none_or(|registration| registration.review_dispatch)
+        {
+            return handle.write_input(bytes).map_err(|error| error.to_string());
+        }
+        handle
+            .write_input_with_acceptance(bytes, |confirms, commit| {
+                let mut accept = || {
+                    let registered = writers.read().map_err(|error| TerminalError::PtyIoError {
+                        details: error.to_string(),
+                    })?;
+                    if !registered
+                        .get(id)
+                        .is_some_and(|current| Arc::ptr_eq(current, entry))
+                        || !entry.current.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        return Err(TerminalError::PtyIoError {
+                            details: "pane runtime changed before raw input acceptance".into(),
+                        });
+                    }
+                    // Keep this exact entry registered through the short queue
+                    // commit, never through runtime I/O or physical writer waits.
+                    commit()
+                };
+                if confirms {
+                    #[cfg(all(debug_assertions, feature = "test-gh-guard"))]
+                    observe_checkpoint_raw_input_for_test(entry, "raw-entered")?;
+                    let result = with_current_monitor_prompt_input(entry, held_session, accept);
+                    #[cfg(all(debug_assertions, feature = "test-gh-guard"))]
+                    if result.is_ok() {
+                        observe_checkpoint_raw_input_for_test(entry, "raw-accepted")?;
+                    }
+                    result
+                } else {
+                    accept()
+                }
+            })
+            .map_err(|error| error.to_string())
     })
+}
+
+/// One attachment body on the reserved physical writer; ordinary protected queues
+/// are never used. A settled false flag proves refusal, never a timeout result.
+pub(crate) fn write_current_attachment_input(
+    writers: &PtyWriterRegistry,
+    id: &str,
+    entry: &Arc<PtyWriterEntry>,
+    session_current: &std::sync::atomic::AtomicBool,
+    bytes: &[u8],
+) -> super::events::OwnerAttachmentInputOutcome {
+    use super::events::OwnerAttachmentInputOutcome;
+    let mut attempted = false;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Issue #7701: a human attachment outranks an unconfirmed wake.
+        super::pm_delivery::release_retained_wake(
+            entry,
+            None,
+            super::pm_delivery::RetainedWakeRelease::HumanInput,
+            Instant::now(),
+        )?;
+        let reservation = with_current_writer(writers, id, entry, |handle| {
+            Arc::clone(handle)
+                .reserve_input_transaction()
+                .map_err(|error| error.to_string())
+        })?;
+        with_current_writer(writers, id, entry, |_| {
+            reservation
+                .write_ordinary_input_authorized(bytes, |commit| {
+                    if !entry.current.load(std::sync::atomic::Ordering::Acquire)
+                        || !session_current.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        return Err(gwt_terminal::TerminalError::PtyIoError {
+                            details: "attachment target changed before physical input".into(),
+                        });
+                    }
+                    commit(&mut || attempted = true)
+                })
+                .map_err(|error| error.to_string())
+        })
+    }))
+    .unwrap_or_else(|_| Err("attachment physical writer panicked".into()));
+    match result {
+        Ok(()) => OwnerAttachmentInputOutcome::Written,
+        Err(_) if attempted => OwnerAttachmentInputOutcome::OutcomeUnknown,
+        Err(_) => OwnerAttachmentInputOutcome::NotStarted,
+    }
 }
 
 /// Synchronous accepted prompt delivery; the final CR stays inside its grant
@@ -2509,15 +2807,17 @@ pub fn write_current_pane_input(
     id: &str,
     entry: &Arc<PtyWriterEntry>,
     text: &str,
+    held_session: Option<HeldMonitorPromptSession<'_>>,
 ) -> Result<(), String> {
     let (body, submit) = split_pane_submit(text);
     let Some(submit) = submit else {
         return if body.is_empty() {
             Ok(())
         } else {
-            write_current_raw_input(writers, id, entry, body.as_bytes())
+            write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
     };
+    let _route = crate::perf::RouteTimer::start(crate::perf::PerfRoute::PromptSend);
     let reservation = with_current_writer(writers, id, entry, |handle| {
         Arc::clone(handle)
             .reserve_input_transaction()
@@ -2528,12 +2828,7 @@ pub fn write_current_pane_input(
         with_current_writer(writers, id, entry, |_| {
             reservation
                 .write_input_authorized(&bytes, |commit| {
-                    if !entry.current.load(std::sync::atomic::Ordering::Acquire) {
-                        return Err(gwt_terminal::TerminalError::PtyIoError {
-                            details: "pane runtime changed before body commit".into(),
-                        });
-                    }
-                    commit(&mut || {})
+                    with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
                 })
                 .map_err(|error| error.to_string())
         })?;
@@ -2542,12 +2837,7 @@ pub fn write_current_pane_input(
     with_current_writer(writers, id, entry, |_| {
         reservation
             .write_input_authorized(submit.as_bytes(), |commit| {
-                if !entry.current.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(gwt_terminal::TerminalError::PtyIoError {
-                        details: "pane runtime changed before submit commit".into(),
-                    });
-                }
-                commit(&mut || {})
+                with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
             })
             .map_err(|error| error.to_string())
     })
@@ -2893,7 +3183,7 @@ impl AgentDispatchCapture {
                                 },
                             )]
                         }
-                        AgentFrontendRequest::SendInput { text } => {
+                        AgentFrontendRequest::SendInput { text, request_id } => {
                             let target = principal_session_window(&self.panes, &principal);
                             let result = target.as_ref().map_err(Clone::clone).and_then(|id| {
                                 let entry = self
@@ -2903,7 +3193,27 @@ impl AgentDispatchCapture {
                                     .get(id)
                                     .cloned()
                                     .ok_or_else(|| format!("no live runtime for pane {id}"))?;
-                                write_current_pane_input(&self.writers, id, &entry, &text)
+                                // SendInput requires producing authority: dispatch_if_current
+                                // already holds this principal's exact Session lease.
+                                let held_identity = if split_pane_submit(&text).1.is_some()
+                                    && entry.monitor_runtime.as_ref().is_some_and(|registration| {
+                                        !registration.review_dispatch
+                                    })
+                                {
+                                    let session = gwt_agent::Session::load(
+                                        &self.sessions_dir.join(format!(
+                                            "{}.toml", principal.session_id(),
+                                        )),
+                                    ).map_err(|error| error.to_string())?;
+                                    Some(gwt_agent::SessionExecutionIdentity::from_session(&session)?
+                                        .ok_or("Monitor prompt producing Session identity is unavailable")?)
+                                } else {
+                                    None
+                                };
+                                write_current_pane_input(
+                                    &self.writers, id, &entry, &text,
+                                    held_identity.as_ref().map(HeldMonitorPromptSession::Bound),
+                                )
                             });
                             vec![OutboundEvent::reply(
                                 client_id,
@@ -2911,6 +3221,7 @@ impl AgentDispatchCapture {
                                     ok: result.is_ok(),
                                     window_id: target.ok(),
                                     error: result.err(),
+                                    request_id,
                                 },
                             )]
                         }
@@ -2967,6 +3278,7 @@ impl AgentDispatchCapture {
                         }
                         AgentFrontendRequest::IssueMonitorScanNow {
                             expected_project_scope,
+                            launch_now,
                         } => issue_monitor_scan_now_events(
                             &self.root,
                             &self.panes,
@@ -2974,6 +3286,7 @@ impl AgentDispatchCapture {
                             client_id,
                             &principal,
                             &expected_project_scope,
+                            launch_now,
                         ),
                         AgentFrontendRequest::PmSendInput { .. } => Vec::new(),
                     }
@@ -3061,6 +3374,11 @@ impl AgentDispatchCapture {
                 .ok_or("close target changed before dispatch")?;
             if captured.id != id {
                 return Err("close target changed before dispatch".into());
+            }
+            // A requester that left while this worker was stalled can no longer
+            // observe the result; the Owner keeps the same incarnation instead.
+            if self.clients.scope(&client_id).is_none() {
+                return Err("requester disconnected before close acceptance".into());
             }
             captured.accepted = true;
             if let Some(runtime) = captured.runtime.as_ref() {
@@ -3261,6 +3579,7 @@ fn issue_monitor_scan_now_events(
     client_id: String,
     principal: &AgentSessionPrincipal,
     expected_scope: &str,
+    launch_now: Option<u64>,
 ) -> Vec<OutboundEvent> {
     let result =
         issue_monitor_scan_permission(root, panes, project_available, principal, expected_scope)
@@ -3270,7 +3589,10 @@ fn issue_monitor_scan_now_events(
                     root,
                     crate::runtime_daemon_events::issue_monitor_payload(
                         "control",
-                        serde_json::json!({"scan_now_if_idle":{}}),
+                        match launch_now {
+                            Some(number) => serde_json::json!({"launch_now": {"issue_number": number}}),
+                            None => serde_json::json!({"scan_now_if_idle":{}}),
+                        },
                         std::process::id(),
                     ),
                 )
@@ -3490,7 +3812,9 @@ pub(crate) fn owned_process_window_state(
         placement: previous.map_or(crate::persistence::WindowPlacement::Surface, |row| {
             row.placement.clone()
         }),
-        persist: true,
+        // Launch-scoped shells have no Session to restore. A restartable shell
+        // uses its stable workspace ID instead of the operation's digest.
+        persist: session.is_some() || !crate::persistence::is_owner_operation_pane_id(raw),
         agent_id: active.map(|active| active.agent_id.clone()),
         agent_name: session.and_then(|session| session.agent_name.clone()),
         agent_color: None,
@@ -3499,6 +3823,7 @@ pub(crate) fn owned_process_window_state(
         linked_issue_number: session.and_then(|session| session.linked_issue_number),
         runtime_started_at_ms: None,
         is_pm: false,
+        pm_activity: None,
     })
 }
 

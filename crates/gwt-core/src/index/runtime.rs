@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
+use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
@@ -85,18 +85,21 @@ pub fn reconcile_repo(opts: &ReconcileOptions) -> Result<()> {
     // 3. Remove legacy $WORKTREE/.gwt/index/ directories.
     for wt in &opts.legacy_worktree_dirs {
         let legacy = wt.join(".gwt").join("index");
-        if legacy.exists() {
+        if legacy.exists() && !legacy_index_is_tracked(wt) {
             let _ = std::fs::remove_dir_all(&legacy);
         }
     }
 
     // Reconcile on the existing refresh/startup path, before a new writer pins
     // its artifacts. The sweep was previously only called by tests.
+    let now = time::OffsetDateTime::now_utc();
     let sweep = sweep_file_index_v2(&FileIndexGcOptions {
         index_root: opts.index_root.clone(),
         repo_hash: opts.repo_hash.clone(),
         active_worktree_hashes: valid_hashes.into_iter().collect(),
-        now_unix_nanos: Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX).max(0) as u64,
+        now_unix_nanos: i64::try_from(now.unix_timestamp_nanos())
+            .unwrap_or(i64::MAX)
+            .max(0) as u64,
         artifact_ttl: Duration::from_secs(24 * 60 * 60),
         worktree_grace: Duration::from_secs(24 * 60 * 60),
     });
@@ -117,6 +120,36 @@ pub fn reconcile_repo(opts: &ReconcileOptions) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Whether the worktree's repository tracks anything under `.gwt/index/`.
+///
+/// Deleting tracked files would dirty the target repository (Issue #2790), so
+/// removing them is left to an explicit migration by its owner. The probe
+/// observes the ambient operation deadline; one that cannot start or finish
+/// counts as tracked. A directory outside any repository has nothing tracked.
+fn legacy_index_is_tracked(worktree: &Path) -> bool {
+    use crate::process_console::{
+        spawn_logged_blocking, ProcessConsoleHub, ProcessKind, SpawnOptions,
+    };
+
+    let args = ["ls-files", "--", ".gwt/index"];
+    match spawn_logged_blocking(
+        &ProcessConsoleHub::new(),
+        ProcessKind::Git,
+        "git",
+        &args,
+        SpawnOptions::new("git ls-files -- .gwt/index")
+            .current_dir(worktree)
+            .forward_output(false),
+    ) {
+        Ok(output) => match output.exit_code {
+            Some(0) => !output.stdout.is_empty(),
+            Some(_) => false,
+            None => true,
+        },
+        Err(_) => true,
+    }
 }
 
 fn remove_legacy_worktree_specs_artifacts(
@@ -245,7 +278,7 @@ impl FileIndexGcPin {
                 worktree_hash.map(str::to_string),
                 protected_paths,
                 std::process::id(),
-                Utc::now().to_rfc3339(),
+                UtcTimestamp::now().to_rfc3339(),
             )
             .map_err(|error| GwtError::Other(format!("create file-index GC pin: {error}")))?;
             write_json_atomic(&pin_dir.join(GC_PIN_FILE), &marker)?;
@@ -1011,10 +1044,10 @@ pub async fn refresh_issues_if_stale<S: RunnerSpawner + ?Sized>(
                 if meta.document_count > 0
                     && issues_dir.parent().is_some_and(issue_store_exists) =>
             {
-                match DateTime::parse_from_rfc3339(&meta.last_full_refresh) {
-                    Ok(dt) => {
-                        let age = Utc::now().signed_duration_since(dt.with_timezone(&Utc));
-                        let age_std = age.to_std().unwrap_or(Duration::MAX);
+                match UtcTimestamp::parse_rfc3339(&meta.last_full_refresh) {
+                    Some(dt) => {
+                        let age = UtcTimestamp::now().signed_duration_since(dt);
+                        let age_std = Duration::try_from(age).unwrap_or(Duration::MAX);
                         if age_std >= opts.ttl {
                             true
                         } else {
@@ -1022,7 +1055,7 @@ pub async fn refresh_issues_if_stale<S: RunnerSpawner + ?Sized>(
                             false
                         }
                     }
-                    Err(_) => true,
+                    None => true,
                 }
             }
             _ => true,
@@ -1057,7 +1090,7 @@ fn read_issue_meta(path: &Path) -> Option<IssueMetadata> {
 pub fn issue_index_refreshed_since(
     index_root: &Path,
     repo_hash: &str,
-    since: DateTime<Utc>,
+    since: UtcTimestamp,
 ) -> bool {
     let meta_path = index_root.join(repo_hash).join("issues").join("meta.json");
     let Some(meta) = read_issue_meta(&meta_path) else {
@@ -1066,10 +1099,10 @@ pub fn issue_index_refreshed_since(
     if meta.document_count == 0 || !issue_store_exists(&index_root.join(repo_hash)) {
         return false;
     }
-    let Ok(last) = DateTime::parse_from_rfc3339(&meta.last_full_refresh) else {
+    let Some(last) = UtcTimestamp::parse_rfc3339(&meta.last_full_refresh) else {
         return false;
     };
-    last.with_timezone(&Utc) >= since
+    last >= since
 }
 
 // =====================================================================
@@ -1240,7 +1273,7 @@ fn run_coordinated_issue_index(
         }
     };
     let key = TargetKey::repo_shared(repo_hash, "issues");
-    let requested_at = Utc::now();
+    let requested_at = UtcTimestamp::now();
     match coordinator.request_job(&key, JobPriority::Background, ISSUE_INDEX_ADMISSION_TIMEOUT) {
         Ok(JobAdmission::Owner(guard)) => {
             cmd.arg("--mode").arg(issue_rebuild_mode(
@@ -1557,7 +1590,7 @@ mod tests {
         std::fs::create_dir_all(&issues).unwrap();
         std::fs::write(
             issues.join("meta.json"),
-            serde_json::json!({"schema_version": 2, "ttl_minutes": 15, "last_full_refresh": Utc::now().to_rfc3339(), "document_count": 0}).to_string(),
+            serde_json::json!({"schema_version": 2, "ttl_minutes": 15, "last_full_refresh": UtcTimestamp::now().to_rfc3339(), "document_count": 0}).to_string(),
         ).unwrap();
         let spawner = RecordingSpawner::default();
         let result = refresh_issues_if_stale(

@@ -59,6 +59,22 @@ fn project_index_python_path() -> PathBuf {
     gwt_core::runtime::project_index_python_path()
 }
 
+/// HOME / USERPROFILE for a runner child whose caller pins its home.
+///
+/// The runner derives `~/.gwt` from HOME / USERPROFILE while this process
+/// resolves it through `gwt_home()`, and the common child boundary does not
+/// forward a pinned HOME (SPEC #4072). Without a pin this is empty and the
+/// child inherits the process environment unchanged.
+pub(crate) fn runner_home_env() -> Vec<(OsString, OsString)> {
+    gwt_config::home::gwt_home_override()
+        .map(|home| {
+            ["HOME", "USERPROFILE"]
+                .map(|key| (OsString::from(key), home.clone().into_os_string()))
+                .into()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn run_runner_status(
     context: &IndexContext,
 ) -> Result<std::process::Output, SpecOpsError> {
@@ -176,7 +192,10 @@ pub(crate) fn run_runner_rebuild_with_repair(
     #[cfg(test)]
     let args = rebuild_runner_fixture_args().unwrap_or(args);
     let mut command = gwt_core::process::hidden_command(&context.python);
-    command.args(args).current_dir(&context.project_root);
+    command
+        .args(args)
+        .envs(runner_home_env())
+        .current_dir(&context.project_root);
     if repair && action.label == "issues" {
         command.arg("--repair");
     }
@@ -190,7 +209,7 @@ pub(crate) fn run_runner_rebuild_with_repair(
 // Fixture selection belongs to process execution, never canonical argv generation.
 #[cfg(test)]
 pub(crate) fn rebuild_runner_fixture_args() -> Option<Vec<OsString>> {
-    if std::env::var_os("GWT_INDEX_TEST_REBUILD_FAILURE").as_deref()
+    if gwt_core::env::var_os("GWT_INDEX_TEST_REBUILD_FAILURE").as_deref()
         == Some(std::ffi::OsStr::new("1"))
     {
         return Some(vec![
@@ -200,7 +219,8 @@ pub(crate) fn rebuild_runner_fixture_args() -> Option<Vec<OsString>> {
             OsString::from("--nocapture"),
         ]);
     }
-    if std::env::var_os("GWT_INDEX_TEST_REBUILD_HANG").as_deref() == Some(std::ffi::OsStr::new("1"))
+    if gwt_core::env::var_os("GWT_INDEX_TEST_REBUILD_HANG").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
     {
         return Some(vec![
             OsString::from("--ignored"),
@@ -273,22 +293,57 @@ pub(crate) fn parse_runner_json(stdout: &[u8]) -> Result<Value, SpecOpsError> {
     })
 }
 
+pub(crate) fn apply_search_readiness(
+    payload: &mut Value,
+    resources: &crate::index_resources::IndexResourceDiagnostics,
+) {
+    let Some(payload) = payload.as_object_mut() else {
+        return;
+    };
+    let Some(runtime) = payload
+        .entry("runtime")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+    else {
+        return;
+    };
+    // An available query worker cannot repair an unhealthy runtime asset or smoke test.
+    if runtime.get("healthy").and_then(Value::as_bool) == Some(false) {
+        return;
+    }
+    let reason = match resources.query_worker.model_state {
+        "warm" if !resources.heavy_status_available => "search_coordinator_unavailable",
+        "warm" if resources.heavy_held => "search_heavy_lease_unavailable",
+        "warm" => "ready",
+        "warming" => "query_worker_warming",
+        _ => "query_worker_cold",
+    };
+    runtime.insert("healthy".to_string(), Value::Bool(reason == "ready"));
+    runtime.insert("reason".to_string(), Value::String(reason.to_string()));
+}
+
 pub fn render_index_status(
     out: &mut String,
     report: &gwt_core::runtime::ProjectIndexRuntimeReport,
     payload: &Value,
 ) {
     let runtime = payload.get("runtime").unwrap_or(&Value::Null);
+    let healthy = runtime.get("healthy").and_then(Value::as_bool) != Some(false);
     let reason = runtime
         .get("reason")
         .and_then(Value::as_str)
-        .unwrap_or("ready");
+        .unwrap_or(if healthy { "ready" } else { "unknown" });
+    let state = if healthy {
+        reason.to_string()
+    } else {
+        format!("not_ready reason={reason}")
+    };
     let asset_hash = runtime
         .get("asset_hash")
         .and_then(Value::as_str)
         .unwrap_or(report.runner_hash.as_str());
     out.push_str(&format!(
-        "runtime: {reason} asset={asset_hash} smoke={}\n",
+        "runtime: {state} asset={asset_hash} smoke={}\n",
         runtime.get("smoke_test").and_then(Value::as_str).unwrap_or(
             if report.runner_smoke_tested {
                 "passed"
@@ -439,13 +494,11 @@ mod tests {
         assert!(!rebuild_actions(IndexScope::All)
             .iter()
             .any(|action| action.label == "specs"));
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", tmp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", tmp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
         let context = IndexContext {
             project_root: tmp.path().to_path_buf(),
             repo_hash: gwt_core::repo_hash::compute_repo_hash(

@@ -242,6 +242,65 @@ jobs:
         run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_warm_search_finishes_during_background_build_and_build_resumes -- --exact --ignored --test-threads=1 --nocapture
         timeout-minutes: 20
 
+  # SPEC #3820 AC-4 (inventory P08): drive the production search route through
+  # `gwtd search` with real E5 and judge it by perf.summary against its #3700
+  # budget. Real-model work stays outside the PR critical path (see test.yml).
+  test-search-route-budget:
+    name: Gate search route budget (real E5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      GWT_INDEX_FAKE_EMBEDDING: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: develop
+      - name: Cache Linux GTK dependency packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: linux-workspace
+        continue-on-error: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Cache HuggingFace model (e5-base)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-cache-multilingual-e5-base-v1
+        timeout-minutes: 5
+      # The gate links this venv into its temporary HOME, so gwtd finds the
+      # runtime where production provisions it and installs nothing itself.
+      - name: Install the index runtime at its content-addressed path
+        run: |
+          requirements_hash="$(sha256sum crates/gwt-core/runtime/project_index_requirements.txt | cut -d ' ' -f1 | cut -c1-16)"
+          venv="$HOME/.gwt/runtime/venvs/chroma-venv-${requirements_hash}"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --upgrade pip
+          # This runner has no GPU; avoid PyPI torch's unused CUDA dependencies.
+          "$venv/bin/python" -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          "$venv/bin/python" -m pip install --no-cache-dir -r crates/gwt-core/runtime/project_index_requirements.txt
+          "$venv/bin/python" -m pip check
+        timeout-minutes: 15
+      - name: Build the real-model runtime harness
+        run: cargo test -p gwt --test runtime_tests --no-run
+        timeout-minutes: 40
+      - name: Gate the search route budget with real E5
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_e5_search_route_stays_within_its_budget -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 15
+
   # Issue #5599: compare schedules once on develop, outside the PR critical
   # path. Correctness remains covered by Test; preserve the paired raw evidence.
   # Both schedules use the same complete gwt-lib selection (#4822); this is
@@ -268,6 +327,10 @@ jobs:
         continue-on-error: true
       - name: Check paired evidence comparison
         run: python -m unittest discover -s scripts -p test_ci_verify_timings.py
+      # Keep cold compilation outside the budget for the two complete schedules.
+      - name: Build the paired measurement suite
+        run: cargo test -p gwt --lib --all-features --no-run
+        timeout-minutes: 45
       - name: Measure serial and grouped derived gwt-lib schedules
         run: python scripts/ci_verify_timings.py --output target/verify-timings
         timeout-minutes: 90
@@ -288,7 +351,7 @@ jobs:
   report-nightly-failure:
     name: Report nightly failure
     runs-on: ubuntu-latest
-    needs: [test-windows-default-parallel, test-windows-startup-tray, test-windows-index-e2e, test-windows-verify-timings]
+    needs: [test-windows-default-parallel, test-windows-startup-tray, test-windows-index-e2e, test-search-route-budget, test-windows-verify-timings]
     if: failure()
     steps:
       - name: File or update the nightly failure Issue
@@ -313,5 +376,5 @@ jobs:
               --body "The nightly Windows verification failed again: $RUN_URL"
           else
             gh issue create --repo "$REPO" --title "$TITLE" --assignee akiojin \
-              --body "$(printf 'A nightly Windows determinism, native tray, real-model index measurement, or paired schedule measurement job failed.\n\nRun: %s\n\nThese jobs run outside pull-request CI (Issues #4134, #4821, #5437, and #5599); this Issue is their notification target.\n' "$RUN_URL")"
+              --body "$(printf 'A nightly Windows determinism, native tray, real-model index measurement, search route budget, or paired schedule measurement job failed.\n\nRun: %s\n\nThese jobs run outside pull-request CI (Issues #4134, #4821, #5437, #5599, and #3820); this Issue is their notification target.\n' "$RUN_URL")"
           fi

@@ -1,6 +1,6 @@
 //! `build.*` JSON lifecycle operations.
 //!
-//! Exit CLI for the `gwt-build-spec` skill (SPEC-1935 FR-014r). Writes
+//! Exit CLI for the `gwt-execute` skill (SPEC-1935 FR-014r). Writes
 //! `.gwt/skill-state/build-spec.json` via [`gwt_core::skill_state`].
 
 use gwt_github::SpecOpsError;
@@ -9,7 +9,7 @@ use super::skill_state_runtime;
 use crate::cli::{CliEnv, SkillStateAction};
 
 pub const SKILL_NAME: &str = "build-spec";
-pub const SKILL_DISPLAY: &str = "gwt-build-spec";
+pub const SKILL_DISPLAY: &str = "gwt-execute";
 pub const VERB: &str = "build";
 
 pub(super) fn run<E: CliEnv>(
@@ -61,12 +61,35 @@ fn run_action<E: CliEnv>(
             start_evidence,
         );
     }
+    if matches!(
+        &action,
+        SkillStateAction::Complete { .. } | SkillStateAction::Abort { .. }
+    ) {
+        if let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) {
+            let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
+            if gwt_agent::Session::load(&path)
+                .ok()
+                .is_some_and(|session| session.execution_binding.is_some())
+            {
+                if let Err(error) = crate::agent_project_state::validate_primary_provider_session(
+                    &session_id,
+                    super::workspace::native_primary_provider_session_id().as_deref(),
+                ) {
+                    out.push_str(
+                        &serde_json::to_string(&error).expect("serializable workspace error"),
+                    );
+                    out.push('\n');
+                    return Ok(1);
+                }
+            }
+        }
+    }
     let mut completion_verification_hash = None;
     let mut completion_session_id = None;
     if let SkillStateAction::Complete { spec, .. } | SkillStateAction::Abort { spec, .. } = &action
     {
         let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
         let build_state = gwt_core::skill_state::load(&worktree, SKILL_NAME);
         if let Err(error) = &build_state {
             // An exact Completed execution can confirm its delivery through
@@ -147,7 +170,7 @@ fn run_action<E: CliEnv>(
             .as_ref()
             .is_some_and(|record| !record.quarantined_failures.is_empty())
         {
-            let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -268,7 +291,7 @@ fn run_action<E: CliEnv>(
 /// `build.phase` uses the same ownership judgment as `build.start`: a live
 /// foreign holder is refused, and a gone holder's lifecycle is inherited.
 fn admit_build_phase<E: CliEnv>(env: &E, spec: u64, out: &mut String) -> Option<i32> {
-    let current_session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+    let current_session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
     let current_session_id = current_session_id.trim();
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
     let state = gwt_core::skill_state::load(&worktree, SKILL_NAME).ok()??;
@@ -355,7 +378,7 @@ fn managed_build_start_preflight<E: CliEnv>(
     out: &mut String,
     start_evidence: &mut Option<gwt_core::skill_state::SkillStartEvidence>,
 ) -> bool {
-    let current_session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let current_session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .unwrap_or_default()
         .trim()
         .to_string();
@@ -528,6 +551,8 @@ fn push_start_preflight_refusal(
 
 fn workspace_error_code(code: crate::AgentWorkspaceUpdateErrorCode) -> &'static str {
     match code {
+        crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired => "primary_actor_required",
+        crate::AgentWorkspaceUpdateErrorCode::TerminalWork => "terminal_work",
         crate::AgentWorkspaceUpdateErrorCode::InvalidRequest => "invalid_request",
         crate::AgentWorkspaceUpdateErrorCode::RelaunchRequired => "relaunch_required",
         crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch => {
@@ -545,6 +570,8 @@ fn workspace_error_code(code: crate::AgentWorkspaceUpdateErrorCode) -> &'static 
 
 fn recovery_operation(code: crate::AgentWorkspaceUpdateErrorCode) -> &'static str {
     match code {
+        crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired
+        | crate::AgentWorkspaceUpdateErrorCode::TerminalWork => "execution.status",
         crate::AgentWorkspaceUpdateErrorCode::WorkspaceEnsureRequired => "workspace.ensure",
         crate::AgentWorkspaceUpdateErrorCode::RelaunchRequired
         | crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch => "execution.status",
@@ -558,6 +585,8 @@ fn recovery_operation(code: crate::AgentWorkspaceUpdateErrorCode) -> &'static st
 
 fn preflight_rejection_reason(code: crate::AgentWorkspaceUpdateErrorCode) -> &'static str {
     match code {
+        crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired => "terminal Work mutation requires the primary agent",
+        crate::AgentWorkspaceUpdateErrorCode::TerminalWork => "assigned Work is terminal; inspect execution.status",
         crate::AgentWorkspaceUpdateErrorCode::WorkspaceEnsureRequired => {
             "Session-bound Work is not materialized"
         }
@@ -584,9 +613,9 @@ fn preflight_rejection_reason(code: crate::AgentWorkspaceUpdateErrorCode) -> &'s
 }
 
 fn managed_build_environment_present() -> bool {
-    std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
-        || std::env::var_os(gwt_agent::GWT_HOOK_FORWARD_URL_ENV).is_some()
-        || std::env::var_os(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).is_some()
+    gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
+        || gwt_core::env::var_os(gwt_agent::GWT_HOOK_FORWARD_URL_ENV).is_some()
+        || gwt_core::env::var_os(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).is_some()
 }
 
 fn managed_build_context_present<E: CliEnv>(env: &E) -> bool {
@@ -617,7 +646,7 @@ fn run_after_quarantine_precheck<E: CliEnv>(
             Ok(Some(code)) => return Ok(code),
             Ok(None) => {}
             Err(error) => {
-                let session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+                let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
                 let error = crate::cli::execution_state::terminal_recovery_refusal(
                     env.repo_path(),
                     session.trim(),
@@ -680,7 +709,7 @@ fn run_after_quarantine_precheck<E: CliEnv>(
             })));
         }
         if let Some(spec) = completed_spec {
-            if let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            if let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -757,7 +786,7 @@ fn abort_done_build<E: CliEnv>(
     let SkillStateAction::Abort { spec, reason } = action else {
         return Ok(None);
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
     let session_id = session_id.trim();
     let Some(state) = gwt_core::skill_state::load(env.repo_path(), SKILL_NAME)
         .map_err(|error| error.to_string())?
@@ -892,7 +921,7 @@ fn abort_abandoned_build<E: CliEnv>(
     let SkillStateAction::Abort { spec, .. } = action else {
         return Ok(None);
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
     let Some(state) = gwt_core::skill_state::load(env.repo_path(), SKILL_NAME)
         .map_err(|error| error.to_string())?
     else {
@@ -1119,7 +1148,7 @@ fn missing_build_work_recovery_identity<E: CliEnv>(
     let SkillStateAction::Abort { spec, .. } = action else {
         return None;
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let session_id = session_id.trim();
     if session_id.is_empty() {
         return None;
@@ -1171,7 +1200,7 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
     if !state.active {
         return Ok(());
     }
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .unwrap_or_default()
         .trim()
         .to_string();
@@ -1245,18 +1274,23 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
         let request = crate::AgentWorkTerminalizationRequest {
             schema_version: crate::AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
             claimed_session_id: session_id.clone(),
+            primary_provider_session_id: super::workspace::native_primary_provider_session_id(),
             observation,
             terminal_kind: match close_kind {
                 WorkTerminalKind::Done => crate::AgentWorkTerminalKind::Done,
                 WorkTerminalKind::Discarded => crate::AgentWorkTerminalKind::Discarded,
             },
         };
-        if matches!(close_kind, WorkTerminalKind::Done)
-            && compatibility_authority.is_confirmation_only()
-        {
+        let blocked_build_abort = compatibility_authority
+            .requires_blocked_build_abort_bridge()
+            .map_err(|error| terminal_refusal(error.to_string()))?;
+        if compatibility_authority.is_confirmation_only() && !blocked_build_abort {
             // Issue #5070 / SPEC #3590: an exact canonical Done Work needs
             // only read-only confirmation under the current identity lease.
             // Sending another terminal mutation can strand delivered work.
+            // Issue #7630 AC-3: the same holds for an already Discarded Work:
+            // the Host has nothing left to change, so its binding check must
+            // not decide whether build.abort can finish.
             let confirmation = if let Some(held_trusted_dir) = held_trusted_dir {
                 crate::agent_project_state::confirm_bound_terminal_compatibility_authority_held_global_lease(
                     &compatibility_authority,
@@ -1269,11 +1303,14 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
                     request,
                 )
             };
-            return confirmation.map_err(|error| terminal_refusal(error.to_string()));
+            return confirmation.map_err(|error| {
+                if error.is_workspace_operation_in_flight() {
+                    error.to_string()
+                } else {
+                    terminal_refusal(error.to_string())
+                }
+            });
         }
-        let blocked_build_abort = compatibility_authority
-            .requires_blocked_build_abort_bridge()
-            .map_err(|error| terminal_refusal(error.to_string()))?;
         let receipt = if blocked_build_abort {
             let reason = abort_reason
                 .filter(|reason| !reason.trim().is_empty())
@@ -1286,6 +1323,7 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
                 &crate::AgentBuildAbortTerminalizationRequest {
                     schema_version: crate::AGENT_BUILD_ABORT_TERMINALIZATION_SCHEMA_VERSION,
                     claimed_session_id: request.claimed_session_id.clone(),
+                    primary_provider_session_id: request.primary_provider_session_id.clone(),
                     owner_number: spec,
                     reason: reason.to_string(),
                     observation: request.observation.clone(),
@@ -1356,46 +1394,72 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
                     request,
                 )
             }
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
             crate::AgentWorkTerminalizationOutcome::AmbiguousTerminal => {
                 map_agent_terminal_outcome(receipt.outcome, close_kind)
             }
         };
     }
-    if std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
+    if gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
         return Err(
             "managed build terminalization is missing its Host bridge capability; relaunch the Session"
                 .to_string(),
         );
     }
 
-    let (project_state_root, work_event_root) =
+    let (project_state_root, _work_event_root) =
         crate::agent_project_state::agent_session_roots_or_fallback(repo, &session_id)
             .map_err(|error| error.to_string())?;
     let legacy_work_id = format!("work-session-{session_id}");
 
-    let now = chrono::Utc::now();
-    let outcome = match close_kind {
-        WorkTerminalKind::Done => {
-            gwt_core::workspace_projection::emit_workspace_done_event_for_session_outcome(
-                &project_state_root,
-                &work_event_root,
-                &session_id,
-                &legacy_work_id,
-                now,
-            )
-        }
-        WorkTerminalKind::Discarded => {
-            gwt_core::workspace_projection::emit_workspace_discard_event_for_session_outcome(
-                &project_state_root,
-                &work_event_root,
-                &session_id,
-                &legacy_work_id,
-                now,
-            )
-        }
+    let session = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+    )
+    .ok();
+    if session
+        .as_ref()
+        .is_some_and(crate::agent_project_state::primary_provider_guard_applies)
+    {
+        crate::agent_project_state::validate_primary_provider_session(
+            &session_id,
+            super::workspace::native_primary_provider_session_id().as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
     }
-    .map_err(|error| error.to_string())?;
+    let outcome =
+        gwt_core::workspace_projection::emit_workspace_terminal_event_for_session_with_provenance(
+            &project_state_root,
+            &session_id,
+            &legacy_work_id,
+            match close_kind {
+                WorkTerminalKind::Done => gwt_core::workspace_projection::WorkCloseKind::Done,
+                WorkTerminalKind::Discarded => {
+                    gwt_core::workspace_projection::WorkCloseKind::Discarded
+                }
+            },
+            gwt_core::timestamp::UtcTimestamp::now(),
+            gwt_core::workspace_projection::WorkTerminalProvenance {
+                source_operation: match close_kind {
+                    WorkTerminalKind::Done => "build.complete",
+                    WorkTerminalKind::Discarded => "build.abort",
+                }
+                .to_string(),
+                authority_class: if session
+                    .as_ref()
+                    .is_some_and(crate::agent_project_state::primary_provider_guard_applies)
+                {
+                    gwt_core::workspace_projection::WorkAuthorityClass::PrimaryAgent
+                } else {
+                    gwt_core::workspace_projection::WorkAuthorityClass::TrustedHost
+                },
+                execution_generation: session
+                    .as_ref()
+                    .and_then(|session| session.execution_binding.as_ref())
+                    .map(|binding| binding.identity.generation_id.clone()),
+            },
+        )
+        .map_err(|error| error.to_string())?;
     match outcome {
         gwt_core::workspace_projection::WorkspaceTerminalEventOutcome::Emitted
         | gwt_core::workspace_projection::WorkspaceTerminalEventOutcome::AlreadyMatching
@@ -1472,13 +1536,14 @@ mod tests {
         routing::post,
         Json, Router,
     };
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
 
     use super::*;
 
     struct TerminalBridgeServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
         abort_rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
@@ -1560,9 +1625,10 @@ mod tests {
         }
 
         fn receive(&self) {
-            self.request_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("raw build abort bridge request");
+            gwt_core::test_support::recv_event(
+                &self.request_rx,
+                "the raw build abort bridge request",
+            );
         }
     }
 
@@ -1613,7 +1679,15 @@ mod tests {
             before_response: impl Fn() + Send + Sync + 'static,
             redirect_location: Option<String>,
         ) -> Self {
-            let runtime = Runtime::new().expect("terminal bridge runtime");
+            // The server answers away from the test thread, where a
+            // thread-local pin would not apply: its threads take the caller's
+            // environment pins (SPEC #4072).
+            let fixture_env = gwt_core::env::overrides();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .on_thread_start(move || std::mem::forget(fixture_env.install()))
+                .build()
+                .expect("terminal bridge runtime");
             let listener = runtime
                 .block_on(TcpListener::bind(("127.0.0.1", 0)))
                 .expect("terminal bridge listener");
@@ -1729,7 +1803,7 @@ mod tests {
                     .expect("terminal bridge server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 rx,
                 abort_rx,
@@ -1739,15 +1813,11 @@ mod tests {
         }
 
         fn receive(&self) -> (HeaderMap, serde_json::Value) {
-            self.rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("terminal bridge request")
+            gwt_core::test_support::recv_event(&self.rx, "the terminal bridge request")
         }
 
         fn receive_abort(&self) -> (HeaderMap, serde_json::Value) {
-            self.abort_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("build abort bridge request")
+            gwt_core::test_support::recv_event(&self.abort_rx, "the build abort bridge request")
         }
 
         fn assert_no_request(&self) {
@@ -1777,8 +1847,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -1808,28 +1876,29 @@ mod tests {
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3327),
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: None,
                 session_id: "terminal-bridge-session".to_string(),
             },
         )
         .expect("save active build state");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "terminal-bridge-session");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "terminal-bridge-session");
         let _forward_url = forward_url.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, value),
         );
         let _forward_token = forward_token.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, value),
         );
         let _runtime = if managed {
-            ScopedEnvVar::set(
+            ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 fixture.repo.join("managed-runtime.json"),
             )
         } else {
-            ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         };
         let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
         let mut output = String::new();
@@ -1919,7 +1988,7 @@ mod tests {
                 .expect("save bound Session fixture");
 
             let work_id = "work-terminal-bridge-canonical".to_string();
-            let now = chrono::Utc::now();
+            let now = gwt_core::timestamp::UtcTimestamp::now();
             let mut current =
                 gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&git.repo);
             current
@@ -2017,16 +2086,21 @@ mod tests {
         }
 
         fn terminalize_canonical_done(&self) {
+            self.terminalize_canonical(crate::AgentWorkTerminalKind::Done);
+        }
+
+        fn terminalize_canonical(&self, terminal_kind: crate::AgentWorkTerminalKind) {
             let receipt = crate::apply_bound_authenticated_work_terminalization(
                 &self.git.repo,
                 &self.session.id,
                 &self.binding,
                 crate::AgentWorkTerminalizationRequest {
+                    primary_provider_session_id: self.session.agent_session_id.clone(),
                     schema_version: crate::AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                     claimed_session_id: self.session.id.clone(),
                     observation: crate::observe_agent_runtime(&self.git.repo)
                         .expect("observe fixture runtime"),
-                    terminal_kind: crate::AgentWorkTerminalKind::Done,
+                    terminal_kind,
                 },
             )
             .expect("terminalize canonical fixture");
@@ -2155,7 +2229,7 @@ mod tests {
                 .expect("save split-root Session");
 
             let work_id = "work-terminal-split-root-canonical".to_string();
-            let now = chrono::Utc::now();
+            let now = gwt_core::timestamp::UtcTimestamp::now();
             let mut current =
                 gwt_core::workspace_projection::WorkspaceProjection::default_for_project(
                     &project_state_root,
@@ -2221,7 +2295,7 @@ mod tests {
             let mut discard = gwt_core::workspace_projection::WorkEvent::new(
                 gwt_core::workspace_projection::WorkEventKind::Discard,
                 &work_id,
-                now + chrono::Duration::seconds(1),
+                now + time::Duration::seconds(1),
             );
             discard.agent_session_id = Some(session.id.clone());
             legacy.apply_event(discard.clone());
@@ -2285,6 +2359,7 @@ mod tests {
                 &self.session.id,
                 &self.binding,
                 crate::AgentWorkTerminalizationRequest {
+                    primary_provider_session_id: None,
                     schema_version: crate::AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                     claimed_session_id: self.session.id.clone(),
                     observation: crate::observe_agent_runtime(&self.worktree)
@@ -2301,7 +2376,10 @@ mod tests {
     }
 
     fn run_terminal_fixture_git(args: &[&str], cwd: &Path) {
-        let output = gwt_core::process::run_git_logged(args, Some(cwd)).expect("run fixture git");
+        let output = gwt_core::test_support::fixture_git_command(cwd)
+            .args(args)
+            .output()
+            .expect("run fixture git");
         assert!(
             output.status.success(),
             "git {args:?} failed: {}",
@@ -2332,11 +2410,11 @@ mod tests {
         forward_url: &str,
         operation: impl FnOnce(&crate::cli::TestEnv) -> T,
     ) -> T {
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-        let _forward_url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, forward_url);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _forward_url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, forward_url);
         let _forward_token =
-            ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
-        let _runtime = ScopedEnvVar::set(
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             repo.join("managed-runtime.json"),
         );
@@ -2351,8 +2429,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         gwt_core::skill_state::save(
             &fixture.repo,
@@ -2361,20 +2438,20 @@ mod tests {
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3327),
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: None,
                 session_id: "unsettled-bookkeeping-session".to_string(),
             },
         )
         .expect("save active build state");
         fixture.append_event("terminal-update-awaiting-delivery");
-        let _session = ScopedEnvVar::set(
+        let _session = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "unsettled-bookkeeping-session",
         );
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
         let mut output = String::new();
         let code = run(
@@ -2397,7 +2474,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
         crate::cli::verification_record::save_plan(
@@ -2414,7 +2491,7 @@ mod tests {
                     surfaces: Vec::new(),
                     generated_outputs: Vec::new(),
                     quarantines: Vec::new(),
-                    created_at: chrono::Utc::now(),
+                    created_at: gwt_core::timestamp::UtcTimestamp::now(),
                     content_hash: String::new(),
                 },
             ),
@@ -2469,13 +2546,12 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session_id = "session-typed-build";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let repo = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
         crate::cli::execution_state::materialize_at_launch(
@@ -2518,7 +2594,7 @@ mod tests {
                             pr_number: 3854,
                         },
                     ],
-                    created_at: chrono::Utc::now(),
+                    created_at: gwt_core::timestamp::UtcTimestamp::now(),
                     content_hash: String::new(),
                 },
             ),
@@ -2576,8 +2652,8 @@ format_version: Some(1),
                     },
                 ],
                 adjudications: Vec::new(),
-                started_at: Some(chrono::Utc::now()),
-                created_at: chrono::Utc::now(),
+                started_at: Some(gwt_core::timestamp::UtcTimestamp::now()),
+                created_at: gwt_core::timestamp::UtcTimestamp::now(),
                 plan_covered: true,
                 planned_missing: Vec::new(),
                 skipped_after_failure: Vec::new(),
@@ -2636,7 +2712,7 @@ format_version: Some(1),
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3248),
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: None,
                 session_id: session_id.to_string(),
             },
@@ -2732,8 +2808,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let start = fixture.canonical_work().events[0].clone();
         let start_path =
@@ -2755,7 +2830,7 @@ format_version: Some(1),
         let mut old_pr = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Pr,
             &fixture.work_id,
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         old_pr.agent_session_id = Some(fixture.session.id.clone());
         old_pr.execution_container = Some(
@@ -2902,14 +2977,13 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let mut final_event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Done,
             &fixture.work_id,
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         final_event.status_category =
             Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Done);
@@ -3008,8 +3082,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = SplitRootTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let canonical_path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(
@@ -3093,8 +3166,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let git = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         let branch =
@@ -3122,7 +3194,7 @@ format_version: Some(1),
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3431),
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: None,
                 session_id: session.id.clone(),
             },
@@ -3155,8 +3227,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         assert!(!fixture.canonical_work().is_terminal());
         let server = TerminalBridgeServer::start(
@@ -3243,14 +3314,61 @@ format_version: Some(1),
         server.assert_no_abort_request();
     }
 
+    /// Issue #7630 AC-3: a build left active after its canonical Work was
+    /// already Discarded (for example by Close Work) must finish `build.abort`
+    /// with a read-only confirmation. Re-sending the terminal to the Host made
+    /// the abort depend on a Host binding check that has nothing left to
+    /// change, so a Host refusal stranded the build state.
+    #[test]
+    fn managed_build_abort_confirms_already_discarded_work_without_host_request() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("trusted store home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let fixture = BoundTerminalFixture::new();
+        fixture.terminalize_canonical(crate::AgentWorkTerminalKind::Discarded);
+        assert!(fixture.canonical_work().discarded);
+        let works_path =
+            gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
+        let works_before = std::fs::read(&works_path).expect("discarded Work history");
+        // The Host refuses the binding check; nothing may depend on it.
+        let server = TerminalBridgeServer::start(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({"error": "execution binding verification failed"}),
+        );
+
+        let (code, output) = with_terminal_bridge_env(&fixture, &server, |_| {
+            let mut env = crate::cli::TestEnv::new(fixture.git.repo.clone());
+            crate::cli::run_collect(
+                &mut env,
+                crate::cli::CliCommand::Build(SkillStateAction::Abort {
+                    spec: 3327,
+                    reason: Some("Work was discarded from Close Work".to_string()),
+                }),
+            )
+            .expect("run build.abort on Discarded Work")
+        });
+
+        assert_eq!(code, 0, "{output}");
+        assert!(
+            !gwt_core::skill_state::load(&fixture.git.repo, SKILL_NAME)
+                .unwrap()
+                .unwrap()
+                .active
+        );
+        assert_eq!(std::fs::read(&works_path).unwrap(), works_before);
+        server.assert_no_request();
+        server.assert_no_abort_request();
+    }
+
     #[test]
     fn blocked_execution_allows_build_abort_but_rejects_build_complete() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let abort_fixture = BoundTerminalFixture::new();
         let mut projection =
@@ -3264,7 +3382,7 @@ format_version: Some(1),
             &projection,
         )
         .expect("open abort fixture identity gate");
-        let _session = ScopedEnvVar::set(
+        let _session = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             abort_fixture.session.id.clone(),
         );
@@ -3431,8 +3549,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let work_before =
@@ -3479,12 +3596,11 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
-        let at = chrono::Utc::now();
+        let at = gwt_core::timestamp::UtcTimestamp::now();
         for index in 1..=99 {
             let mut works =
                 gwt_core::workspace_projection::load_workspace_work_items_from_path(&works_path)
@@ -3493,7 +3609,7 @@ format_version: Some(1),
             works.apply_event(gwt_core::workspace_projection::WorkEvent::new(
                 gwt_core::workspace_projection::WorkEventKind::Update,
                 &fixture.work_id,
-                at + chrono::Duration::seconds(index),
+                at + time::Duration::seconds(index),
             ));
             gwt_core::workspace_projection::save_workspace_work_items_projection_to_path(
                 &works_path,
@@ -3501,6 +3617,30 @@ format_version: Some(1),
             )
             .unwrap();
         }
+        // Preserve the older compactor's missing inline Done with valid proof.
+        let mut legacy =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works_path)
+                .unwrap()
+                .unwrap();
+        legacy
+            .work_items
+            .iter_mut()
+            .find(|work| work.id == fixture.work_id)
+            .unwrap()
+            .events
+            .retain(|event| event.kind != gwt_core::workspace_projection::WorkEventKind::Done);
+        let legacy = serde_json::to_string_pretty(&legacy).unwrap();
+        let proof_path = works_path.with_extension("close-proofs.json");
+        let mut proofs: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&proof_path).unwrap()).unwrap();
+        proofs["snapshots"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["projection_hash"] =
+            gwt_core::work_events_intake::content_fingerprint(&legacy).into();
+        std::fs::write(&works_path, legacy).unwrap();
+        std::fs::write(&proof_path, serde_json::to_vec(&proofs).unwrap()).unwrap();
         assert!(fixture
             .canonical_work()
             .events
@@ -3600,8 +3740,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let diagnosis =
             crate::cli::execution_state::diagnose(&fixture.git.repo, Some(&fixture.session.id));
@@ -3638,8 +3777,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for invalid in [
             "completed_done",
             "blank_reason",
@@ -3715,7 +3853,7 @@ format_version: Some(1),
                 let event = gwt_core::workspace_projection::WorkEvent::new(
                     gwt_core::workspace_projection::WorkEventKind::Discard,
                     &fixture.work_id,
-                    chrono::Utc::now(),
+                    gwt_core::timestamp::UtcTimestamp::now(),
                 );
                 let mut file = std::fs::OpenOptions::new()
                     .append(true)
@@ -3789,8 +3927,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for mutation in ["skill", "capability", "runtime"] {
             let fixture = BoundTerminalFixture::blocked_with_done_work();
             let repo = fixture.git.repo.clone();
@@ -3856,8 +3993,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let authority = crate::agent_project_state::snapshot_done_build_abort_authority(
             &fixture.git.repo,
@@ -3906,8 +4042,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let skill_path = gwt_core::skill_state::state_path(&fixture.git.repo, SKILL_NAME);
         let permissions = std::fs::metadata(&skill_path).unwrap().permissions();
@@ -3956,8 +4091,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
 
@@ -3969,11 +4103,12 @@ format_version: Some(1),
             .port();
         drop(unavailable);
         let unavailable_url = format!("http://127.0.0.1:{port}/internal/hook-live");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &fixture.session.id);
-        let _forward_url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &unavailable_url);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &fixture.session.id);
+        let _forward_url =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &unavailable_url);
         let _forward_token =
-            ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
-        let _runtime = ScopedEnvVar::set(
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             fixture.git.repo.join("managed-runtime.json"),
         );
@@ -4008,8 +4143,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let server = TerminalBridgeServer::start(StatusCode::NOT_FOUND, serde_json::Value::Null);
@@ -4043,8 +4177,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let limit = 64 * 1024;
 
         for (label, declared_content_length, body) in [
@@ -4098,8 +4231,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for status in [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED] {
             let fixture = BoundTerminalFixture::new();
             fixture.settle_execution_blocked();
@@ -4141,8 +4273,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, status, body) in [
             (
@@ -4236,8 +4367,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let server = TerminalBridgeServer::start_redirect();
@@ -4271,8 +4401,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for outcome in [
             crate::AgentWorkTerminalizationOutcome::AlreadyMatching,
@@ -4308,13 +4437,145 @@ format_version: Some(1),
     }
 
     #[test]
+    fn managed_build_completes_after_explicit_repair_of_unprojected_done() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("trusted store home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut fixture = BoundTerminalFixture::new();
+        let primary = "private-unprojected-producer-primary";
+        fixture.session.agent_session_id = Some(primary.into());
+        fixture
+            .session
+            .save(&gwt_core::paths::gwt_sessions_dir())
+            .unwrap();
+        let _native = ScopedEnvOverride::set("CODEX_THREAD_ID", primary);
+        let start = fixture.canonical_work().events[0].clone();
+        let legacy = gwt_core::paths::gwt_repo_local_work_events_path(&fixture.git.repo);
+        // Complete replay must see real accepted history in both the worktree
+        // and its fetched ref, not the generic fixture's sentinel legacy row.
+        std::fs::write(&legacy, serde_json::to_string(&start).unwrap() + "\n").unwrap();
+        fixture.git.stage_events();
+        fixture
+            .git
+            .commit("chore(work): seed complete producer Work history");
+        fixture.git.push();
+        let current_path =
+            gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&fixture.git.repo);
+        let works_path =
+            gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
+        let proof_path = works_path.with_extension("close-proofs.json");
+        let current_before = std::fs::read(&current_path).unwrap();
+        let works_before = std::fs::read(&works_path).unwrap();
+        let proof_before = std::fs::read(&proof_path).unwrap();
+        fixture.terminalize_canonical_done();
+        let closes_path =
+            gwt_core::paths::gwt_workspace_work_events_closed_path_for_repo_path(&fixture.git.repo);
+        let closes_before = std::fs::read(&closes_path).unwrap();
+        // Reproduce interruption after the real authenticated close was made
+        // durable but before its derived Current/Works/proof publication.
+        std::fs::write(&current_path, &current_before).unwrap();
+        std::fs::write(&works_path, &works_before).unwrap();
+        std::fs::write(&proof_path, &proof_before).unwrap();
+        assert!(fixture.canonical_work().is_incomplete());
+        let execution_path = crate::cli::execution_state::state_path(&fixture.git.repo);
+        let execution_before = std::fs::read(&execution_path).unwrap();
+        let session_path =
+            gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", fixture.session.id));
+        let session_before = std::fs::read(&session_path).unwrap();
+        let sources_before = std::fs::read(&legacy).unwrap();
+        let server = TerminalBridgeServer::start(
+            StatusCode::OK,
+            terminal_receipt(crate::AgentWorkTerminalizationOutcome::Emitted),
+        );
+        with_terminal_bridge_env(&fixture, &server, |env| {
+            let action = SkillStateAction::Complete {
+                spec: 3327,
+                pr: None,
+            };
+            record_current_work_terminal_before_finalize(env, &action)
+                .expect_err("post-Emitted confirmation stays read-only until explicit repair");
+            server.receive();
+            assert_eq!(std::fs::read(&works_path).unwrap(), works_before);
+            assert_eq!(std::fs::read(&closes_path).unwrap(), closes_before);
+            assert!(
+                crate::agent_project_state::close_proof_repair_needed_for_session(
+                    &fixture.git.repo,
+                    &fixture.session.id,
+                    Some(primary),
+                )
+                .expect("the current producer must discover recovery for its unprojected Done")
+            );
+            let diagnosis =
+                crate::cli::execution_state::diagnose(&fixture.git.repo, Some(&fixture.session.id));
+            assert!(diagnosis
+                .recovery_probes
+                .iter()
+                .any(|probe| probe.operation == "workspace.repair_close_proof"
+                    && probe.state == crate::cli::governance::RecoveryProbeState::Available));
+            let receipt =
+                crate::agent_project_state::apply_authenticated_workspace_close_proof_repair(
+                    &fixture.git.repo,
+                    &fixture.session.id,
+                    crate::AgentWorkspaceCloseProofRepairRequest {
+                        schema_version: crate::AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION,
+                        claimed_session_id: fixture.session.id.clone(),
+                        primary_provider_session_id: Some(primary.into()),
+                        observation: crate::observe_agent_runtime(&fixture.git.repo).unwrap(),
+                        reason: "restore the producer's accepted durable Done".into(),
+                    },
+                )
+                .expect("complete canonical replay restores the real unprojected Done");
+            assert!(!receipt.already_applied);
+            let repaired = fixture.canonical_work();
+            assert!(repaired.is_terminal());
+            assert!(!repaired.discarded);
+            let repaired_bytes = std::fs::read(&works_path).unwrap();
+            record_current_work_terminal_before_finalize(env, &action)
+                .expect("the normal producer completion guard converges after explicit repair");
+            assert_eq!(std::fs::read(&works_path).unwrap(), repaired_bytes);
+        });
+        server.assert_no_request();
+        assert_eq!(std::fs::read(&current_path).unwrap(), current_before);
+        assert_eq!(std::fs::read(&closes_path).unwrap(), closes_before);
+        assert_eq!(std::fs::read(&legacy).unwrap(), sources_before);
+        assert_eq!(std::fs::read(&execution_path).unwrap(), execution_before);
+        assert_eq!(std::fs::read(&session_path).unwrap(), session_before);
+        with_terminal_bridge_env(&fixture, &server, |_| {
+            let mut env = crate::cli::TestEnv::new(fixture.git.repo.clone());
+            let mut output = String::new();
+            assert_eq!(
+                run(
+                    &mut env,
+                    SkillStateAction::Complete {
+                        spec: 3327,
+                        pr: None
+                    },
+                    &mut output
+                )
+                .unwrap(),
+                0,
+                "{output}"
+            );
+            assert!(
+                !gwt_core::skill_state::load(&fixture.git.repo, SKILL_NAME)
+                    .unwrap()
+                    .unwrap()
+                    .active
+            );
+        });
+        server.assert_no_request();
+        assert_eq!(std::fs::read(&closes_path).unwrap(), closes_before);
+    }
+
+    #[test]
     fn managed_build_rejects_host_emitted_without_exact_canonical_readback() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
@@ -4323,7 +4584,7 @@ format_version: Some(1),
         let mut unprojected = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Done,
             &fixture.work_id,
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         unprojected.status_category =
             Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Done);
@@ -4398,8 +4659,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for ambiguous in [false, true] {
             let fixture = BoundTerminalFixture::new();
@@ -4456,13 +4716,72 @@ format_version: Some(1),
     }
 
     #[test]
+    fn managed_build_complete_waits_for_in_flight_workspace_operation() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("trusted store home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let fixture = BoundTerminalFixture::new();
+        fixture.terminalize_canonical_done();
+        let server = TerminalBridgeServer::start(
+            StatusCode::OK,
+            terminal_receipt(crate::AgentWorkTerminalizationOutcome::AlreadyMatching),
+        );
+
+        let repo = &fixture.git.repo;
+        let current = gwt_core::paths::gwt_workspace_projection_path_for_repo_path(repo);
+        let works = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(repo);
+        let events = gwt_core::paths::gwt_workspace_work_events_closed_path_for_repo_path(repo);
+        let (prepared_tx, prepared_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let action = SkillStateAction::Complete {
+            spec: 3327,
+            pr: None,
+        };
+        with_terminal_bridge_env(&fixture, &server, |env| {
+            let fixture_env = gwt_core::env::overrides();
+            let result = std::thread::scope(|scope| {
+                let finalizer = scope.spawn(move || {
+                    let _env = fixture_env.install();
+                    gwt_core::workspace_projection::transact_workspace_state_at_with_commit(
+                        &current,
+                        &works,
+                        &events,
+                        repo,
+                        "competing-workspace-operation",
+                        |_, _, _| Ok(((), Vec::new())),
+                        || {
+                            prepared_tx.send(()).expect("signal prepared transaction");
+                            let _ = release_rx.recv();
+                            Ok(())
+                        },
+                    )
+                });
+                prepared_rx.recv().expect("observe prepared transaction");
+                let result = record_current_work_terminal_before_finalize(env, &action);
+                drop(release_tx);
+                finalizer.join().expect("join finalizer").expect("finalize");
+                result
+            });
+            let error = result.expect_err("confirmation must wait for the finalizer");
+            assert!(error.contains("wait for its finalizer"), "{error}");
+            assert!(!error.contains("workspace.ensure"), "{error}");
+            assert!(!error.contains("execution.status"), "{error}");
+            assert_build_still_active(&fixture.git);
+            record_current_work_terminal_before_finalize(env, &action)
+                .expect("the same completion confirmation succeeds after the finalizer");
+        });
+        server.assert_no_request();
+    }
+
+    #[test]
     fn managed_build_rejects_binding_rotation_between_bridge_and_exact_commit() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
@@ -4504,8 +4823,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let initial_event_count = fixture.canonical_work().events.len();
         let repo = fixture.git.repo.clone();
@@ -4520,6 +4838,7 @@ format_version: Some(1),
                     &session_id,
                     &binding,
                     crate::AgentWorkTerminalizationRequest {
+                        primary_provider_session_id: None,
                         schema_version: crate::AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                         claimed_session_id: session_id.clone(),
                         observation: crate::observe_agent_runtime(&repo)
@@ -4562,8 +4881,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let old_work_before = fixture.canonical_work();
         let repo = fixture.git.repo.clone();
@@ -4612,8 +4930,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let mut current =
             gwt_core::workspace_projection::load_workspace_projection(&fixture.git.repo)
@@ -4666,8 +4983,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let mut current =
@@ -4785,8 +5101,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let mut docker = fixture.session.clone();
@@ -4841,8 +5156,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let mut docker = fixture.session.clone();
         docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
@@ -4882,8 +5196,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for managed in [false, true] {
             let server = TerminalBridgeServer::start(
@@ -4915,8 +5228,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, url, token) in [
             (
@@ -4992,11 +5304,12 @@ format_version: Some(1),
         drop(unavailable);
         let unavailable_url = format!("http://127.0.0.1:{port}/internal/hook-live");
         let fixture = BoundTerminalFixture::new();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &fixture.session.id);
-        let _forward_url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &unavailable_url);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &fixture.session.id);
+        let _forward_url =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &unavailable_url);
         let _forward_token =
-            ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
-        let _runtime = ScopedEnvVar::set(
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             fixture.git.repo.join("managed-runtime.json"),
         );
@@ -5024,6 +5337,7 @@ format_version: Some(1),
             token: "redirect-secret".to_string(),
         };
         let request = crate::AgentWorkTerminalizationRequest {
+            primary_provider_session_id: None,
             schema_version: crate::AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
             claimed_session_id: "redirect-session".to_string(),
             observation: crate::AgentRuntimeObservation {
@@ -5070,31 +5384,31 @@ format_version: Some(1),
                 start_evidence: None,
                 active: true,
                 owner_spec,
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: None,
                 session_id: state_session_id.to_string(),
             },
         )
         .expect("save active build state");
         let _session = current_session_id.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, value),
         );
         let _forward_url = forward_url.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, value),
         );
         let _forward_token = forward_token.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, value),
         );
         let _runtime = if managed {
-            ScopedEnvVar::set(
+            ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 fixture.repo.join("managed-runtime.json"),
             )
         } else {
-            ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         };
         let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
         let mut output = String::new();
@@ -5104,12 +5418,12 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_old_host_records_verified_local_probe() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let state_path = gwt_core::skill_state::state_path(&fixture.git.repo, SKILL_NAME);
         std::fs::remove_file(&state_path).unwrap();
@@ -5138,8 +5452,10 @@ format_version: Some(1),
                 }),
             );
             {
-                let _url =
-                    ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &upgraded.forward_url);
+                let _url = ScopedEnvOverride::set(
+                    gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+                    &upgraded.forward_url,
+                );
                 assert_eq!(
                     run(
                         &mut env,
@@ -5193,12 +5509,12 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_old_host_never_bypasses_invalid_work_or_other_http_errors() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for (status, invalid) in [
             (StatusCode::NOT_FOUND, "missing"),
             (StatusCode::NOT_FOUND, "terminal"),
@@ -5256,6 +5572,14 @@ format_version: Some(1),
         }
     }
 
+    /// SPEC #4740: pin for a test that asserts what the Host's probe reply
+    /// means, not how fast it arrives. The deadline only guards a wedged Host.
+    fn probe_outcome_budget() -> gwt_core::deadline_budget::ScopedDeadlineBudget {
+        gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_runtime::WORK_MATERIALIZATION_PROBE_BUDGET,
+        )
+    }
+
     fn run_start_action(
         forward_url: Option<&str>,
         forward_token: Option<&str>,
@@ -5292,7 +5616,7 @@ format_version: Some(1),
                     status: crate::cli::execution_state::ExecutionControlStatus::Active,
                     blocked_reason: None,
                     missing_verification: None,
-                    launched_at: chrono::Utc::now(),
+                    launched_at: gwt_core::timestamp::UtcTimestamp::now(),
                     settled_at: None,
                     completion_evidence: None,
                     permission_decision: None,
@@ -5303,22 +5627,23 @@ format_version: Some(1),
             )
             .expect("save active execution record");
         }
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
         let _forward_url = forward_url.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, value),
         );
         let _forward_token = forward_token.map_or_else(
-            || ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            |value| ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, value),
+            || ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+            |value| ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, value),
         );
         let _runtime = if managed {
-            ScopedEnvVar::set(
+            ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 fixture.repo.join("managed-runtime.json"),
             )
         } else {
-            ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         };
         let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
         let mut output = String::new();
@@ -5335,12 +5660,12 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_requires_materialized_work_before_creating_state() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let rejected = TerminalBridgeServer::start(
             StatusCode::CONFLICT,
@@ -5410,8 +5735,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let budget = &crate::daemon_runtime::WORK_MATERIALIZATION_PROBE_BUDGET;
         assert!(budget.default_value() > Duration::from_secs(40));
         let _budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(budget);
@@ -5442,8 +5766,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
             &crate::daemon_runtime::WORK_MATERIALIZATION_PROBE_BUDGET,
             Duration::from_millis(100),
@@ -5484,14 +5807,11 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let url = format!(
-            "http://{}/internal/hook-live",
-            listener.local_addr().unwrap()
-        );
-        drop(listener);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        // Reserve the port without listening so parallel servers cannot claim it.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}/internal/hook-live", socket.local_addr().unwrap());
         let (code, output, fixture) = run_start_action(Some(&url), Some("terminal-secret"), true);
         assert_eq!(code, 2, "{output}");
         let refusal: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
@@ -5508,8 +5828,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, url, token) in [
             (
@@ -5543,12 +5862,12 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_rejects_invalid_probe_receipts_without_creating_state() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, body) in [
             (
@@ -5595,12 +5914,12 @@ format_version: Some(1),
 
     #[test]
     fn fresh_session_start_inherits_build_of_gone_session() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let server = TerminalBridgeServer::start(
             StatusCode::OK,
             serde_json::json!({"schema_version": 1, "owner_number": 4687, "work_id": "fresh-work"}),
@@ -5667,7 +5986,7 @@ format_version: Some(1),
             session_binding_id: "build-successor-binding".into(),
             initial_session_id: "build-successor-session".into(),
             entrypoint: "gwt-execute".into(),
-            requested_at: chrono::Utc::now(),
+            requested_at: gwt_core::timestamp::UtcTimestamp::now(),
         };
         if blocked {
             prepare_fresh_linked_owner_launch_successor(&fixture.git.repo, owner, &request)
@@ -5702,12 +6021,12 @@ format_version: Some(1),
 
     #[test]
     fn build_start_and_phase_inherit_lifecycle_of_blocked_predecessor_session() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // The predecessor settled Blocked, but its process is still alive.
         let predecessor = BoundTerminalFixture::new();
         predecessor.settle_execution_blocked();
@@ -5720,10 +6039,11 @@ format_version: Some(1),
             StatusCode::OK,
             serde_json::json!({"schema_version": 1, "owner_number": 3327, "work_id": "successor-work"}),
         );
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &successor_session);
-        let _url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &server.forward_url);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
-        let _runtime = ScopedEnvVar::set(
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &successor_session);
+        let _url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &server.forward_url);
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             predecessor.git.repo.join("managed-runtime.json"),
         );
@@ -5772,8 +6092,7 @@ format_version: Some(1),
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for action in ["start", "phase"] {
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let fixture = BoundTerminalFixture::new();
             let holder = fixture.session.id.clone();
             save_live_runtime(&fixture);
@@ -5782,7 +6101,8 @@ format_version: Some(1),
                 .unwrap();
             // A concurrent successor does not terminalize the live Active holder.
             let successor_session = launch_build_successor(&fixture, false);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &successor_session);
+            let _session =
+                ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &successor_session);
             let mut env = crate::cli::TestEnv::new(fixture.git.repo.clone());
             let mut output = String::new();
             let request = if action == "start" {
@@ -5829,10 +6149,9 @@ format_version: Some(1),
             "unbound-unknown",
         ] {
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let mut fixture = BoundTerminalFixture::new();
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "fresh-session");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "fresh-session");
             let sessions = gwt_core::paths::gwt_sessions_dir();
             let path = gwt_agent::runtime_state_path(&sessions, &fixture.session.id);
             if runtime == "missing-session" {
@@ -5919,8 +6238,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, owner_spec, state_session_id, current_session_id, error_code) in [
             (
@@ -5981,8 +6299,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let (code, output, fixture) = run_start_action_with_execution_record(
             None,
@@ -6037,13 +6354,13 @@ format_version: Some(1),
                 .is_none(),
             "a foreign Session must not downgrade an existing Execution to standalone"
         );
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
         for holder in ["gone-predecessor", "start-bridge-session"] {
             let state = gwt_core::skill_state::SkillState {
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3403),
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: Some("green".into()),
                 session_id: holder.into(),
             };
@@ -6090,14 +6407,15 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
         gwt_core::workspace_projection::save_workspace_work_items_projection_to_path(
             &works_path,
-            &gwt_core::workspace_projection::WorkItemsProjection::empty(chrono::Utc::now()),
+            &gwt_core::workspace_projection::WorkItemsProjection::empty(
+                gwt_core::timestamp::UtcTimestamp::now(),
+            ),
         )
         .expect("remove materialized Work while preserving exact Session assignment");
         let before = std::fs::read(&works_path).expect("snapshot WorkItems");
@@ -6141,8 +6459,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         let record_path = crate::cli::execution_state::state_path(&fixture.repo);
         std::fs::create_dir_all(record_path.parent().expect("record parent"))
@@ -6154,9 +6471,11 @@ format_version: Some(1),
                 "schema_version": 1, "owner_number": 3403, "work_id": "work-valid-probe",
             }),
         );
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
-        let _url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &server.forward_url);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "start-bridge-session");
+        let _url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &server.forward_url);
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "terminal-secret");
         let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
         let mut output = String::new();
         assert_eq!(
@@ -6185,8 +6504,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let git = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         let branch =
@@ -6214,7 +6532,7 @@ format_version: Some(1),
                 start_evidence: None,
                 active: true,
                 owner_spec: None,
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: None,
                 session_id: session.id.clone(),
             },
@@ -6256,8 +6574,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for action in [
             SkillStateAction::Abort {
                 spec: 3403,
@@ -6297,6 +6614,50 @@ format_version: Some(1),
                     .active
             );
             server.assert_no_request();
+        }
+    }
+
+    #[test]
+    fn delegated_build_terminal_actions_preserve_primary_work_and_lifecycle() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _native = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let mut fixture = BoundTerminalFixture::new();
+        fixture.session.agent_session_id = Some("private-build-primary".to_string());
+        fixture
+            .session
+            .save(&gwt_core::paths::gwt_sessions_dir())
+            .unwrap();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &fixture.session.id);
+        let works = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
+        let before_work = std::fs::read(&works).unwrap();
+        let before_build = gwt_core::skill_state::load(&fixture.git.repo, SKILL_NAME).unwrap();
+        for action in [
+            SkillStateAction::Complete {
+                spec: 3327,
+                pr: None,
+            },
+            SkillStateAction::Abort {
+                spec: 3327,
+                reason: Some("helper finished".to_string()),
+            },
+        ] {
+            let mut env = crate::cli::TestEnv::new(fixture.git.repo.clone());
+            let mut out = String::new();
+            assert_eq!(run(&mut env, action, &mut out).unwrap(), 1);
+            let error: crate::AgentWorkspaceUpdateError = serde_json::from_str(&out).unwrap();
+            assert_eq!(
+                error.code,
+                crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired
+            );
+            assert_eq!(std::fs::read(&works).unwrap(), before_work);
+            assert_eq!(
+                gwt_core::skill_state::load(&fixture.git.repo, SKILL_NAME).unwrap(),
+                before_build
+            );
         }
     }
 

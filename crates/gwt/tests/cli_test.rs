@@ -27,7 +27,7 @@ fn env_test_lock() -> gwt_core::test_support::EnvLockGuard {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::ScopedEnvOverride;
 
 // -----------------------------------------------------------------
 // Argv parsing
@@ -160,7 +160,7 @@ fn dispatch_hook_runtime_state_without_env_is_silent_ok() {
     let _env_lock = env_test_lock();
     let tmp = TempDir::new().unwrap();
     let mut env = TestEnv::new(tmp.path().to_path_buf());
-    let _runtime_path = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
+    let _runtime_path = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
 
     let code = dispatch(
         &mut env,
@@ -210,8 +210,8 @@ fn dispatch_hook_event_runs_in_process_without_stdout_noise() {
     let _env_lock = env_test_lock();
     let tmp = TempDir::new().unwrap();
     let mut env = TestEnv::new(tmp.path().to_path_buf());
-    let _runtime_path = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
-    let _session_id = ScopedEnvVar::unset("GWT_SESSION_ID");
+    let _runtime_path = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _session_id = ScopedEnvOverride::unset("GWT_SESSION_ID");
     env.stdin = serde_json::json!({
         "tool_name": "Read",
         "tool_input": { "file_path": "Cargo.toml" }
@@ -301,15 +301,8 @@ fn red_73_parse_spec_edit_section() {
 }
 
 #[test]
-fn red_74_parse_spec_list_with_phase() {
-    let cmd = parse_issue_args(&[s("spec"), s("list"), s("--phase"), s("implementation")]).unwrap();
-    assert_eq!(
-        cmd,
-        CliCommand::Issue(IssueCommand::SpecList {
-            phase: Some("implementation".into()),
-            state: None
-        })
-    );
+fn rejects_removed_spec_list_phase_filter() {
+    assert!(parse_issue_args(&[s("spec"), s("list"), s("--phase"), s("draft")]).is_err());
 }
 
 #[test]
@@ -318,7 +311,6 @@ fn red_75_parse_spec_list_with_state() {
     assert_eq!(
         cmd,
         CliCommand::Issue(IssueCommand::SpecList {
-            phase: None,
             state: Some("closed".into())
         })
     );
@@ -530,7 +522,7 @@ fn issue_3693_pr_recovery_argv_accepts_base_only_edit_and_close() {
 #[test]
 fn issue_3693_json_recovery_retargets_and_closes_wrong_base_pr() {
     let _lock = env_test_lock();
-    let _session = ScopedEnvVar::unset("GWT_SESSION_ID");
+    let _session = ScopedEnvOverride::unset("GWT_SESSION_ID");
     let tmp = TempDir::new().unwrap();
     let mut env = TestEnv::new(tmp.path().to_path_buf());
     env.seed_pr(
@@ -760,7 +752,7 @@ fn seed(env: &TestEnv, number: u64, spec: &str, tasks: &str) {
         number: IssueNumber(number),
         title: format!("Spec {number}"),
         body: mk_body_spec_and_tasks_in_body(spec, tasks),
-        labels: vec!["gwt-spec".to_string(), "phase/review".to_string()],
+        labels: vec![],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seeded"),
         comments: Vec::new(),
@@ -832,16 +824,15 @@ fn red_82_dispatch_spec_edit_section_from_file() {
 }
 
 #[test]
-fn red_83_dispatch_spec_list_filters_phase() {
+fn spec_list_filters_by_body() {
     let tmp = TempDir::new().unwrap();
     let mut env = TestEnv::new(tmp.path().to_path_buf());
-    // Seed three SPECs in different phases.
     env.client.seed(IssueSnapshot {
         author_login: None,
         number: IssueNumber(1),
         title: "draft one".to_string(),
         body: String::new(),
-        labels: vec!["gwt-spec".to_string(), "phase/draft".to_string()],
+        labels: vec![],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t1"),
         comments: Vec::new(),
@@ -850,8 +841,8 @@ fn red_83_dispatch_spec_list_filters_phase() {
         author_login: None,
         number: IssueNumber(2),
         title: "impl two".to_string(),
-        body: String::new(),
-        labels: vec!["gwt-spec".to_string(), "phase/implementation".to_string()],
+        body: "<!-- gwt-spec id=two version=1 -->".into(),
+        labels: vec![],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t2"),
         comments: Vec::new(),
@@ -861,16 +852,13 @@ fn red_83_dispatch_spec_list_filters_phase() {
         number: IssueNumber(3),
         title: "done three".to_string(),
         body: String::new(),
-        labels: vec!["gwt-spec".to_string(), "phase/done".to_string()],
+        labels: vec![],
         state: IssueState::Closed,
         updated_at: UpdatedAt::new("t3"),
         comments: Vec::new(),
     });
 
-    let code = dispatch(
-        &mut env,
-        &argv(&["gwt", "issue", "spec", "list", "--phase", "implementation"]),
-    );
+    let code = dispatch(&mut env, &argv(&["gwt", "issue", "spec", "list"]));
     assert_eq!(code, 0);
     let out = String::from_utf8(env.stdout.clone()).unwrap();
     assert!(out.starts_with("Issue #2"), "{out}");
@@ -976,7 +964,7 @@ fn red_87_dispatch_spec_rename_updates_issue_title_and_cache() {
         number: IssueNumber(42),
         title: "SPEC-42: Old title".to_string(),
         body: mk_body_spec_and_tasks_in_body("# Old title", "- [ ] T-001"),
-        labels: vec!["gwt-spec".to_string()],
+        labels: vec!["design".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seeded"),
         comments: Vec::new(),

@@ -18,6 +18,7 @@ fn review_dispatch_feedback_context_does_not_own_the_issue_launch_binding() {
         issue_monitor_autonomous_handoff: None,
         issue_monitor_autonomous_submit_started: false,
         issue_monitor_review_dispatch: false,
+        pending_review_dispatch: None,
     };
     assert_eq!(
         context.issue_monitor_launch_binding_issue_number(),

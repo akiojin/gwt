@@ -39,7 +39,7 @@ import {
   mentionsForBoardSubmit,
   visibleBoardEntries,
 } from "/board-surface.js";
-import { createUiStateStore } from "/ui-state-store.js";
+import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
 import { renderUiContent } from "/ui-content.js";
 
 export function createBoardLogsSurface({
@@ -55,6 +55,7 @@ export function createBoardLogsSurface({
   activeProjectTab,
   projectWindowContextById,
   getActiveWorkProjection,
+  scheduleFrame = defaultScheduleFrame,
 }) {
       const boardStateMap = new Map();
       const maxBoardEntries = 1000;
@@ -637,13 +638,15 @@ export function createBoardLogsSurface({
         if (Number.isNaN(date.getTime())) {
           return value;
         }
-        return date.toLocaleString("en-US", {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        });
+        return boardTimestampFormat.format(date);
       }
+      // One formatter: toLocaleString builds a new one on every call.
+      const boardTimestampFormat = new Intl.DateTimeFormat("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
 
       function boardOriginActiveAgents() {
         const assigned = Array.isArray(getActiveWorkProjection()?.agents)
@@ -733,8 +736,22 @@ export function createBoardLogsSurface({
             state.unreadAlerts += 1;
             state.unreadEntryId = entry.id;
           }
-          renderLogs(windowId);
+          scheduleLiveLogRender(windowId);
         }
+      }
+
+      // Issue #8121: a startup burst of live entries rebuilt the whole timeline
+      // once per event and blocked the page for seconds. One frame renders it.
+      const pendingLiveLogRenders = new Set();
+      function scheduleLiveLogRender(windowId) {
+        const scheduled = pendingLiveLogRenders.size > 0;
+        pendingLiveLogRenders.add(windowId);
+        if (scheduled) return;
+        scheduleFrame(() => {
+          const windowIds = [...pendingLiveLogRenders];
+          pendingLiveLogRenders.clear();
+          for (const id of windowIds) renderLogs(id);
+        });
       }
 
       function jumpToUnreadLogs(windowId) {

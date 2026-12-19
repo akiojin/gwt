@@ -188,6 +188,15 @@ fn issue_5644_daemon_start_persists_scan_stage_and_total_timings() {
     ] {
         command.env_remove(key);
     }
+    // SPEC #4740: the child inherits load mode on purpose. This test is about
+    // the persisted scan timings, not how fast the daemon takes its startup
+    // lease, so it pins that budget for the child explicitly.
+    command.env(
+        "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
+        gwt_core::deadline_budget::HANG_GUARD
+            .as_millis()
+            .to_string(),
+    );
     let mut daemon = Daemon(
         command
             .env("HOME", &home)

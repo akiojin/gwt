@@ -7,7 +7,13 @@ fn issue_7015_synchronous_restore_refusal_retires_starting_placeholder() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
-    let tab = restore_fixture_tab("tab-1", &repo, &[("agent-1".into(), "source".into())]);
+    let mut tab = restore_fixture_tab("tab-1", &repo, &[("agent-1".into(), "source".into())]);
+    let mut saved = tab.workspace.persisted().clone();
+    let mut shell = sample_window("shell-1", WindowPreset::Shell, WindowProcessStatus::Running);
+    shell.agent_id = None;
+    shell.session_id = Some("source".into());
+    saved.windows.insert(0, shell);
+    tab.workspace = WindowRegistry::from_persisted(saved);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     runtime.rebuild_window_lookup();
     runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Starting);
@@ -19,6 +25,11 @@ fn issue_7015_synchronous_restore_refusal_retires_starting_placeholder() {
         session,
         None,
         super::super::startup::RestoreOrigin::Automatic,
+    );
+    assert_eq!(
+        runtime.window_status("tab-1::shell-1"),
+        Some(WindowProcessStatus::Running),
+        "a non-agent row sharing the source session is not the restore target"
     );
     assert_eq!(
         runtime.window_status("tab-1::agent-1"),
@@ -45,8 +56,7 @@ fn a_committed_quota_hold_carries_the_screen_text_and_poller_reading_as_evidence
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id) = quota_live_runtime(temp.path(), "codex");
     runtime.set_provider_usage_accounts(vec![codex_usage_account(100.0, true)]);
 
@@ -123,8 +133,7 @@ fn quoted_or_other_provider_notices_never_hold_a_codex_pane() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     for screen in [
         r#"{"body":"旧 Claude PM pane: You've hit your weekly limit · resets Oct 8, 6am"}"#,
         "```text\n■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Oct 8, 2026 6am.\n```",
@@ -160,8 +169,7 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -307,7 +315,7 @@ fn closed_completed_idle_pane_releases_capacity_with_bookkeeping_warning() {
 fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     use crate::app_runtime::terminal_convergence::{
         observe_terminal_windows_in_background, RestoreAdmission, TerminalCloseEligibility,
-        TerminalCloseReason, TerminalWindowSnapshot,
+        TerminalCloseReason,
     };
     use gwt::cli::{
         execution_state as execution,
@@ -319,9 +327,8 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _review_dispatch = ScopedEnvVar::unset("GWT_REVIEW_DISPATCH");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _review_dispatch = ScopedEnvOverride::unset("GWT_REVIEW_DISPATCH");
     let repo = temp.path().join("repo");
     init_git_clone_with_default_branch(&repo, "feature/demo");
     seed_owner_fixture_roster(&repo, 8);
@@ -396,14 +403,12 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     state.project_owner_identity = Some(identity.clone());
     let idle = owner_runtime_status_event(&owner, &physical, "Idle", "Stop");
     runtime.handle_project_owner_event(&context, 1, &identity, idle);
-    if bookkeeping_warning {
-        // The authenticated owner hook above updates its live projection;
-        // the provider's CLI hook also persists that Stop in Session metadata.
-        physical.with_agent_environment(|| {
-            gwt::daemon_runtime::handle_runtime_state("Stop", "{}")
-                .expect("actual provider Stop metadata");
-        });
-    }
+    // The authenticated owner hook above updates its live projection;
+    // the provider's CLI hook also persists that Stop in Session metadata.
+    physical.with_agent_environment(|| {
+        gwt::daemon_runtime::handle_runtime_state("Stop", "{}")
+            .expect("actual provider Stop metadata");
+    });
     let session_path = runtime.sessions_dir.join(format!("{session_id}.toml"));
     let session = gwt_agent::Session::load(&session_path).expect("load actual bound holder");
     assert!(session.restore_window_on_startup);
@@ -432,7 +437,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         None,
     )
     .expect("materialize assigned Work with missing purpose and focus");
-    let _session_env = ScopedEnvVar::set(gwt_agent::session::GWT_SESSION_ID_ENV, &session_id);
+    let _session_env = ScopedEnvOverride::set(gwt_agent::session::GWT_SESSION_ID_ENV, &session_id);
     let event = HookEvent {
         tool_name: Some("Write".to_string()),
         tool_input: Some(serde_json::json!({ "file_path": repo.join("fixture.rs") })),
@@ -531,7 +536,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     } else {
         vec![gwt::IssueMonitorLaunchedIssue {
             issue_number: 42,
-            window_id: window_id.clone(),
+            window_id: owner_id.clone(),
         }]
     };
     prefs.closure_records = if bookkeeping_warning {
@@ -573,7 +578,10 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     };
     if bookkeeping_warning {
         let snapshot = runtime
-            .issue_monitor_window_snapshot_for_tab_cached("tab-1", &chrono::Utc::now().to_rfc3339())
+            .issue_monitor_window_snapshot_for_tab_cached(
+                "tab-1",
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            )
             .unwrap();
         assert_eq!(snapshot.windows.len(), 1);
         assert_eq!(
@@ -596,7 +604,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         TerminalCloseReason::SettledExecution
     };
     assert_eq!(
-        runtime.restore_work_terminality(&session, &repo, Some(&window_id)),
+        runtime.restore_work_terminality(&session, &repo, Some(&owner_id)),
         RestoreAdmission::RefuseTerminal(reason)
     );
     let generation = runtime
@@ -607,27 +615,28 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         .copied()
         .expect("actual GUI window generation");
     let mut observations = Vec::new();
+    assert_ne!(
+        window_id, owner_id,
+        "the GUI alias differs from its owner pane"
+    );
+    let snapshots = runtime.terminal_window_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].window_id, window_id);
+    assert_eq!(snapshots[0].lifecycle_generation, Some(generation));
     let settlement_trace = capture_tracing_events(|| {
         observations = observe_terminal_windows_in_background(
             &runtime.sessions_dir,
-            vec![TerminalWindowSnapshot {
-                window_id: window_id.clone(),
-                session_id: session_id.to_string(),
-                project_root: repo.clone(),
-                worktree_path: repo.clone(),
-                window_status: WindowProcessStatus::Idle,
-                lifecycle_generation: Some(generation),
-            }],
+            snapshots,
             Duration::from_secs(5),
         );
     });
     assert_eq!(
         observations[0].eligibility,
         TerminalCloseEligibility::Eligible(reason),
-        "terminal settlement trace: {settlement_trace:?}"
+        "terminal delivery settlement trace: {settlement_trace:?}"
     );
     assert_eq!(
-        runtime.restore_work_terminality(&session, &repo, Some(&window_id)),
+        runtime.restore_work_terminality(&session, &repo, Some(&owner_id)),
         RestoreAdmission::RefuseTerminal(reason)
     );
     assert!(gwt::load_issue_monitor_prefs(&prefs_path)
@@ -727,7 +736,10 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         let accounting =
             gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), closed_prefs);
         let snapshot = runtime
-            .issue_monitor_window_snapshot_for_tab_cached("tab-1", &chrono::Utc::now().to_rfc3339())
+            .issue_monitor_window_snapshot_for_tab_cached(
+                "tab-1",
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            )
             .unwrap();
         assert!(snapshot.windows.is_empty());
         assert_eq!(accounting.agent_status().occupied_slot_count, Some(0));
@@ -761,8 +773,7 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -855,6 +866,7 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
 
     let snapshot = |window_id: &str, session_id: &str| TerminalWindowSnapshot {
         window_id: window_id.to_string(),
+        monitor_window_id: window_id.to_string(),
         session_id: session_id.to_string(),
         project_root: repo.clone(),
         worktree_path: repo.clone(),
@@ -889,11 +901,10 @@ fn app_runtime_startup_auto_resume_refuses_closed_issue_window_and_disables_rest
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join(".codex");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -1169,7 +1180,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
             "legacy Monitor restore",
             &["bug"],
             "legacy owner",
-            &Utc::now().to_rfc3339(),
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
         ))
         .unwrap();
     let owner = owner_fixture_block_on(ProjectOwnerHarness::start_with_monitor(&repo)).unwrap();
@@ -1482,8 +1493,7 @@ fn bootstrap_settles_update_resume_marker_and_bypasses_auto_resume_freshness() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (worktree, mut runtime) = update_resume_fixture(temp.path(), "work/update-resume");
     run_git(
         &worktree,
@@ -1603,8 +1613,7 @@ fn bootstrap_records_failed_update_resume_when_version_mismatches() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (worktree, mut runtime) = update_resume_fixture(temp.path(), "work/update-mismatch");
     let marker = update_resume_marker_for(&worktree, "0.0.1-never-installed");
     gwt_core::update::persist_update_resume_marker(&marker).expect("persist marker");
@@ -1642,6 +1651,39 @@ fn bootstrap_records_failed_update_resume_when_version_mismatches() {
         "notice names the expected version and the failure: {}",
         toasts[0].1
     );
+}
+
+#[test]
+fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (_, mut runtime) = update_resume_fixture(home.path(), "work/update-cli-failure");
+    let marker = gwt_core::update::UpdateResumeMarker {
+        from_version: env!("CARGO_PKG_VERSION").into(),
+        to_version: "9.999.0".into(),
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        restart_args: vec!["update".into()],
+        projects: Vec::new(),
+        attempt: 1,
+        helper_pid: None,
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+    let cli_result = gwt_core::update::settle_cli_update_resume_marker(
+        env!("CARGO_PKG_VERSION"),
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .unwrap()
+    .result;
+    assert!(gwt_core::update::load_update_resume_marker().is_none());
+
+    runtime.bootstrap();
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].0, "error");
+    assert_eq!(toasts[0].1, cli_result.notice());
+    assert!(toasts[0].1.contains("open Release Notes and retry"));
+    assert!(gwt_core::update::take_cli_update_resume_notice().is_none());
 }
 
 // Issue #4075 AC-1: startup writes the managed key into the profile-derived

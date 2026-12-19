@@ -2,11 +2,9 @@
 //!
 //! When an Execution launch materialized an active Execution Control Record
 //! for the current session, Stop stays blocked until the session settles the
-//! execution — `execution.complete`, `execution.blocked`, or (for build-spec
-//! flows) `build.complete`. The gate keys off the launch-written record, not
-//! skill state, so a plain-Issue `$gwt-fix-issue` session that never called
-//! `build.start` is covered by the same lifecycle as `$gwt-build-spec`
-//! (FR-034).
+//! execution through `execution.complete`, `execution.blocked`, or
+//! `build.complete`. The gate reads the launch-written record and covers
+//! executions that never called `build.start` (FR-034).
 //! A current Monitor wait permits idle without settling the active execution;
 //! the admission watchdog can then resume the same Session.
 //!
@@ -104,7 +102,7 @@ pub fn handle_with_input(
     HookOutput::stop_block(format!(
         "Execution for {owner} is still active (execution control record, entrypoint {entrypoint}).\n\
          Continue the execution workflow until the owner's scope is implemented, verified, and handed off. Settle the execution before stopping:\n\
-         - done and verified: run JSON operation `execution.complete` (a successful `build.complete` with `params.spec:<n>` also settles it for gwt-build-spec flows), or\n\
+         - done and verified: run JSON operation `execution.complete` (a successful `build.complete` with `params.spec:<n>` also settles it for gwt-execute flows), or\n\
          - blocked by the environment or missing verification: run JSON operation `execution.blocked` with a non-empty `params.reason` and optional `params.missing_verification`. Blocked is not done — report the blocker.\n\
          - already delivered with nothing to produce: run JSON operation `execution.no_action` with a non-empty `params.reason`. It succeeds only when the base already contains this worktree's whole source state, and it is not Blocked — a delivered owner is not a blocker.\n\
          Do not settle as complete without the verification evidence the owner requires.",
@@ -135,7 +133,7 @@ pub(super) fn active_monitor_wait(
         return false;
     }
     let owner = record.owner_number;
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     match crate::daemon_publisher::read_issue_monitor_status(&resolved) {
         Ok(Some(value)) => {
             let Ok(status) = serde_json::from_value::<crate::IssueMonitorAgentStatus>(value) else {
@@ -153,8 +151,10 @@ pub(super) fn active_monitor_wait(
                                     owner,
                                     wait.wait_control.as_ref(),
                                 )
-                                && chrono::DateTime::parse_from_rfc3339(&wait.expires_at)
-                                    .is_ok_and(|expires| expires > now)
+                                && gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+                                    &wait.expires_at,
+                                )
+                                .is_ok_and(|expires| expires > now)
                         })
                 })
         }
@@ -437,7 +437,7 @@ mod tests {
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3590),
-                started_at: chrono::Utc::now(),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
                 phase: Some("verify".into()),
                 session_id: "sess-1".into(),
             },
@@ -494,7 +494,7 @@ mod tests {
         let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
         monitor.complete_active_launch(3590, "tab::sess-1");
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(worktree);
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &now);
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(true);
@@ -516,7 +516,8 @@ mod tests {
         check(false);
 
         // Advance the stored anchor instead of sleeping through the wait cap.
-        let expired = (chrono::Utc::now() - chrono::Duration::hours(4)).to_rfc3339();
+        let expired =
+            (gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(4)).to_rfc3339();
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &expired);
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);

@@ -106,7 +106,7 @@ git pull origin develop
 ### 3. リリース対象コミット確認
 
 ```bash
-PREV_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -1)
+PREV_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
 ```
 
 上記で取得したタグから現在までのコミット数を確認:
@@ -350,7 +350,7 @@ ISSUE_WARNINGS=$(printf '%s\n' "$ISSUE_REF_JSON" | jq -r '.warnings[]?')
 
 - `DELIVERED_ISSUES`: feature PR が `Closing Issues` に宣言していた Issue。本文の
   `## Delivered Issues` に `- #N` で列挙する（keyword なし）
-- `REFERENCE_ONLY_ISSUES`: 参照のみの Issue（`gwt-spec` Issue を含む）。`## Related Issues / Links` に `- #N` で列挙する
+- `REFERENCE_ONLY_ISSUES`: 参照のみの Issue（SPEC Issue を含む）。`## Related Issues / Links` に `- #N` で列挙する
 - `ISSUE_WARNINGS`: ステップ 5 の承認時にそのまま表示する
 
 #### 9.2 本文の生成

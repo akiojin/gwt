@@ -3,6 +3,7 @@
 // node scripts/measure-pull-render.mjs --mode before --out /tmp/before.json --contains-5335 yes
 // node scripts/measure-pull-render.mjs --mode after --baseline /tmp/before.json --out /tmp/after.json --contains-5335 yes
 // --mode smoke --seconds 10 checks the harness only; it can never pass AC-17.
+import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
@@ -548,7 +549,7 @@ async function run(options) {
   const projectState = path.join(state, 'projects', hash, 'project-state');
   await mkdir(projectState, { recursive: true });
   const json = (file, value) => writeFile(file, JSON.stringify(value));
-  await json(path.join(projectState, 'pm.json'), { settings: { auto_start: false }, registration: {
+  seedFixturePm(projectState, { registration: {
     session_id: 'pm-pull-render-fixture', agent_id: 'codex', worktree_path: project, created_at: '2026-10-13T00:00:00Z' } });
   await json(path.join(projectState, 'issue-monitor.json'), { enabled: false, max_active_agents: 5, priority_order: [] });
   await json(path.join(state, 'session.json'), { tabs: [{ id: 'pull-render', title: 'Pull render measurement', project_root: project, kind: 'git' }], active_tab_id: 'pull-render', recent_projects: [] });
@@ -613,7 +614,7 @@ async function run(options) {
     const exitCode = await new Promise((resolve, reject) => {
       testChild = spawn('bash', [path.join(ROOT, 'scripts/run-visual-tests.sh'),
         'crates/gwt/playwright/tests/pull-render-performance.spec.ts', '--grep', 'real AgentBootstrap measurement',
-        '--headed', '--workers=1', '--retries=0', `--project=chromium-${options.theme}`, '--output', path.join(home, 'playwright')],
+        '--workers=1', '--retries=0', `--project=chromium-${options.theme}`, '--output', path.join(home, 'playwright')],
       { cwd: ROOT, detached: true, env: { ...process.env, GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: home,
         GWT_PLAYWRIGHT_CHECKOUT_ROOT: ROOT, GWT_PLAYWRIGHT_PROJECT_ROOT: project, GWT_PULL_RENDER_MANIFEST: path.join(home, 'manifest.json') }, stdio: 'inherit' });
       testChild.once('error', reject); testChild.once('exit', code => resolve(code));

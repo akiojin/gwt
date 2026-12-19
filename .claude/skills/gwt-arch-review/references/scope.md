@@ -17,7 +17,7 @@ Perform a structured architectural review of any codebase and produce a prioriti
 Regular architectural review directly improves agent output quality. This skill closes the feedback loop:
 
 ```text
-gwt-discussion → gwt-plan-spec → gwt-build-spec → gwt-arch-review
+gwt-discussion → gwt-plan-spec → gwt-execute → gwt-arch-review
      ↑                                    |
      └────────────────────────────────────┘
 ```

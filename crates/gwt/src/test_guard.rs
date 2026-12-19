@@ -27,9 +27,9 @@ mod tests {
         spawn_logged_blocking, ProcessConsoleHub, ProcessKind, SpawnOptions,
         REAL_GH_BLOCKED_ERROR_CODE,
     };
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
-    fn clear_markers() -> Vec<ScopedEnvVar> {
+    fn clear_markers() -> Vec<ScopedEnvOverride> {
         [
             "GWT_TEST_GH_SANDBOX",
             "GWT_TEST_GH",
@@ -37,7 +37,7 @@ mod tests {
             "GWT_ALLOW_REAL_GH",
         ]
         .into_iter()
-        .map(ScopedEnvVar::unset)
+        .map(ScopedEnvOverride::unset)
         .collect()
     }
 
@@ -68,7 +68,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _sandbox = ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
 
         let (program, args) = if cfg!(windows) {
             ("cmd", vec!["/C".to_string(), "echo sandboxed".to_string()])

@@ -4,7 +4,7 @@
 //! The unit suite in `agent_project_state` pins the authority resolver. This
 //! file pins the shape the PM actually runs in: the real `gwtd` binary, an
 //! isolated HOME, the canonical `<gwt projects dir>/<hash>/pm/worktree`
-//! checked out at a detached HEAD, a `pm.json` registration, and the
+//! checked out at a detached HEAD, a `agents.json` registration, and the
 //! unassigned agent row the GUI writes at PM launch. It covers the two moments
 //! AC-4 names — right after launch and after a crash resume — plus the
 //! fail-closed refusal when no registration names the caller.
@@ -16,7 +16,6 @@ use std::{
     process::Stdio,
 };
 
-use chrono::Utc;
 use gwt_agent::{
     AgentId, Session, GWT_HOOK_FORWARD_TOKEN_ENV, GWT_HOOK_FORWARD_URL_ENV, GWT_SESSION_ID_ENV,
     GWT_SESSION_RUNTIME_PATH_ENV,
@@ -55,7 +54,7 @@ impl PmFixture {
     }
 
     fn pm_prefs_path(&self) -> PathBuf {
-        self.project_state_dir().join("pm.json")
+        self.project_state_dir().join("agents.json")
     }
 }
 
@@ -149,9 +148,9 @@ fn write_pm_registration(fixture: &PmFixture, session_id: &str) {
         },
         "settings": {"auto_start": true, "loop_interval_secs": 60},
     });
-    fs::write(
+    gwt::pm_registry::save_pm_prefs(
         &path,
-        serde_json::to_vec_pretty(&prefs).expect("encode pm prefs"),
+        &serde_json::from_value(prefs).expect("decode PM fixture"),
     )
     .expect("write pm prefs");
 }
@@ -160,7 +159,7 @@ fn write_pm_registration(fixture: &PmFixture, session_id: &str) {
 /// project has no Work for it yet (`save_start_work_workspace_projection`
 /// takes the ownerless path).
 fn seed_unassigned_pm_agent(fixture: &PmFixture) {
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut projection = WorkspaceProjection::default_for_project(fixture.project.path());
     projection.agents = vec![WorkspaceAgentSummary {
         session_id: fixture.session_id.clone(),

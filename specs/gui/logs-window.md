@@ -1,0 +1,129 @@
+---
+id: logs-window
+title: Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
+area: gui
+version: 1
+revision: 2
+status: current
+depends_on:
+  - notification-error-bus
+issues:
+  - 2019
+supersedes_issues:
+  - 2019
+  - 2011
+---
+
+# Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
+
+> 転記注記：出典は Issue #2019 の本文に格納された SPEC 本体（`artifact:spec`、本体＋2026-05-20 Update の Process Console Facet を含む）。原典の成功基準 SC-001〜SC-006 は AC-001〜AC-006 へ、NFR-001〜NFR-003 は NF-001〜NF-003 へ対応づけた。FR-001〜FR-009 は原典 ID を保持する。原典の tasks 節は転記対象外。2026-05-20 Update の実装方針（UI / Backend の分割）は設計節へ、データ契約はそのまま転記した。
+
+## 目的と対象範囲
+
+本仕様は、GUI canvas workspace 上の Logs ウィンドウ（構造化ログの閲覧・フィルタリング・severity 別表示・エラー通知の UX）を定義する。ドメインロジック（構造化ログ・エラーバス・通知キュー、`ProcessConsoleHub`）は通知・エラー基盤（#1924）が所有し、本仕様は GUI ウィンドウとしての振る舞いのみを責務とする。backend のログ cache / API を再利用し、frontend 側に独自の永続データモデルを作らない。
+
+現行の実装 slice では、current log file snapshot load、`LoggingHandles::take_ui_rx()` からの live append、severity / keyword filter、warn/error unread badge と jump を同じ Logs surface に集約している。2026-05-20 Update で、外部プロセスの console 出力を Process kind ごとに絞る Process Console Facet を既存 Logs UI へ追加した（新規ウィンドウは作らない）。
+
+## 対象外
+
+- 構造化ログ・エラーバス・通知キュー・`ProcessConsoleHub` のドメイン契約（通知・エラー基盤 #1924 の範囲）。
+- ログの永続化経路そのもの（canonical log pipeline は #1924 が持つ）。
+
+## 用語
+
+- **Process kind**：外部プロセスの種別。`gh` / `git` / `docker` / `agent` / `runner` の5種。
+- **ring buffer**：kind ごとに process line を保持する上限付きバッファ（初期値 5000 行 / kind）。上限を超えた行は古い順に破棄される。
+- **canonical log file**：`gwt-core::logging` が書く構造化ログファイル。process line は書かれず、command lifecycle summary だけが書かれる。
+
+## 振る舞い
+
+### US-1: 開発者が Logs ウィンドウでログを閲覧できる (P1) -- implemented
+
+1. Logs ウィンドウを開いたとき、最新のログエントリが時系列で表示される。
+2. 新しいログエントリがリアルタイムで追加表示される。
+3. 各エントリに severity レベル・タイムスタンプ・メッセージが表示される。
+
+### US-2: 開発者が Logs ウィンドウでログをフィルタリングできる (P1) -- implemented
+
+1. severity レベル（error / warn / info / debug）でフィルタリングしたとき、該当レベル以上のログだけが表示される。
+2. キーワードでフィルタリングしたとき、一致するログだけが表示される。
+3. フィルタを解除したとき、全ログが再表示される。
+
+### US-3: 開発者が Logs ウィンドウでエラー通知を確認できる (P1) -- implemented
+
+1. error / warn レベルのログが発生したとき、通知バッジが表示される。
+2. 通知をクリックしたとき、該当ログエントリにジャンプする。
+3. 通知を既読にしたとき、バッジがクリアされる。
+
+### US-4: 開発者が外部プロセスの console 出力を Logs ウィンドウで Process kind ごとにフィルタできる (P1) -- planned
+
+1. gwt が外部プロセス（`gh pr list` 等）を起動したとき、Logs ウィンドウに stdout と stderr の各行が live で表示される。
+2. Logs ウィンドウの Process chip フィルタで `gh` を選択したとき、`gh` 由来の行のみが表示され、`git` / `docker` / `agent` / `runner` の行は隠れる。
+3. Process chip フィルタを `all` に戻したとき、すべての kind の行が再び表示される。
+4. Process chip フィルタは severity フィルタ・keyword フィルタと AND 結合され、複数フィルタを同時に適用できる。
+5. プロセスが終了したとき、Logs ウィンドウに `exit_code` と `duration` を含む summary 行が表示される。
+
+### エッジケース
+
+- ログエントリが大量に蓄積された場合、仮想スクロールで表示パフォーマンスを維持する。
+- ログファイルが存在しない・読み取り不可の場合のエラー表示。
+- フィルタリング中に新規ログが到着した場合、フィルタ条件に合致するものだけが追加されること。
+- backend との通信が切断された場合、最後の既知のログを表示し再接続を試行する。
+- 高頻度プロセス（`git status` を workspace projection が毎秒実行する等）の line stream が ring buffer 上限を超えた場合、kind ごとの古い行が先に破棄され、新しい行が表示される。
+- secret を含む可能性のある stderr（`Authorization: ...` / `token=...` / `gh_*` / `ghp_*` / `ghs_*` prefix）は live forward と ring buffer 格納の前に `***redacted***` に置換される。
+- ANSI escape sequence と carriage-return progress line（`docker pull` / `git clone` の進捗）は live forward では preserve、ring buffer 格納時は CR で行分割する。
+
+## 機能要件
+
+- **FR-001**: Logs ウィンドウは #1924 のログ cache / API を使用し、frontend 側に独自のログモデルを持たない。
+- **FR-002**: ログエントリを時系列で表示し、リアルタイム更新を反映する。
+- **FR-003**: severity レベルによるフィルタリングを提供する（error / warn / info / debug）。
+- **FR-004**: キーワードによるフィルタリングを提供する。
+- **FR-005**: error / warn レベルの通知バッジとジャンプ機能を提供する。
+- **FR-006**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。
+- **FR-007**: Logs ウィンドウは Process kind chip フィルタ（`all` / `gh` / `git` / `docker` / `agent` / `runner`）を提供する。
+- **FR-008**: Process kind フィルタは severity / keyword フィルタと直交し AND 結合される。
+- **FR-009**: Process line は live forward で表示され、ring buffer のサイズ上限（kind ごと 5000 行を初期値）を超えた行は古い順に破棄される。
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B19）
+
+- **FR-010**: 端末全体のログ（gwt 本体・更新・端末全体の動き）を見る画面を、プロジェクト内のログとは別に用意する。その画面への導線は端末側（アプリ設定）に置き、更新に失敗したときの導線も端末全体のログへ向ける（#7007 項目205）。
+- **FR-011**: ログのプロセス絞り込みは、どのプロジェクトでも同じに使えるプロジェクト共通の機能として揃え、プロジェクトごとの機能差（あるプロジェクトにだけ無い等）を作らない。索引の再構築（範囲ごと・すべて）と索引の状態の内訳表示も同じくプロジェクト共通の機能とし、その画面側の定めは検索画面の仕様（`search-window`、#7007 項目15、バッチ B26 で作成）と相互参照する（#7007 項目212）。
+
+## 受け入れ基準
+
+- **AC-001**: Logs ウィンドウでログのリアルタイム閲覧ができる（原典 SC-001）。
+- **AC-002**: severity レベルとキーワードによるフィルタリングができる（原典 SC-002）。
+- **AC-003**: error / warn 通知のバッジ表示とジャンプができる（原典 SC-003）。
+- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
+- **AC-005**: gh / git / docker / agent / runner の 5 つの kind すべてで live 出力が Logs ウィンドウに表示される（原典 SC-005）。
+- **AC-006**: Process kind フィルタが他 kind のトラフィックを隔離し、選択した kind のみの行が表示される（原典 SC-006）。
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B19）
+
+- **AC-007**: アプリ設定から端末全体のログの画面へ移動でき、更新に失敗したときの導線も同じ画面へ向く（検証方法：画面の導線確認）（#7007 項目205）。
+- **AC-008**: どのプロジェクトのログでもプロセス絞り込みが同じに使え、プロジェクトによって絞り込み機能の有無が変わらない（検証方法：複数プロジェクトでの表示確認）（#7007 項目212）。
+
+## 非機能要件
+
+- **NF-001**: ログ一覧の表示は backend cache の読み込み完了後 200ms 以内に描画する（原典 NFR-001）。
+- **NF-002**: ウィンドウの user-facing copy は英語のみとする（原典 NFR-002）。
+- **NF-003**: 大量のログエントリがある場合、仮想スクロールでパフォーマンスを維持する（原典 NFR-003）。
+
+## 依存仕様
+
+- 通知・エラー基盤（`notification-error-bus`、#1924）：構造化ログ・エラーバス・通知キューと `ProcessConsoleHub` のドメイン owner。process line を canonical log file に書かない契約（#1924 FR-037）と summary の書き込み契約を持つ。
+
+## 設計
+
+2026-05-20 Update（Process Console Facet）の実装分割（原典の記録）：
+
+- **UI**：既存 severity / keyword フィルタに直交する Process chip 行を `crates/gwt/web/app.js` の `logStateMap` と `renderLogs` に追加する。チップ状態は `requestLogs` の payload に乗せて backend に通知し、subscribe channel から kind フィルタ済みの行が来る。
+- **Backend**：`ProcessConsoleHub`（#1924 のドメイン）が kind ごとの ring buffer と broadcast を保持し、`load_logs_events` が hub を subscribe して socket dispatcher に橋渡しする。
+- **データ契約**：process line は `tracing::trace!(target = "gwt.process.line", kind, stream, message)` として emit されるが canonical log file には書かれない（#1924 FR-037）。command lifecycle summary だけが `tracing::info!(target = "gwt.process.summary", kind, command, exit_code, duration_ms, stdout_lines, stderr_lines)` として canonical file に書かれる。
+
+## 変更履歴
+
+- v1（2026-12-04、#8148）：Issue #2019 から転記。本体＋2026-05-20 Update（Process Console Facet）を含む。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目205・212 を統合し、FR-010・FR-011・AC-007・AC-008 を追記した。対応表は specs/MIGRATION.md を参照。
+- 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と board-window（#2018）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Logs & 診断ウィンドウ分（ドメイン所有 #1924）は本仕様が引き継ぎ、#2011 の plan が定めた原則（error／notification を window 単位で回復可能に扱う）は本仕様の通知・severity 契約が担う。

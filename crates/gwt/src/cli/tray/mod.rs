@@ -79,6 +79,33 @@ pub enum TrayArgParseError {
 /// as a constant so `main()`, the parser, and the README stay in sync.
 pub const TRAY_USAGE_HINT: &str = "usage: gwt [--bind <ip>] [--port <n>] [--no-tray] [--no-open]";
 
+/// Issue #2791: text printed to stdout by `gwt --help` / `gwt -h`. The
+/// front door prints it and exits 0 before any GUI bootstrap.
+pub const TRAY_HELP_TEXT: &str = "\
+gwt - desktop front door for gwt (tray icon + embedded web UI server)
+
+usage: gwt [--bind <ip>] [--port <n>] [--no-tray] [--no-open]
+       gwt open [<path>]
+       gwt update [--check]
+
+With no command, gwt starts the embedded server, registers a tray icon and
+keeps running. The browser is not opened automatically; use `gwt open`.
+
+options:
+  --bind <ip>    address the embedded server listens on (default: 127.0.0.1)
+  --port <n>     port for this launch (default: the saved port; 0 = ephemeral)
+  --no-tray      temporary server without a tray icon; exits with its parent
+  --no-open      do not open a browser at startup (this is also the default)
+  -h, --help     print this help and exit
+  -V, --version  print `gwt <version>` and exit
+
+commands:
+  open [<path>]  open the running gwt (or that project) in the default browser
+  update         check for and apply a gwt update
+
+Agent and automation operations use the `gwtd` companion; see `gwtd --help`.
+";
+
 impl std::fmt::Display for TrayArgParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

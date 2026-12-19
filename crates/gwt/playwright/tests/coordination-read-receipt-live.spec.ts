@@ -13,7 +13,7 @@ import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 type AgentWindow = { id: string; session_id: string; status: string };
 type Envelope = { ok: boolean; output?: string; error?: unknown };
 
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 
 async function cursor(page: Page): Promise<number> {
   return page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence || 0);
@@ -93,6 +93,7 @@ test.describe("Board read receipts (isolated checkout)", () => {
       await testInfo.attach(name, { path, contentType: "image/png" });
     };
     const fixture = await startExactRelaunchFixture(testInfo, {
+      page,
       async prepare({ home, bin, project }) {
         // Normal launch keeps one live agent per branch. Both branches are
         // seeded in the throwaway repository; the user's checkout is untouched.

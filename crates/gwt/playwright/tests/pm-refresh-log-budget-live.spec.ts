@@ -11,7 +11,6 @@ const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const home = process.env.GWT_PLAYWRIGHT_CHECK_HOME;
 const state = process.env.GWT_PLAYWRIGHT_PROJECT_STATE;
 
-test.use({ headless: false });
 test.skip(!base || !home || !state, "requires issue-6678-browser-check.ps1");
 
 test("isolated GUI keeps PM diagnostic volume bounded", async ({ page }, info) => {
@@ -61,7 +60,7 @@ test("isolated GUI keeps PM diagnostic volume bounded", async ({ page }, info) =
       }
     }
   }
-  const preferences = JSON.parse(await readFile(join(state!, "pm.json"), "utf8"));
+  const preferences = JSON.parse(await readFile(join(home!, ".gwt/machine-state/pm-settings.json"), "utf8"));
   const monitor = JSON.parse(await readFile(join(state!, "issue-monitor.json"), "utf8"));
   expect(preferences.settings.auto_start).toBe(false);
   expect(monitor.enabled).toBe(false);
@@ -70,7 +69,7 @@ test("isolated GUI keeps PM diagnostic volume bounded", async ({ page }, info) =
   expect(matchingLines).toBeLessThanOrEqual(350 * elapsedMs / 1000 / 100);
   expect(errors).toEqual([]);
   const evidence = { theme, started_at: startedAt, ended_at: endedAt, elapsed_ms: elapsedMs,
-    measured_ten_minutes: elapsedMs >= 600_000, headed: true, console_page_errors: errors,
+    measured_ten_minutes: elapsedMs >= 600_000, headed: info.project.use.headless === false, console_page_errors: errors,
     inspected_lines: inspectedLines, pm_refresh_lines: matchingLines, diagnostic_bytes: bytes,
     baseline_lines_per_second: 350, maximum_fraction: 0.01,
     scenario: "isolated idle GUI; PM auto-start and Issues disabled",

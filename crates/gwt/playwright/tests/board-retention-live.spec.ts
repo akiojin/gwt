@@ -258,7 +258,7 @@ test("Issue #5403 Board retains 1,000 entries across 10,000 rendered pushes and 
   const marker = JSON.parse(await readFile(join(checkHome, "issue-5403-isolated.json"), "utf8"));
   expect(new URL(base!).origin).toBe(new URL(marker.url).origin);
   const statePath = join(checkHome, ".gwt/projects", marker.repo_hash, "project-state");
-  expect(JSON.parse(await readFile(join(statePath, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(statePath, "issue-monitor.json"), "utf8")).enabled).toBe(false);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

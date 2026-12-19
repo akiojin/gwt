@@ -15,7 +15,7 @@ test("Issue #5287 real backend journals Issue load and render causes in errors.l
   const marker = JSON.parse(await readFile(join(home, "issue-5287-isolated.json"), "utf8"));
   expect(new URL(base).origin).toBe(new URL(marker.url).origin);
   const state = join(home, ".gwt/projects", marker.repo_hash, "project-state");
-  expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

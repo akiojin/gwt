@@ -10,7 +10,7 @@ pub(super) fn spawn(
     deadline: std::time::Instant,
     test_hooks: super::IssueMonitorWorkerTestHooks,
 ) -> tokio::task::JoinHandle<Result<IssueMonitorState, IssueMonitorScanFailure>> {
-    tokio::task::spawn_blocking(move || {
+    super::spawn_blocking_with_caller_env(move || {
         #[cfg(any(test, feature = "test-gh-guard"))]
         if let Some(admission) = &test_hooks.admission_override {
             return admission(monitor);
@@ -59,11 +59,24 @@ pub(super) fn spawn(
                     error.to_string(),
                 )
             })?;
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let use_reader = test_hooks.working_set_reader;
+        #[cfg(not(any(test, feature = "test-gh-guard")))]
+        let use_reader = true;
+        monitor.candidate_snapshot_required = use_reader;
+        monitor.candidate_snapshot = use_reader.then(|| {
+            crate::issue_monitor_worker::CandidateSnapshot::read(
+                &scope.project_root,
+                &owner,
+                &repo,
+                &monitor,
+            )
+        });
         prepare_with(
             monitor,
             &prefs,
             gui_connected,
-            &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             |issue| {
                 crate::issue_monitor_worker::try_refresh_issue_monitor_candidate(
                     &scope.project_root,
@@ -79,7 +92,7 @@ pub(super) fn spawn(
     })
 }
 
-fn prepare_with(
+pub(super) fn prepare_with(
     mut monitor: IssueMonitorState,
     prefs: &IssueMonitorPrefs,
     gui_connected: bool,
@@ -103,12 +116,21 @@ fn prepare_with(
                 .map(|item| (number, item.issue.clone()))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    if monitor.candidate_snapshot_required && monitor.candidate_snapshot.is_none() {
+        return Ok(monitor);
+    }
+    let snapshot = monitor.candidate_snapshot.clone();
     monitor.try_prepare_claim_effects_with_probe_confirmed(
-        &crate::process::current_claim_owner(), now, active_cap, None,
+        &crate::process::current_claim_owner(), now, active_cap, snapshot.as_ref().map(|s| &s.confirmed),
         |number| {
             let observed = (|| {
                 crate::issue_monitor_worker::ensure_scan_deadline(IssueMonitorScanStage::CandidateLoad)?;
                 let Some(previous) = candidates.get(&number) else { return Ok(None); };
+                if let Some(snapshot) = &snapshot {
+                    let Some(launch) = snapshot.rows.get(&number).and_then(|row| row.evidence.launch.as_ref()) else {return Ok(None)};
+                    if &launch.value.issue != previous { return Ok(None); }
+                    return Ok(Some(launch.value.completed));
+                }
                 let current = refresh(previous)?;
                 // Match targeted refresh's canonical empty-body representation.
                 let mut expected = previous.clone();
@@ -303,7 +325,7 @@ mod tests {
         if change_capacity {
             monitor.set_max_active_agents_override(None);
         }
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         monitor.record_autonomous_heartbeat(42, &now);
         let mut prefs = monitor.prefs();
         prefs.launch_profile = None;
@@ -321,7 +343,9 @@ mod tests {
                     .send((
                         index,
                         monitor
-                            .fresh_window_snapshot(&chrono::Utc::now().to_rfc3339())
+                            .fresh_window_snapshot(
+                                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                            )
                             .cloned(),
                     ))
                     .unwrap();
@@ -375,7 +399,7 @@ mod tests {
             assert_eq!(started.0, expected);
             // The first snapshot legitimately fences scan 1. Scan 2 already
             // owns it: only its observation time and a fresh heartbeat advance.
-            snapshot.observed_at = chrono::Utc::now().to_rfc3339();
+            snapshot.observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
             snapshot.windows[0].last_output_at = Some(snapshot.observed_at.clone());
             // An independent GUI writer refreshes the same physical census.
             // The next control imports that timestamp through its disk rebase.
@@ -443,9 +467,6 @@ mod tests {
         let _prefs_budget = super::super::pin_prefs_hang_guard();
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let _process_home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _process_profile =
-            gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
         let scope = fixture_scope(temp.path().join("repo"));
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root);
         let monitor = queued_monitor();
@@ -502,10 +523,11 @@ mod tests {
                             issue_number: *issue_number,
                             status: gwt_github::issue_auto_claim::ClaimStatus::Active,
                             heartbeat_at: execution_now.to_string(),
-                            expires_at: (chrono::DateTime::parse_from_rfc3339(execution_now)
-                                .unwrap()
-                                + chrono::Duration::minutes(30))
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                            expires_at: gwt_core::timestamp::shift_rfc3339_seconds(
+                                execution_now,
+                                time::Duration::minutes(30),
+                            )
+                            .unwrap(),
                             launched_work_id: launched_work_id.clone(),
                         },
                     ),
@@ -635,7 +657,6 @@ mod tests {
     fn admission_defers_changed_readiness_at_the_same_issue_revision() {
         let mut monitor = queued_monitor();
         let mut issue = monitor.inbox_item(42).unwrap().issue.clone();
-        issue.labels.push("gwt-spec".into());
         issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
         issue.body = Some(String::new());
         monitor.record_candidate(issue);

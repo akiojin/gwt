@@ -145,10 +145,15 @@ impl LaunchWizardMemoryCache {
     /// probes. A thread that cannot be spawned falls back to synchronous
     /// detection so the options are never silently empty.
     fn spawn_agent_options_detection() -> Arc<Mutex<AgentOptionsSlot>> {
+        // Detection resolves commands like its caller, so the thread installs
+        // the caller's environment overrides (SPEC #4072; none in production).
+        let env_overrides = gwt_core::env::overrides();
         let slot = match std::thread::Builder::new()
             .name("gwt-agent-detect".to_string())
-            .spawn(Self::load_agent_options)
-        {
+            .spawn(move || {
+                let _env_overrides = env_overrides.install();
+                Self::load_agent_options()
+            }) {
             Ok(handle) => AgentOptionsSlot::Loading(Some(handle)),
             Err(error) => {
                 tracing::warn!(error = %error, "agent detection thread unavailable; detecting inline");

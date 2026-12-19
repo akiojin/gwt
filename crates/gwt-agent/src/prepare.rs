@@ -531,9 +531,8 @@ where
     launch_env
         .with_project_root(&worktree_path)
         .apply_to_config(&mut config);
-    refresh_worktree_assets(&worktree_path)?;
-
     resolve_host_runner_health_checked_with_probe(&mut config, probe_host_runner)?;
+    refresh_worktree_assets(&worktree_path)?;
 
     install_launch_gwt_bin_env_with_lookup(
         &mut config.env_vars,
@@ -632,7 +631,9 @@ fn normalize_launch_config_working_dir(config: &mut LaunchConfig) {
             "GWT_PROJECT_ROOT".to_string(),
             normalized.display().to_string(),
         );
-    }
+    } // Issue #3910: intake and new-branch launches only learn their worktree
+      // here, after the argument builders ran without one.
+    config.apply_worktree_config_env();
 }
 
 fn set_worktree_launch_path(
@@ -890,6 +891,16 @@ where
             "Claude Code ultracode requires version >= 2.1.154; selected runner version: {}",
             report.version_output.as_deref().unwrap_or("unknown"),
         ));
+    }
+    if config.agent_id == AgentId::Antigravity {
+        if let Some(error) = config.model.as_deref().and_then(|model| {
+            crate::antigravity_models::antigravity_model_launch_error(
+                model,
+                report.version_output.as_deref(),
+            )
+        }) {
+            return Err(error);
+        }
     }
     config.command = direct_command.expect("successful probe has a resolved command");
     config.tool_version = report.version_output.clone();
@@ -1492,7 +1503,7 @@ fn runner_probe_environment(
     let mut environment = ALLOWLIST
         .iter()
         .filter_map(|key| {
-            std::env::var(key)
+            gwt_core::env::var(key)
                 .ok()
                 .map(|value| ((*key).to_string(), value))
         })
@@ -2336,7 +2347,7 @@ fn command_matches_runner(command: &str, runner: &str) -> bool {
 
 #[cfg(test)]
 fn ensure_docker_launch_runtime_ready() -> Result<(), String> {
-    let docker_bin = std::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string());
+    let docker_bin = gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string());
     ensure_docker_launch_runtime_ready_with(&docker_bin, gwt_docker::launch_preflight)
 }
 
@@ -2767,7 +2778,7 @@ fn resolve_docker_launch_plan(
 }
 
 fn docker_binary_for_launch() -> String {
-    std::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
+    gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
 
 fn docker_bundle_target_arch(service: &gwt_docker::ComposeService) -> Result<String, String> {
@@ -3065,6 +3076,12 @@ mod tests {
         },
     };
     use tempfile::tempdir;
+
+    /// How often the probe fixtures look for the child's exit. Each probe is
+    /// bounded by its own `timeout`; this only sets how soon an exit that has
+    /// already happened is noticed, so no assertion reads it.
+    // test-hygiene: allow-short-duration polling interval inside a deadline-bounded wait, not an ordering assertion
+    const TEST_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
     fn resolved_test_docker_runtime(
         directory: &Path,
@@ -3726,11 +3743,24 @@ fi
 
     #[test]
     fn codex_config_preflight_redacts_inherited_environment_values() {
-        let _lock = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let secret = "codex-config-inherited-sentinel-4153";
-        let _secret = gwt_core::test_support::ScopedEnvVar::set("GWT4153_INHERITED_VALUE", secret);
+        const KEY: &str = "GWT4153_INHERITED_VALUE";
+        if std::env::var(KEY).as_deref() != Ok(secret) {
+            let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "prepare::tests::codex_config_preflight_redacts_inherited_environment_values",
+                ])
+                .env(KEY, secret)
+                .output()
+                .expect("run inherited environment fixture");
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated redaction fixture failed: {output:?}"
+            );
+            return;
+        }
         let (command, args) = if cfg!(windows) {
             (
                 "cmd",
@@ -3976,6 +4006,26 @@ fi
         assert_eq!(config.tool_version, original.tool_version);
     }
 
+    #[test]
+    fn antigravity_model_rejects_a_runner_without_the_model_flag() {
+        // Issue #7778: agy < 1.0.5 has no `--model`; fail before launch.
+        let temp = tempdir().expect("tempdir");
+        let mut config = sample_direct_codex_launch_config(temp.path());
+        config.agent_id = AgentId::Antigravity;
+        config.command = "/usr/local/bin/agy".into();
+        config.model = Some("Gemini 3.1 Pro".into());
+        let result =
+            resolve_host_runner_health_checked_with_probe(&mut config, |_, _, _, _, _, _| {
+                HostRunnerProbeOutcome {
+                    stdout: "1.0.0".into(),
+                    ..HostRunnerProbeOutcome::success()
+                }
+            });
+        assert!(result
+            .expect_err("agy 1.0.0 cannot select a model")
+            .contains("1.0.5"));
+    }
+
     fn cache_probe_call<'a>(
         kind: HostRunnerProbeKind,
         command: &'a str,
@@ -4127,14 +4177,24 @@ fi
             .build();
         config.command = direct.display().to_string();
 
-        let started = std::time::Instant::now();
-        let result = prepare_agent_launch(&worktree, &sessions_dir, config, None, |_path| Ok(()));
+        let mut refreshed_assets = false;
+        let result = prepare_agent_launch(&worktree, &sessions_dir, config, None, |_path| {
+            refreshed_assets = true;
+            Ok(())
+        });
 
-        assert!(result.is_err(), "hanging direct runner must fail closed");
+        let error = result.expect_err("hanging direct runner must fail closed");
+        assert!(!refreshed_assets, "failed probe must not refresh assets");
         assert!(
-            started.elapsed() < DIRECT_RUNNER_PROBE_TIMEOUT + std::time::Duration::from_secs(5),
-            "direct runner health must honor the probe deadline: {:?}",
-            started.elapsed()
+            !sessions_dir.exists(),
+            "failed probe must not persist a Session"
+        );
+        // The runner exits 1 on its own after 60s, which also fails closed.
+        // The reported timeout, not the elapsed time, is what tells the probe
+        // deadline apart from that exit.
+        assert!(
+            error.to_string().contains("probe timed out"),
+            "direct runner health must report the probe deadline: {error}"
         );
     }
 
@@ -4208,7 +4268,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4564,7 +4624,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4606,7 +4666,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4658,7 +4718,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4712,7 +4772,7 @@ fi
                     remove_env: &[],
                     cwd: None,
                     timeout: Duration::from_secs(1),
-                    poll_interval: Duration::from_millis(10),
+                    poll_interval: TEST_PROBE_POLL_INTERVAL,
                 },
                 &hub,
             )
@@ -4768,7 +4828,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4819,7 +4879,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4852,6 +4912,9 @@ fi
     #[cfg(unix)]
     #[test]
     fn runner_probe_rejects_completion_observed_after_absolute_deadline() {
+        // A poll that ignored the deadline would return only after this
+        // interval, so it is the discriminator below rather than a budget.
+        let poll_interval = Duration::from_secs(60);
         let hub = gwt_core::process_console::ProcessConsoleHub::new();
         let started = Instant::now();
         let outcome = probe_host_runner_bounded_with_hub(
@@ -4863,7 +4926,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_millis(200),
-                poll_interval: Duration::from_secs(1),
+                poll_interval,
             },
             &hub,
         );
@@ -4873,7 +4936,8 @@ fi
             "completion first observed after the absolute execution deadline must fail closed: {outcome:?}"
         );
         assert!(
-            started.elapsed() < Duration::from_millis(400),
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: the deadline returns near 200ms and a poll that ignores it at 60s; no event exposes which happened.
+            started.elapsed() < poll_interval,
             "poll interval must not extend the absolute operation deadline"
         );
     }
@@ -4894,7 +4958,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4942,7 +5006,7 @@ fi
                 args: vec![
                     "-c".to_string(),
                     format!(
-                        "(exec >/dev/null 2>&1; /bin/sleep 6) & printf '%s' \"$!\" > \"$1\"; exit {exit_code}"
+                        "(exec >/dev/null 2>&1; /bin/sleep 3600) & printf '%s' \"$!\" > \"$1\"; exit {exit_code}"
                     ),
                     "gwt-runner-probe".to_string(),
                     pid_file.display().to_string(),
@@ -4951,7 +5015,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4959,9 +5023,13 @@ fi
             .expect("descendant pid")
             .parse::<u32>()
             .expect("numeric descendant pid");
-        let exit_deadline = Instant::now() + Duration::from_secs(1);
+        // The descendant outlives HANG_GUARD on its own, so only the probe's
+        // cleanup can end it; its disappearance decides the verdict.
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a descendant the probe never terminated.
+        let exit_deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a descendant the probe never terminated.
         while unix_process_exists(pid) && Instant::now() < exit_deadline {
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(TEST_PROBE_POLL_INTERVAL);
         }
         let still_running = unix_process_exists(pid);
         if still_running {
@@ -5052,6 +5120,7 @@ fi
             child.stderr.take().expect("stderr"),
             capture,
         ));
+        // test-hygiene: allow-wall-clock-deadline The expiry is the contract under test; the descendant blocks on the release FIFO, so load cannot let it finish first.
         let deadline = Instant::now() + Duration::from_secs(2);
         let completion = await_runner_probe_completion(
             &mut child,
@@ -5216,7 +5285,7 @@ fi
                 remove_env: &[],
                 cwd: Some(temp.path().to_path_buf()),
                 timeout: Duration::from_millis(500),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -5881,21 +5950,15 @@ fi
         use crate::test_capture::{CaptureLayer, CapturedEvents};
         use tracing_subscriber::layer::SubscriberExt;
 
-        let _lock = preflight_env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", "/this-binary-does-not-exist-for-gwt-test");
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set(
+            "GWT_DOCKER_BIN",
+            "/this-binary-does-not-exist-for-gwt-test",
+        );
 
         let events = CapturedEvents::new();
         let subscriber = tracing_subscriber::registry().with(CaptureLayer::new(events.clone()));
         let result =
             tracing::subscriber::with_default(subscriber, ensure_docker_launch_runtime_ready);
-
-        match previous_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
 
         assert!(result.is_err(), "expected Err for missing docker binary");
 
@@ -5936,11 +5999,6 @@ fi
             Some("/this-binary-does-not-exist-for-gwt-test")
         );
         assert!(started.fields.contains_key("path"));
-    }
-
-    fn preflight_env_test_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }
 
     fn test_path(entries: &[&str]) -> String {

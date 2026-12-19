@@ -114,7 +114,7 @@ async function requireFixture(): Promise<Fixture> {
   expect(await realpath(fixture.project)).toBe(await realpath(process.env.GWT_PLAYWRIGHT_PROJECT_ROOT!));
   expect(fixture.pid).toBe(Number(process.env.GWT_PLAYWRIGHT_PID));
   const state = join(HOME, ".gwt/projects", fixture.repo_hash, "project-state");
-  expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
   expect(new URL(BASE).origin).toBe(new URL((await readFile(join(HOME, "url.txt"), "utf8")).trim()).origin);
   return fixture;

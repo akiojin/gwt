@@ -21,11 +21,12 @@
 //! changing the control queue's lossless contract.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 
 use gwt_core::daemon::DaemonFrame;
@@ -76,6 +77,7 @@ pub(crate) enum IssueMonitorControlQueueError {
     Rejected,
     ConfigConflict,
     WaitNotLaunched,
+    WaitCapExpired,
     ScanAlreadyInFlight,
     Busy,
 }
@@ -92,6 +94,7 @@ impl IssueMonitorControlQueueError {
             Self::WaitNotLaunched => {
                 "Issues control rejected before commit: reason=not_launched; no durable launch owns this issue; inspect issue.monitor.status and declare the wait from the actual launch context"
             }
+            Self::WaitCapExpired => crate::runtime_daemon_events::ISSUE_MONITOR_WAIT_CAP_EXPIRED_ERROR,
             Self::ScanAlreadyInFlight => crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR,
             Self::Busy => crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_BUSY_ERROR,
         }
@@ -101,9 +104,24 @@ impl IssueMonitorControlQueueError {
 pub(crate) struct IssueMonitorControlCompletion {
     sender: Option<oneshot::Sender<Result<(), IssueMonitorControlQueueError>>>,
     _admission: OwnedSemaphorePermit,
+    receipt_id: Option<uuid::Uuid>,
+    committed_receipts: Arc<Mutex<VecDeque<uuid::Uuid>>>,
 }
 
 impl IssueMonitorControlCompletion {
+    pub(crate) fn record_durable_commit(&self) {
+        if let Some(id) = self.receipt_id {
+            let mut receipts = self
+                .committed_receipts
+                .lock()
+                .expect("Issues receipts mutex poisoned");
+            if receipts.len() == ISSUE_MONITOR_CONTROL_CAPACITY {
+                receipts.pop_front();
+            }
+            receipts.push_back(id);
+        }
+    }
+
     pub(crate) fn commit(mut self) {
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(Ok(()));
@@ -120,6 +138,8 @@ impl IssueMonitorControlCompletion {
 pub(crate) struct IssueMonitorControlRequest {
     frame: DaemonFrame,
     completion: IssueMonitorControlCompletion,
+    /// When the daemon took the control from its connection (Issue #7758).
+    accepted_at: Instant,
 }
 
 /// Connection-bound proof that one GUI subscriber can materialize Issue
@@ -135,10 +155,41 @@ impl Drop for IssueMonitorMaterializerLease {
     }
 }
 
+/// How long a dropped GUI window subscriber still counts as an open window.
+/// The subscriber retries within 5s, so this covers that gap without treating
+/// a closed window as open for the rest of the scan.
+pub(crate) const GUI_WINDOW_RECONNECT_GRACE: Duration = Duration::from_secs(15);
+
+/// Connection-bound proof that the GUI project window is attached. It does
+/// not authorize Issues materialization.
+pub(crate) struct GuiWindowLease {
+    count: Arc<AtomicUsize>,
+    detached_at: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Drop for GuiWindowLease {
+    fn drop(&mut self) {
+        // Readers that observe zero windows must wait until the reconnect
+        // grace timestamp is published before deciding the window is closed.
+        let mut detached_at = self
+            .detached_at
+            .lock()
+            .expect("GUI window detach mutex poisoned");
+        let previous = self.count.fetch_sub(1, Ordering::SeqCst);
+        if previous == 1 {
+            *detached_at = Some(Instant::now());
+        }
+    }
+}
+
 impl IssueMonitorControlRequest {
     #[cfg(test)]
     pub(crate) fn frame(&self) -> &DaemonFrame {
         &self.frame
+    }
+
+    pub(crate) fn accepted_at(&self) -> Instant {
+        self.accepted_at
     }
 
     pub(crate) fn into_parts(self) -> (DaemonFrame, IssueMonitorControlCompletion) {
@@ -168,8 +219,27 @@ pub struct BroadcastHub {
     channels: Arc<Mutex<HashMap<String, broadcast::Sender<DaemonFrame>>>>,
     issue_monitor_controls: Arc<IssueMonitorControlQueue>,
     issue_monitor_status: Arc<Mutex<Option<Value>>>,
+    committed_issue_monitor_receipts: Arc<Mutex<VecDeque<uuid::Uuid>>>,
     issue_monitor_materializers: Arc<AtomicUsize>,
+    gui_windows: Arc<AtomicUsize>,
+    gui_window_detached_at: Arc<Mutex<Option<Instant>>>,
+    /// Counts `subscribe` calls: a publisher that skips a repeat reads it to
+    /// learn that a receiver arrived after the frame it would be repeating.
+    subscriptions: Arc<AtomicU64>,
+    issue_monitor_inbox_sent: Arc<Mutex<Option<IssueMonitorInboxSent>>>,
 }
+
+/// The last Issues inbox published and what has happened to it since.
+struct IssueMonitorInboxSent {
+    inbox: Value,
+    subscriptions: u64,
+    repeats_skipped: u32,
+}
+
+/// An unchanged Issues inbox is still republished after this many skipped
+/// publications. The hub has no replay buffer, so this repeat is what a
+/// receiver that lagged past the last inbox frame recovers from.
+pub(crate) const ISSUE_MONITOR_INBOX_REPEATS_SKIPPED: u32 = 11;
 
 impl Default for BroadcastHub {
     fn default() -> Self {
@@ -177,7 +247,12 @@ impl Default for BroadcastHub {
             channels: Arc::new(Mutex::new(HashMap::new())),
             issue_monitor_controls: Arc::new(IssueMonitorControlQueue::new()),
             issue_monitor_status: Arc::new(Mutex::new(None)),
+            committed_issue_monitor_receipts: Arc::new(Mutex::new(VecDeque::new())),
             issue_monitor_materializers: Arc::new(AtomicUsize::new(0)),
+            gui_windows: Arc::new(AtomicUsize::new(0)),
+            gui_window_detached_at: Arc::new(Mutex::new(None)),
+            subscriptions: Arc::new(AtomicU64::new(0)),
+            issue_monitor_inbox_sent: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -194,7 +269,35 @@ impl BroadcastHub {
         let sender = guard
             .entry(channel.to_string())
             .or_insert_with(|| broadcast::channel(DEFAULT_CHANNEL_CAPACITY).0);
+        self.subscriptions.fetch_add(1, Ordering::SeqCst);
         sender.subscribe()
+    }
+
+    /// Whether this Issues inbox has to be published. The inbox carries every
+    /// queued Issue with its body, and a monitor at rest produces the same one
+    /// on every tick. It is due when it differs from the last one published,
+    /// when a receiver subscribed since, and once every
+    /// `ISSUE_MONITOR_INBOX_REPEATS_SKIPPED` skipped repeats.
+    pub(crate) fn issue_monitor_inbox_is_due(&self, inbox: &Value) -> bool {
+        let subscriptions = self.subscriptions.load(Ordering::SeqCst);
+        let mut sent = self
+            .issue_monitor_inbox_sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sent) = sent.as_mut().filter(|sent| {
+            sent.subscriptions == subscriptions
+                && sent.repeats_skipped < ISSUE_MONITOR_INBOX_REPEATS_SKIPPED
+                && sent.inbox == *inbox
+        }) {
+            sent.repeats_skipped += 1;
+            return false;
+        }
+        *sent = Some(IssueMonitorInboxSent {
+            inbox: inbox.clone(),
+            subscriptions,
+            repeats_skipped: 0,
+        });
+        true
     }
 
     pub(crate) fn acquire_issue_monitor_materializer(&self) -> IssueMonitorMaterializerLease {
@@ -213,13 +316,57 @@ impl BroadcastHub {
         self.issue_monitor_materializers.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn acquire_gui_window(&self) -> GuiWindowLease {
+        self.gui_windows.fetch_add(1, Ordering::SeqCst);
+        GuiWindowLease {
+            count: Arc::clone(&self.gui_windows),
+            detached_at: Arc::clone(&self.gui_window_detached_at),
+        }
+    }
+
+    pub(crate) fn gui_window_count(&self) -> usize {
+        self.gui_windows.load(Ordering::SeqCst)
+    }
+
+    /// The project window is open when a GUI subscriber is attached, or when
+    /// the last one dropped inside [`GUI_WINDOW_RECONNECT_GRACE`].
+    pub(crate) fn gui_window_open(&self) -> bool {
+        self.gui_window_open_at(Instant::now())
+    }
+
+    pub(crate) fn gui_window_open_at(&self, now: Instant) -> bool {
+        if self.gui_window_count() > 0 {
+            return true;
+        }
+        self.gui_window_detached_at
+            .lock()
+            .expect("GUI window detach mutex poisoned")
+            .is_some_and(|detached_at| {
+                now.saturating_duration_since(detached_at) < GUI_WINDOW_RECONNECT_GRACE
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gui_window_detached_at_for_test(&self, at: Instant) {
+        *self
+            .gui_window_detached_at
+            .lock()
+            .expect("GUI window detach mutex poisoned") = Some(at);
+    }
+
     /// Claim the sole lossless Issues control receiver. Until the
     /// worker calls this, publishers fail closed instead of ACKing a command
     /// that no active worker has accepted.
     pub(crate) fn take_issue_monitor_control_receiver(
         &self,
     ) -> Option<mpsc::Receiver<IssueMonitorControlRequest>> {
-        if *self.issue_monitor_controls.state.borrow() != IssueMonitorControlState::Starting {
+        // Issue #7483: a startup that only ran out of budget keeps the
+        // receiver, so its background retry can still open the lane. A
+        // terminal block dropped the receiver and stays blocked.
+        if !matches!(
+            *self.issue_monitor_controls.state.borrow(),
+            IssueMonitorControlState::Starting | IssueMonitorControlState::RecoveryBlocked
+        ) {
             return None;
         }
         let receiver = self
@@ -243,6 +390,31 @@ impl BroadcastHub {
         self.issue_monitor_controls
             .state
             .send_replace(IssueMonitorControlState::RecoveryBlocked);
+    }
+
+    /// Refuse controls while authority recovery keeps retrying (Issue #7483).
+    /// Unlike the terminal block this retains the receiver, so the worker can
+    /// still claim it once a later attempt establishes authority.
+    pub(crate) fn mark_issue_monitor_control_recovery_retrying(&self) {
+        self.issue_monitor_controls
+            .state
+            .send_replace(IssueMonitorControlState::RecoveryBlocked);
+    }
+
+    /// Wait until the worker has claimed the control lane.
+    #[cfg(all(test, unix))]
+    pub(crate) async fn wait_for_issue_monitor_control_ready(&self) -> bool {
+        let mut state = self.issue_monitor_controls.state.subscribe();
+        loop {
+            match *state.borrow_and_update() {
+                IssueMonitorControlState::Ready => return true,
+                IssueMonitorControlState::Closed => return false,
+                IssueMonitorControlState::Starting | IssueMonitorControlState::RecoveryBlocked => {}
+            }
+            if state.changed().await.is_err() {
+                return false;
+            }
+        }
     }
 
     pub(crate) fn close_issue_monitor_controls(&self) {
@@ -322,6 +494,7 @@ impl BroadcastHub {
         oneshot::Receiver<Result<(), IssueMonitorControlQueueError>>,
         IssueMonitorControlQueueError,
     > {
+        let accepted_at = Instant::now();
         let mut state = self.issue_monitor_controls.state.subscribe();
         match *state.borrow() {
             IssueMonitorControlState::RecoveryBlocked => {
@@ -353,6 +526,13 @@ impl BroadcastHub {
                 }
             }
         }
+        let receipt_id = match &frame {
+            DaemonFrame::Event { payload, .. } => payload
+                .get("ack_receipt_id")
+                .and_then(Value::as_str)
+                .and_then(|id| uuid::Uuid::try_parse(id).ok()),
+            _ => None,
+        };
         let (completion, receipt) = oneshot::channel();
         self.issue_monitor_controls
             .sender
@@ -361,11 +541,23 @@ impl BroadcastHub {
                 completion: IssueMonitorControlCompletion {
                     sender: Some(completion),
                     _admission: admission,
+                    receipt_id,
+                    committed_receipts: Arc::clone(&self.committed_issue_monitor_receipts),
                 },
+                accepted_at,
             })
             .await
             .map_err(|_| IssueMonitorControlQueueError::Closed)?;
         Ok(receipt)
+    }
+
+    pub(crate) fn has_issue_monitor_control_receipt(&self, id: &str) -> bool {
+        uuid::Uuid::try_parse(id).is_ok_and(|id| {
+            self.committed_issue_monitor_receipts
+                .lock()
+                .expect("Issues receipts mutex poisoned")
+                .contains(&id)
+        })
     }
 
     /// Publish `frame` to every subscriber currently registered on
@@ -405,7 +597,7 @@ impl BroadcastHub {
 
 #[cfg(test)]
 mod tests {
-    use std::{future::Future, task::Poll};
+    use std::{future::Future, task::Poll, time::Instant};
 
     use gwt_core::daemon::DaemonFrame;
     use serde_json::json;
@@ -413,8 +605,28 @@ mod tests {
 
     use super::{
         BroadcastHub, IssueMonitorControlQueueError, DEFAULT_CHANNEL_CAPACITY,
-        ISSUE_MONITOR_CONTROL_CAPACITY,
+        GUI_WINDOW_RECONNECT_GRACE, ISSUE_MONITOR_CONTROL_CAPACITY,
+        ISSUE_MONITOR_INBOX_REPEATS_SKIPPED,
     };
+
+    #[test]
+    fn an_unchanged_issue_monitor_inbox_is_due_only_for_new_receivers_and_the_bound() {
+        let hub = BroadcastHub::new();
+        let inbox = json!([{"issue": {"number": 1}}]);
+        assert!(hub.issue_monitor_inbox_is_due(&inbox));
+        assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+
+        assert!(hub.issue_monitor_inbox_is_due(&json!([{"issue": {"number": 2}}])));
+        assert!(hub.issue_monitor_inbox_is_due(&inbox));
+
+        let _late = hub.subscribe("issues");
+        assert!(hub.issue_monitor_inbox_is_due(&inbox), "a late receiver");
+        for _ in 0..ISSUE_MONITOR_INBOX_REPEATS_SKIPPED {
+            assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+        }
+        assert!(hub.issue_monitor_inbox_is_due(&inbox), "a lagged receiver");
+        assert!(!hub.issue_monitor_inbox_is_due(&inbox));
+    }
 
     #[test]
     fn subscribe_creates_channel_lazily() {
@@ -448,6 +660,22 @@ mod tests {
         drop(second);
         assert!(!hub.issue_monitor_materializer_connected());
         assert_eq!(hub.issue_monitor_materializer_count(), 0);
+    }
+
+    #[test]
+    fn gui_window_lease_stays_open_through_reconnect_grace_then_closes() {
+        let hub = BroadcastHub::new();
+        assert!(!hub.gui_window_open());
+        let lease = hub.acquire_gui_window();
+        assert!(hub.gui_window_open());
+        assert_eq!(hub.gui_window_count(), 1);
+        drop(lease);
+        assert_eq!(hub.gui_window_count(), 0);
+        assert!(hub.gui_window_open());
+        let detached = Instant::now();
+        hub.set_gui_window_detached_at_for_test(detached);
+        assert!(hub.gui_window_open_at(detached));
+        assert!(!hub.gui_window_open_at(detached + GUI_WINDOW_RECONNECT_GRACE));
     }
 
     #[test]

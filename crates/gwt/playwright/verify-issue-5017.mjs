@@ -1,4 +1,4 @@
-// Issue #5017: real headed Chromium, checkout binaries, fixture-only installers.
+// Issue #5017: real Chromium, checkout binaries, fixture-only installers.
 // Usage: node crates/gwt/playwright/verify-issue-5017.mjs [--skip-build] [Playwright arguments]
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
@@ -337,7 +337,6 @@ try {
   const testEnv = { ...process.env, GWT_L3_BACKENDS: JSON.stringify(metadata), GWT_L3_AGENT_FIXTURES: "1",
     GWT_L3_MISSING_AGENT: "opencode", GWT_L3_SCREENSHOT_DIR: evidence, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root };
   const arguments_ = ["settings-supported-agents-live.spec.ts", "--workers=1", "--retries=0", "--trace=on", "--output", join(evidence, "playwright"), ...playwrightArgs];
-  if (!arguments_.includes("--headed")) arguments_.push("--headed");
   if (windows) {
     const version = (await readFile(join(root, "scripts/playwright-version.txt"), "utf8")).trim();
     const deps = process.env.GWT_PLAYWRIGHT_DEPS_DIR || join(tmpdir(), `gwt-playwright-${version}`);

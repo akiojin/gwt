@@ -41,28 +41,68 @@ pub struct DaemonClient {
     writer: IpcWriteHalf,
 }
 
+/// Why [`DaemonClient::connect_classified`] did not produce a client.
+#[derive(Debug)]
+pub(crate) enum DaemonConnectError {
+    /// Nothing serves the endpoint's bind; the descriptor is stale.
+    Unreachable(String),
+    /// Any other failure, including a live daemon refusing the handshake.
+    Failed(String),
+}
+
+impl DaemonConnectError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Unreachable(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
 impl DaemonClient {
     /// Connect to the daemon at `endpoint.bind` and complete the
     /// handshake. The returned client is ready for [`Self::send_frame`].
     pub async fn connect(endpoint: &DaemonEndpoint) -> Result<Self, String> {
+        Self::connect_classified(endpoint)
+            .await
+            .map_err(DaemonConnectError::into_message)
+    }
+
+    /// [`Self::connect`], but reports separately an endpoint whose bind
+    /// nobody serves (Unix ECONNREFUSED / missing socket, Windows missing
+    /// pipe). Such a descriptor is stale: no live daemon can be behind it.
+    pub(crate) async fn connect_classified(
+        endpoint: &DaemonEndpoint,
+    ) -> Result<Self, DaemonConnectError> {
         if endpoint.protocol_version != DAEMON_PROTOCOL_VERSION {
-            return Err(format!(
+            return Err(DaemonConnectError::Failed(format!(
                 "incompatible daemon protocol: actual={}, expected={DAEMON_PROTOCOL_VERSION}; use a compatible gwtd build before retrying",
                 endpoint.protocol_version
-            ));
+            )));
         }
-        let stream = IpcStream::connect(&endpoint.bind)
+        let stream = IpcStream::connect(&endpoint.bind).await.map_err(|err| {
+            let message = if crate::process::host_process_liveness(endpoint.pid) == Some(false) {
+                format!(
+                    "daemon owner exited (pid={}, bind={}): {err}; retry after the supervisor restarts the daemon",
+                    endpoint.pid, endpoint.bind
+                )
+            } else {
+                format!("daemon connect failed ({}): {err}", endpoint.bind)
+            };
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            ) {
+                DaemonConnectError::Unreachable(message)
+            } else {
+                DaemonConnectError::Failed(message)
+            }
+        })?;
+        Self::handshake(stream, endpoint)
             .await
-            .map_err(|err| {
-                if crate::process::host_process_liveness(endpoint.pid) == Some(false) {
-                    format!(
-                        "daemon owner exited (pid={}, bind={}): {err}; retry after the supervisor restarts the daemon",
-                        endpoint.pid, endpoint.bind
-                    )
-                } else {
-                    format!("daemon connect failed ({}): {err}", endpoint.bind)
-                }
-            })?;
+            .map_err(DaemonConnectError::Failed)
+    }
+
+    async fn handshake(stream: IpcStream, endpoint: &DaemonEndpoint) -> Result<Self, String> {
         check_server_identity(&stream, endpoint.pid)?;
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
@@ -259,6 +299,7 @@ mod tests {
         // Send a Subscribe frame and confirm it also acks.
         let subscribe = ClientFrame::Subscribe {
             channels: vec!["board".to_string()],
+            gui_window: false,
         };
         client.send_frame(&subscribe).await.expect("send subscribe");
         let ack2: DaemonFrame = client.read_frame().await.expect("read second ack");
@@ -436,6 +477,7 @@ mod tests {
         subscriber
             .send_frame(&ClientFrame::Subscribe {
                 channels: vec!["board".to_string()],
+                gui_window: false,
             })
             .await
             .expect("subscribe send");
@@ -456,13 +498,7 @@ mod tests {
         assert_eq!(pub_ack, DaemonFrame::Ack);
 
         // Subscriber must observe the matching Event frame.
-        let event: DaemonFrame = tokio::time::timeout(
-            Duration::from_millis(500),
-            subscriber.read_frame::<DaemonFrame>(),
-        )
-        .await
-        .expect("subscriber read timeout")
-        .expect("subscriber read");
+        let event: DaemonFrame = subscriber.read_frame().await.expect("subscriber read");
         assert_eq!(
             event,
             DaemonFrame::Event {
@@ -510,6 +546,7 @@ mod tests {
             client
                 .send_frame(&ClientFrame::Subscribe {
                     channels: vec!["board".to_string()],
+                    gui_window: false,
                 })
                 .await
                 .expect("subscribe send");
@@ -539,13 +576,10 @@ mod tests {
             payload,
         };
         for (idx, mut client) in subscribers.into_iter().enumerate() {
-            let event: DaemonFrame = tokio::time::timeout(
-                Duration::from_millis(500),
-                client.read_frame::<DaemonFrame>(),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("subscriber {idx} timeout"))
-            .unwrap_or_else(|err| panic!("subscriber {idx} read: {err}"));
+            let event: DaemonFrame = client
+                .read_frame()
+                .await
+                .unwrap_or_else(|err| panic!("subscriber {idx} read: {err}"));
             assert_eq!(
                 event, expected,
                 "subscriber {idx} got unexpected frame: {event:?}"
@@ -588,6 +622,7 @@ mod tests {
         // publish.
         let subscribe = ClientFrame::Subscribe {
             channels: vec!["board".to_string()],
+            gui_window: false,
         };
         client.send_frame(&subscribe).await.expect("send subscribe");
         let subscribe_ack: DaemonFrame = client.read_frame().await.expect("subscribe ack");
@@ -607,20 +642,14 @@ mod tests {
             if delivered > 0 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(
             delivered > 0,
             "expected hub to have at least one subscriber"
         );
 
-        let received: DaemonFrame = tokio::time::timeout(
-            Duration::from_millis(500),
-            client.read_frame::<DaemonFrame>(),
-        )
-        .await
-        .expect("event timeout")
-        .expect("read event");
+        let received: DaemonFrame = client.read_frame().await.expect("read event");
         assert_eq!(received, event);
 
         drop(client);

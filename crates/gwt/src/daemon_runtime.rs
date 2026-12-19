@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{SecondsFormat, Utc};
 use gwt_agent::{
     Session, GWT_HOOK_FORWARD_TOKEN_ENV, GWT_HOOK_FORWARD_URL_ENV, GWT_SESSION_ID_ENV,
     GWT_SESSION_RUNTIME_PATH_ENV,
@@ -116,13 +115,17 @@ impl AgentBridgeFailureReason {
     }
 }
 
+const WORKSPACE_BRIDGE_UNREACHABLE: &str =
+    "Host workspace bridge is unreachable; the update was not delivered and no local fallback was attempted";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentBridgeFailure {
     reason: AgentBridgeFailureReason,
     http_status: Option<reqwest::StatusCode>,
     error_code: Option<crate::AgentWorkspaceUpdateErrorCode>,
+    terminal_work_details: Option<Box<gwt_core::workspace_projection::WorkTerminalDiagnosis>>,
     bridge_code: Option<String>,
-    bridge_reason: Option<String>,
+    bridge_reason: Option<Box<str>>,
     recovery_operations: RecoveryOperationSet,
     diagnostic_reason: Option<String>,
     mismatched_fields: Box<[String]>,
@@ -136,6 +139,7 @@ impl AgentBridgeFailure {
             reason,
             http_status: None,
             error_code: None,
+            terminal_work_details: None,
             bridge_code: None,
             bridge_reason: None,
             recovery_operations: RecoveryOperationSet::default(),
@@ -154,13 +158,16 @@ impl AgentBridgeFailure {
         message: &'static str,
     ) -> Self {
         let bridge_code = response.and_then(|response| safe_bridge_token(&response.code));
-        let bridge_reason = response.and_then(|response| safe_bridge_token(&response.reason));
+        let bridge_reason = response
+            .and_then(|response| safe_bridge_token(&response.reason))
+            .map(String::into_boxed_str);
         Self {
             reason,
             http_status: Some(status),
             error_code: bridge_code
                 .as_deref()
                 .and_then(parse_workspace_update_error_code),
+            terminal_work_details: response.and_then(|response| response.details.clone()),
             bridge_code,
             bridge_reason,
             recovery_operations: RecoveryOperationSet::from_response(
@@ -181,6 +188,13 @@ impl AgentBridgeFailure {
         }
     }
 
+    /// A connection that was never established cannot have delivered the update,
+    /// so no Host publication can appear for its operation id (#7330).
+    pub(crate) fn request_never_delivered(&self) -> bool {
+        self.reason == AgentBridgeFailureReason::TransportFailure
+            && self.message == WORKSPACE_BRIDGE_UNREACHABLE
+    }
+
     pub(crate) fn reason(&self) -> AgentBridgeFailureReason {
         self.reason
     }
@@ -192,6 +206,31 @@ impl AgentBridgeFailure {
             && self.error_code
                 == Some(crate::AgentWorkspaceUpdateErrorCode::WorkspaceEnsureRequired)
             && self.bridge_reason.as_deref() == Some("workspace_ensure_required")
+    }
+
+    pub(crate) fn error_code(&self) -> Option<crate::AgentWorkspaceUpdateErrorCode> {
+        self.error_code
+    }
+
+    pub(crate) fn terminal_work_details(
+        &self,
+    ) -> Option<&gwt_core::workspace_projection::WorkTerminalDiagnosis> {
+        self.terminal_work_details.as_deref()
+    }
+
+    pub(crate) fn structured_workspace_error(&self) -> Option<crate::AgentWorkspaceUpdateError> {
+        Some(crate::AgentWorkspaceUpdateError {
+            code: self.error_code()?,
+            message: self.to_string(),
+            diagnostic_reason: self.diagnostic_reason.clone(),
+            mismatched_fields: self.mismatched_fields.to_vec(),
+            recovery_operations: self
+                .recovery_operations
+                .names()
+                .map(str::to_string)
+                .collect(),
+            details: self.terminal_work_details().cloned().map(Box::new),
+        })
     }
 
     pub(crate) fn is_missing_route_rejection(&self) -> bool {
@@ -396,6 +435,10 @@ fn parse_workspace_update_error_code(code: &str) -> Option<crate::AgentWorkspace
         "provenance_mismatch" => Some(crate::AgentWorkspaceUpdateErrorCode::ProvenanceMismatch),
         "identity_conflict" => Some(crate::AgentWorkspaceUpdateErrorCode::IdentityConflict),
         "transaction_conflict" => Some(crate::AgentWorkspaceUpdateErrorCode::TransactionConflict),
+        "primary_actor_required" => {
+            Some(crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired)
+        }
+        "terminal_work" => Some(crate::AgentWorkspaceUpdateErrorCode::TerminalWork),
         "internal" => Some(crate::AgentWorkspaceUpdateErrorCode::Internal),
         _ => None,
     }
@@ -403,6 +446,8 @@ fn parse_workspace_update_error_code(code: &str) -> Option<crate::AgentWorkspace
 
 #[derive(Debug, Deserialize)]
 struct WorkspaceBridgeDiagnosticResponse {
+    #[serde(default)]
+    details: Option<Box<gwt_core::workspace_projection::WorkTerminalDiagnosis>>,
     #[serde(default)]
     code: Option<String>,
     #[serde(default)]
@@ -459,6 +504,9 @@ pub struct RuntimeHookEvent {
     /// this field before broadcasting a runtime event to browser clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_readiness_nonce: Option<String>,
+    /// Internal native turn identity. Public browser events omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_prompt_id: Option<String>,
     #[serde(default)]
     pub agent_session_id: Option<String>,
     #[serde(default)]
@@ -515,8 +563,8 @@ impl std::fmt::Display for AgentBridgeRequestError {
 
 impl HookForwardTarget {
     pub fn from_env() -> Option<Self> {
-        let url = std::env::var(GWT_HOOK_FORWARD_URL_ENV).ok()?;
-        let token = std::env::var(GWT_HOOK_FORWARD_TOKEN_ENV).ok()?;
+        let url = gwt_core::env::var(GWT_HOOK_FORWARD_URL_ENV).ok()?;
+        let token = gwt_core::env::var(GWT_HOOK_FORWARD_TOKEN_ENV).ok()?;
         let url = url.trim().to_string();
         let token = token.trim().to_string();
         if url.is_empty() || token.is_empty() {
@@ -526,8 +574,8 @@ impl HookForwardTarget {
     }
 
     pub fn from_env_strict() -> Result<Option<Self>, String> {
-        let url = std::env::var(GWT_HOOK_FORWARD_URL_ENV);
-        let token = std::env::var(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let url = gwt_core::env::var(GWT_HOOK_FORWARD_URL_ENV);
+        let token = gwt_core::env::var(GWT_HOOK_FORWARD_TOKEN_ENV);
         match (url, token) {
             (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
             (Ok(url), Ok(token)) => {
@@ -593,6 +641,18 @@ impl HookForwardTarget {
         url.set_path("/internal/workspace-update");
         url.set_query(None);
         url.set_fragment(None);
+        Ok(url)
+    }
+
+    pub fn workspace_reopen_url(&self) -> Result<Url, String> {
+        let mut url = self.workspace_update_url()?;
+        url.set_path("/internal/workspace-reopen");
+        Ok(url)
+    }
+
+    pub fn workspace_close_proof_repair_url(&self) -> Result<Url, String> {
+        let mut url = self.workspace_update_url()?;
+        url.set_path("/internal/workspace-close-proof-repair");
         Ok(url)
     }
 
@@ -726,8 +786,8 @@ struct HostBridgeObservation {
 
 impl HostBridgeObservation {
     fn begin(kind: gwt_agent::HostBridgeKind) -> Self {
-        let observation = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
-            .zip(std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok())
+        let observation = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            .zip(gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok())
             .and_then(|(path, session_id)| {
                 match gwt_agent::SessionBridgeObservation::capture(std::path::Path::new(&path), &session_id) {
                     Ok(observation) => observation,
@@ -1020,13 +1080,16 @@ pub(crate) fn send_workspace_update_via_agent_bridge_with_operation_id(
             if let Some(id) = operation_id {
                 post = post.header(crate::workspace_update_receipt::OPERATION_HEADER, id);
             }
-            let response = post.send()
-        .map_err(|_| {
-            AgentBridgeFailure::new(
-                AgentBridgeFailureReason::TransportFailure,
-                "Host workspace bridge response is unavailable; no update retry or local fallback was attempted",
-            )
-        })?;
+            let response = post.send().map_err(|error| {
+                AgentBridgeFailure::new(
+                    AgentBridgeFailureReason::TransportFailure,
+                    if error.is_connect() {
+                        WORKSPACE_BRIDGE_UNREACHABLE
+                    } else {
+                        "Host workspace bridge response is unavailable; no update retry or local fallback was attempted"
+                    },
+                )
+            })?;
             let status = response.status();
             if status.is_success() {
                 break response;
@@ -1212,6 +1275,137 @@ pub(crate) fn send_blocked_build_abort_terminalization_via_agent_bridge(
     )
 }
 
+fn require_primary_bridge_claim(claim: Option<&str>) -> Result<(), AgentBridgeFailure> {
+    if claim.is_some_and(|claim| !claim.trim().is_empty()) {
+        return Ok(());
+    }
+    let mut failure = AgentBridgeFailure::new(
+        AgentBridgeFailureReason::AuthorityMismatch,
+        "a primary actor claim is required before contacting the Host",
+    );
+    failure.error_code = Some(crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired);
+    failure.bridge_code = Some("primary_actor_required".to_string());
+    Err(failure)
+}
+
+pub(crate) fn send_workspace_reopen_via_agent_bridge(
+    target: &HookForwardTarget,
+    request: &crate::AgentWorkspaceReopenRequest,
+) -> Result<crate::AgentWorkspaceReopenReceipt, AgentBridgeFailure> {
+    require_primary_bridge_claim(request.primary_provider_session_id.as_deref())?;
+    let url = target.workspace_reopen_url().map_err(|_| {
+        AgentBridgeFailure::new(
+            AgentBridgeFailureReason::TransportFailure,
+            "Host workspace reopen target is invalid",
+        )
+    })?;
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| {
+            AgentBridgeFailure::new(
+                AgentBridgeFailureReason::TransportFailure,
+                "failed to build the Host workspace reopen client",
+            )
+        })?;
+    let response = client.post(url).bearer_auth(&target.token).json(request).send()
+        .map_err(|_| AgentBridgeFailure::new(
+            AgentBridgeFailureReason::TransportFailure,
+            "Host workspace reopen is unavailable; no local fallback was attempted and its outcome may be unknown",
+        ))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = read_bounded_agent_bridge_error_body(
+            response,
+            "Host workspace reopen rejection could not be read safely; no local fallback was attempted",
+        )?;
+        let diagnostic = serde_json::from_slice::<WorkspaceBridgeDiagnosticResponse>(&body).ok();
+        return Err(AgentBridgeFailure::rejected(
+            AgentBridgeFailureReason::OperationRejected,
+            status,
+            diagnostic.as_ref(),
+            false,
+            "Host rejected workspace reopen; no local fallback was attempted",
+        ));
+    }
+    let receipt = response.json::<crate::AgentWorkspaceReopenReceipt>().map_err(|_| {
+        AgentBridgeFailure::new(
+            AgentBridgeFailureReason::ReceiptMismatch,
+            "Host workspace reopen returned an invalid success response; no local fallback was attempted",
+        )
+    })?;
+    if receipt.schema_version != crate::AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION
+        || receipt.work_id.trim().is_empty()
+        || receipt.reopen_event_id.trim().is_empty()
+    {
+        return Err(AgentBridgeFailure::new(
+            AgentBridgeFailureReason::ReceiptMismatch,
+            "Host workspace reopen returned invalid receipt evidence; no local fallback was attempted",
+        ));
+    }
+    Ok(receipt)
+}
+
+pub(crate) fn send_workspace_close_proof_repair_via_agent_bridge(
+    target: &HookForwardTarget,
+    request: &crate::AgentWorkspaceCloseProofRepairRequest,
+) -> Result<crate::AgentWorkspaceCloseProofRepairReceipt, AgentBridgeFailure> {
+    require_primary_bridge_claim(request.primary_provider_session_id.as_deref())?;
+    let url = target.workspace_close_proof_repair_url().map_err(|_| {
+        AgentBridgeFailure::new(
+            AgentBridgeFailureReason::TransportFailure,
+            "Host close proof repair target is invalid",
+        )
+    })?;
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        // A complete multi-worktree replay can take longer than a small mutation.
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| {
+            AgentBridgeFailure::new(
+                AgentBridgeFailureReason::TransportFailure,
+                "failed to build the Host close proof repair client",
+            )
+        })?;
+    let response = client.post(url).bearer_auth(&target.token).json(request).send()
+        .map_err(|_| AgentBridgeFailure::new(
+            AgentBridgeFailureReason::TransportFailure,
+            "Host close proof repair is unavailable; no local fallback was attempted and its outcome may be unknown",
+        ))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = read_bounded_agent_bridge_error_body(
+            response,
+            "Host close proof repair rejection could not be read safely; no local fallback was attempted",
+        )?;
+        let diagnostic = serde_json::from_slice::<WorkspaceBridgeDiagnosticResponse>(&body).ok();
+        return Err(AgentBridgeFailure::rejected(
+            AgentBridgeFailureReason::OperationRejected,
+            status,
+            diagnostic.as_ref(),
+            false,
+            "Host rejected close proof repair; no local fallback was attempted",
+        ));
+    }
+    let receipt = response.json::<crate::AgentWorkspaceCloseProofRepairReceipt>().map_err(|_| {
+        AgentBridgeFailure::new(
+            AgentBridgeFailureReason::ReceiptMismatch,
+            "Host close proof repair returned an invalid success response; no local fallback was attempted",
+        )
+    })?;
+    if receipt.schema_version != crate::AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION
+        || receipt.work_id.trim().is_empty()
+    {
+        return Err(AgentBridgeFailure::new(
+            AgentBridgeFailureReason::ReceiptMismatch,
+            "Host close proof repair returned invalid receipt evidence; no local fallback was attempted",
+        ));
+    }
+    Ok(receipt)
+}
+
 fn send_terminalization_via_agent_bridge(
     target: &HookForwardTarget,
     url: Url,
@@ -1393,7 +1587,7 @@ pub(crate) fn handle_runtime_state_prepared(
     event: &str,
     input: &str,
 ) -> Result<Option<Session>, HookError> {
-    if std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(None);
     }
     let session = runtime_state::handle_with_input_prepared(event, input)?;
@@ -1420,14 +1614,6 @@ fn emit_runtime_state_notice(event: &str, input: &str, session: Option<Session>)
         Duration::ZERO,
         "ok",
     );
-    // Hook-live is a best-effort notification after the authoritative runtime
-    // state write. A missing GUI must not consume half of the aggregate
-    // UserPromptSubmit budget before the Board and obligation handlers run.
-    let _live_deadline = (event == "UserPromptSubmit").then(|| {
-        gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + USER_PROMPT_SUBMIT_HOOK_LIVE_BUDGET.resolve(),
-        )
-    });
     let live_started = Instant::now();
     let notice = RuntimeHookEvent::from_hook(
         RuntimeHookEventKind::RuntimeState,
@@ -1477,7 +1663,7 @@ pub(crate) fn handle_blocked_stop_runtime_state_owned(
 }
 
 pub fn handle_blocked_stop_runtime_state(input: &str) -> Result<(), HookError> {
-    if std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(());
     }
     runtime_state::record_blocked_stop_from_env()?;
@@ -1580,12 +1766,16 @@ impl RuntimeHookEvent {
         Self {
             kind,
             source_event: source_event.map(str::to_string),
-            gwt_session_id: std::env::var(GWT_SESSION_ID_ENV).ok(),
-            continuation_readiness_nonce: std::env::var(
+            gwt_session_id: gwt_core::env::var(GWT_SESSION_ID_ENV).ok(),
+            continuation_readiness_nonce: gwt_core::env::var(
                 gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             )
             .ok(),
             agent_session_id,
+            native_prompt_id: hook_event
+                .as_ref()
+                .and_then(RawHookEvent::native_prompt_id)
+                .map(str::to_string),
             project_root,
             branch,
             status,
@@ -1593,7 +1783,7 @@ impl RuntimeHookEvent {
                 .as_ref()
                 .and_then(|event| event.tool_name().map(str::to_string)),
             message,
-            occurred_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            occurred_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
         }
     }
 }
@@ -1618,7 +1808,7 @@ fn live_event_agent_session_id(
                 .is_none()
             {
                 let gwt_session_id =
-                    std::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
+                    gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
                 let source_event = source_event.unwrap_or("-");
                 let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
                 eprintln!(
@@ -1691,7 +1881,7 @@ fn emit_live_event(event: &RuntimeHookEvent) -> Result<(), String> {
     let send = |event: &RuntimeHookEvent| {
         emit_live_event_with_policy(event, &target, HookLiveRetryPolicy::production())
     };
-    match std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV) {
+    match gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV) {
         Some(path) => hook_delivery::deliver(&PathBuf::from(path), event, send),
         None => send(event),
     }
@@ -2037,7 +2227,7 @@ fn parse_hook_event_best_effort(input: &str) -> Option<RawHookEvent> {
 }
 
 fn current_session_from_env() -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let sessions_dir =
         session_dir_from_runtime_path_env().unwrap_or_else(gwt_core::paths::gwt_sessions_dir);
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
@@ -2057,7 +2247,7 @@ fn current_session_from_env() -> Option<Session> {
 }
 
 fn session_dir_from_runtime_path_env() -> Option<PathBuf> {
-    let runtime_path = PathBuf::from(std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV)?);
+    let runtime_path = PathBuf::from(gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV)?);
     gwt_agent::sessions_dir_from_runtime_path(&runtime_path)
 }
 
@@ -2103,7 +2293,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
 
     #[derive(Clone)]
@@ -2113,7 +2303,8 @@ mod tests {
     }
 
     struct HookLiveTestServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         attempts: Arc<AtomicUsize>,
         forward_url: String,
@@ -2159,7 +2350,7 @@ mod tests {
                     .expect("hook live test server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 attempts,
                 forward_url: format!("http://127.0.0.1:{}/internal/hook-live", address.port()),
@@ -2183,8 +2374,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -2194,6 +2383,7 @@ mod tests {
             source_event: Some(source_event.to_string()),
             gwt_session_id: Some("gwt-session-test".to_string()),
             continuation_readiness_nonce: readiness_nonce.map(str::to_string),
+            native_prompt_id: None,
             agent_session_id: Some("agent-session-test".to_string()),
             project_root: Some("/tmp/project".to_string()),
             branch: Some("work/issue-3480".to_string()),
@@ -2205,12 +2395,51 @@ mod tests {
     }
 
     #[test]
+    fn issue_3706_native_turn_stop_keeps_its_prompt_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = Session::new(
+            temp.path(),
+            "work/issue-3706",
+            gwt_agent::AgentId::GrokBuild,
+        );
+        for (source, input, expected) in [
+            (
+                "Stop",
+                r#"{"sessionId":"grok-session","promptId":"grok-turn"}"#,
+                Some("grok-turn"),
+            ),
+            ("Stop", r#"{"sessionId":"grok-session"}"#, None),
+            (
+                "Stop",
+                r#"{"sessionId":"grok-session","promptId":"  "}"#,
+                None,
+            ),
+            (
+                "PreToolUse",
+                r#"{"sessionId":"grok-session","toolName":"read_file"}"#,
+                None,
+            ),
+        ] {
+            let event = RuntimeHookEvent::from_hook(
+                RuntimeHookEventKind::RuntimeState,
+                Some(source),
+                Some("Idle".into()),
+                None,
+                Some(session.clone()),
+                RawHookEvent::read_from_str(input).unwrap(),
+            );
+            let encoded = serde_json::to_value(event).unwrap();
+            assert_eq!(encoded["native_prompt_id"].as_str(), expected, "{source}");
+        }
+    }
+
+    #[test]
     fn live_forward_failure_without_project_does_not_borrow_process_cwd() {
         let _lock = env_test_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _url = ScopedEnvVar::set(GWT_HOOK_FORWARD_URL_ENV, "unsupported://local");
-        let _token = ScopedEnvVar::set(GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let _url = ScopedEnvOverride::set(GWT_HOOK_FORWARD_URL_ENV, "unsupported://local");
+        let _token = ScopedEnvOverride::set(GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
         let mut event = hook_live_test_event("Stop", None);
         event.project_root = None;
 
@@ -2236,6 +2465,7 @@ mod tests {
         HookLiveRetryPolicy {
             per_attempt_timeout: Duration::from_secs(2),
             overall_deadline: Duration::from_secs(5),
+            // test-hygiene: allow-short-duration Retry delay the client under test consumes; the scripted server responses decide.
             retry_delay: Duration::from_millis(5),
         }
     }
@@ -2393,7 +2623,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("profile.jsonl");
-        let _profile = ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &path);
+        let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &path);
         let server = HookLiveTestServer::start(vec![(Duration::ZERO, StatusCode::NO_CONTENT)]);
         let event = hook_live_test_event("PreToolUse", Some("private-readiness-nonce"));
         emit_live_event_with_policy(
@@ -2550,10 +2780,36 @@ mod tests {
             url: std::env::var("GWT_MEASURE_HOOK_URL").expect("measurement receiver"),
             token: "measurement-only".into(),
         };
-        let event = hook_live_test_event("PreToolUse", None);
+        let mode = std::env::var("GWT_MEASURE_HOOK_MODE").unwrap_or_default();
+        let event = hook_live_test_event(
+            if mode == "journal" {
+                "UserPromptSubmit"
+            } else {
+                "PreToolUse"
+            },
+            None,
+        );
         crate::cli::hook::diagnostics::begin_event();
         let started = Instant::now();
-        let result = if std::env::var("GWT_MEASURE_HOOK_MODE").as_deref() == Ok("plain") {
+        let result = if mode == "journal" {
+            let home = tempfile::tempdir().unwrap();
+            let runtime_path = home.path().join("runtime/123/gwt-session-test.json");
+            let _aggregate = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                // test-hygiene: allow-wall-clock-deadline Measure the real unchanged UserPromptSubmit aggregate deadline.
+                Instant::now() + Duration::from_millis(200),
+            );
+            hook_delivery::deliver(&runtime_path, &event, |event| {
+                emit_live_event_with_policy(event, &target, HookLiveRetryPolicy::production())
+            })
+            .and_then(|()| {
+                let health = hook_live_delivery_health(&runtime_path).unwrap();
+                if health.pending_runtime_state || health.last_success_at.is_none() {
+                    Err("journal did not record the transport ACK".into())
+                } else {
+                    Ok(())
+                }
+            })
+        } else if mode == "plain" {
             bounded_plain_http_hook_live_attempt(
                 &event,
                 &target,
@@ -2565,7 +2821,7 @@ mod tests {
         };
         let elapsed = started.elapsed();
         crate::cli::hook::diagnostics::record_event_total(
-            "PreToolUse",
+            event.source_event.as_deref().unwrap(),
             elapsed,
             if result.is_ok() { "ok" } else { "error" },
             crate::cli::hook::diagnostics::event_metrics(0),
@@ -2630,7 +2886,8 @@ mod tests {
     }
 
     struct BindingProbeServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
         redirect_rx: mpsc::Receiver<HeaderMap>,
@@ -2798,7 +3055,7 @@ mod tests {
                     .expect("binding probe server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 rx,
                 redirect_rx,
@@ -2826,8 +3083,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -2901,6 +3156,7 @@ mod tests {
             ),
         ]);
         let request = crate::AgentWorkspaceUpdateRequest {
+            primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
             claimed_session_id: "session-workspace-busy".into(),
             observation: crate::AgentRuntimeObservation {
@@ -2939,7 +3195,7 @@ mod tests {
     #[test]
     fn runtime_hook_event_captures_continue_work_readiness_only_for_internal_delivery() {
         let _env_lock = env_test_lock();
-        let _nonce = ScopedEnvVar::set(
+        let _nonce = ScopedEnvOverride::set(
             gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             "continue-ready-private",
         );
@@ -2995,8 +3251,8 @@ mod tests {
     #[test]
     fn execution_continuation_never_follows_redirects_or_forwards_its_bearer() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let server = BindingProbeServer::start_redirect();
         let target = HookForwardTarget {
             url: server.forward_url.clone(),
@@ -3026,11 +3282,11 @@ mod tests {
     #[test]
     fn strict_agent_bridge_env_rejects_partial_pair_without_fallback() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::set(
+        let _url = ScopedEnvOverride::set(
             GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:8787/internal/hook-live",
         );
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
 
         let error = HookForwardTarget::from_env_strict()
             .expect_err("partial agent bridge environment must fail closed");
@@ -3146,8 +3402,8 @@ mod tests {
     #[test]
     fn execution_continuation_preserves_bounded_safe_rejection_diagnostics() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let server = BindingProbeServer::start(
             StatusCode::CONFLICT,
             serde_json::json!({
@@ -3232,6 +3488,10 @@ mod tests {
 
     #[test]
     fn work_materialization_probe_preserves_host_wire_rejection_code() {
+        // SPEC #4740: the verdict is the typed rejection, not the reply latency.
+        let _probe_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &WORK_MATERIALIZATION_PROBE_BUDGET,
+        );
         let server = BindingProbeServer::start(
             StatusCode::CONFLICT,
             serde_json::json!({
@@ -3306,9 +3566,10 @@ mod tests {
             101,
         );
         runtime.save(&path).unwrap();
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
-        let _path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &path);
         let request = crate::AgentWorkspaceUpdateRequest {
+            primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
             claimed_session_id: session.id.clone(),
             observation: crate::AgentRuntimeObservation {
@@ -3369,9 +3630,10 @@ mod tests {
     #[test]
     fn operation_local_bridge_failures_have_stable_reason_codes() {
         let _env_lock = env_test_lock();
-        let _url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
         let request = crate::AgentWorkspaceUpdateRequest {
+            primary_provider_session_id: None,
             schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
             claimed_session_id: "session-reason-codes".to_string(),
             observation: crate::AgentRuntimeObservation {
@@ -3612,6 +3874,250 @@ mod tests {
     }
 
     #[test]
+    fn terminal_authority_bridge_rejection_keeps_typed_code() {
+        for code in ["terminal_work", "primary_actor_required"] {
+            let diagnostic: WorkspaceBridgeDiagnosticResponse =
+                serde_json::from_value(serde_json::json!({
+                    "code": code,
+                    "reason": code,
+                    "diagnostic_reason": "host_binding_stale",
+                    "mismatched_fields": ["capability_generation", "private-field-sentinel"],
+                    "recovery_operations": ["workspace.reopen", "private-operation-sentinel"],
+                    "message": "private-message-sentinel"
+                }))
+                .expect("parse authority diagnostic");
+            let failure = AgentBridgeFailure::rejected(
+                AgentBridgeFailureReason::OperationRejected,
+                StatusCode::CONFLICT,
+                Some(&diagnostic),
+                false,
+                "Host rejected the mutation",
+            );
+            assert!(
+                failure.error_code.is_some(),
+                "authority rejection must retain typed code {code}"
+            );
+            assert!(!failure.is_exact_workspace_ensure_required());
+            let structured = failure
+                .structured_workspace_error()
+                .expect("typed workspace error");
+            assert_eq!(structured.code, failure.error_code().unwrap());
+            assert_eq!(
+                structured.diagnostic_reason.as_deref(),
+                Some("host_binding_stale")
+            );
+            assert_eq!(structured.mismatched_fields, ["capability_generation"]);
+            assert_eq!(structured.recovery_operations, ["workspace.reopen"]);
+            assert!(!serde_json::to_string(&structured)
+                .unwrap()
+                .contains("sentinel"));
+        }
+    }
+
+    #[test]
+    fn terminal_work_bridge_retains_recovery_details_over_http() {
+        let details = serde_json::json!({
+            "work_id": "work-terminal", "event_id": "done-event",
+            "event_time": "2026-09-11T00:00:00Z",
+            "source_operation": "workspace.update", "authority_class": null,
+            "execution_generation": null, "terminal_kind": "done",
+            "recoverable": true, "recovery_operation": "workspace.reopen"
+        });
+        let server = BindingProbeServer::start(
+            StatusCode::CONFLICT,
+            serde_json::json!({
+                "code": "terminal_work", "reason": "terminal_work", "details": details
+            }),
+        );
+        let target = HookForwardTarget {
+            url: server.forward_url.clone(),
+            token: "secret".into(),
+        };
+        let request = crate::AgentWorkspaceUpdateRequest {
+            schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
+            claimed_session_id: "session-terminal".into(),
+            primary_provider_session_id: None,
+            observation: crate::AgentRuntimeObservation {
+                cwd: "/repo".into(),
+                git_toplevel: "/repo".into(),
+                repo_hash: "repo".into(),
+                branch: "work/terminal".into(),
+            },
+            intent: crate::AgentWorkspaceUpdateIntent::default(),
+        };
+        let error = send_workspace_update_via_agent_bridge_detailed(&target, &request)
+            .expect_err("terminal Work must be a typed rejection");
+        assert_eq!(
+            error.error_code(),
+            Some(crate::AgentWorkspaceUpdateErrorCode::TerminalWork)
+        );
+        assert_eq!(
+            serde_json::to_value(
+                error
+                    .structured_workspace_error()
+                    .unwrap()
+                    .details
+                    .expect("recovery details")
+            )
+            .unwrap(),
+            details
+        );
+        assert!(!error.is_exact_workspace_ensure_required());
+        server.receive();
+    }
+
+    #[test]
+    fn legacy_done_update_without_native_claim_reaches_host() {
+        // Provider classification belongs to the caller and authenticated Host.
+        // Absence of Codex evidence is not proof of a delegated Codex actor.
+        let server = BindingProbeServer::start(
+            StatusCode::OK,
+            serde_json::json!({
+                "schema_version": crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
+                "work_id": "legacy-work", "journal_entry_id": "done-event"
+            }),
+        );
+        let target = HookForwardTarget {
+            url: server.forward_url.clone(),
+            token: "secret".into(),
+        };
+        let request = crate::AgentWorkspaceUpdateRequest {
+            schema_version: crate::AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
+            claimed_session_id: "legacy-session".into(),
+            primary_provider_session_id: None,
+            observation: crate::AgentRuntimeObservation {
+                cwd: "/repo".into(),
+                git_toplevel: "/repo".into(),
+                repo_hash: "repo".into(),
+                branch: "work/legacy".into(),
+            },
+            intent: crate::AgentWorkspaceUpdateIntent {
+                status_category: Some(
+                    gwt_core::workspace_projection::WorkspaceStatusCategory::Done,
+                ),
+                ..Default::default()
+            },
+        };
+        let receipt = send_workspace_update_via_agent_bridge_detailed(&target, &request)
+            .expect("legacy or unknown provider must reach authenticated Host validation");
+        assert_eq!(receipt.journal_entry_id, "done-event");
+        let (_, body) = server.receive();
+        assert!(body.get("primary_provider_session_id").is_none());
+        assert_eq!(body["intent"]["status_category"], "done");
+    }
+
+    #[test]
+    fn workspace_reopen_missing_route_and_missing_primary_fail_closed() {
+        let server = BindingProbeServer::start(StatusCode::OK, serde_json::json!({}));
+        let target = HookForwardTarget {
+            url: server.forward_url.clone(),
+            token: "secret".into(),
+        };
+        let mut request = crate::AgentWorkspaceReopenRequest {
+            schema_version: crate::AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION,
+            claimed_session_id: "session-reopen".into(),
+            primary_provider_session_id: None,
+            observation: crate::AgentRuntimeObservation {
+                cwd: "/repo".into(),
+                git_toplevel: "/repo".into(),
+                repo_hash: "repo".into(),
+                branch: "work/reopen".into(),
+            },
+            reason: "continue unfinished work".into(),
+            observed_done_event_id: "done-event".into(),
+        };
+        let missing_claim = send_workspace_reopen_via_agent_bridge(&target, &request)
+            .expect_err("missing claim must be rejected before HTTP");
+        assert_eq!(
+            missing_claim.error_code(),
+            Some(crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired)
+        );
+        assert!(missing_claim.http_status.is_none());
+        request.primary_provider_session_id = Some("private-primary-id".into());
+        let missing_route = send_workspace_reopen_via_agent_bridge(&target, &request)
+            .expect_err("older Host without reopen must fail closed");
+        assert!(missing_route.is_missing_route_rejection());
+        assert!(!missing_route.is_exact_workspace_ensure_required());
+        assert!(!format!("{missing_route:?}").contains("private-primary-id"));
+        assert!(
+            server.rx.try_recv().is_err(),
+            "must not fall back to another mutation route"
+        );
+    }
+
+    #[test]
+    fn workspace_close_proof_repair_missing_route_and_missing_primary_fail_closed() {
+        let server = BindingProbeServer::start(StatusCode::OK, serde_json::json!({}));
+        let target = HookForwardTarget {
+            url: server.forward_url.clone(),
+            token: "secret".into(),
+        };
+        let mut request = crate::AgentWorkspaceCloseProofRepairRequest {
+            schema_version: crate::AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION,
+            claimed_session_id: "session-reopen".into(),
+            primary_provider_session_id: None,
+            observation: crate::AgentRuntimeObservation {
+                cwd: "/repo".into(),
+                git_toplevel: "/repo".into(),
+                repo_hash: "repo".into(),
+                branch: "work/reopen".into(),
+            },
+            reason: "continue unfinished work".into(),
+        };
+        let missing_claim = send_workspace_close_proof_repair_via_agent_bridge(&target, &request)
+            .expect_err("missing claim must be rejected before HTTP");
+        assert_eq!(
+            missing_claim.error_code(),
+            Some(crate::AgentWorkspaceUpdateErrorCode::PrimaryActorRequired)
+        );
+        assert!(missing_claim.http_status.is_none());
+        request.primary_provider_session_id = Some("private-primary-id".into());
+        let missing_route = send_workspace_close_proof_repair_via_agent_bridge(&target, &request)
+            .expect_err("older Host without proof repair must fail closed");
+        assert!(missing_route.is_missing_route_rejection());
+        assert!(!missing_route.is_exact_workspace_ensure_required());
+        assert!(!format!("{missing_route:?}").contains("private-primary-id"));
+        assert!(
+            server.rx.try_recv().is_err(),
+            "must not fall back to another mutation route"
+        );
+    }
+
+    #[test]
+    fn legacy_terminal_request_schema_rejects_additive_primary_claim() {
+        // Preserve the pre-#3725 Host decoder: a new client must never have its
+        // primary claim silently ignored by an older Host.
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyTerminalRequest {
+            schema_version: u32,
+            claimed_session_id: String,
+            observation: crate::AgentRuntimeObservation,
+            terminal_kind: crate::AgentWorkTerminalKind,
+        }
+        let mut payload = serde_json::json!({
+            "schema_version": 1,
+            "claimed_session_id": "session-legacy",
+            "observation": {
+                "cwd": "/repo", "git_toplevel": "/repo",
+                "repo_hash": "repo-hash", "branch": "work/legacy"
+            },
+            "terminal_kind": "done"
+        });
+        let legacy: LegacyTerminalRequest =
+            serde_json::from_value(payload.clone()).expect("legacy request remains valid");
+        assert_eq!(legacy.schema_version, 1);
+        assert_eq!(legacy.claimed_session_id, "session-legacy");
+        assert_eq!(legacy.observation.branch, "work/legacy");
+        assert_eq!(legacy.terminal_kind, crate::AgentWorkTerminalKind::Done);
+        payload["primary_provider_session_id"] = serde_json::json!("private-primary-id");
+        let error = serde_json::from_value::<LegacyTerminalRequest>(payload)
+            .expect_err("legacy Host must fail closed on a primary claim");
+        assert!(error.to_string().contains("unknown field"));
+        assert!(!error.to_string().contains("private-primary-id"));
+    }
+
+    #[test]
     fn forward_hook_ignores_corrupt_session_metadata() {
         let _env_lock = env_test_lock();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3623,10 +4129,10 @@ mod tests {
             .join("runtime")
             .join("42")
             .join("session-1.json");
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-1");
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-1");
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(GWT_HOOK_FORWARD_TOKEN_ENV);
 
         handle_forward("{}").expect("forward hook remains fail-open");
     }

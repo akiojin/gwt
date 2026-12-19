@@ -34,12 +34,13 @@ class StatusHealthTests(unittest.TestCase):
         issue = cache_root / "1939"
         sections = issue / "sections"
         sections.mkdir(parents=True, exist_ok=True)
+        (issue / "body.md").write_text("<!-- gwt-spec id=test version=1 -->", encoding="utf-8")
         (issue / "meta.json").write_text(
             json.dumps(
                 {
                     "number": 1939,
-                    "title": "gwt-spec: Semantic search platform",
-                    "labels": ["gwt-spec", "phase/review"],
+                    "title": "SPEC: Semantic search platform",
+                    "labels": [],
                     "state": "open",
                     "updated_at": "2026-04-21T00:00:00Z",
                     "comment_ids": [],

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { gotoLiveGwt, sendLiveGwtEvent } from './_helpers/live-gwt';
+import { openWorks } from './_helpers/works-entry';
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL || '';
 const HOME = process.env.GWT5596_HOME || '';
@@ -12,7 +13,6 @@ const LAUNCH_ACCEPTANCE = process.env.GWT5596_LAUNCH_ACCEPTANCE === '1';
 const LAUNCH_COUNT = Number(process.env.GWT5596_LAUNCH_COUNT || '10');
 const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
 test.skip(!BASE || !HOME, 'requires scripts/verify-issue-5596.ps1');
-test.use({ headless: false });
 test(LAUNCH_ACCEPTANCE ? 'Issue #7016: six retained panes, ten single launches and two concurrent launches meet their deadlines'
   : SEQUENTIAL ? `Issue #6096/#6393: ${LAUNCH_COUNT} sequential admitted launches finish within 120 seconds each`
   : 'Issue #5596: twelve admitted launches keep completion handlers within budget', async ({ page }, info) => {
@@ -40,7 +40,7 @@ test(LAUNCH_ACCEPTANCE ? 'Issue #7016: six retained panes, ten single launches a
     await gotoLiveGwt(page, BASE, { enableTestBridge: true, projectKey: fixture.project_key });
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     if (fixture.launch_acceptance) {
-      await page.locator('.op-rail__surface[data-surface="works"]').click();
+      await openWorks(page);
       await expect(page.locator('.works-surface:not(.works-surface--preview)')).toBeVisible();
     }
     if (fixture.cargo_load) cargoLoadPeriod.activated = await setCargoLoad(fixture, true);

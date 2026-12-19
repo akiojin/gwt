@@ -226,7 +226,7 @@ Module._resolveFilename = function(request, parent, ...rest) {
     & node $playwright install chromium
     if ($LASTEXITCODE) { throw 'Chromium installation failed.' }
     & node $playwright test --config (Join-Path $repoRoot 'crates/gwt/playwright/playwright.config.ts') --workers=1 `
-        --output (Join-Path $checkHome 'playwright') --headed --trace retain-on-failure `
+        --output (Join-Path $checkHome 'playwright') --trace retain-on-failure `
         'issue-monitor-capacity-sampler-live.spec.ts' @PlaywrightArgs
     if ($LASTEXITCODE) { throw 'Issue #5500 headed verification failed.' }
 } finally {

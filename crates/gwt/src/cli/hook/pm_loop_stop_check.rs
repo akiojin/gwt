@@ -33,33 +33,49 @@ const PM_LOOP_MAX_CONSECUTIVE: u32 = 12;
 // not cause the same expensive failed refresh on every cycle (#5391).
 const PM_PROMPT_REFRESH_RETRY_SECS: i64 = 300;
 
-/// Finalize a protected PM delivery only when the exact target Session's
-/// UserPromptSubmit hook observes the self-authenticating operation marker.
-/// Invalid or unrelated prompts are ordinary user input and remain silent.
+/// Observe protected input for the exact target Session. Grok's prompt hook
+/// precedes user blocking hooks, so its receipt waits for an accepted-turn event.
 pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
-    let Some(prompt) = serde_json::from_str::<serde_json::Value>(input)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("prompt")
-                .and_then(|prompt| prompt.as_str())
-                .map(str::to_string)
-        })
-    else {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
         return;
     };
-    let Some((operation_id, body_sha256)) =
-        pm_registry::parse_protected_pm_delivery_prompt(&prompt)
-    else {
-        return;
-    };
-    let Some(target_session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let Some(target_session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .filter(|session_id| !session_id.trim().is_empty())
     else {
         return;
     };
     let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(worktree);
+    let session = delivery_hook_session(&target_session_id);
+    if session
+        .as_ref()
+        .is_some_and(|session| session.agent_id == gwt_agent::AgentId::GrokBuild)
+        || (session.is_none()
+            && (value.get("promptId").is_some() || value.get("sessionId").is_some()))
+    {
+        let identity = session
+            .as_ref()
+            .and_then(|session| grok_prompt_identity(session, &value));
+        if let Err(error) = pm_registry::observe_grok_pm_delivery_prompt(
+            &receipt_path,
+            &target_session_id,
+            identity.as_ref(),
+            value
+                .get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+        ) {
+            tracing::warn!(%error, "Grok PM prompt observation was rejected");
+        }
+        return;
+    }
+    let Some((operation_id, body_sha256)) = value
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(pm_registry::parse_protected_pm_delivery_prompt)
+    else {
+        return;
+    };
     if let Err(error) = pm_registry::finish_pm_delivery_receipt(
         &receipt_path,
         &operation_id,
@@ -72,15 +88,74 @@ pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
     }
 }
 
+fn delivery_hook_session(session_id: &str) -> Option<gwt_agent::Session> {
+    gwt_agent::validate_session_id_path_component(session_id).ok()?;
+    gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+    )
+    .ok()
+}
+
+fn grok_prompt_identity(
+    session: &gwt_agent::Session,
+    value: &serde_json::Value,
+) -> Option<pm_registry::GrokPmPromptIdentity> {
+    let native_session_id = value.get("sessionId")?.as_str()?.trim();
+    let prompt_id = value.get("promptId")?.as_str()?.trim();
+    if native_session_id.is_empty()
+        || prompt_id.is_empty()
+        || session.agent_session_id.as_deref() != Some(native_session_id)
+    {
+        return None;
+    }
+    Some(pm_registry::GrokPmPromptIdentity {
+        native_session_id: native_session_id.into(),
+        prompt_id: prompt_id.into(),
+    })
+}
+
+/// A matching normal-turn Stop proves Grok accepted the prompt after its gates.
+pub fn handle_grok_delivery_acceptance(worktree: &Path, event: &str, input: &str) {
+    if event != "Stop" {
+        return;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
+        return;
+    };
+    if value.get("promptId").is_none() {
+        return;
+    }
+    let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
+        return;
+    };
+    let Some(session) = delivery_hook_session(&session_id)
+        .filter(|session| session.agent_id == gwt_agent::AgentId::GrokBuild)
+    else {
+        return;
+    };
+    let Some(identity) = grok_prompt_identity(&session, &value) else {
+        return;
+    };
+    if let Err(error) = pm_registry::acknowledge_grok_pm_delivery_prompt(
+        &pm_registry::pm_delivery_receipts_path_for_repo_path(worktree),
+        &session_id,
+        &identity,
+    ) {
+        tracing::warn!(%error, "Grok accepted-turn acknowledgement was rejected");
+    }
+}
+
 fn refresh_at_safe_boundary(worktree: &Path) -> io::Result<Option<String>> {
     if !pm_registry::is_pm_worktree(worktree) {
         return Ok(None);
     }
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let previous_freshness = worktree
         .parent()
         .and_then(Path::parent)
-        .and_then(|project| pm_registry::load_pm_prefs(&project.join("project-state/pm.json")).ok())
+        .and_then(|project| {
+            pm_registry::load_pm_prefs(&project.join("project-state/agents.json")).ok()
+        })
         .and_then(|prefs| prefs.worktree_freshness);
     let refreshed = pm_registry::refresh_pm_worktree_at_safe_boundary(worktree);
     match refreshed {
@@ -159,7 +234,7 @@ fn refresh_failure_counter_path(worktree: &Path) -> Option<std::path::PathBuf> {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PromptRefreshFailure {
     consecutive_failures: u32,
-    retry_after: Option<chrono::DateTime<chrono::Utc>>,
+    retry_after: Option<gwt_core::timestamp::UtcTimestamp>,
     previous_freshness: Option<pm_registry::PmWorktreeFreshness>,
     failure_reason: String,
 }
@@ -183,7 +258,7 @@ fn previous_freshness_context(freshness: Option<&pm_registry::PmWorktreeFreshnes
 
 fn prompt_refresh_retry_context(
     worktree: &Path,
-    now: chrono::DateTime<chrono::Utc>,
+    now: gwt_core::timestamp::UtcTimestamp,
 ) -> Option<String> {
     let failure = load_prompt_refresh_failure(worktree)?;
     let retry_after = failure
@@ -200,7 +275,7 @@ fn prompt_refresh_retry_context(
 fn bump_refresh_failure_count(
     worktree: &Path,
     error: &io::Error,
-    now: chrono::DateTime<chrono::Utc>,
+    now: gwt_core::timestamp::UtcTimestamp,
     previous_freshness: Option<pm_registry::PmWorktreeFreshness>,
 ) -> u32 {
     let Some(path) = refresh_failure_counter_path(worktree) else {
@@ -222,7 +297,7 @@ fn bump_refresh_failure_count(
         // the next prompt, preserving immediate identity/error inspection
         // once the other refresh releases its lock (#4686).
         retry_after: gwt_core::operation_deadline::is_deadline_expired(error)
-            .then(|| now + chrono::Duration::seconds(PM_PROMPT_REFRESH_RETRY_SECS)),
+            .then(|| now + time::Duration::seconds(PM_PROMPT_REFRESH_RETRY_SECS)),
         previous_freshness,
         failure_reason: error.to_string(),
     };
@@ -246,13 +321,18 @@ pub(crate) fn clear_refresh_failure_count(worktree: &Path) {
 
 #[cfg(test)]
 fn record_degraded_refresh(worktree: &Path, error: &io::Error) {
-    record_degraded_refresh_at(worktree, error, chrono::Utc::now(), None);
+    record_degraded_refresh_at(
+        worktree,
+        error,
+        gwt_core::timestamp::UtcTimestamp::now(),
+        None,
+    );
 }
 
 fn record_degraded_refresh_at(
     worktree: &Path,
     error: &io::Error,
-    now: chrono::DateTime<chrono::Utc>,
+    now: gwt_core::timestamp::UtcTimestamp,
     previous_freshness: Option<pm_registry::PmWorktreeFreshness>,
 ) {
     let form = "skipped";
@@ -329,11 +409,13 @@ pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> 
             return None;
         }
         let project = root.parent()?.parent()?;
-        if let Some(context) = prompt_refresh_retry_context(root, chrono::Utc::now()) {
+        if let Some(context) =
+            prompt_refresh_retry_context(root, gwt_core::timestamp::UtcTimestamp::now())
+        {
             return Some(context);
         }
         Some(
-            match pm_registry::load_pm_prefs(&project.join("project-state/pm.json")) {
+            match pm_registry::load_pm_prefs(&project.join("project-state/agents.json")) {
                 Ok(prefs) => match prefs.worktree_freshness {
                     Some(freshness) => format!(
                         "Resident PM worktree last recorded freshness: state={:?}, checked_at={}, \
@@ -357,7 +439,7 @@ pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> 
     });
     handle_user_prompt_submit_at(
         worktree,
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     );
     Ok(refresh_context)
 }
@@ -390,7 +472,7 @@ pub fn handle_with_input(
 ) -> HookOutput {
     handle_at(
         worktree,
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
         super::envelope::stop_hook_active_from(input),
         current_session,
     )
@@ -454,7 +536,7 @@ fn handle_at(
     if stop_hook_active && !state.pending_own_block {
         return HookOutput::Silent;
     }
-    let pm_prefs_path = project_state.join("pm.json");
+    let pm_prefs_path = project_state.join("agents.json");
     // End only this activation's own chain. Pause or a newer wake owns the
     // durable state and must not be overwritten by the old Stop snapshot.
     let end_own_chain = |observed: &PmLoopState| {
@@ -518,10 +600,10 @@ fn handle_at(
     }
     if let Some(last) = state.last_continued_at.as_deref() {
         if let (Ok(now_t), Ok(last_t)) = (
-            chrono::DateTime::parse_from_rfc3339(now),
-            chrono::DateTime::parse_from_rfc3339(last),
+            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(now),
+            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(last),
         ) {
-            if (now_t - last_t).num_seconds() < i64::try_from(interval_secs).unwrap_or(i64::MAX) {
+            if (now_t - last_t).whole_seconds() < i64::try_from(interval_secs).unwrap_or(i64::MAX) {
                 end_own_chain(&state);
                 return HookOutput::Silent;
             }
@@ -586,6 +668,7 @@ fn handle_at(
          start over. Give the directive through `board.post` with a mention or `pm.message.send`; \
          close it only once you have read why it is idle and that reason makes the window \
          unusable. \
+         For each unconfirmed ruling from the previous cycle, check whether the target pane resumed. \
          Submit only material changes through `pm.report.post` `submission` under the shared \
          conditional-reporting clause below. \
          Reconcile every unresolved wait in every cycle; report new or materially changed state \
@@ -664,7 +747,7 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     /// The Session the fixture's PM is registered as. It is passed directly
     /// to `handle_at`; no process-global session environment is needed.
@@ -688,7 +771,7 @@ mod tests {
             gwt_git::WorktreeManager::new(&repo).list().unwrap();
         }
         let project = worktree.parent().unwrap().parent().unwrap();
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         let prefs = serde_json::from_value(serde_json::json!({
             "worktree_freshness": {
                 "state": "fresh", "base_ref": "origin/develop",
@@ -703,7 +786,7 @@ mod tests {
         let now = std::time::Instant::now();
         let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(now);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(now);
-        let retry_now = chrono::Utc::now();
+        let retry_now = gwt_core::timestamp::UtcTimestamp::now();
         record_degraded_refresh_at(
             &worktree,
             &io::Error::new(
@@ -729,11 +812,10 @@ mod tests {
             .count();
         assert_eq!(failures, 1, "100 prompts must make only one failed attempt");
         assert_eq!(std::fs::read(&prefs_path).unwrap(), previous);
-        assert!(prompt_refresh_retry_context(
-            &worktree,
-            retry_now + chrono::Duration::seconds(300)
-        )
-        .is_none());
+        assert!(
+            prompt_refresh_retry_context(&worktree, retry_now + time::Duration::seconds(300))
+                .is_none()
+        );
         clear_refresh_failure_count(&worktree);
         assert!(prompt_refresh_retry_context(&worktree, retry_now).is_none());
         eprintln!("Issue #5391: 100 prompts, 1 failed attempt, prior freshness preserved; elapsed_ms={:.3}", measured.elapsed().as_secs_f64() * 1000.0);
@@ -1031,7 +1113,7 @@ mod tests {
             .expect("gwt project dir")
             .join("project-state");
         crate::pm_registry::save_pm_prefs(
-            &project_state.join("pm.json"),
+            &project_state.join("agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: FIXTURE_PM_SESSION.to_string(),
@@ -1044,6 +1126,7 @@ mod tests {
                 settings: crate::pm_registry::PmSettings::default(),
                 worktree_freshness: None,
                 start_block: None,
+                title_activity: None,
             },
         )
         .expect("seed PM registration");
@@ -1074,7 +1157,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("gwt project dir")
             .join("project-state");
-        crate::pm_registry::deregister_pm(&project_state.join("pm.json"), FIXTURE_PM_SESSION)
+        crate::pm_registry::deregister_pm(&project_state.join("agents.json"), FIXTURE_PM_SESSION)
             .expect("deregister");
 
         let output = handle_at(
@@ -1386,6 +1469,7 @@ mod tests {
             // Issue #3767 AC-2 / AC-3: the running launches are steered
             // through the ruling channels before the no-change judgment.
             "Steer every running launch before you judge the cycle unchanged",
+            "For each unconfirmed ruling from the previous cycle, check whether the target pane resumed",
             "more than twice the monitor scan interval",
             "drifting outside its owner Issue's scope",
             "waiting for its next action",
@@ -1435,7 +1519,7 @@ mod tests {
         let project = gwt_core::paths::gwt_projects_dir().join("snapshot-only");
         let worktree = project.join("pm/worktree");
         std::fs::create_dir_all(&worktree).expect("PM directory");
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
         let prefs = pm_registry::PmPrefs {
             worktree_freshness: Some(pm_registry::PmWorktreeFreshness {
@@ -1456,7 +1540,7 @@ mod tests {
         let refresh_lock =
             std::fs::File::create(project.join("project-state/pm-refresh.lock")).unwrap();
         FileExt::lock_exclusive(&refresh_lock).unwrap();
-        let prefs_lock = std::fs::File::open(prefs_path.with_extension("lock")).unwrap();
+        let prefs_lock = std::fs::File::open(prefs_path.with_file_name("pm.lock")).unwrap();
         FileExt::lock_exclusive(&prefs_lock).unwrap();
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
@@ -1590,7 +1674,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("project dir")
             .join("project-state");
-        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("pm.json"))
+        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("agents.json"))
             .expect("load PM prefs")
             .worktree_freshness
             .expect("managed asset failure freshness");
@@ -1792,7 +1876,7 @@ mod tests {
         let source_env = hermes_source.join(".env");
         std::fs::write(&source_env, b"HERMES_API_KEY=secret\n").expect("Hermes credential");
         let (_env_lock, _fixture_home, _repo, worktree, _target) = pm_refresh_fixture();
-        let _hermes_guard = ScopedEnvVar::set("HERMES_HOME", &hermes_source);
+        let _hermes_guard = ScopedEnvOverride::set("HERMES_HOME", &hermes_source);
 
         refresh_at_safe_boundary(&worktree).expect("initial managed asset refresh");
         let runtime =
@@ -1851,7 +1935,10 @@ mod tests {
                 "operation deadline expired during git",
             ),
         );
-        assert!(prompt_refresh_retry_context(&worktree, chrono::Utc::now()).is_some());
+        assert!(
+            prompt_refresh_retry_context(&worktree, gwt_core::timestamp::UtcTimestamp::now())
+                .is_some()
+        );
 
         let output = handle_at(&worktree, "2026-08-08T00:00:00Z", false, None);
 
@@ -1872,7 +1959,7 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         let _gwt_home = set_fixture_gwt_home(&home);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
         let body = "report exact status";
         let body_sha256 = pm_registry::pm_delivery_prompt_sha256(body);
@@ -1880,6 +1967,7 @@ mod tests {
         pm_registry::prepare_pm_delivery_receipt(
             &receipt_path,
             &pm_registry::PmDeliveryReceipt {
+                grok_prompt: None,
                 operation_id: operation_id.to_string(),
                 recorded_at: "2026-08-13T00:00:00Z".to_string(),
                 status: pm_registry::PmDeliveryReceiptStatus::Prepared,
@@ -1910,6 +1998,177 @@ mod tests {
     }
 
     #[test]
+    fn issue_3706_grok_prompt_hook_cannot_ack_a_later_blocked_turn() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("home");
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let _gwt_home = set_fixture_gwt_home(&home);
+        let mut session =
+            gwt_agent::Session::new(&repo, "work/issue-3706", gwt_agent::AgentId::GrokBuild);
+        session.agent_session_id = Some("grok-native-session".into());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let operation_id = "72fc3cd4-ad49-43e3-bf3d-d79135763706";
+        let body = "report exact Grok status";
+        let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
+        pm_registry::prepare_pm_delivery_receipt(
+            &receipt_path,
+            &pm_registry::PmDeliveryReceipt {
+                grok_prompt: None,
+                operation_id: operation_id.into(),
+                recorded_at: "2026-11-11T00:00:00Z".into(),
+                status: pm_registry::PmDeliveryReceiptStatus::Prepared,
+                principal_session_id: "pm-session".into(),
+                target_window_id: "tab-1::grok".into(),
+                target_session_id: session.id.clone(),
+                body_sha256: pm_registry::pm_delivery_prompt_sha256(body),
+                reason: None,
+            },
+        )
+        .unwrap();
+        let input = serde_json::json!({
+            "sessionId": "grok-native-session",
+            "promptId": "grok-prompt-1",
+            "prompt": pm_registry::protected_pm_delivery_prompt(operation_id, body).unwrap(),
+        })
+        .to_string();
+        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", session.id));
+        std::fs::remove_file(&session_path).unwrap();
+        handle_delivery_acknowledgement(
+            &repo,
+            &serde_json::json!({
+                "sessionId": "grok-native-session",
+                "prompt": pm_registry::protected_pm_delivery_prompt(operation_id, body).unwrap(),
+            })
+            .to_string(),
+        );
+        session.agent_session_id = None;
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        handle_delivery_acknowledgement(&repo, &input);
+        let unbound = pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            unbound.status,
+            pm_registry::PmDeliveryReceiptStatus::Prepared
+        );
+        assert!(unbound.grok_prompt.is_none());
+        session.agent_session_id = Some("grok-native-session".into());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        handle_delivery_acknowledgement(&repo, &input);
+        // A later user hook can still block: no accepted-turn event follows.
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Prepared,
+        );
+        let accepted = serde_json::json!({
+            "sessionId": "grok-native-session", "promptId": "unrelated-prompt",
+        });
+        handle_grok_delivery_acceptance(&repo, "Stop", &accepted.to_string());
+        // Editing the blocked row may reuse its promptId. The new ordinary
+        // prompt must clear the old protected body's correlation.
+        handle_delivery_acknowledgement(
+            &repo,
+            &serde_json::json!({
+                "sessionId": "grok-native-session", "promptId": "grok-prompt-1",
+                "prompt": "a different ordinary prompt",
+            })
+            .to_string(),
+        );
+        handle_grok_delivery_acceptance(
+            &repo,
+            "Stop",
+            &serde_json::json!({
+                "sessionId": "grok-native-session", "promptId": "grok-prompt-1",
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Prepared,
+        );
+
+        pm_registry::finish_pm_delivery_receipt(
+            &receipt_path,
+            operation_id,
+            &session.id,
+            &pm_registry::pm_delivery_prompt_sha256(body),
+            pm_registry::PmDeliveryReceiptStatus::Unconfirmed,
+            None,
+        )
+        .unwrap();
+        // A delayed/retried submission still supports same-operation readback.
+        handle_delivery_acknowledgement(
+            &repo,
+            &serde_json::json!({
+                "sessionId": "grok-native-session", "promptId": "grok-prompt-2",
+                "prompt": pm_registry::protected_pm_delivery_prompt(operation_id, body).unwrap(),
+            })
+            .to_string(),
+        );
+        handle_grok_delivery_acceptance(
+            &repo,
+            "Stop",
+            &serde_json::json!({
+                "sessionId": "foreign-native-session", "promptId": "grok-prompt-2",
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Unconfirmed,
+        );
+        // Native PreToolUse and session-end Stop have no promptId. Neither
+        // can acknowledge this exact operation before normal turn completion.
+        let without_prompt = serde_json::json!({
+            "sessionId": "grok-native-session", "toolName": "read_file",
+        })
+        .to_string();
+        handle_grok_delivery_acceptance(&repo, "PreToolUse", &without_prompt);
+        handle_grok_delivery_acceptance(&repo, "Stop", &without_prompt);
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Unconfirmed,
+        );
+        let accepted = serde_json::json!({
+            "sessionId": "grok-native-session", "promptId": "grok-prompt-2",
+        })
+        .to_string();
+        handle_grok_delivery_acceptance(&repo, "Stop", &accepted);
+        handle_grok_delivery_acceptance(&repo, "Stop", &accepted);
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Verified,
+        );
+        assert_eq!(
+            pm_registry::load_pm_delivery_receipts(&receipt_path)
+                .unwrap()
+                .iter()
+                .filter(|receipt| receipt.status == pm_registry::PmDeliveryReceiptStatus::Verified)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn wrong_session_or_body_hash_cannot_verify_a_delivery_receipt() {
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
@@ -1925,6 +2184,7 @@ mod tests {
         pm_registry::prepare_pm_delivery_receipt(
             &receipt_path,
             &pm_registry::PmDeliveryReceipt {
+                grok_prompt: None,
                 operation_id: operation_id.to_string(),
                 recorded_at: "2026-08-13T00:00:00Z".to_string(),
                 status: pm_registry::PmDeliveryReceiptStatus::Prepared,
@@ -1940,11 +2200,24 @@ mod tests {
             "prompt": format!("{body} [gwt-delivery:{operation_id}:{body_sha256}]")
         })
         .to_string();
+        // Issue #7785: the provider's paste envelope must not hide the marker.
+        let pasted = serde_json::json!({
+            "prompt": format!(
+                "\n\n<pasted_content id=\"c676\">\n{body} [gwt-delivery:{operation_id}:{body_sha256}]\n</pasted_content id=\"c676\">\n"
+            )
+        })
+        .to_string();
         {
-            let _wrong_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "wrong-session");
+            let _wrong_session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "wrong-session",
+            );
             handle_delivery_acknowledgement(&repo, &input);
         }
-        let _target_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _target_session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "target-session",
+        );
         let forged = serde_json::json!({
             "prompt": format!("tampered [gwt-delivery:{operation_id}:{body_sha256}]")
         })
@@ -1955,6 +2228,16 @@ mod tests {
             .expect("load receipt")
             .iter()
             .any(|receipt| receipt.status == pm_registry::PmDeliveryReceiptStatus::Verified));
+
+        handle_delivery_acknowledgement(&repo, &pasted);
+        assert_eq!(
+            pm_registry::pm_delivery_receipt_for_operation(&receipt_path, operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            pm_registry::PmDeliveryReceiptStatus::Verified,
+            "a pasted delivery acknowledges its exact operation"
+        );
     }
 
     /// The brakes: a floor between continuations and a cap without user
@@ -2046,7 +2329,7 @@ mod tests {
             .expect("loop state path")
             .parent()
             .expect("project state")
-            .join("pm.json");
+            .join("agents.json");
         pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.settings.loop_interval_secs = 10;
         })

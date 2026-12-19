@@ -1,5 +1,7 @@
 //! Work launch publication and successor transitions owned by project runtimes.
 
+use gwt_core::timestamp::UtcTimestamp;
+
 use crate as gwt;
 use crate::launch_runtime::intake_hook_config_is_disposable;
 use crate::launch_runtime::same_worktree_path;
@@ -135,19 +137,17 @@ mod launch_publication_tests {
 /// overview like an agent. Shell Works carry the window id as their identity
 /// (no agent session) and reuse the agent canonical Work id derivation via the
 /// shell's branch / worktree, so a shell groups into the same Work row as an
-/// agent on the same branch. `retain_live_agents_keep_shells` drops only dead
-/// agents (FR-429): launching the shell never prunes other live or paused
-/// shells.
+/// agent on the same branch. A completed Shell launch establishes only its
+/// own membership. Other owners can register live agents under the same
+/// project lock between this launch and its projection write.
 pub fn save_shell_work_projection(
     project_root: &Path,
     window_id: &str,
     worktree_path: Option<std::path::PathBuf>,
     branch: Option<String>,
-    live_session_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
-    let now = chrono::Utc::now();
+    let now = UtcTimestamp::now();
     gwt_core::workspace_projection::mutate_workspace_projection(project_root, |projection| {
-        projection.retain_live_agents_keep_shells(live_session_ids.iter().map(String::as_str), now);
         let summary = gwt_core::workspace_projection::WorkspaceAgentSummary::shell_work(
             window_id.to_string(),
             worktree_path,
@@ -164,7 +164,7 @@ pub fn save_shell_work_projection(
 
 pub fn active_agent_summary_from_session(
     session: &ActiveAgentSession,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: UtcTimestamp,
 ) -> gwt_core::workspace_projection::WorkspaceAgentSummary {
     gwt_core::workspace_projection::WorkspaceAgentSummary {
         session_id: session.session_id.clone(),
@@ -195,7 +195,7 @@ pub fn non_empty_workspace_text(value: Option<&str>) -> Option<String> {
 
 fn unassigned_agent_summary_from_session(
     session: &ActiveAgentSession,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: UtcTimestamp,
 ) -> gwt_core::workspace_projection::WorkspaceAgentSummary {
     let mut summary = active_agent_summary_from_session(session, updated_at);
     summary.affiliation_status =
@@ -221,7 +221,7 @@ pub struct WorkspaceLaunchTransition<'a> {
     pub resume_context: Option<&'a WorkspaceResumeContext>,
     pub kind: WorkspaceLaunchProjectionKind,
     pub live_session_ids: &'a std::collections::HashSet<String>,
-    pub now: chrono::DateTime<chrono::Utc>,
+    pub now: UtcTimestamp,
 }
 
 impl WorkspaceLaunchTransition<'_> {
@@ -233,22 +233,20 @@ impl WorkspaceLaunchTransition<'_> {
                     .and_then(|context| non_empty_workspace_text(context.owner.as_deref()))
             })
             .or_else(|| {
-                self.linked_issue_number
-                    .map(|number| format!("Issue #{number}"))
+                self.linked_issue_number.map(|number| {
+                    crate::cli::execution_state::ExecutionOwnerKey {
+                        kind: crate::cli::execution_state::ExecutionOwnerKind::Issue,
+                        number,
+                    }
+                    .canonical_work_owner_label()
+                })
             })
     }
 }
 
 /// Canonical Work owner label for a trusted execution owner key.
 pub fn workspace_owner_label(owner: crate::cli::execution_state::ExecutionOwnerKey) -> String {
-    match owner.kind {
-        crate::cli::execution_state::ExecutionOwnerKind::Spec => {
-            format!("SPEC-{}", owner.number)
-        }
-        crate::cli::execution_state::ExecutionOwnerKind::Issue => {
-            format!("Issue #{}", owner.number)
-        }
-    }
+    owner.canonical_work_owner_label()
 }
 
 impl WorkspaceLaunchProjectionKind {
@@ -285,7 +283,7 @@ pub fn save_workspace_launch_projection(
             project_root,
             &session.worktree_path,
             |projection, work_items, _work_items_persisted| {
-                let now = chrono::Utc::now();
+                let now = UtcTimestamp::now();
                 // A worker's launch-time snapshot cannot prove another concurrent
                 // launch is dead. Keep all persisted agents until the GUI requests
                 // a projection refresh with its current live-session registry.
@@ -301,6 +299,19 @@ pub fn save_workspace_launch_projection(
                         &preserved_sessions
                     }
                 };
+                // A regular launch on a completed execution can register its
+                // Session locally, but only fresh execution activation may
+                // start a successor Work lifetime and publish its events.
+                if crate::cli::execution_state::is_completed(&session.worktree_path) {
+                    projection.retain_live_agents_keep_shells(
+                        live_session_ids.iter().map(String::as_str),
+                        now,
+                    );
+                    projection
+                        .register_unassigned_agent(active_agent_summary_from_session(session, now));
+                    projection.updated_at = now;
+                    return Ok(((), Vec::new()));
+                }
                 let work_events = apply_workspace_launch_for_current_work(
                     project_root,
                     projection,
@@ -390,12 +401,14 @@ pub fn apply_workspace_launch_for_current_work(
                 )));
             }
             if resolved.work_items.iter().any(|item| {
+                // The Session check comes first: the group key resolves the
+                // repository identity from disk for each Work it is asked for.
                 item.is_terminal()
-                    && Some(workspace_group_key_for_item(project_root, item)) == canonical_id
                     && item
                         .agents
                         .iter()
                         .any(|agent| agent.session_id == session.session_id)
+                    && Some(workspace_group_key_for_item(project_root, item)) == canonical_id
             }) {
                 return Err(gwt_core::error::GwtError::Other(format!(
                     "Session {} belongs to a terminal Work; start a new Session for the successor",
@@ -472,7 +485,7 @@ pub fn apply_workspace_launch_for_current_work(
                             continue;
                         }
                         return Err(gwt_core::error::GwtError::Other(format!(
-                        "cannot launch successor of Work {}: successor {successor_id} has invalid lineage; the registered PM can use workspace.close with work_id {successor_id}, close_kind superseded, then issue.monitor.requeue", current.id)));
+                        "cannot launch successor of Work {}: successor {successor_id} has invalid lineage; the registered PM can use workspace.close with work_id {successor_id}, close_kind superseded, then issue.monitor.requeue (issue.monitor.launch_now when requeue answers not_held)", current.id)));
                     }
                 }
                 predecessor_id = Some(current.id.clone());
@@ -510,13 +523,13 @@ pub fn invalid_successor_supersession_event(
     container: gwt_core::workspace_projection::WorkspaceExecutionContainerRef,
     authority: SuccessorSupersessionAuthority<'_>,
     live_session_ids: &std::collections::HashSet<String>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTimestamp,
 ) -> gwt_core::error::Result<gwt_core::workspace_projection::WorkEvent> {
     use gwt_core::workspace_projection::{
         can_upgrade_work_owner, canonical_work_id, successor_work_id, WorkEvent, WorkEventKind,
     };
     let recovery = format!(
-        "the registered PM can use workspace.close with work_id {}, close_kind superseded, then issue.monitor.requeue",
+        "the registered PM can use workspace.close with work_id {}, close_kind superseded, then issue.monitor.requeue (issue.monitor.launch_now when requeue answers not_held)",
         occupied.id
     );
     let refuse = |reason: &str| {
@@ -612,7 +625,7 @@ pub fn invalid_successor_supersession_event(
         .max()
         .expect("occupied Work timestamp");
     let after_history = latest
-        .checked_add_signed(chrono::Duration::nanoseconds(1))
+        .checked_add(time::Duration::nanoseconds(1))
         .ok_or_else(|| refuse("history timestamp has no safe successor instant"))?;
     let mut event = WorkEvent::new(WorkEventKind::Discard, &occupied.id, now.max(after_history));
     event.id = format!("superseded-{}", occupied.id);
@@ -654,7 +667,7 @@ pub fn validate_superseded_member_runtimes(
     for session_id in members {
         let refuse = || {
             gwt_core::GwtError::Other(format!(
-            "invalid successor member {session_id} has live or unprovable runtime; the registered PM can use pane.close, then workspace.close with close_kind superseded and issue.monitor.requeue"
+            "invalid successor member {session_id} has live or unprovable runtime; the registered PM can use pane.close, then workspace.close with close_kind superseded and issue.monitor.requeue (issue.monitor.launch_now when requeue answers not_held)"
         ))
         };
         if gwt_agent::validate_session_id_path_component(session_id).is_err() {
@@ -693,21 +706,17 @@ pub fn validate_superseded_member_runtimes(
                 _ => continue,
             }
         }
-        // Legacy/missing Sessions have no exact identity to classify. Only
-        // total sidecar absence proves that no Host is running one.
-        let namespaces = match std::fs::read_dir(sessions_dir.join("runtime")) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        for namespace in namespaces {
-            if namespace?
-                .path()
-                .join(format!("{session_id}.json"))
-                .try_exists()?
-            {
-                return Err(refuse());
-            }
+        // Issue #8582: a missing Session has no exact identity to classify,
+        // so its sidecars are matched by Session id. One left by a dead Host
+        // proves that nothing is running it; a reachable Host still refuses.
+        if matches!(
+            crate::cli::execution_state::classify_unrecorded_session_runtime(
+                sessions_dir,
+                session_id
+            )?,
+            ExactSessionRuntimeDisposition::Live | ExactSessionRuntimeDisposition::Unknown
+        ) {
+            return Err(refuse());
         }
     }
     Ok(())
@@ -758,7 +767,7 @@ fn workspace_work_event_from_launch_projection(
     projection: &gwt_core::workspace_projection::WorkspaceProjection,
     session: &ActiveAgentSession,
     kind: gwt_core::workspace_projection::WorkEventKind,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: UtcTimestamp,
 ) -> gwt_core::workspace_projection::WorkEvent {
     let mut event =
         gwt_core::workspace_projection::WorkEvent::new(kind, projection.id.clone(), updated_at);
@@ -800,7 +809,7 @@ pub fn save_start_work_workspace_projection(
             gwt_core::workspace_projection::mutate_workspace_projection(
                 project_root,
                 |projection| {
-                    let now = chrono::Utc::now();
+                    let now = UtcTimestamp::now();
                     projection.register_unassigned_agent(unassigned_agent_summary_from_session(
                         session, now,
                     ));
@@ -918,7 +927,7 @@ pub fn finalize_ephemeral_worktree_for_project(
 pub fn paused_work_record_task(
     project_root: &Path,
     session: &ActiveAgentSession,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: UtcTimestamp,
 ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
     let session_id = session.session_id.trim();
     if session_id.is_empty() {
@@ -951,10 +960,6 @@ pub fn paused_work_record_task(
                     .or_else(|| agent.current_focus.clone())
             })
             .filter(|value| !value.trim().is_empty());
-        let board_refs = projection
-            .as_ref()
-            .map(|projection| projection.board_refs.clone())
-            .unwrap_or_default();
         let branch = agent_summary
             .and_then(|agent| agent.branch.clone())
             .or_else(|| {
@@ -1009,6 +1014,12 @@ pub fn paused_work_record_task(
                     .is_some_and(|works| works.work_items.iter().any(|item| item.id == *work_id))
             })
             .unwrap_or(fallback_work_id);
+        // Current may describe another Work in the same project.
+        let board_refs = projection
+            .as_ref()
+            .filter(|current| current.id == work_id)
+            .map(|current| current.board_refs.as_slice())
+            .unwrap_or_default();
         let own_item = works.as_ref().and_then(|works| {
             gwt_core::workspace_projection::find_work_item_for_container(
                 works,
@@ -1033,7 +1044,7 @@ pub fn paused_work_record_task(
             title.as_deref(),
             summary.as_deref(),
             owner.as_deref(),
-            &board_refs,
+            board_refs,
             execution_container,
             Some(&session_id),
             updated_at,
@@ -1047,4 +1058,97 @@ pub fn paused_work_record_task(
             );
         }
     }))
+}
+
+#[cfg(test)]
+mod superseded_member_runtime_tests {
+    use super::*;
+
+    fn occupied_by(session_id: &str) -> gwt_core::workspace_projection::WorkItem {
+        let now = UtcTimestamp::now();
+        let mut event = gwt_core::workspace_projection::WorkEvent::new(
+            gwt_core::workspace_projection::WorkEventKind::Start,
+            "work-occupied",
+            now,
+        );
+        event.agent_session_id = Some(session_id.to_string());
+        serde_json::from_value(serde_json::json!({
+            "id": "work-occupied",
+            "title": "occupied successor",
+            "status_category": gwt_core::workspace_projection::WorkspaceStatusCategory::Idle,
+            "created_at": now,
+            "updated_at": now,
+            "events": [event],
+        }))
+        .expect("minimal Work item")
+    }
+
+    fn write_sidecar(sessions_dir: &Path, host_pid: u32, session_id: &str, started_at: u64) {
+        let mut session = gwt_agent::Session::new(
+            sessions_dir.join("moved-away"),
+            "work/issue-8582",
+            gwt_agent::AgentId::Codex,
+        );
+        session.id = session_id.to_string();
+        session.repo_hash = Some("0123456789abcdef".to_string());
+        session.linked_issue_number = Some(8582);
+        session.execution_binding = Some(gwt_agent::SessionExecutionBinding {
+            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            repo_hash: "0123456789abcdef".to_string(),
+            owner_kind: "issue".to_string(),
+            owner_number: 8582,
+            identity: gwt_agent::ExecutionBindingIdentity {
+                generation_id: "gen-of-the-replaced-ledger".to_string(),
+                binding_id: "binding-of-the-replaced-ledger".to_string(),
+                ledger_head_hash: "0".repeat(64),
+            },
+            capability_generation: 1,
+        });
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .unwrap()
+            .unwrap();
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            82,
+            started_at,
+            host_pid,
+            started_at,
+        )
+        .save(&gwt_agent::runtime_state_path_for_pid(
+            sessions_dir,
+            host_pid,
+            session_id,
+        ))
+        .unwrap();
+    }
+
+    /// Issue #8582: the member's Session record is gone, but the sidecar its
+    /// dead Host left behind proves that nothing is running it.
+    #[test]
+    fn missing_member_session_is_superseded_once_its_host_is_dead() {
+        let sessions = tempfile::tempdir().unwrap();
+        let session_id = "member-without-a-session-record";
+        write_sidecar(sessions.path(), i32::MAX as u32, session_id, 1);
+
+        validate_superseded_member_runtimes(sessions.path(), &occupied_by(session_id))
+            .expect("a dead Host cannot be running the member");
+    }
+
+    #[test]
+    fn missing_member_session_still_refuses_while_its_process_runs() {
+        let sessions = tempfile::tempdir().unwrap();
+        let session_id = "member-still-running";
+        let live_pid = std::process::id();
+        let started_at = crate::process::host_process_start_time(live_pid).unwrap();
+        write_sidecar(sessions.path(), live_pid, session_id, started_at);
+
+        let error = validate_superseded_member_runtimes(sessions.path(), &occupied_by(session_id))
+            .expect_err("a running member keeps the occupancy");
+        assert!(
+            error.to_string().contains("live or unprovable runtime"),
+            "{error}"
+        );
+    }
 }

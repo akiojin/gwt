@@ -62,7 +62,7 @@
 #
 # AC-5 (a path that runs the tests anyway when the fetch fails) is deliberately
 # not taken: `Test (Rust)` runs `cargo test --workspace --all-features`, and
-# the workspace links wry/tao against GTK and WebKitGTK, so without these
+# the workspace links tao against GTK and D-Bus, so without these
 # packages the job cannot compile `gwt` at all. A gtk-free subset would be a
 # second job with its own compile and its own cargo cache, paying a permanent
 # cost to soften a failure whose cause is now bounded and legible.
@@ -91,6 +91,8 @@
 #   GWT_APT_DPKG             dpkg binary (default: dpkg)
 #   GWT_APT_DPKG_QUERY       dpkg-query binary (default: dpkg-query)
 #   GWT_APT_LOCK_PROBE       test-only command; exit 0 means the lock is held
+#   GWT_APT_FALLBACK_MIRRORS space-separated CI fallback Ubuntu archive URLs
+#                            (default: http://azure.archive.ubuntu.com/ubuntu)
 
 set -euo pipefail
 
@@ -109,15 +111,14 @@ APT_GET="${GWT_APT_GET:-apt-get}"
 DPKG="${GWT_APT_DPKG:-dpkg}"
 DPKG_QUERY="${GWT_APT_DPKG_QUERY:-dpkg-query}"
 
-# The tray + WebView build dependencies every Linux job installs. This is the
+# The tray and native GTK build dependencies every Linux job installs. This is the
 # one home for the set: the workflows key their actions/cache entry on a hash
 # of this file, so changing the list here invalidates the cached archives
 # instead of serving the previous ones.
 GTK_PACKAGES=(
   libgtk-3-dev
-  libwebkit2gtk-4.1-dev
   libayatana-appindicator3-dev
-  libxdo-dev
+  libdbus-1-dev
 )
 
 # Sentinels above the range apt-get and GNU timeout use, so "we ran out of
@@ -126,6 +127,23 @@ GTK_PACKAGES=(
 DEADLINE_EXHAUSTED=199
 LOCK_CONTENTION=198
 APT_UNAVAILABLE=197
+MIRROR_UNREACHABLE=196
+
+# Issue #7081: an `apt-get update` whose InRelease fetches all fail on DNS still
+# exits 0, so the outage used to surface one step later as "Unable to locate
+# package" and burn every attempt in seconds. The CI sources point at the
+# primary below (sanitize_ci_sources); the fallbacks are tried in order when it
+# cannot be reached, the cached archives after that, and only then is the
+# remaining budget spent on exponential backoff.
+PRIMARY_MIRROR="https://archive.ubuntu.com/ubuntu"
+SECURITY_MIRROR="https://security.ubuntu.com/ubuntu"
+read -r -a FALLBACK_MIRRORS <<<"${GWT_APT_FALLBACK_MIRRORS:-http://azure.archive.ubuntu.com/ubuntu}"
+MIRRORS=("${PRIMARY_MIRROR}" "${FALLBACK_MIRRORS[@]}")
+MIRROR_INDEX=0
+BACKOFF_STEP=0
+CACHE_REPLAY_TRIED=0
+MIRROR_OUTAGE_REASON=""
+NO_SOURCE_INDEX=0
 
 LAST_REASON="unknown"
 LAST_ATTEMPT_BUDGET="${ATTEMPT_TIMEOUT}"
@@ -230,13 +248,43 @@ CONF
 # the per-connection timeout, then lose all three install attempts. Cold caches
 # must bypass that route too: use Ubuntu's direct HTTPS archives in CI, keeping
 # the suites, components and signing keys from the runner image.
-sanitize_ci_sources() {
-  # An injected apt binary is a test fixture and must not edit host sources.
-  [[ ( "${GITHUB_ACTIONS:-}" == "true" && -z "${GWT_APT_GET:-}" ) || -n "${GWT_APT_ETC_DIR:-}" ]] || return 0
+# An injected apt binary is a test fixture and must not edit host sources.
+sources_are_managed() {
+  [[ ( "${GITHUB_ACTIONS:-}" == "true" && -z "${GWT_APT_GET:-}" ) || -n "${GWT_APT_ETC_DIR:-}" ]]
+}
+
+source_files() {
   local apt_dir="${GWT_APT_ETC_DIR:-/etc/apt}"
-  local source filtered
+  local source
   for source in "${apt_dir}/sources.list" "${apt_dir}/sources.list.d/"*.list "${apt_dir}/sources.list.d/"*.sources; do
-    [[ -f "${source}" ]] || continue
+    if [[ -f "${source}" ]]; then
+      printf '%s\n' "${source}"
+    fi
+  done
+}
+
+# Issue #7081 AC-4: point every Ubuntu archive and security entry at one
+# mirror. Like the HTTPS rewrite, this only ever touches CI sources.
+switch_mirror() {
+  local target="$1"
+  local expressions=() url source
+  for url in "${MIRRORS[@]}" "${SECURITY_MIRROR}"; do
+    expressions+=(-e "s|${url//./[.]}|${target}|g")
+  done
+  while IFS= read -r source; do
+    if [[ -w "${source}" ]]; then
+      sed -i "${expressions[@]}" "${source}"
+    else
+      run_as_root sed -i "${expressions[@]}" "${source}"
+    fi
+  done < <(source_files)
+  log "mirror-switch to=${target}"
+}
+
+sanitize_ci_sources() {
+  sources_are_managed || return 0
+  local source filtered
+  while IFS= read -r source; do
     filtered="$(mktemp)"
     if ! grep -qi 'packages\.microsoft\.com' "${source}"; then
       cat "${source}" >"${filtered}"
@@ -270,7 +318,74 @@ sanitize_ci_sources() {
       run_as_root tee "${source}" <"${filtered}" >/dev/null
     fi
     rm -f "${filtered}"
-  done
+  done < <(source_files)
+}
+
+# Issue #5170: nine jobs on 2026-12-10 (job 149356068824 is one), all on
+# AWS-hosted runners of image 20261207.23.1, started with no Ubuntu source apt
+# could read. `apt-get update` printed "Reading package lists...", fetched
+# nothing, exited 0, and each of the three attempts ended a second later in
+# "Unable to locate package". That is no mirror outage, so nothing above
+# applied. Why the runner has no source is not visible from the job; the state
+# found is printed here so the next occurrence records it.
+#
+# The source written is the one sanitize_ci_sources leaves on a healthy runner.
+# Other architectures use a different archive, and a host that is not a CI
+# runner keeps whatever its owner configured.
+SOURCES_RESTORED=0
+
+# Prints the sources apt read, so a failure that leaves apt without a package
+# candidate records the configuration it ran with.
+log_source_state() {
+  local apt_dir="${GWT_APT_ETC_DIR:-/etc/apt}" source
+  ls -la "${apt_dir}" "${apt_dir}/sources.list.d" 2>&1 | sed 's/^/[ci-apt] source-state /'
+  while IFS= read -r source; do
+    log "source-state file=${source} bytes=$(wc -c <"${source}" | tr -d ' ')"
+    grep -av '^[[:space:]]*\(#\|$\)' "${source}" | head -n 20 | sed 's/^/[ci-apt] source-state   /'
+  done < <(source_files)
+}
+
+update_fetched_nothing() {
+  ! grep -aqE '^(Hit|Get|Ign|Err):[0-9]+ ' "${ATTEMPT_LOG}"
+}
+
+restore_ubuntu_sources() {
+  ((SOURCES_RESTORED == 0)) || return 1
+  sources_are_managed && [[ "${GITHUB_ACTIONS:-}" == "true" ]] || return 1
+  SOURCES_RESTORED=1
+
+  local apt_dir="${GWT_APT_ETC_DIR:-/etc/apt}"
+  local os_release="${apt_dir%/*}/os-release"
+  local id="" codename="" arch
+  if [[ -r "${os_release}" ]]; then
+    id="$(sed -n 's/^ID=//p' "${os_release}" | tr -d '"')"
+    codename="$(sed -n 's/^VERSION_CODENAME=//p' "${os_release}" | tr -d '"')"
+  fi
+  arch="$("${DPKG}" --print-architecture 2>/dev/null || true)"
+
+  log "source-restore=needed reason=apt-get update fetched no index id=${id:-unknown} codename=${codename:-unknown} arch=${arch:-unknown}"
+  log_source_state
+
+  if [[ "${id}" != ubuntu || -z "${codename}" || "${arch}" != amd64 ]]; then
+    log "source-restore=skipped reason=only an amd64 Ubuntu runner with a known release is restored"
+    return 1
+  fi
+
+  local restored="${apt_dir}/sources.list.d/gwt-ci-ubuntu.sources"
+  local body
+  body="$(printf '%s\n' \
+    "Types: deb" \
+    "URIs: ${PRIMARY_MIRROR}/" \
+    "Suites: ${codename} ${codename}-updates ${codename}-backports ${codename}-security" \
+    "Components: main universe restricted multiverse" \
+    "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg")"
+  if [[ -w "${apt_dir}/sources.list.d" ]]; then
+    printf '%s\n' "${body}" >"${restored}" || return 1
+  elif ! printf '%s\n' "${body}" | run_as_root tee "${restored}" >/dev/null; then
+    log "source-restore=failed source=${restored}"
+    return 1
+  fi
+  log "source-restore=applied source=${restored}"
 }
 
 lock_is_held() {
@@ -526,6 +641,76 @@ recover_interrupted_install() {
   return "${status}"
 }
 
+# Issue #7081 AC-1: the failed InRelease fetch is in the update output, not in
+# its exit status. Only Ubuntu hosts count, so a dead third-party source on a
+# developer machine is not mistaken for a mirror outage.
+mirror_unreachable() {
+  grep -aqE "(Could not resolve|Temporary failure resolving|Could not connect to|Cannot initiate the connection to|Failed to connect to) '?[A-Za-z0-9.-]*ubuntu[.]com" "${ATTEMPT_LOG}" ||
+    failed_ubuntu_inrelease | grep -aqE "^[^ ]+ (Could not wait for server fd|SSL connection failed)"
+}
+
+# Issue #7717: apt names the host on the "Err:N <url> ... InRelease" line and
+# gives the reason on the next one. Prints "<url> <reason>" per failed fetch
+# from an Ubuntu host.
+failed_ubuntu_inrelease() {
+  awk '/^Err:[0-9]+ https?:\/\/[A-Za-z0-9.-]*ubuntu[.]com\/.* InRelease *$/ {
+    url = $2
+    if ((getline reason) > 0) { sub(/^ +/, "", reason); print url " " reason }
+  }' "${ATTEMPT_LOG}"
+}
+
+# Issue #7717 AC-2: no InRelease was fetched and the Ubuntu ones failed, so the
+# install that follows runs without an index.
+index_missing() {
+  ! grep -aqE '^(Hit|Get):[0-9]+ .* InRelease *$' "${ATTEMPT_LOG}" &&
+    [[ -n "$(failed_ubuntu_inrelease)" ]]
+}
+
+# Issue #7081 AC-5: the newest archive per package from the restored cache.
+# The install runs with --no-download, so an incomplete cache fails closed.
+select_cache_archives() {
+  OFFLINE_ARCHIVES=()
+  [[ -n "${CACHE_DIR}" && "${MODE}" == gtk-deps ]] || return 1
+  local archive
+  while IFS= read -r archive; do
+    OFFLINE_ARCHIVES+=("${CACHE_DIR}/${archive}")
+  done < <(find "${CACHE_DIR}" -maxdepth 1 -type f -name '*_*.deb' -printf '%f\n' |
+    sort -t_ -k1,1 -k2,2V | awk -F_ '{ last[$1] = $0 } END { for (p in last) print last[p] }' | sort)
+  ((${#OFFLINE_ARCHIVES[@]} > 0))
+}
+
+# After an unreachable mirror: try the next mirror, then the cache, then wait
+# with exponential backoff. Returns 1 once the budget cannot cover the wait.
+handle_unreachable_mirror() {
+  if sources_are_managed && [[ "${GITHUB_ACTIONS:-}" == "true" ]] &&
+    ((MIRROR_INDEX + 1 < ${#MIRRORS[@]})); then
+    MIRROR_INDEX=$((MIRROR_INDEX + 1))
+    switch_mirror "${MIRRORS[MIRROR_INDEX]}"
+    return 0
+  fi
+  if ((CACHE_REPLAY_TRIED == 0)) && select_cache_archives; then
+    CACHE_REPLAY_TRIED=1
+    CACHE_STATE=offline
+    log "cache-replay archives=${#OFFLINE_ARCHIVES[@]} reason=every mirror unreachable"
+    return 0
+  fi
+  local base="${RETRY_DELAY}"
+  ((base > 0)) || base=1
+  local delay=$((base << BACKOFF_STEP))
+  if (($(remaining_seconds) <= delay)); then
+    LAST_REASON="${MIRROR_OUTAGE_REASON}"
+    return 1
+  fi
+  BACKOFF_STEP=$((BACKOFF_STEP + 1))
+  log "phase=${MODE} status=mirror-unreachable backoff=${delay}s remaining=$(remaining_seconds)s"
+  sleep "${delay}"
+  if ((MIRROR_INDEX != 0)); then
+    MIRROR_INDEX=0
+    switch_mirror "${MIRRORS[0]}"
+  fi
+  return 0
+}
+
 # One attempt at whatever this invocation was asked to do. `gtk-deps` refreshes
 # the index and installs in the same attempt on purpose: a retry that reused a
 # half-fetched index would install from stale metadata.
@@ -543,11 +728,35 @@ run_once() {
       fi
       return "${status}"
     fi
-    run_apt_get update || return $?
-    run_apt_get install -y "${PACKAGES[@]}" || return $?
-    return 0
+    run_apt_get update || status=$?
+    if ((status == 0)) && update_fetched_nothing && restore_ubuntu_sources; then
+      run_apt_get update || status=$?
+    fi
+    if mirror_unreachable; then
+      return "${MIRROR_UNREACHABLE}"
+    fi
+    ((status == 0)) || return "${status}"
+    local without_index=0
+    index_missing && without_index=1
+    # Issue #8507: on a CI runner whose source could not be restored, an update
+    # that fetched nothing leaves no index either; repeating it at once cannot
+    # help, the cache replay and backoff of an outage can.
+    if update_fetched_nothing && [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+      without_index=1
+      NO_SOURCE_INDEX=1
+    fi
+    run_apt_get install -y "${PACKAGES[@]}" || status=$?
+    if ((status != 0)) && grep -aq '^E: Unable to locate package ' "${ATTEMPT_LOG}"; then
+      ((without_index)) && return "${MIRROR_UNREACHABLE}"
+      log "candidate-missing packages=${PACKAGES[*]} reason=apt-get update fetched an index without these packages"
+      log_source_state
+    fi
+    return "${status}"
   fi
   run_apt_get "${ARGS[@]}" || status=$?
+  if [[ " ${ARGS[*]} " == *" update "* ]] && mirror_unreachable; then
+    status="${MIRROR_UNREACHABLE}"
+  fi
   return "${status}"
 }
 
@@ -580,9 +789,25 @@ run_with_retries() {
     if ((status == LOCK_CONTENTION || status == APT_UNAVAILABLE || status == DEADLINE_EXHAUSTED || status == 126 || status == 127)) ||
       { ((status == 100)) && grep -aqE '^E: (dpkg was interrupted|Could not get lock |Could not open lock file |Unable to acquire the dpkg frontend lock|Unable to lock directory )' "${ATTEMPT_LOG}"; }; then
       LAST_REASON="apt state refusal (attempt not consumed): $(describe_failure "${status}")"
+      if ((status == DEADLINE_EXHAUSTED)) && [[ -n "${MIRROR_OUTAGE_REASON}" ]]; then
+        LAST_REASON="${MIRROR_OUTAGE_REASON}"
+      fi
       log "phase=${MODE} attempt=${attempt}/${ATTEMPTS} status=refused exit=${status} reason=${LAST_REASON}"
       summarize_attempt
       break
+    fi
+    # Issue #7081: an outage does not consume an attempt; the budget bounds it.
+    if ((status == MIRROR_UNREACHABLE)); then
+      if ((NO_SOURCE_INDEX)); then
+        MIRROR_OUTAGE_REASON="no apt source returned an index (runner source state logged above) within the ${TOTAL_DEADLINE}s budget"
+      else
+        MIRROR_OUTAGE_REASON="mirror unreachable (external cause / ミラー到達不能（外部要因）): ${MIRRORS[*]} could not be reached within the ${TOTAL_DEADLINE}s budget"
+      fi
+      LAST_REASON="${MIRROR_OUTAGE_REASON}"
+      log "phase=${MODE} attempt=${attempt}/${ATTEMPTS} status=mirror-unreachable mirror=${MIRRORS[MIRROR_INDEX]}"
+      summarize_attempt
+      handle_unreachable_mirror || break
+      continue
     fi
     ATTEMPTS_USED="${attempt}"
     if ((status == 0)); then

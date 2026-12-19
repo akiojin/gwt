@@ -8,9 +8,9 @@ Create mode is entered from the Preflight 2×2 matrix when `N > 0`.
 
 1. **Do not create or switch branches.** Always use the current branch as head.
 2. **If open PR exists and is `CONFLICTING` / `DIRTY` / `BEHIND`** → enter Fix mode before any push-only path.
-3. **If the work fails the Ready PR Gate** → repair the failure before creating a PR. Draft PRs are prohibited.
+3. **If the work fails the Ready PR Gate** → repair the failure before creating a PR. A Draft cannot bypass the gate.
 4. **If open PR exists and merge state is clean** → push only, return existing PR URL, enter Fix mode. A Ready/non-draft PR still requires the Ready PR Gate.
-5. **If no open PR** → create a non-Draft PR only after the Ready PR Gate is satisfied.
+5. **If no open PR** → create a Ready PR after the gate passes. For `akiojin`, enable auto-merge at creation.
 6. **Branch sync:** Being behind `origin/$base` alone never requires a merge before PR creation. Probe with `git merge-tree --write-tree HEAD "origin/$base"`; merge `origin/$base` (never rebase) and re-run `verify.plan` / `verify.run` only when it reports a conflict. Otherwise create the PR at the verified HEAD and sync afterwards with `pr.update_branch` when the base is strict (see [references/create-flow.md](create-flow.md) Step 4).
 
 ### PR Title Rules
@@ -38,8 +38,8 @@ Create mode is entered from the Preflight 2×2 matrix when `N > 0`.
   `params.title`, optional `params.body`, and optional `params.add_labels`
   (at least one of them is required).
 - Recover an existing Draft: JSON operation `pr.ready` with `params.number`
-  marks it Ready for review after the automated gates pass. Draft creation
-  and demotion are unavailable.
+  marks it Ready for review after the automated gates pass. If merging was
+  paused, wait for explicit release before rechecking the gates.
 - Transport note: the current implementation may still call GitHub REST / `gh`
   internally, but agent-facing workflow should stay on gwtd JSON operations.
 

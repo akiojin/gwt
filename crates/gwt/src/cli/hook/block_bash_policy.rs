@@ -25,6 +25,7 @@ fn evaluate_bash_command_without_observation(
         .or_else(|| block_file_ops::evaluate_bash_command(command, worktree_root))
         .or_else(|| block_git_dir_override::evaluate_bash_command_in(command, command_cwd))
         .or_else(|| evaluate_long_pr_ci_polling_sleep(command))
+        .or_else(|| evaluate_review_check_key_access(command))
         .or_else(|| github_mutation_policy(command));
     if decision.is_none() {
         record_agent_gh_spend(command, &gwt_core::github_budget::BudgetLedger::global());
@@ -38,7 +39,7 @@ fn evaluate_bash_command_without_observation(
 /// Counted only, never refused here — refusing an agent's PR operation
 /// would break the Ready PR gate (PM ruling on SPEC #4093).
 fn record_agent_gh_spend(command: &str, ledger: &gwt_core::github_budget::BudgetLedger) {
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     for segment in super::segments::split_command_segments(command) {
         let tokens = command_tokens(&segment);
         let Some(first) = tokens.first().copied() else {
@@ -174,6 +175,32 @@ fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
 
 /// Pure policy diagnosis shared by enforcement and external-skill advisories.
 /// It deliberately does not record budget spend or effect observations.
+/// Issue #8041 AC-3: the independent review check is signed with a GitHub App
+/// key the daemon reads from the Keychain. An agent that could read the key
+/// could pass its own review, so the `security` tool may neither name that
+/// item nor dump the Keychain.
+fn evaluate_review_check_key_access(command: &str) -> Option<HookOutput> {
+    let service = crate::issue_monitor_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE;
+    github_execution_commands(command)
+        .iter()
+        .any(|words| {
+            words
+                .first()
+                .is_some_and(|first| normalize_command_name(first) == "security")
+                && words[1..].iter().any(|word| {
+                    word == "dump-keychain" || word.to_ascii_lowercase().contains(service)
+                })
+        })
+        .then(|| {
+            HookOutput::pre_tool_use_permission(
+                "\u{1F6AB} The review check signing key is not readable by agents",
+                format!(
+                    "The `{service}` Keychain item signs the Independent Review check and belongs to the gwt daemon (Issue #8041). Agents do not read, change, or dump it.\n\nBlocked command: {command}"
+                ),
+            )
+        })
+}
+
 pub(crate) fn github_mutation_policy(command: &str) -> Option<HookOutput> {
     evaluate_github_workflow_cli(command).or_else(|| evaluate_github_mutation_sinks(command))
 }
@@ -555,16 +582,17 @@ fn github_workflow_block_decision(command: &str) -> HookOutput {
         format!(
             "GitHub reads may use direct `gh` commands. Route GitHub writes through gwt JSON-envelope operations so workflow gates and audit state see them.\n\n\
 Recommended alternatives:\n\
-- Permission stage: instruction_or_approval for bounded PM operations. Pass a scoped instruction_id or approval_id to the canonical operation; obtain native approval with pm.approval.request. An id never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
+- Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
 - Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
 - Required checks: JSON operation `repository.required_checks.update` (develop/main contexts only)\n\
+- Branch protection toggles: JSON operation `repository.branch_protection.update` (develop/main; allow_force_pushes, required_conversation_resolution, enforce_admins, strict only)\n\
 - Repository settings/archive: JSON operation `repository.settings.set` (typed reversible fields; fixed repository)\n\
 - Release metadata: JSON operation `release.metadata.set`; publishing/assets/latest use the existing gated release workflow\n\
 - Automatic updates: JSON operation `update.settings.set`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
 - PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
 - Merges: existing merge automation and CI/review gates decide delivery; gwtd has no direct merge operation\n\
-- External fork PRs: a delegated PM can use `pr.auto_merge.enable` with the exact PR number, reviewed_head_sha and scoped instruction_id or approval_id. Repository automation may exclude external forks; if this authorized route is unavailable, a human must merge the PR.\n\
+- External fork PRs: a delegated PM can use `pr.auto_merge.enable` with the exact PR number, reviewed_head_sha; no instruction or approval id is needed. Repository automation may exclude external forks; if this authorized route is unavailable, a human must merge the PR.\n\
 - Actions: JSON operations `actions.rerun` (`run_id` + `failed_only`, or `job_id`) and `actions.cancel` (`run_id`)\n\
 Use the corresponding JSON-envelope operation for other writes.\n\n\
 Blocked command: {command}"
@@ -934,10 +962,11 @@ fn github_mutation_block_decision(command: &str) -> HookOutput {
         format!(
             "GitHub writes must go through the canonical gwt operations so the completion/PR gates and audit state see them (SPEC-3248 P10, T-217).\n\n\
 Recommended alternatives:\n\
-- Permission stage: instruction_or_approval for bounded PM operations. Pass a scoped instruction_id or approval_id to the canonical operation; obtain native approval with pm.approval.request. An id never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
+- Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
 - Repository settings/archive: JSON operation `repository.settings.set` (typed reversible fields; fixed repository)\n\
 - Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
 - Required checks: JSON operation `repository.required_checks.update` (develop/main contexts only)\n\
+- Branch protection toggles: JSON operation `repository.branch_protection.update` (develop/main; allow_force_pushes, required_conversation_resolution, enforce_admins, strict only)\n\
 - PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
 - Actions: JSON operations `actions.rerun` and `actions.cancel`\n\
@@ -1023,7 +1052,7 @@ mod agent_gh_ledger_tests {
             "gh api repos/o/r/commits/abc/status && gh pr checks 12",
             &ledger,
         );
-        let snapshot = ledger.snapshot(chrono::Utc::now());
+        let snapshot = ledger.snapshot(gwt_core::timestamp::UtcTimestamp::now());
         assert_eq!(snapshot.local["core"].calls_last_minute, 1);
         assert_eq!(
             snapshot.local["core"].sources_last_minute["agent gh api repos"],
@@ -1060,7 +1089,7 @@ mod agent_gh_ledger_tests {
                 "{command}"
             );
             record_agent_gh_spend(command, &ledger);
-            let snapshot = ledger.snapshot(chrono::Utc::now());
+            let snapshot = ledger.snapshot(gwt_core::timestamp::UtcTimestamp::now());
             assert_eq!(
                 snapshot.local[resource].sources_last_minute[source], 1,
                 "{command}"
@@ -1120,7 +1149,7 @@ mod tests {
         ] {
             let decision = github_mutation_policy(command)
                 .unwrap_or_else(|| panic!("expected canonical-write block: {command}"));
-            assert!(decision.detail().contains("instruction_or_approval"));
+            assert!(decision.detail().contains("Permission stage: autonomous"));
             assert!(decision.detail().contains("repository.settings.set"));
         }
         for command in [
@@ -1188,7 +1217,7 @@ mod tests {
         ] {
             let decision = github_mutation_policy(command).expect("GitHub write is blocked");
             for route in [
-                "instruction_or_approval",
+                "Permission stage: autonomous",
                 "repository.settings.set",
                 "release.metadata.set",
                 "pr.reopen",

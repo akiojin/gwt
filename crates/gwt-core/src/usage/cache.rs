@@ -6,7 +6,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use chrono::{DateTime, Utc};
+#[cfg(test)]
+use time::Duration as SignedDuration;
+
+use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 
 use super::{
@@ -18,10 +21,10 @@ use super::{
 
 struct CodexTranscript {
     session: SessionUsage,
-    account: Option<(codex::CodexAccount, Option<DateTime<Utc>>)>,
+    account: Option<(codex::CodexAccount, Option<UtcTimestamp>)>,
     events: Vec<ConsumptionEvent>,
     last_event_total: Option<Value>,
-    observed_at: Option<DateTime<Utc>>,
+    observed_at: Option<UtcTimestamp>,
     incomplete: bool,
 }
 
@@ -56,13 +59,17 @@ impl CodexTranscript {
             let observed_at = obj
                 .get("timestamp")
                 .and_then(Value::as_str)
-                .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
-                .map(|ts| ts.to_utc());
+                .and_then(UtcTimestamp::parse_rfc3339);
             self.account = payload
                 .get("rate_limits")
                 .and_then(|limits| codex::parse_rate_limits_at(limits, observed_at))
                 .map(|account| (account, observed_at));
             let info = payload.get("info");
+            // Cache only the reported window: a later model-only line must
+            // not inherit an estimate made for an earlier model.
+            self.session.context_limit_tokens = info
+                .and_then(|info| info.get("model_context_window"))
+                .and_then(Value::as_u64);
             let total = info.and_then(|info| info.get("total_token_usage"));
             let last = info.and_then(|info| info.get("last_token_usage"));
             if total.is_some() || last.is_some() {
@@ -87,7 +94,7 @@ impl CodexTranscript {
 struct ClaudeTranscript {
     session: SessionUsage,
     events: Vec<ConsumptionEvent>,
-    observed_at: Option<DateTime<Utc>>,
+    observed_at: Option<UtcTimestamp>,
     incomplete: bool,
 }
 
@@ -153,22 +160,66 @@ impl ClaudeTranscript {
     }
 }
 
+/// The original ordering selects the newest matching transcript if a session has copies.
+struct TranscriptPaths {
+    ordered: Vec<PathBuf>,
+    by_session: HashMap<String, usize>,
+}
+
+impl TranscriptPaths {
+    fn list(home: &Path, provider: UsageProvider) -> Self {
+        let ordered = match provider {
+            UsageProvider::Codex => codex::recent_rollouts(home, usize::MAX),
+            UsageProvider::ClaudeCode => {
+                claude::transcripts_modified_since(home, SystemTime::UNIX_EPOCH, usize::MAX)
+            }
+            _ => Vec::new(),
+        };
+        let mut by_session = HashMap::new();
+        for (i, path) in ordered.iter().enumerate() {
+            let id = match provider {
+                UsageProvider::Codex => codex::rollout_session_id(path),
+                _ => path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_suffix(".jsonl")),
+            };
+            if let Some(id) = id {
+                by_session.entry(id.to_owned()).or_insert(i);
+            }
+        }
+        Self {
+            ordered,
+            by_session,
+        }
+    }
+
+    fn for_session(&self, provider: UsageProvider, id: &str) -> Option<&PathBuf> {
+        // Older and user-supplied Codex ids can have an arbitrary suffix length.
+        if provider == UsageProvider::Codex && id.len() != 36 {
+            return self
+                .ordered
+                .iter()
+                .find(|path| codex::rollout_matches_session(path, id));
+        }
+        self.by_session.get(id).map(|&index| &self.ordered[index])
+    }
+}
+
 /// A single poller's summaries, shared by account, session and consumption reads.
 /// Directory indexes are rebuilt once per poll so newly created files are visible.
 #[derive(Default)]
 pub struct UsageCache {
     codex: JsonlCache<CodexTranscript>,
     claude: JsonlCache<ClaudeTranscript>,
-    codex_paths: HashMap<PathBuf, Vec<PathBuf>>,
-    claude_paths: HashMap<PathBuf, Vec<PathBuf>>,
+    transcript_paths: HashMap<UsageProvider, HashMap<PathBuf, TranscriptPaths>>,
     active_paths: HashSet<PathBuf>,
     consumption_paths: HashMap<UsageProvider, HashSet<PathBuf>>,
 }
 
 impl UsageCache {
     pub fn begin_poll(&mut self) {
-        self.codex_paths.clear();
-        self.claude_paths.clear();
+        self.transcript_paths.clear();
         self.active_paths.clear();
     }
 
@@ -183,25 +234,18 @@ impl UsageCache {
         self.claude.retain(|path| keep.contains(path));
     }
 
-    fn paths(&mut self, home: &Path, provider: UsageProvider) -> &[PathBuf] {
-        match provider {
-            UsageProvider::Codex => self
-                .codex_paths
-                .entry(home.to_owned())
-                .or_insert_with(|| codex::recent_rollouts(home, usize::MAX)),
-            UsageProvider::ClaudeCode => {
-                self.claude_paths.entry(home.to_owned()).or_insert_with(|| {
-                    claude::transcripts_modified_since(home, SystemTime::UNIX_EPOCH, usize::MAX)
-                })
-            }
-        }
+    fn paths(&mut self, home: &Path, provider: UsageProvider) -> &TranscriptPaths {
+        self.transcript_paths
+            .entry(provider)
+            .or_default()
+            .entry(home.to_owned())
+            .or_insert_with(|| TranscriptPaths::list(home, provider))
     }
 
     pub fn codex_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
         let path = self
             .paths(home, UsageProvider::Codex)
-            .iter()
-            .find(|path| codex::rollout_matches_session(path, session_id))?
+            .for_session(UsageProvider::Codex, session_id)?
             .clone();
         self.active_paths.insert(path.clone());
         let mut usage = self
@@ -211,6 +255,16 @@ impl UsageCache {
             .clone();
         usage.session_id = session_id.to_owned();
         usage.provider_session_id = Some(session_id.to_owned());
+        // Incremental parsing restores the model from a separate line. Apply
+        // the estimate to the returned snapshot, keeping reported windows intact.
+        usage.context_limit_tokens = usage.context_limit_tokens.or_else(|| {
+            usage
+                .model
+                .as_deref()
+                .and_then(model_context::context_limit)
+        });
+        usage.context_left_pct =
+            SessionUsage::context_left_from(usage.context_used_tokens, usage.context_limit_tokens);
         Some(usage)
     }
 
@@ -218,7 +272,7 @@ impl UsageCache {
         &mut self,
         home: &Path,
         session_id: &str,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
     ) -> Option<SessionUsage> {
         let mut usage = self.codex_session(home, session_id)?;
         self.project_session_telemetry_at(home, &mut usage, now);
@@ -226,14 +280,9 @@ impl UsageCache {
     }
 
     pub fn claude_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
-        let filename = format!("{session_id}.jsonl");
         let path = self
             .paths(home, UsageProvider::ClaudeCode)
-            .iter()
-            .find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name == filename.as_str())
-            })?
+            .for_session(UsageProvider::ClaudeCode, session_id)?
             .clone();
         self.active_paths.insert(path.clone());
         let mut usage = self
@@ -250,7 +299,7 @@ impl UsageCache {
         &mut self,
         home: &Path,
         session_id: &str,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
     ) -> Option<SessionUsage> {
         let mut usage = self.claude_session(home, session_id)?;
         self.project_session_telemetry_at(home, &mut usage, now);
@@ -264,20 +313,18 @@ impl UsageCache {
         &self,
         home: &Path,
         usage: &mut SessionUsage,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
     ) {
         let Some(session_id) = usage.provider_session_id.as_deref() else {
             return;
         };
+        let path = self
+            .transcript_paths
+            .get(&usage.provider)
+            .and_then(|homes| homes.get(home))
+            .and_then(|paths| paths.for_session(usage.provider, session_id));
         usage.telemetry = match usage.provider {
-            UsageProvider::Codex => self
-                .codex_paths
-                .get(home)
-                .and_then(|paths| {
-                    paths
-                        .iter()
-                        .find(|path| codex::rollout_matches_session(path, session_id))
-                })
+            UsageProvider::Codex => path
                 .and_then(|path| self.codex.cached(path))
                 .filter(|summary| usage.state == UsageState::Ok || !summary.events.is_empty())
                 .map(|summary| {
@@ -289,41 +336,47 @@ impl UsageCache {
                         now,
                     )
                 }),
-            UsageProvider::ClaudeCode => {
-                let filename = format!("{session_id}.jsonl");
-                self.claude_paths
-                    .get(home)
-                    .and_then(|paths| {
-                        paths.iter().find(|path| {
-                            path.file_name()
-                                .is_some_and(|name| name == filename.as_str())
-                        })
-                    })
-                    .and_then(|path| self.claude.cached(path))
-                    .filter(|_| usage.state == UsageState::Ok)
-                    .map(|summary| {
-                        consumption::session_telemetry(
-                            usage.provider,
-                            &summary.events,
-                            summary.observed_at,
-                            summary.incomplete,
-                            now,
-                        )
-                    })
-            }
+            UsageProvider::ClaudeCode => path
+                .and_then(|path| self.claude.cached(path))
+                .filter(|_| usage.state == UsageState::Ok)
+                .map(|summary| {
+                    consumption::session_telemetry(
+                        usage.provider,
+                        &summary.events,
+                        summary.observed_at,
+                        summary.incomplete,
+                        now,
+                    )
+                }),
+            _ => None,
         };
     }
 
     pub fn codex_account_since(
         &mut self,
         home: &Path,
-        now: DateTime<Utc>,
-        authenticated_at: Option<DateTime<Utc>>,
+        now: UtcTimestamp,
+        authenticated_at: Option<UtcTimestamp>,
+    ) -> ProviderUsage {
+        self.codex_account_matching(home, now, authenticated_at, |_| true)
+    }
+
+    /// Like [`Self::codex_account_since`], reading only the rollouts `include`
+    /// accepts. Account homes share one `sessions/` directory (Issue #7841),
+    /// so each pool account reads only the conversations it ran.
+    pub fn codex_account_matching(
+        &mut self,
+        home: &Path,
+        now: UtcTimestamp,
+        authenticated_at: Option<UtcTimestamp>,
+        include: impl Fn(&Path) -> bool,
     ) -> ProviderUsage {
         codex::read_codex_account_with(home, now, authenticated_at, || {
             let paths: Vec<_> = self
                 .paths(home, UsageProvider::Codex)
+                .ordered
                 .iter()
+                .filter(|path| include(path))
                 .take(8)
                 .cloned()
                 .collect();
@@ -343,8 +396,8 @@ impl UsageCache {
     pub fn codex_consumption(
         &mut self,
         home: &Path,
-        week_start: DateTime<Utc>,
-        now: DateTime<Utc>,
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
     ) -> ProviderConsumption {
         self.consumption(home, UsageProvider::Codex, week_start, now)
     }
@@ -352,8 +405,8 @@ impl UsageCache {
     pub fn claude_consumption(
         &mut self,
         home: &Path,
-        week_start: DateTime<Utc>,
-        now: DateTime<Utc>,
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
     ) -> ProviderConsumption {
         self.consumption(home, UsageProvider::ClaudeCode, week_start, now)
     }
@@ -362,8 +415,8 @@ impl UsageCache {
         &mut self,
         home: &Path,
         provider: UsageProvider,
-        week_start: DateTime<Utc>,
-        now: DateTime<Utc>,
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
     ) -> ProviderConsumption {
         let cutoff = SystemTime::now()
             .checked_sub(Duration::from_secs(
@@ -372,6 +425,7 @@ impl UsageCache {
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let paths: Vec<_> = self
             .paths(home, provider)
+            .ordered
             .iter()
             .filter(|path| {
                 path.metadata()
@@ -396,6 +450,7 @@ impl UsageCache {
                         events.extend_from_slice(&summary.events);
                     }
                 }
+                _ => {}
             }
         }
         consumption::aggregate(provider, events, week_start, now)
@@ -441,9 +496,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let now = DateTime::parse_from_rfc3339("2026-10-15T12:30:30Z")
-            .unwrap()
-            .to_utc();
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T12:30:30Z").unwrap();
         let mut cache = UsageCache::default();
         let usage = cache.codex_session_at(home.path(), "owned", now).unwrap();
         let telemetry = usage.telemetry.unwrap();
@@ -457,7 +510,7 @@ mod tests {
         assert_eq!(telemetry.today_output_tokens, Some(9));
         assert_eq!(
             telemetry.observed_at,
-            Some(now - chrono::Duration::seconds(150))
+            Some(now - SignedDuration::seconds(150))
         );
         assert_eq!(telemetry.source, "codex_rollout");
         let bytes = cache.bytes_read();
@@ -475,9 +528,7 @@ mod tests {
             r#"{"timestamp":"2026-10-15T12:29:00Z","type":"assistant","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#,
             "\n"
         )).unwrap();
-        let now = DateTime::parse_from_rfc3339("2026-10-15T12:30:30Z")
-            .unwrap()
-            .to_utc();
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T12:30:30Z").unwrap();
         let mut cache = UsageCache::default();
         let usage = cache
             .claude_session_at(home.path(), "session", now)
@@ -501,6 +552,23 @@ mod tests {
             .iter()
             .all(|bucket| bucket.tokens.is_none()));
         assert_eq!(usage.cache_read_tokens, None);
+    }
+
+    #[test]
+    fn session_index_selects_the_first_rollout_in_poll_order() {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        for prefix in ["rollout-first", "rollout-second"] {
+            fs::write(sessions.join(format!("{prefix}-{id}.jsonl")), "").unwrap();
+        }
+        let paths = TranscriptPaths::list(home.path(), UsageProvider::Codex);
+        assert_eq!(paths.ordered.len(), 2);
+        assert_eq!(
+            paths.for_session(UsageProvider::Codex, id),
+            paths.ordered.first()
+        );
     }
 
     #[test]
@@ -556,10 +624,8 @@ mod tests {
             r#"{"tokens":{"account_id":"fixture-account"}}"#,
         )
         .unwrap();
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-15T01:00:00Z")
-            .unwrap()
-            .to_utc();
-        let boundary = Some(now - chrono::Duration::days(1));
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T01:00:00Z").unwrap();
+        let boundary = Some(now - SignedDuration::days(1));
         let mut cache = UsageCache::default();
         assert_eq!(
             cache.codex_session(&codex_home, "cx"),
@@ -589,7 +655,10 @@ mod tests {
             bytes,
             "unchanged poll reads no transcript bytes"
         );
-        let cx_tail = "{\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":200,\"output_tokens\":30}}}}\n";
+        let cx_tail = concat!(
+            "{\"payload\":{\"type\":\"token_count\",\"model\":\"gpt-6-astra\",\"info\":{\"total_token_usage\":{\"input_tokens\":200,\"output_tokens\":30}}}}\n",
+            "{\"payload\":{\"model\":\"some-future-model\"}}\n",
+        );
         let cc_tail = "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":20,\"output_tokens\":3}}}\n";
         fs::OpenOptions::new()
             .append(true)
@@ -624,7 +693,7 @@ mod tests {
             cache.codex_account_since(&codex_home, now, Some(now)),
             codex::read_codex_account_since(&codex_home, now, Some(now))
         );
-        let week = now - chrono::Duration::days(7);
+        let week = now - SignedDuration::days(7);
         assert_eq!(
             cache.codex_consumption(&codex_home, week, now),
             consumption::read_codex_consumption(&codex_home, week, now)

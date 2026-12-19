@@ -16,7 +16,22 @@
 use std::path::Path;
 
 use super::{envelope::stop_hook_active_from, HookOutput};
-use crate::cli::{action_obligation, execution_state};
+use crate::cli::{
+    action_obligation::{self, ObligationKind},
+    execution_state,
+};
+
+/// A Completed execution cannot run a new verification matrix. Only an
+/// integrity-valid record for this session establishes that boundary.
+fn session_execution_completed(worktree: &Path, session: &str) -> bool {
+    matches!(
+        execution_state::load(worktree),
+        Ok(Some(record))
+            if record.primary_session_id == session
+                && record.status == execution_state::ExecutionControlStatus::Completed
+                && execution_state::integrity_ok(&record)
+    )
+}
 
 /// Name the Session holding this worktree's execution control record when the
 /// caller is not that Session — an orphan window (Issue #4454).
@@ -67,7 +82,7 @@ pub(crate) fn handle_user_prompt_submit_with_context(
         return;
     }
     let resolved = gwt_core::paths::resolve_current_worktree_root(worktree);
-    let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -85,13 +100,13 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     else {
         return;
     };
+    let kind = action_obligation::classify_prompt(&prompt);
     // Issue #5790 / SPEC-3431 FR-064: the PM can update Issues but cannot
     // produce implementation, verification or PR artifacts. Reuse the exact
     // automatic-prompt classifier so notifications never arm even IssueUpdate.
     if super::is_resident_pm_worktree(worktree)
         && (crate::pm_conversation::internal_prompt(&prompt)
-            || action_obligation::classify_prompt(&prompt)
-                != Some(action_obligation::ObligationKind::IssueUpdate))
+            || kind != Some(ObligationKind::IssueUpdate))
     {
         return;
     }
@@ -99,6 +114,11 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     // nothing. Not arming is the primary fix; the Stop-side release below
     // covers obligations already on record.
     if foreign_record_holder(&resolved, &session_id).is_some() {
+        return;
+    }
+    if kind == Some(ObligationKind::Verification)
+        && session_execution_completed(&resolved, &session_id)
+    {
         return;
     }
     if let Err(error) = action_obligation::mark_from_prompt(&resolved, &session_id, &prompt) {
@@ -152,7 +172,14 @@ pub(crate) fn handle_with_input_with_context(
     // Old PM sessions may already carry execution obligations. Leave their
     // history intact while enforcing only the kinds the PM can settle.
     if super::is_resident_pm_worktree(worktree) {
-        open.retain(|kind| *kind == action_obligation::ObligationKind::IssueUpdate);
+        open.retain(|kind| *kind == ObligationKind::IssueUpdate);
+    }
+    // Issue #7315: older hooks could persist a verification obligation after
+    // completion. Preserve the ledger and gate only the remaining kinds.
+    if open.contains(&ObligationKind::Verification)
+        && session_execution_completed(&resolved, session.trim())
+    {
+        open.retain(|kind| *kind != ObligationKind::Verification);
     }
     if open.is_empty() {
         return HookOutput::Silent;
@@ -247,8 +274,6 @@ mod tests {
     /// obligations persisted before its arming exemption was installed.
     #[test]
     fn the_resident_pm_never_blocks_on_execution_obligations() {
-        // GWT_SESSION_ID is process-global; without this these two tests race
-        // each other and whichever loses reads the other's session id.
         let _env = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -258,8 +283,10 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let pm_worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
         std::fs::create_dir_all(pm_worktree.join(".gwt")).unwrap();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
 
         for prompt in [
             "劣化箇所の洗い出しからやってください",
@@ -296,8 +323,10 @@ mod tests {
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let pm = crate::pm_registry::pm_worktree_path_for_repo_path(home.path());
         std::fs::create_dir_all(pm.join(".gwt")).unwrap();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
 
         handle_user_prompt_submit(
             &pm,
@@ -335,8 +364,10 @@ mod tests {
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let pm = crate::pm_registry::pm_worktree_path_for_repo_path(home.path());
         std::fs::create_dir_all(pm.join(".gwt")).unwrap();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
         let tick = format!(
             "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}{}1): Issue #5790 を更新して",
             crate::pm_registry::PM_STEERING_WAKE_CLAUSE,
@@ -382,8 +413,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = mk_worktree();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "review-sess");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "review-sess",
+        );
         // A review request reads as a producing `pr` prompt to the classifier —
         // which is exactly the trap: the review window cannot run `pr.*`.
         let prompt = serde_json::json!({ "prompt": "PR #4000 の AC を検証して verdict を返して" })
@@ -435,7 +468,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = mk_worktree();
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "sess-ordinary",
         );
@@ -462,6 +495,59 @@ mod tests {
             ),
             "non-PM sessions must keep the prompt-to-action gate"
         );
+    }
+
+    #[test]
+    fn completed_session_can_stop_after_pm_verification_follow_up() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let session = "completed-follow-up";
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+        let dir = mk_worktree();
+        let worktree = dir.path();
+        execution_state::materialize_at_launch(
+            worktree,
+            execution_state::ExecutionOwnerKind::Issue,
+            7315,
+            session,
+            "$gwt-execute",
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            execution_state::settle(
+                worktree,
+                session,
+                execution_state::ExecutionSettlement::Completed,
+            )
+            .unwrap(),
+            execution_state::SettleResult::Settled(_)
+        ));
+
+        let prompt = crate::pm_registry::protected_pm_delivery_prompt(
+            "00000000-0000-4000-8000-000000000001",
+            "残りの受け入れ条件を検証して",
+        )
+        .unwrap();
+        handle_user_prompt_submit_with_context(
+            worktree,
+            &serde_json::json!({ "prompt": &prompt }).to_string(),
+            false,
+        );
+        assert!(action_obligation::open_kinds(worktree, session).is_empty());
+
+        // Simulate a verification obligation persisted by an older hook.
+        assert!(action_obligation::mark_from_prompt(worktree, session, &prompt).unwrap());
+        let previous = action_obligation::load(worktree).unwrap();
+        assert_eq!(
+            handle_with_input_with_context(worktree, "{}", Some(session), false),
+            HookOutput::Silent
+        );
+        assert_eq!(action_obligation::load(worktree).unwrap(), previous);
     }
 
     /// Issue #4454 AC-1 / AC-3: an orphan window — one whose worktree's

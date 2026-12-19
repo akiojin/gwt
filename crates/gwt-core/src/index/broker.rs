@@ -22,10 +22,11 @@
 //! claim owner still runs the actual build through the coordinator so the
 //! host-wide heavy lease and same-target coalescing remain in force.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -451,6 +452,32 @@ pub struct RefreshBroker {
     root: PathBuf,
     quiet_period: Duration,
     clock: Arc<dyn RefreshBrokerClock>,
+    /// Records as last listed, by file stem. A record is only ever published
+    /// by renaming a new file over it, so an unchanged stamp means unchanged
+    /// bytes and the idle drain does not parse the whole queue every poll.
+    listed: Mutex<HashMap<String, (RecordStamp, TargetRecord)>>,
+}
+
+/// Identity of one published record file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl RecordStamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(metadata),
+        }
+    }
 }
 
 impl std::fmt::Debug for RefreshBroker {
@@ -481,6 +508,7 @@ impl RefreshBroker {
             root,
             quiet_period,
             clock,
+            listed: Mutex::new(HashMap::new()),
         })
     }
 
@@ -828,7 +856,13 @@ impl RefreshBroker {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
-        let mut records = Vec::new();
+        let mut previous = std::mem::take(
+            &mut *self
+                .listed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let mut listed = HashMap::new();
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -838,10 +872,34 @@ impl RefreshBroker {
             if stem.starts_with('.') {
                 continue;
             }
-            if let Some(record) = self.read_record(&entry.path())? {
-                records.push((stem.to_string(), record));
-            }
+            // Stamp before reading: a publish in between is read now and
+            // read once more next time, never missed.
+            let stamp = match entry.metadata() {
+                Ok(metadata) => RecordStamp::of(&metadata),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let record = match previous.remove(stem) {
+                Some((known, record)) if known == stamp => record,
+                _ => {
+                    #[cfg(test)]
+                    tests::observe_listed_record_read();
+                    let Some(record) = self.read_record(&entry.path())? else {
+                        continue;
+                    };
+                    record
+                }
+            };
+            listed.insert(stem.to_string(), (stamp, record));
         }
+        let mut records: Vec<(String, TargetRecord)> = listed
+            .iter()
+            .map(|(stem, (_, record))| (stem.clone(), record.clone()))
+            .collect();
+        *self
+            .listed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = listed;
         records.sort_by(|(left, _), (right, _)| left.cmp(right));
         Ok(records)
     }
@@ -1149,6 +1207,18 @@ mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
+    thread_local! {
+        static LISTED_RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn observe_listed_record_read() {
+        LISTED_RECORD_READS.with(|reads| reads.set(reads.get() + 1));
+    }
+
+    fn listed_record_reads() -> usize {
+        LISTED_RECORD_READS.with(std::cell::Cell::get)
+    }
+
     pub(super) fn observe_acquired_host_lock(file: &File) {
         let hook = ACQUIRED_HOST_LOCK_HOOK.with(|hook| hook.borrow_mut().take());
         if let Some(hook) = hook {
@@ -1172,6 +1242,51 @@ mod tests {
             reason: RefreshReason::DirtyEvent,
             resource_class: RefreshResourceClass::Embedding,
         }
+    }
+
+    #[test]
+    fn listing_rereads_only_the_records_whose_file_changed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker =
+            RefreshBroker::open_with_clock(tmp.path().join("broker"), Duration::ZERO, clock)
+                .expect("open");
+        let kept = RefreshTarget::base("kept", [RefreshScope::Files]);
+        let changed = RefreshTarget::base("changed", [RefreshScope::Files]);
+        for target in [&kept, &changed] {
+            broker
+                .submit(intent(target.clone(), 1, JobPriority::Background))
+                .expect("submit");
+        }
+
+        assert!(broker.claim_next_where(|_| false).expect("claim").is_none());
+        let first = listed_record_reads();
+        assert_eq!(first, 2);
+        assert!(broker.claim_next_where(|_| false).expect("claim").is_none());
+        assert_eq!(listed_record_reads(), first, "unchanged records are reused");
+
+        // Another process publishes a new epoch for one target.
+        RefreshBroker::open(tmp.path().join("broker"), Duration::ZERO)
+            .expect("second broker")
+            .submit(intent(changed.clone(), 2, JobPriority::Background))
+            .expect("resubmit");
+        let snapshot = broker.inspect().expect("inspect");
+        assert_eq!(
+            listed_record_reads(),
+            first + 1,
+            "only the rewritten record"
+        );
+        assert_eq!(
+            snapshot.target(&changed).expect("changed").desired_epoch(),
+            2
+        );
+        assert_eq!(snapshot.target(&kept).expect("kept").desired_epoch(), 1);
+
+        // A removed record leaves the listing.
+        fs::remove_file(broker.record_path(&kept.file_stem())).expect("remove record");
+        let snapshot = broker.inspect().expect("inspect after removal");
+        assert!(snapshot.target(&kept).is_none());
+        assert_eq!(snapshot.target_count(), 1);
     }
 
     #[test]

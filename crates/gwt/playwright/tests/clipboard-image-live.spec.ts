@@ -100,7 +100,7 @@ async function assertSavedAndInjected(page: Page, pane: { id: string; session_id
   let worktree = launch.cwd;
   if (pane.is_pm) {
     const hash = (await readdir(join(HOME, '.gwt', 'projects')))[0];
-    const prefs = JSON.parse(await readFile(join(HOME, '.gwt', 'projects', hash, 'project-state', 'pm.json'), 'utf8'));
+    const prefs = JSON.parse(await readFile(join(HOME, '.gwt', 'projects', hash, 'project-state', 'agents.json'), 'utf8'));
     expect(prefs.registration.session_id).toBe(pane.session_id);
     worktree = prefs.registration.worktree_path;
   }

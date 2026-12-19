@@ -334,6 +334,12 @@ pub fn cleanup_selected_branches_with_progress(
                 }
                 None => cleanup(),
             };
+            let rescue_note = match &cleanup_result {
+                Ok(Some(rescue_ref)) => format!(
+                    "; uncommitted changes saved to {rescue_ref} (restore: git checkout {rescue_ref} -- .)"
+                ),
+                _ => String::new(),
+            };
             let result = match cleanup_result {
                 Err(error) => {
                     let result = BranchCleanupResultEntry {
@@ -345,7 +351,7 @@ pub fn cleanup_selected_branches_with_progress(
                     emit_result_progress(&mut progress, &result, index, total);
                     return result;
                 }
-                Ok(()) => {
+                Ok(_) => {
                     // SPEC-2009 FR-071: never delete a protected base branch
                     // from the remote, regardless of the delete-remote flag.
                     if options.delete_remote
@@ -389,6 +395,10 @@ pub fn cleanup_selected_branches_with_progress(
                         }
                     }
                 }
+            };
+            let result = BranchCleanupResultEntry {
+                message: format!("{}{rescue_note}", result.message),
+                ..result
             };
             emit_result_progress(&mut progress, &result, index, total);
             result
@@ -470,6 +480,18 @@ mod tests {
             resume: crate::BranchResumeInfo::unavailable(),
             start_work_eligibility: None,
         }
+    }
+
+    /// A child `git` does not receive the pinned HOME, so keep it away from the
+    /// developer's global and system configuration explicitly.
+    fn isolated_git_config() -> [gwt_core::test_support::ScopedEnvOverride; 2] {
+        [
+            gwt_core::test_support::ScopedEnvOverride::set(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            ),
+            gwt_core::test_support::ScopedEnvOverride::set("GIT_CONFIG_NOSYSTEM", "1"),
+        ]
     }
 
     fn init_cleanup_repo(repo: &Path) {
@@ -633,10 +655,12 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _git_config = isolated_git_config();
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_cleanup_repo(&repo);
         let repo = dunce::canonicalize(&repo).expect("canonical repository");
@@ -723,10 +747,12 @@ trusted_hash = "sha256:user-owned"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _git_config = isolated_git_config();
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_cleanup_repo(&repo);
         let branch = "work/issue-3730";
@@ -762,10 +788,12 @@ trusted_hash = "sha256:user-owned"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _git_config = isolated_git_config();
+        let _codex_home = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_HOME",
+            temp.path().join(".codex"),
+        );
         let repo = temp.path().join("repo");
         init_cleanup_repo(&repo);
         let branch = "work/issue-3731";

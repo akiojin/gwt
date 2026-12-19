@@ -65,3 +65,61 @@
    - If the verification needs an agent window but not Start Work itself,
      prepare or launch it on the current checkout/current branch path instead
      of asking the user to create a new work branch from the fresh browser.
+
+2. Hold a browser session through automated suites:
+   - A `--no-tray` instance shuts down after a 5s reconnect grace once its
+     last browser WebSocket closes. A headed run closes every page between
+     Playwright projects (for example dark then light), so the second theme
+     can time out in `beforeEach` and then hit `ERR_CONNECTION_REFUSED`.
+   - Before running automated browser tests in the owner shell, start one
+     read-only Hub WebSocket keeper and keep it open until the whole suite
+     ends. It exits by itself when the fresh server stops, so the existing
+     cleanup trap still ends both processes:
+
+     ```bash
+     # browser-check-session-keeper-begin
+     KEEPER_LOG="$CHECK_HOME/session-keeper.log"
+     node -e '
+       const url = new URL("/ws", process.argv[1]);
+       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+       url.search = "";
+       const ws = new WebSocket(url);
+       ws.onopen = () => console.log("connected");
+       ws.onerror = () => process.exit(1);
+       ws.onclose = () => process.exit(0);
+     ' "$(head -n 1 "$URL_FILE")" > "$KEEPER_LOG" 2>&1 &
+     KEEPER_PID=$!
+     for ((KEEPER_WAIT=0; KEEPER_WAIT<100; KEEPER_WAIT++)); do
+       if grep -qs '^connected$' "$KEEPER_LOG"; then break; fi
+       if ! kill -0 "$KEEPER_PID" 2>/dev/null; then break; fi
+       sleep 0.1
+     done
+     if ! grep -qs '^connected$' "$KEEPER_LOG"; then
+       echo "browser-check session keeper failed to connect" >&2
+       cat "$KEEPER_LOG" >&2
+       exit 1
+     fi
+     # browser-check-session-keeper-end
+     ```
+
+   - Manual inspection does not need the keeper; the user's browser holds
+     the session. Requires Node 22 or later for the global `WebSocket`.
+
+3. For real Shell checks, use a linked Git worktree as the Project fixture.
+   Open it through the Hub, then keep its `/p/<project_key>` view connected.
+   A standalone `git init` fixture has a `.git/` directory and enters gwt's
+   migration flow, which delays the long-lived project owner connection.
+   Before sending Shell input or resize, require a Healthy
+   `project_owner_health` event on the Project scope. Treat
+   `migration_detected` or a readiness timeout as a setup error and report
+   that GUI presence could not be confirmed.
+
+   With `GWT_PLAYWRIGHT_BASE_URL` and `GWT_PLAYWRIGHT_CHECK_HOME` pointing to
+   the isolated instance, run this check in headed Chromium. It creates its
+   own linked worktree and verifies the same owner and real Shell PTY after
+   the 15-second attach grace.
+
+   ```bash
+   bash scripts/run-visual-tests.sh terminal-grid-responsiveness-live.spec.ts \
+     --grep 'Issue #8043' --workers=1 --headed
+   ```

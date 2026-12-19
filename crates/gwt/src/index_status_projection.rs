@@ -728,10 +728,14 @@ mod tests {
         fs::create_dir_all(&issue).unwrap();
         fs::write(
             issue.join("meta.json"),
-            json!({"title":"Chunked SPEC", "state":"open", "labels":["gwt-spec"]}).to_string(),
+            json!({"title":"Chunked SPEC", "state":"open", "labels":[]}).to_string(),
         )
         .unwrap();
-        fs::write(issue.join("body.md"), "SPEC wrapper").unwrap();
+        fs::write(
+            issue.join("body.md"),
+            "<!-- gwt-spec id=1 version=1 -->\nSPEC wrapper",
+        )
+        .unwrap();
         let section = issue.join("sections/spec.md");
         fs::create_dir_all(section.parent().unwrap()).unwrap();
         fs::write(&section, "# Requirements\noriginal section").unwrap();
@@ -797,7 +801,11 @@ mod tests {
             issues_status(repo, &cache)["reason"],
             "source_cache_changed"
         );
-        fs::write(issue.join("body.md"), "SPEC wrapper").unwrap();
+        fs::write(
+            issue.join("body.md"),
+            "<!-- gwt-spec id=1 version=1 -->\nSPEC wrapper",
+        )
+        .unwrap();
 
         let repair_path = repo.join("issues/repair.json");
         fs::write(
@@ -816,7 +824,11 @@ mod tests {
             issues_status(repo, &cache)["reason"],
             "source_cache_changed"
         );
-        fs::write(issue.join("body.md"), "SPEC wrapper").unwrap();
+        fs::write(
+            issue.join("body.md"),
+            "<!-- gwt-spec id=1 version=1 -->\nSPEC wrapper",
+        )
+        .unwrap();
         fs::remove_file(repair_path).unwrap();
 
         fs::remove_file(cache.join("source-revision")).unwrap();

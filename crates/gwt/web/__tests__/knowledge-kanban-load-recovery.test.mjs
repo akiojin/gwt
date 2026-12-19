@@ -84,7 +84,6 @@ test("Issue #5531: resync replaces lost Knowledge owners and retains selection w
     state.searchInFlight = true;
     state.inFlightSearchRequestId = 100;
     state.revisionPending = true;
-    state.pendingPhaseUpdates.set(101, { issueNumber: 42 });
 
     surface.resyncKnowledge(["win-1"]);
 
@@ -98,7 +97,6 @@ test("Issue #5531: resync replaces lost Knowledge owners and retains selection w
     assert.equal(state.revisionPending, false);
     assert.equal(state.query, "retained query");
     assert.equal(state.selectionGeneration, 3);
-    assert.equal(state.pendingPhaseUpdates.size, 0, "a lost phase reply cannot leave a permanent pending marker");
     surface.clearKnowledgeBridgeState("win-1");
   });
 });
@@ -111,51 +109,13 @@ const ROW_A = {
   title: "Alpha issue",
   state: "open",
   labels: ["bug"],
-  phase: "backlog",
 };
 const ROW_B = {
   number: 2,
   title: "Beta issue",
   state: "open",
-  labels: ["gwt-spec"],
-  phase: "draft",
+  labels: ["design"],
 };
-
-test("phase completion preserves synchronous acknowledgement and rollback state", async () => {
-  const surface = createSurface(await importSurfaceModule(), []);
-  const state = surface.ensureKnowledgeBridgeState("win-1", "issue");
-  state.entries = [ROW_B];
-  state.baseEntries = [ROW_B];
-  state.selectedNumber = ROW_B.number;
-  state.query = "Beta";
-  state.dndSnapshot = { issueNumber: ROW_B.number, entry: ROW_B };
-  state.pendingPhaseUpdates.set(ROW_B.number, {});
-  const fresh = { ...ROW_B, phase: "implementation" };
-  const reply = { kind: "knowledge_bridge_phase_updated", id: "win-1",
-    issue_number: ROW_B.number, result: { kind: "ok", fresh_entry: fresh } };
-  surface.applyKnowledgeReceiveEvent({ ...reply, id: "other-window" });
-  assert.equal(state.pendingPhaseUpdates.size, 1);
-  surface.applyKnowledgeReceiveEvent(reply);
-  assert.equal(state.pendingPhaseUpdates.size, 0);
-  assert.equal(state.entries[0], fresh);
-  assert.equal(state.baseEntries[0], fresh);
-  assert.equal(state.dndSnapshot, null);
-
-  state.entries[0] = { ...fresh, phase: "done" };
-  state.dndSnapshot = { issueNumber: ROW_B.number, entry: fresh };
-  state.pendingPhaseUpdates.set(ROW_B.number, {});
-  surface.applyKnowledgeReceiveEvent({ ...reply, result: { kind: "error", message: "Phase write failed" } });
-  assert.equal(state.pendingPhaseUpdates.size, 0);
-  assert.equal(state.entries[0], fresh);
-  assert.equal(state.baseEntries[0], fresh);
-  assert.equal(state.dndSnapshot, null);
-  assert.equal(state.error, "Phase write failed");
-  assert.equal(state.selectedNumber, ROW_B.number);
-  assert.equal(state.query, "Beta");
-  surface.clearKnowledgeBridgeState("win-1");
-  surface.applyKnowledgeReceiveEvent(reply);
-  assert.equal(surface.knowledgeBridgeStateMap.has("win-1"), false);
-});
 
 function detailFor(row, body) {
   return {
@@ -273,7 +233,6 @@ for (const kind of ["issue", "spec"]) {
     assert.equal(state.detail.title, ROW_B.title);
     assert.equal(state.detail.subtitle, `#${ROW_B.number}`);
     assert.equal(state.detail.state, ROW_B.state);
-    assert.equal(state.detail.phase, ROW_B.phase);
     assert.deepEqual(state.detail.labels, ROW_B.labels);
     assert.equal(
       state.detail.launch_issue_number,
@@ -340,16 +299,8 @@ test("a late initial load cannot move a newer explicit selection (AS-17.5)", asy
   assert.equal(state.baseEntries.length, 1, "the list receipt must own its outer array");
   assert.deepEqual(state.baseEntries[0].labels, ["bug"], "nested caller mutation must be isolated");
   assert.ok(Object.isFrozen(state.baseEntries[0].labels));
-  assert.equal(Object.isFrozen(state.baseEntries), false, "Phase ACKs replace local list slots");
+  assert.equal(Object.isFrozen(state.baseEntries), false, "The local list is independent of the immutable receipt");
   assert.equal(Object.isFrozen(state.entries), false);
-  const fresh = { ...ROW_A, title: "Confirmed Alpha" };
-  surface.applyKnowledgeReceiveEvent({
-    kind: "knowledge_bridge_phase_updated", id: "win-1", issue_number: ROW_A.number,
-    result: { kind: "ok", fresh_entry: fresh },
-  });
-  assert.equal(state.baseEntries[0], fresh);
-  assert.equal(state.entries[0], fresh);
-
   assert.equal(
     state.selectedNumber,
     ROW_B.number,
@@ -404,11 +355,6 @@ test("a search completion cannot move a newer explicit selection (AS-17.5)", asy
       "a search completion may refresh its rows but must not move the newer explicit selection (FR-101)",
     );
     assert.equal(state.detail?.number, ROW_B.number);
-    surface.applyKnowledgeReceiveEvent({
-      kind: "knowledge_bridge_phase_updated", id: "win-1", issue_number: ROW_A.number,
-      result: { kind: "ok", fresh_entry: { ...ROW_A, title: "Updated phase" } },
-    });
-    assert.equal(state.entries[0].title, "Updated phase");
   });
 });
 
@@ -1689,8 +1635,7 @@ test("virtualized 500-row selection keeps mounted row identity and updates the r
       number: index + 1,
       title: `Issue ${index + 1}`,
       state: "open",
-      labels: index === 1 ? [] : index % 2 === 0 ? ["bug", "long label", "third", "fourth", "fifth"] : ["gwt-spec"],
-      phase: "backlog",
+      labels: index === 1 ? [] : index % 2 === 0 ? ["bug", "long label", "third", "fourth", "fifth"] : ["design"],
     }));
     state.baseEntries = state.entries.slice();
     state.refreshEnabled = true;
@@ -1885,7 +1830,7 @@ test("cache load deadline errors recover on the original late response (#5413 AC
       id: "win-1",
       knowledge_kind: "issue",
       request_id: requestId,
-      entries: [{ number: 42, title: "Issue bridge", phase: "backlog" }],
+      entries: [{ number: 42, title: "Issue bridge", state: "open" }],
       selected_number: 42,
       empty_message: "",
       refresh_enabled: true,

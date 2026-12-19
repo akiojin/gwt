@@ -375,8 +375,7 @@ fn front_door_startup_opens_no_browser() {
     // Control: the probe above only means something if it can see a browser
     // open at all. Drive the exact production opener through the same shimmed
     // PATH and require the marker this time.
-    let _env = gwt_core::test_support::env_lock().lock();
-    let _shimmed_path = gwt_core::test_support::ScopedEnvVar::set("PATH", &path);
+    let _shimmed_path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &path);
     gwt::cli::tray::open_browser_for_url(&url).expect("control browser open");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !opened_marker.exists() && Instant::now() < deadline {

@@ -22,7 +22,7 @@ test("Issue #5500: live sampler renews the machine snapshot and renders capacity
     expect(await realpath(marker.project)).toBe(await realpath(PROJECT));
     expect(new URL(marker.url).origin).toBe(new URL(BASE).origin);
     const state = join(home, ".gwt/projects", marker.repo_hash, "project-state");
-    expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+    expect(JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
     expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));

@@ -74,7 +74,13 @@ impl AgentDetector {
 
     /// Detect a single agent by its command name.
     pub fn detect_by_command(command: &str) -> Option<DetectedAgent> {
-        Self::detect_by_command_in_env(command, &[])
+        // A caller that pinned `PATH` for its own thread (SPEC #4072; tests
+        // only) is looked up and probed under that pin. Without a pin the
+        // process `PATH` applies exactly as before.
+        match gwt_core::env::override_for("PATH").flatten() {
+            Some(path) => Self::detect_by_command_in_env(command, &[("PATH", path.as_os_str())]),
+            None => Self::detect_by_command_in_env(command, &[]),
+        }
     }
 
     /// Detect a single agent by its command name with `env` layered over the
@@ -466,7 +472,7 @@ mod tests {
         let detected = (0..8)
             .find_map(|_| {
                 AgentDetector::detect_by_command("git").or_else(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                     None
                 })
             })
@@ -511,6 +517,7 @@ mod tests {
         assert_eq!(detected.version, None);
         // A fixture that exits early must not pass as a bounded hanging probe.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Lower bound only: load can lengthen the probe but never shorten it below its own timeout.
             elapsed >= VERSION_PROBE_TIMEOUT,
             "the hanging fixture must reach the probe deadline: \
              took {elapsed:?}, bound is {VERSION_PROBE_TIMEOUT:?}"
@@ -526,6 +533,7 @@ mod tests {
         // The two outcomes are 5s apart from 30s, so any threshold between them
         // separates them with seconds of margin instead of milliseconds.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a bounded probe returns near 5s and an unbounded one at 30s; no event exposes which happened.
             elapsed < hang / 2,
             "the probe must stop waiting on a child that never returns: \
              took {elapsed:?}, bound is {VERSION_PROBE_TIMEOUT:?}, \

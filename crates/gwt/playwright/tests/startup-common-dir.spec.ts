@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type ConsoleMessage, type Page, type TestInfo } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -64,7 +65,7 @@ async function runArm(binary: string, arm: string, fixture: string, project: str
   expect(key, "canonical isolated project store").toMatch(/^[0-9a-f]{16}$/);
   const state = join(home, ".gwt/projects", key, "project-state");
   await mkdir(state, { recursive: true });
-  await writeFile(join(state, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(state);
   await writeFile(join(state, "issue-monitor.json"), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
   await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "fixture", title: "Startup common dir", project_root: project, kind: "git" }], recent_projects: [] }));
   const urlFile = join(home, "browser-url.txt");

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
+use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,7 @@ pub enum PmStatusItemKind {
 pub struct PmStatusItem {
     pub kind: PmStatusItemKind,
     pub text: String,
-    pub started_at: DateTime<Utc>,
+    pub started_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,15 +58,15 @@ pub struct PmCurrentStatus {
     #[serde(default)]
     pub user_action: Option<String>,
     pub stale_after_minutes: u32,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
     #[serde(default)]
     pub monitor_fingerprint: Option<String>,
 }
 
 impl PmCurrentStatus {
     /// Elapsed whole minutes once the configured stale threshold is reached.
-    pub fn stale_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
-        let elapsed = now.signed_duration_since(self.updated_at).num_minutes();
+    pub fn stale_minutes(&self, now: UtcTimestamp) -> Option<i64> {
+        let elapsed = now.signed_duration_since(self.updated_at).whole_minutes();
         (elapsed >= i64::from(self.stale_after_minutes)).then_some(elapsed)
     }
 }
@@ -142,7 +142,7 @@ pub fn set_status_from_path(
         next_trigger: input.next_trigger,
         user_action: input.user_action,
         stale_after_minutes: input.stale_after_minutes,
-        updated_at: Utc::now(),
+        updated_at: UtcTimestamp::now(),
         monitor_fingerprint,
     };
     append_status(&mut file, path, &status, |file, encoded| {
@@ -160,8 +160,79 @@ pub fn latest_status(repo_path: &Path) -> Result<Option<PmCurrentStatus>> {
 }
 
 /// Read a store already resolved by the PM-worktree boundary.
+///
+/// Issue #8121: the PM card asks for this every few seconds, and the answer
+/// is the last line of a history that only grows. While the file's length and
+/// modification time are those of the last successful read, that read's
+/// answer is returned without parsing the history again.
 pub fn latest_status_from_path(status_file: &Path) -> Result<Option<PmCurrentStatus>> {
-    Ok(load_status_history_from_path(status_file)?.pop())
+    let mut file = match File::open(status_file) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // An absent history ends what was remembered about its path.
+            LATEST_STATUS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(status_file);
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    FileExt::lock_shared(&file)?;
+    let metadata = file.metadata()?;
+    let stamp = (
+        metadata.len(),
+        metadata.modified()?,
+        file_identity(&metadata),
+    );
+    let mut latest = LATEST_STATUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, status)) = latest.get(status_file).filter(|(read, _)| *read == stamp) {
+        return Ok(status.clone());
+    }
+    #[cfg(test)]
+    LATEST_STATUS_PARSES.with(|parses| parses.set(parses.get() + 1));
+    let status = read_status_history(&mut file, status_file)?.pop();
+    latest.insert(status_file.to_path_buf(), (stamp, status.clone()));
+    Ok(status)
+}
+
+type LatestStatus = (
+    (u64, std::time::SystemTime, FileIdentity),
+    Option<PmCurrentStatus>,
+);
+
+/// What tells one file from another that took its path with the same length
+/// and modification time: device, inode and change time, or the creation
+/// time where the platform has no inode.
+#[cfg(unix)]
+type FileIdentity = (u64, u64, i64, i64);
+#[cfg(not(unix))]
+type FileIdentity = Option<std::time::SystemTime>;
+
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+    metadata.created().ok()
+}
+
+static LATEST_STATUS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, LatestStatus>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(test)]
+thread_local! {
+    static LATEST_STATUS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Read the complete history under the shared lock at an already resolved path.
@@ -266,7 +337,7 @@ fn invalid_status_data(message: impl std::fmt::Display) -> io::Error {
 mod tests {
     use super::*;
     use crate::test_support::ScopedGwtHome;
-    use chrono::Duration;
+    use time::Duration;
 
     fn input() -> PmStatusInput {
         PmStatusInput {
@@ -302,6 +373,55 @@ mod tests {
         );
         assert_eq!(latest_status(&repo).unwrap(), Some(second));
         assert!(!crate::pm_report::reports_path(&repo).exists());
+    }
+
+    #[test]
+    fn an_unchanged_history_is_parsed_once_for_its_latest_status() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        let parses = || LATEST_STATUS_PARSES.with(std::cell::Cell::get);
+        let before = parses();
+        for _ in 0..3 {
+            assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
+        }
+        assert_eq!(parses() - before, 1, "unchanged bytes are not parsed again");
+        let second = set_status_from_path(&path, input(), Some("two".into())).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(second));
+        assert_eq!(parses() - before, 2, "an append is read");
+        // A failed read is never remembered as an answer.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged.extend_from_slice(b"{not a record}\n");
+        std::fs::write(&path, damaged).unwrap();
+        assert!(latest_status_from_path(&path).is_err());
+        assert!(latest_status_from_path(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn another_file_with_the_same_length_and_time_is_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
+        let metadata = std::fs::metadata(&path).unwrap();
+        let unreadable = |target: &Path| {
+            let damaged = vec![b'x'; metadata.len() as usize];
+            std::fs::write(target, damaged).unwrap();
+            let file = File::options().write(true).open(target).unwrap();
+            file.set_modified(metadata.modified().unwrap()).unwrap();
+        };
+        // Replaced by rename: the remembered answer belongs to the old file.
+        let replacement = home.path().join("replacement");
+        unreadable(&replacement);
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(latest_status_from_path(&path).is_err());
+        // Removed, seen absent, then created again with the remembered stamp.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), None);
+        unreadable(&path);
+        assert!(latest_status_from_path(&path).is_err());
     }
 
     #[test]
@@ -366,7 +486,7 @@ mod tests {
 
     #[test]
     fn staleness_uses_the_last_real_update_and_a_deterministic_clock() {
-        let updated_at: DateTime<Utc> = "2026-10-13T00:00:00Z".parse().unwrap();
+        let updated_at: UtcTimestamp = "2026-10-13T00:00:00Z".parse().unwrap();
         let status = PmCurrentStatus {
             items: input().items,
             next_trigger: "CI completes".into(),
