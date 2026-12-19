@@ -19,6 +19,7 @@ import { HomeConversation } from "../surfaces/HomeConversation.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
+import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 
 const islands = Object.freeze({
@@ -42,6 +43,7 @@ const islands = Object.freeze({
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
   "project-autonomy": ProjectAutonomy,
+  "close-project-modal": CloseProjectModal,
 });
 
 export function mountIsland(name, container, props) {

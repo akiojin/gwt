@@ -1291,7 +1291,7 @@ test("Close Project receiver commits shared data and rejects direct rendering", 
   const source = readFileSync(new URL('../close-project-confirm-modal.js', import.meta.url), 'utf8');
   assert.deepEqual(scanModule(source, file), []);
   const bypass = source.replace("if (event.kind === 'project_closed') {",
-    "if (event.kind === 'project_closed') { hide();");
+    "if (event.kind === 'project_closed') { doc.body.textContent = event.project_key;");
   assert.notEqual(bypass, source);
   assert.ok(scanModule(bypass, file).some(finding => finding.kind.startsWith('dom-')));
   for (const entry of ['app.js', 'hub-app.js']) {
