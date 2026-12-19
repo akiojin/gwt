@@ -183,6 +183,8 @@ fn local_agent_activity_cache_removes_retired_members_without_redating_proof() {
             issue_number: Some(4777),
             is_pm: false,
             current_task: None,
+            next_trigger: None,
+            user_action: None,
             review_dispatch: false,
             agent_name: None,
         });
