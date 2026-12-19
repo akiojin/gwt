@@ -89,7 +89,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   element.className = "works-surface"; element.setAttribute("aria-label", "Works");
   element.innerHTML = `<div class="works-overview"><header class="works-heading"><h2>Works</h2><div class="works-counts" role="group" aria-label="Agent status">
     ${summaryCells.map(([key, label]) => `<span class="work-count-card"><span class="work-count-label">${label}</span> <b data-count="${key}">—</b></span>`).join("")}</div></header>
-    <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b>
+    <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
     <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
     <div class="works-list" role="list" aria-label="Current agent works"></div><p class="works-empty">No local agents are active.</p></div>
@@ -372,6 +372,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     });
     renderSummary();
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
+    element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
       const note = element.querySelector(`[data-availability="${key}"]`);
       const status = telemetry.availability?.[key];

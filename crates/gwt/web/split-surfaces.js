@@ -1,6 +1,7 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
 const SURFACES = { themes: "Themes", issues: "Issues", works: "Works", agents: "Agents", board: "Board", settings: "Settings", environments: "Environments" };
+const PROJECT_SURFACES = ["themes", "issues", "works", "agents", "board"];
 const PRESETS = { issues: "issue", board: "board", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
 const HOSTED = ["agents", "works", "environments", "themes"];
@@ -10,6 +11,7 @@ const HOSTED = ["agents", "works", "environments", "themes"];
 // connected in an inert cache so view lifecycle checks keep their state alive.
 export function createSplitSurfaces({
   document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
+  isAgentLedger = () => false, selectProjectAgents = () => {},
   onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {},
 }) {
   const host = document.getElementById("split-surfaces");
@@ -37,19 +39,23 @@ export function createSplitSurfaces({
     pane.setAttribute("aria-label", index === active ? "Main pane" : `${label} pane`);
     pane.innerHTML = `
       <div class="split-pane__header">
-        <label>${label}<select aria-label="${label} pane surface"></select></label>
+        <label>${label}<select aria-label="${label} pane surface"><option value="" disabled hidden>Choose project screen</option></select></label>
         <span class="split-pane__focus" aria-hidden="true">Active pane</span>
       </div>
       <div class="split-pane__body"></div>
       <p class="split-pane__empty" hidden></p>`;
     const select = pane.querySelector("select");
-    for (const [value, text] of Object.entries(SURFACES)) {
+    for (const value of PROJECT_SURFACES) {
       const option = document.createElement("option");
       option.value = value;
-      option.textContent = text;
+      option.disabled = false;
+      option.textContent = SURFACES[value];
       select.appendChild(option);
     }
-    select.addEventListener("change", () => choose(select.value, index));
+    select.addEventListener("change", () => {
+      if (select.value === "agents") selectProjectAgents();
+      choose(select.value, index);
+    });
     pane.addEventListener("pointerdown", () => focusPane(index));
     pane.addEventListener("focusin", () => focusPane(index));
     host.appendChild(pane);
@@ -123,11 +129,10 @@ export function createSplitSurfaces({
     for (const { index, pane } of visiblePanes) {
       const surface = selections[index];
       pane.dataset.surface = surface;
-      for (const option of pane.querySelector(".split-pane__header select").options) {
-        option.selected = option.value === surface;
-        option.disabled = false;
-        option.textContent = SURFACES[option.value];
-      }
+      // A shared screen opened elsewhere has no project selection.
+      const picker = pane.querySelector(".split-pane__header select");
+      const local = PROJECT_SURFACES.includes(surface) && !(surface === "agents" && isAgentLedger()) ? surface : "";
+      for (const option of picker.options) option.selected = option.value === local;
       if (HOSTED.includes(surface)) {
         pane.querySelector(".split-pane__empty").hidden = true;
         continue;
@@ -135,7 +140,7 @@ export function createSplitSurfaces({
       const data = assigned.get(index) || windows.find(data => matchesSurface(data, surface, index) && !desired.has(data.id));
       const empty = pane.querySelector(".split-pane__empty");
       empty.hidden = Boolean(data);
-      empty.textContent = surface === "pm" ? "PM is not running. Open PM from the rail." : `Opening ${SURFACES[surface]}…`;
+      empty.textContent = surface === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[surface]}…`;
       if (!data && surface !== "pm" && !requested.has(surface)) {
         requested.set(surface, new Set(windows.filter(data => matchesSurface(data, surface)).map(data => data.id)));
         openSurface(surface);

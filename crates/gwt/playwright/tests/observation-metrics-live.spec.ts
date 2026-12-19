@@ -47,8 +47,10 @@ test("Issue #7524 displays measured verification slots and only connected Works 
     const today = page.locator(".works-surface:not(.works-surface--preview) .works-today");
     await expect(today).toBeVisible();
     await expect(today).toContainText("Tokens");
-    await expect(today).not.toContainText(/Cost|Landed PRs/);
-    await expect(today.locator('[data-metric="today-cost"], [data-metric="today-landed"], .works-source-note')).toHaveCount(0);
+    await expect(today).not.toContainText("Cost");
+    await expect(today.locator('[data-metric="today-cost"], .works-source-note')).toHaveCount(0);
+    await expect(today).toContainText("Landed PRs");
+    await expect(today.locator('[data-metric="today-landed"]')).toHaveText("—");
     await page.screenshot({ path: info.outputPath(`works-${theme}.png`) });
     expect(errors, "zero console/page errors").toEqual([]);
   });

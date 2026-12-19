@@ -248,6 +248,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
     // Tool management lives in a project's Settings; here the setup's Tools step registers them.
+    toolActions: { agents: openLedger },
     onOpenToolManagement: () => win.location.assign(firstRunSetupUrlPath("tools")),
     onSetUsageCollection: (provider, enabled) => {
       if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });

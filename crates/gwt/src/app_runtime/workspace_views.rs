@@ -5665,6 +5665,45 @@ impl AppRuntime {
         false
     }
 
+    pub(super) fn landed_metric_events(
+        &self,
+        context: &ProjectContext,
+        request_id: String,
+    ) -> Vec<OutboundEvent> {
+        if uuid::Uuid::parse_str(&request_id).is_err() {
+            return Vec::new();
+        }
+        let root = context.project_root.clone();
+        let key = context.project_key.clone();
+        let response_key = key.clone();
+        let response_id = request_id.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        match self.blocking_tasks.try_spawn(move || {
+            let measurement = crate::usage_poller::landed_metric_for_project(&root);
+            let event = BackendEvent::LandedMetric {
+                project_key: response_key.to_string(),
+                request_id: response_id,
+                count: measurement.map(|(count, _)| count),
+                valid_for_ms: measurement.map_or(0, |(_, remaining)| remaining),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::project(
+                response_key,
+                event,
+            )]));
+        }) {
+            Ok(()) => Vec::new(),
+            Err(_) => vec![OutboundEvent::project(
+                key.clone(),
+                BackendEvent::LandedMetric {
+                    project_key: key.to_string(),
+                    request_id,
+                    count: None,
+                    valid_for_ms: 0,
+                },
+            )],
+        }
+    }
+
     pub(super) fn active_work_projection_reply(
         &self,
         client_id: &str,

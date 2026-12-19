@@ -96,19 +96,19 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
   assert.deepEqual(focused, ["issue"]);
 });
 
-test("FR-018: PM launcher は rail の Navigate グループ先頭にある", () => {
+test("FR-018: PM launcher は App 操作 グループ先頭にある", () => {
   const document = doc();
   const entry = document.getElementById("op-pm-entry");
-  assert.ok(entry, "rail に PM ランチャーが必要");
+  assert.ok(entry, "App 操作に PM ランチャーが必要");
   assert.ok(
     entry.classList.contains("op-rail__item"),
     "既存 rail の文法に乗ること",
   );
 
   const navigateGroup = entry.closest(".op-rail__group");
-  assert.equal(navigateGroup?.getAttribute("aria-label"), "Navigate");
+  assert.equal(navigateGroup?.getAttribute("aria-label"), "Application tools");
   const items = [...navigateGroup.querySelectorAll(".op-rail__item")];
-  assert.equal(items[0]?.id, "op-pm-entry", "PM が Navigate の先頭に来ること");
+  assert.equal(items[0]?.id, "op-pm-entry", "PM が App 操作 の先頭に来ること");
 });
 
 test("FR-018: PM launcher はアクセシブルな名前を持つ", () => {
