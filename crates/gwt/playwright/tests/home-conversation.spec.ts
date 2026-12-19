@@ -824,6 +824,7 @@ test("#8715 Home Tasks dates a retained zero and clears the warning on recovery"
     tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
   } }), alpha.project_key);
   const panel = page.getByRole("region", { name: "Themes" });
+  const reload = panel.getByRole("button", { name: "Reload themes" });
   const reply = async (revision: number, taskRevision: number | null) => {
     await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length === n, revision);
     await page.evaluate(({ revision, taskRevision }) => {
@@ -836,13 +837,13 @@ test("#8715 Home Tasks dates a retained zero and clears the warning on recovery"
   await expect(panel).toContainText("Loading themes");
   await reply(1, 5);
   await expect(panel).toContainText("0 themes");
-  await panel.getByText("Reload themes").click();
+  await reload.click();
   await reply(2, null);
   await expect(panel).toContainText(/Offline.*Last updated: .*\d+:\d+.*0 themes/);
-  await panel.getByText("Reload themes").click();
+  await reload.click();
   await reply(3, 4);
   await expect(panel).toContainText(/older.*Last updated: .*0 themes/);
-  await panel.getByText("Reload themes").click();
+  await reload.click();
   await reply(4, 5);
   await expect(panel).not.toContainText("Last updated");
   expect(errors).toEqual([]);
