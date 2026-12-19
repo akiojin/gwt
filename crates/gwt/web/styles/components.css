@@ -5723,6 +5723,46 @@ button.workspace-board-ref:focus-visible {
 .project-themes button.project-themes__danger:not(:disabled) { color: var(--color-state-blocked); }
 .modal-body .project-themes__error { margin-top: var(--space-2); }
 
+/* Issue 8713: shared navigation for the machine-wide tools. */
+.tool-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-bottom: 1px solid var(--color-border);
+}
+
+:root[data-theme] .tool-navigation button {
+  padding: var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+:root[data-theme] .tool-navigation button[aria-current="page"] {
+  border-bottom-color: var(--color-state-active);
+  background: var(--color-surface-elevated);
+  font-weight: 600;
+}
+
+:root[data-theme] .tool-navigation button[aria-disabled="true"] {
+  color: var(--color-text-disabled);
+  cursor: not-allowed;
+}
+
+.tool-navigation button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+}
+
+@media (max-width: 600px) {
+  .tool-navigation button { min-height: 44px; }
+}
+
 /* Issue 7648 (SPEC 7007 T-030): Execution environments screen. */
 .exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); }
 .exec-env :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }

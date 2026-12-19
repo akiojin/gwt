@@ -43,7 +43,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         updateTerminalGridMessage,
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
-      import { createExecutionEnvironments } from "/execution-environments.js";
+      import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
@@ -4705,6 +4705,19 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // document-level <select> guard listeners, wired through this
       // factory.
       const projectEnvironmentSetsModel = createUiStateStore({});
+      // The project tools reuse the same ledger, Settings and environment
+      // routes as the header and the existing management links.
+      const openToolSettings = target => document.dispatchEvent(
+        new CustomEvent("settings:open", { detail: { target } }));
+      const toolActions = {
+        agents: () => openAgents("ledger"),
+        tools: () => openToolSettings("supported-agents"),
+        accounts: () => openExecutionEnvironments("accounts"),
+        envs: () => openExecutionEnvironments(),
+        hooks: () => openToolSettings("hooks"),
+      };
+      const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
+
       const {
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
@@ -4741,6 +4754,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         customAgentsModel,
         systemSettingsModel,
       } = createSettingsSurface({
+        mountToolNavigation,
         send,
         createNode,
         focusWindowLocally,
@@ -6173,7 +6187,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         pmLauncherModel.update(previous => ({ ...previous, execution }));
       });
 
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         onRenameMember: editAgentMemberName,
@@ -6206,6 +6220,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
+        toolActions,
         document, usageModel, supportedAgentsModel, renderAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
@@ -6222,8 +6237,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             dispose: () => { input.dispose(); terminal.dispose(); },
           };
         },
-        onOpenToolManagement: () => document.dispatchEvent(
-          new CustomEvent("settings:open", { detail: { target: "supported-agents" } })),
+        onOpenToolManagement: toolActions.tools,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },
