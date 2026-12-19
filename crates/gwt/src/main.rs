@@ -2331,7 +2331,10 @@ fn browser_project_input_allowed(
 )]
 #[derive(Debug, Clone)]
 enum UserEvent {
-    DisableMobile(tokio::sync::mpsc::Sender<()>),
+    MobileControl(
+        embedded_server::MobileControl,
+        tokio::sync::mpsc::Sender<()>,
+    ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
@@ -11883,8 +11886,8 @@ fn main() -> std::io::Result<()> {
 
                 }
             }
-            Event::UserEvent(UserEvent::DisableMobile(reply)) => {
-                embedded_server::disable_mobile(&mut app.mobile_host, reply);
+            Event::UserEvent(UserEvent::MobileControl(command, reply)) => {
+                command.apply(&mut app.mobile_host, reply);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {

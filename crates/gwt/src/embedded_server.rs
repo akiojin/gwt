@@ -848,10 +848,11 @@ async fn project_open_control_handler(
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum MobileControl {
+pub(super) enum MobileControl {
     Disable {},
+    Revoke { device_id: Uuid },
 }
 
 async fn mobile_control_handler(
@@ -874,11 +875,11 @@ async fn mobile_control_handler(
     {
         return StatusCode::UNAUTHORIZED;
     }
-    let Ok(Json(MobileControl::Disable {})) = Json::from_request(request, &state).await else {
+    let Ok(Json(command)) = Json::from_request(request, &state).await else {
         return StatusCode::BAD_REQUEST;
     };
     let (reply, mut result) = tokio::sync::mpsc::channel(1);
-    state.proxy.send(UserEvent::DisableMobile(reply));
+    state.proxy.send(UserEvent::MobileControl(command, reply));
     match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
         Ok(Some(())) => StatusCode::NO_CONTENT,
         Ok(None) => StatusCode::SERVICE_UNAVAILABLE,
@@ -886,13 +887,24 @@ async fn mobile_control_handler(
     }
 }
 
-pub(super) fn disable_mobile(
-    host: &mut gwt::mobile_host::MobileHost,
-    reply: tokio::sync::mpsc::Sender<()>,
-) {
-    // Drop revokes retained input authority and closes the registration lifetime.
-    *host = Default::default();
-    let _ = reply.try_send(());
+impl MobileControl {
+    pub(super) fn apply(
+        self,
+        host: &mut gwt::mobile_host::MobileHost,
+        reply: tokio::sync::mpsc::Sender<()>,
+    ) {
+        match self {
+            // Drop revokes retained input authority and closes the registration lifetime.
+            Self::Disable {} => *host = Default::default(),
+            Self::Revoke { device_id } => {
+                if host.revoke_device(device_id).is_err() {
+                    // Closing without an ACK reports 503 without exposing storage details.
+                    return;
+                }
+            }
+        }
+        let _ = reply.try_send(());
+    }
 }
 
 async fn pane_layout_place_control_handler(
@@ -5677,7 +5689,7 @@ mod tests {
     }
 
     #[test]
-    fn mobile_control_only_disables_from_authenticated_pc() {
+    fn mobile_control_only_accepts_authenticated_pc_commands() {
         let runtime = Runtime::new().unwrap();
         let (inner, events) = AppEventProxy::stub();
         let (sent, received) = std::sync::mpsc::channel();
@@ -5696,7 +5708,27 @@ mod tests {
         let endpoint = format!("{}internal/mobile/control", server.url());
         let request = || client.post(&endpoint).bearer_auth("pc-token");
         let disable = serde_json::json!({"operation":"disable"});
+        let device_id = uuid::Uuid::new_v4();
+        let revoke = serde_json::json!({"operation":"revoke","device_id":device_id});
         for (request, status) in [
+            (
+                client.post(&endpoint).json(&revoke),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&revoke),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"revoke","device_id":"bad"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                request().json(
+                    &serde_json::json!({"operation":"revoke","device_id":device_id,"path":"other"}),
+                ),
+                StatusCode::BAD_REQUEST,
+            ),
             (
                 client.post(&endpoint).json(&disable),
                 StatusCode::UNAUTHORIZED,
@@ -5724,22 +5756,36 @@ mod tests {
         }
         assert!(events.lock().unwrap().is_empty());
 
-        let valid = request().json(&disable);
-        let response = std::thread::spawn(move || {
-            let response = valid.send();
-            // Wake the test even if the server rejects before dispatch.
-            let _ = sent.send(());
-            response.unwrap().status()
-        });
-        received.recv().unwrap();
-        let Some(UserEvent::DisableMobile(reply)) = events.lock().unwrap().pop() else {
-            panic!("expected PC disable");
+        let dispatch = |body: &serde_json::Value| {
+            let valid = request().json(body);
+            let wake = sent.clone();
+            let response = std::thread::spawn(move || {
+                let response = valid.send();
+                // Wake the test even if the server rejects before dispatch.
+                let _ = wake.send(());
+                response.unwrap().status()
+            });
+            received.recv().unwrap();
+            let Some(UserEvent::MobileControl(command, reply)) = events.lock().unwrap().pop()
+            else {
+                panic!("expected PC control");
+            };
+            (command, reply, response)
         };
         let mut host = gwt::mobile_host::MobileHost::default();
+        let (command, reply, response) = dispatch(&revoke);
+        assert!(
+            matches!(command, super::MobileControl::Revoke { device_id: id } if id == device_id)
+        );
+        // No restored store: the runtime must not acknowledge a durable revocation.
+        command.apply(&mut host, reply);
+        assert_eq!(response.join().unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+        received.recv().unwrap(); // completion wake
+        let (command, reply, response) = dispatch(&disable);
         let prior = host.authorization().clone();
         prior.write().unwrap().enable();
         assert!(prior.read().unwrap().is_enabled());
-        super::disable_mobile(&mut host, reply);
+        command.apply(&mut host, reply);
         assert_eq!(response.join().unwrap(), StatusCode::NO_CONTENT);
         assert!(!prior.read().unwrap().is_enabled());
         assert!(!host.authorization().read().unwrap().is_enabled());

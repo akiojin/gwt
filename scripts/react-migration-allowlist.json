@@ -41,7 +41,6 @@
   "crates/gwt/web/terminal-text-preview.js",
   "crates/gwt/web/terminal-viewport-reflow.js",
   "crates/gwt/web/theme-manager.js",
-  "crates/gwt/web/theme-toggle.js",
   "crates/gwt/web/toast-host.js",
   "crates/gwt/web/ui-content.js",
   "crates/gwt/web/update-cta.js",
