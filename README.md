@@ -215,6 +215,8 @@ difference to PM Reports once.
 The selected member's ID stays visible while names change. The project's **Agents**
 surface shows recorded sessions under **Agent history**.
 
+In **Works**, the PM row shows what triggers the next step under **Next** and any request for you under **User action**. **None** means the PM reported no request. **—** means no current report is available.
+
 Select the PM’s name in the **Works** list or full-screen terminal to go to the PM row in **Agents**. Select the PM’s name there to return to the same live terminal in **Works**. **Open PM terminal** opens the dedicated PM view.
 
 An independent review appears on the assigned reviewer’s row. If gwt cannot

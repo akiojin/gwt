@@ -88,11 +88,8 @@
   <body>
     <div id="app">
       <div class="project-shell">
-        <!-- Issue #7740 (SPEC #7007 F-1): the header every page shares. The
-             destinations are rendered into #app-head-nav from the one
-             definition in app-chrome.js; a page adds only its own actions
-             after it. Both live in one row that scrolls sideways instead of
-             wrapping. -->
+        <!-- Issue #8706: the shared navigation and project controls scroll
+             together. PM and Agents stay at the right edge. -->
         <header class="project-bar app-head" id="app-head">
           <span class="app-head__brand">gwt</span>
           <div class="app-head__row">
@@ -107,6 +104,7 @@
             <div class="react-island" id="theme-toggle-island"></div>
           </div>
           </div>
+          <div class="react-island" id="app-head-team"></div>
         </header>
         <aside class="workspace-tools" id="workspace-tools" aria-label="Workspace tools">
           <nav class="op-rail op-rail__group op-rail__group--surfaces" id="op-rail" aria-label="Project screens">
@@ -231,7 +229,8 @@
             </div>
           </div>
         </div>
-        <footer
+        <footer class="app-foot" id="app-foot">
+        <div
           class="op-status-strip"
           id="op-status-strip"
           role="status"
@@ -308,16 +307,15 @@
           <div class="op-status-strip__cell op-status-strip__cell--secondary" aria-hidden="true">
             <span class="op-status-strip__value" id="op-strip-clock">--:--:--</span>
           </div>
-        </footer>
-        <!-- Issue #7740: the shared footer carries the version (with its
-             update check) and the PM name only (design item 155). -->
-        <footer class="app-foot" id="app-foot">
+        </div>
+        <div class="app-foot__info">
           <span class="app-version" id="app-version" role="button" tabindex="0" hidden></span>
           <span class="update-check" id="update-check">
             <button class="arrange-button" id="update-check-button" type="button" title="Check for updates now">Check</button>
             <span class="update-check-status" id="update-check-status" role="status" aria-live="polite"></span>
           </span>
           <span class="react-island" id="app-foot-pm"></span>
+        </div>
         </footer>
       </div>
       <div
