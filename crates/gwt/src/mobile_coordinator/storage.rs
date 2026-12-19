@@ -127,6 +127,14 @@ impl LockedDirectory {
         Ok(())
     }
 
+    pub(crate) fn checked_path(&self) -> Result<&Path, StoreError> {
+        self.check()?;
+        if has_repository_marker(&self.path)? {
+            return Err(StoreError::UnsafeStorage);
+        }
+        Ok(&self.path)
+    }
+
     fn temp(&self, bytes: &[u8]) -> Result<tempfile::NamedTempFile, StoreError> {
         self.check()?;
         // Establish private mode before writing, including under a restrictive umask.
