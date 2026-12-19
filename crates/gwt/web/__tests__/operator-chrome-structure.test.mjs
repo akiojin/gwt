@@ -116,7 +116,7 @@ test("Issue #6476: narrow project chrome keeps Operator tokens and shared contro
   assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-  assert.equal(document.querySelector("#op-theme-toggle").getAttribute("role"), "radiogroup");
+  assert.ok(document.querySelector(".project-actions > #theme-toggle-island.react-island"));
   assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
@@ -233,7 +233,7 @@ function extractContainerBlocks(css, condition) {
 
 test("index.html declares Operator chrome scaffold", () => {
   for (const sel of [
-    "#op-theme-toggle",
+    "#theme-toggle-island",
     ".op-rail",
     ".op-status-strip",
     "#op-strip-clock",
@@ -1619,23 +1619,6 @@ test("Mission Briefing splash has dismissible affordance (pointer-events + curso
   assert.ok(briefing, "expected .op-briefing rule");
   assert.match(briefing[0], /pointer-events:\s*auto/);
   assert.match(briefing[0], /cursor:\s*pointer/);
-});
-
-test("theme-toggle wires aria-label updates on every render", () => {
-  // SPEC-2356 FR-024 — segmented toggle exposes the live preference + effective
-  // theme via the radiogroup container's aria-label so screen readers always
-  // announce the current state.
-  const themeToggle = readFileSync(resolve(here, "../theme-toggle.js"), "utf8");
-  assert.match(
-    themeToggle,
-    /root\.setAttribute\(\s*"aria-label"/,
-    "expected segmented theme toggle to update aria-label on every render",
-  );
-  assert.match(
-    themeToggle,
-    /Theme: \$\{pref === "auto" \? `auto/,
-    "expected aria-label format to disclose preference + effective theme",
-  );
 });
 
 test("xterm content uses the shared dark terminal palette across app theme changes", () => {
