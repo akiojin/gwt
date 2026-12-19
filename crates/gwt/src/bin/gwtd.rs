@@ -161,6 +161,7 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ),
     ("memory", "Append reusable project memory"),
     ("lessons", "Legacy alias for memory add"),
+    ("mobile", "Disable mobile access in the running GUI"),
     ("discuss", "gwt-discussion exit CLI (SPEC-1935)"),
     ("discussion", "Persist/update Git-managed discussion notes"),
     ("plan", "gwt-plan-spec exit CLI (SPEC-1935)"),
