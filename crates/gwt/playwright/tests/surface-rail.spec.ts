@@ -136,6 +136,8 @@ test.describe("Surface rail", () => {
       await assertFixed();
       if (id === "pm-window") {
         const header = content.locator(".titlebar");
+        await expect(header.locator(':scope > [data-action="pm-home"]:first-child')).toBeVisible();
+        await expect(header.locator(':scope > [data-action="pm-agents"]:nth-child(2)')).toBeVisible();
         const before = await content.boundingBox();
         await header.click();
         const box = await header.boundingBox();

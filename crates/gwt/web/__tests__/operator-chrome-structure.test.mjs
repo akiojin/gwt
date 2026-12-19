@@ -4280,6 +4280,16 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
   );
 });
 
+test("Issue #8704 PM return controls precede the title and keep both fixed destinations", () => {
+  const source = extractFunctionBody(appSource, "ensureWindow");
+  const { document } = parseHTML(source.match(/<div class="titlebar">[\s\S]*?(?=<div class="window-body">)/)[0]);
+  const bar = document.querySelector(".titlebar");
+  assert.deepEqual([...bar.children].slice(0, 3).map(child => child.dataset.action || child.className),
+    ["pm-home", "pm-agents", "title"]);
+  assert.match(source, /pm-home.*window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.match(source, /pm-agents.*openAgents\("ledger"\)/);
+});
+
 test("fixed window template keeps actions without a resize handle", () => {
   const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
   assert.doesNotMatch(ensureWindowBody, /resize-handle|resizeHandle/);
