@@ -4215,7 +4215,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyBranchCleanupReceiveEvent,
       } = createBranchesCleanupSurface({
         send,
-        createNode,
         windowMap,
         focusWindowLocally,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),

@@ -44,8 +44,12 @@ async function loadBranchesCleanupSurfaceForTest() {
   }
 }
 
+const originalWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = originalWindow; });
+
 function mount() {
   const { document } = parseHTML(indexHtml);
+  globalThis.window = document.defaultView;
   const modalEl = document.getElementById("branch-cleanup-modal");
   assert.ok(modalEl, "expected #branch-cleanup-modal in index.html");
   const dialogEl = modalEl.querySelector(".modal-shell");
@@ -53,17 +57,7 @@ function mount() {
     dialogEl,
     "expected #branch-cleanup-modal to contain a .modal-shell child (SPEC-2008 FR-035)",
   );
-  const createNode = (tagName, className, textContent) => {
-    const node = document.createElement(tagName);
-    if (className) {
-      node.className = className;
-    }
-    if (textContent !== undefined) {
-      node.textContent = textContent;
-    }
-    return node;
-  };
-  return { document, modalEl, dialogEl, createNode };
+  return { document, modalEl, dialogEl };
 }
 
 const resultSummary = (results) => {
@@ -119,9 +113,9 @@ function makeEntry(name, overrides = {}) {
 }
 
 test("closed modal: clears the dialog and removes .open", () => {
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   modalEl.classList.add("open");
-  dialogEl.appendChild(createNode("div", "stale", "leftover"));
+  dialogEl.appendChild(dialogEl.ownerDocument.createElement("div"));
 
   renderBranchCleanupModal({
     modalEl,
@@ -129,7 +123,6 @@ test("closed modal: clears the dialog and removes .open", () => {
     windowId: null,
     state: null,
     selectedEntries: [],
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -143,7 +136,7 @@ test("closed modal: clears the dialog and removes .open", () => {
 });
 
 test("confirm stage: renders title, list, Cancel and Run cleanup buttons", () => {
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   const state = makeState();
   const entries = [makeEntry("feature/a"), makeEntry("feature/b")];
   let cancelCalls = 0;
@@ -155,7 +148,6 @@ test("confirm stage: renders title, list, Cancel and Run cleanup buttons", () =>
     windowId: "win-1",
     state,
     selectedEntries: entries,
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -194,7 +186,7 @@ test("confirm stage: renders title, list, Cancel and Run cleanup buttons", () =>
 });
 
 test("confirm stage: deleteRemote toggle appears when any entry has upstream", () => {
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   const state = makeState();
   const entries = [
     makeEntry("feature/x", {
@@ -213,7 +205,6 @@ test("confirm stage: deleteRemote toggle appears when any entry has upstream", (
     windowId: "win-1",
     state,
     selectedEntries: entries,
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -233,14 +224,14 @@ test("confirm stage: deleteRemote toggle appears when any entry has upstream", (
   );
   assert.equal(checkbox.checked, false);
   checkbox.checked = true;
-  checkbox.dispatchEvent(new dialogEl.ownerDocument.defaultView.Event("change"));
+  checkbox.dispatchEvent(new dialogEl.ownerDocument.defaultView.Event("click", { bubbles: true }));
   assert.equal(toggledTo, true);
 });
 
 test("confirm stage: remote-delete toggle is forced off for protected base branches", () => {
   // SPEC-2009 FR-070: selecting a protected base branch (e.g. develop) must
   // disable the remote-delete toggle and force it off — local cleanup only.
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   const state = makeState({ cleanupModal: { deleteRemote: true } });
   const entries = [
     makeEntry("develop", {
@@ -258,7 +249,6 @@ test("confirm stage: remote-delete toggle is forced off for protected base branc
     windowId: "win-1",
     state,
     selectedEntries: entries,
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -283,7 +273,7 @@ test("confirm stage: remote-delete toggle is forced off for protected base branc
 });
 
 test("confirm stage: force filesystem delete toggle is explicit opt-in", () => {
-  const { dialogEl, modalEl, createNode } = mount();
+  const { dialogEl, modalEl } = mount();
   const state = makeState();
   let toggledTo = null;
 
@@ -293,7 +283,6 @@ test("confirm stage: force filesystem delete toggle is explicit opt-in", () => {
     windowId: "win-1",
     state,
     selectedEntries: [makeEntry("work/old")],
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -315,13 +304,13 @@ test("confirm stage: force filesystem delete toggle is explicit opt-in", () => {
   assert.equal(checkbox.checked, false);
 
   checkbox.checked = true;
-  checkbox.dispatchEvent(new dialogEl.ownerDocument.defaultView.Event("change"));
+  checkbox.dispatchEvent(new dialogEl.ownerDocument.defaultView.Event("click", { bubbles: true }));
 
   assert.equal(toggledTo, true);
 });
 
 test("running stage: renders running heading and copy", () => {
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   const state = makeState({
     cleanupModal: {
       open: true,
@@ -342,13 +331,12 @@ test("running stage: renders running heading and copy", () => {
     },
   });
 
-  renderBranchCleanupModal({
+  const render = () => renderBranchCleanupModal({
     modalEl,
     dialogEl,
     windowId: "win-1",
     state,
     selectedEntries: [makeEntry("feature/a"), makeEntry("feature/b")],
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -357,6 +345,7 @@ test("running stage: renders running heading and copy", () => {
     onDeleteRemoteToggle: () => {},
   });
 
+  render();
   const heading = dialogEl.querySelector("h2");
   assert.equal(heading.textContent, "Cleaning up branches");
   const running = dialogEl.querySelector(".branch-cleanup-running");
@@ -366,10 +355,16 @@ test("running stage: renders running heading and copy", () => {
   assert.equal(rows.length, 3);
   assert.match(rows[1].textContent, /work\/b/);
   assert.match(rows[1].textContent, /Running/);
+
+  state.cleanupModal.progress.items[1].status = "done";
+  render();
+  assert.ok(dialogEl.querySelectorAll(".branch-cleanup-progress-item")[1] === rows[1],
+    "progress updates must preserve the branch row");
+  assert.equal(rows[1].dataset.status, "done");
 });
 
 test("running stage: queued branches show preparing feedback before first progress event", () => {
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   const state = makeState({
     cleanupModal: {
       open: true,
@@ -390,7 +385,6 @@ test("running stage: queued branches show preparing feedback before first progre
     windowId: "win-1",
     state,
     selectedEntries: [makeEntry("work/a"), makeEntry("work/b")],
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -411,7 +405,7 @@ test("running stage: queued branches show preparing feedback before first progre
 });
 
 test("result stage: renders summary, per-result rows and Close button", () => {
-  const { modalEl, dialogEl, createNode } = mount();
+  const { modalEl, dialogEl } = mount();
   const state = makeState({
     cleanupModal: {
       open: true,
@@ -440,7 +434,6 @@ test("result stage: renders summary, per-result rows and Close button", () => {
     windowId: "win-1",
     state,
     selectedEntries: [],
-    createNode,
     resultSummary,
     mergeTargetText,
     riskLabels,
@@ -472,7 +465,7 @@ test("result stage: renders summary, per-result rows and Close button", () => {
 
 test("Workspace-owned cleanup result re-renders the modal even without a Branches list", async () => {
   const { createBranchesCleanupSurface } = await loadBranchesCleanupSurfaceForTest();
-  const { document, modalEl, dialogEl, createNode } = mount();
+  const { document, modalEl, dialogEl } = mount();
   const sent = [];
   let workspaceRenderCount = 0;
   const workspaceWindowId = "workspace-window";
@@ -480,7 +473,6 @@ test("Workspace-owned cleanup result re-renders the modal even without a Branche
   workspaceWindow.className = "workspace-overview-root";
   const surface = createBranchesCleanupSurface({
     send: (message) => sent.push(message),
-    createNode,
     windowMap: new Map([[workspaceWindowId, workspaceWindow]]),
     focusWindowLocally() {},
     sendWindowFocus() {},
@@ -533,13 +525,12 @@ test("Workspace-owned cleanup result re-renders the modal even without a Branche
 // client only, and a mid-cleanup disconnect was rendered as a cleanup failure.
 // A reconnected client must be able to re-sync the running operation instead.
 function mountCleanupSurface(surfaceModule, windowId, launchPending = { settleWhere() {} }) {
-  const { document, modalEl, dialogEl, createNode } = mount();
+  const { document, modalEl, dialogEl } = mount();
   const sent = [];
   const windowEl = document.createElement("section");
   windowEl.className = "workspace-overview-root";
   const surface = surfaceModule.createBranchesCleanupSurface({
     send: (message) => sent.push(message),
-    createNode,
     windowMap: new Map([[windowId, windowEl]]),
     focusWindowLocally() {},
     sendWindowFocus() {},
