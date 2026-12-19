@@ -817,30 +817,36 @@ test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ pa
 });
 
 test("#8715 Home Tasks dates a retained zero and clears the warning on recovery", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
   await openHome(page, themeOf(info.project.name), twoProjects);
   await page.locator("[data-home-tasks]").click();
   await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
     tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
   } }), alpha.project_key);
   const panel = page.getByRole("region", { name: "Themes" });
-  const reply = async (revision: number, failed = false) => {
+  const reload = panel.getByRole("button", { name: "Reload themes" });
+  const reply = async (revision: number, taskRevision: number | null) => {
     await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length === n, revision);
-    await page.evaluate(({ revision, failed }) => {
+    await page.evaluate(({ revision, taskRevision }) => {
       const request = (window as any).__homeSent.at(-1);
       (window as any).__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
         version: { epoch: "tasks", revision }, snapshot: true, reports: [],
-        current: { request_tasks: failed ? { state: "error", message: "Offline" } : { state: "ready", total: 0, tasks: [] } } });
-    }, { revision, failed });
+        current: { request_tasks: taskRevision === null ? { state: "error", message: "Offline" } : { state: "ready", revision: taskRevision, total: 0, tasks: [] } } });
+    }, { revision, taskRevision });
   };
   await expect(panel).toContainText("Loading themes");
-  await reply(1);
+  await reply(1, 5);
   await expect(panel).toContainText("0 themes");
-  await panel.getByText("Reload themes").click();
-  await reply(2, true);
+  await reload.click();
+  await reply(2, null);
   await expect(panel).toContainText(/Offline.*Last updated: .*\d+:\d+.*0 themes/);
-  await panel.getByText("Reload themes").click();
-  await reply(3);
+  await reload.click();
+  await reply(3, 4);
+  await expect(panel).toContainText(/older.*Last updated: .*0 themes/);
+  await reload.click();
+  await reply(4, 5);
   await expect(panel).not.toContainText("Last updated");
+  expect(errors).toEqual([]);
 });
 
 test("Issue #8694 unnamed projects hide the key while decisions reach the right project", async ({ page }, info) => {
