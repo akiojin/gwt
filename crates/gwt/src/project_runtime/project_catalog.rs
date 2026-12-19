@@ -29,8 +29,15 @@ struct DirectoryStamp {
     modified: SystemTime,
 }
 
+#[cfg(test)]
+thread_local! {
+    static STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl DirectoryStamp {
     fn read(path: &Path) -> io::Result<Self> {
+        #[cfg(test)]
+        STAMP_READS.with(|reads| reads.set(reads.get() + 1));
         let metadata = fs::metadata(path)?;
         if !metadata.is_dir() {
             return Err(io::Error::new(
@@ -116,22 +123,27 @@ fn managed_relative_path(projects_dir: &Path, path: &Path, endpoint: bool) -> bo
 /// Watch the deepest existing ancestor: a first daemon in an existing empty
 /// store must invalidate the cache just as adding a new store does.
 fn project_stamp(project: &Path) -> io::Result<Option<DirectoryStamp>> {
-    for path in [
-        project.join("runtime/daemon"),
-        project.join("runtime"),
-        project.into(),
-    ] {
-        match DirectoryStamp::read(&path) {
-            Ok(stamp) => return Ok(Some(stamp)),
+    fn existing(path: &Path) -> io::Result<Option<DirectoryStamp>> {
+        match DirectoryStamp::read(path) {
+            Ok(stamp) => Ok(Some(stamp)),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => return Err(error),
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
         }
     }
-    Ok(None)
+
+    // Most stores have no runtime directory. Probe the middle level first
+    // so either branch needs just two metadata reads.
+    let Some(runtime) = existing(&project.join("runtime"))? else {
+        return existing(project);
+    };
+    Ok(existing(&runtime.path.join("daemon"))?.or(Some(runtime)))
 }
 
 fn scan(
@@ -398,7 +410,13 @@ mod tests {
             })
         );
         assert_eq!(legacy_roots.len(), 3_250);
+        let before = STAMP_READS.with(std::cell::Cell::get);
         let (roots, cold) = host_project_catalog(&projects, &cache, now, |_| true).unwrap();
+        let probes = STAMP_READS.with(std::cell::Cell::get) - before;
+        assert!(
+            probes <= 1 + 2 * 13_000,
+            "cold catalog used {probes} probes"
+        );
         assert!(roots.is_empty());
         assert_eq!(cold.entries_enumerated, 13_000 + 3_250);
         assert_eq!(cold.endpoints_read, 3_250);

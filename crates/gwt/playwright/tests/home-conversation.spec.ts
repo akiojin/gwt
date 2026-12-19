@@ -96,7 +96,7 @@ async function installHomeBackend(page: Page, backend: Backend) {
       }
       send(raw: string) {
         const message = JSON.parse(raw);
-        if (["load_pm_reports", "load_pm_request_task", "cancel_pm_request_task"].includes(message.kind)) {
+        if (["load_pm_reports", "load_pm_request_task", "cancel_pm_request_task", "update_pm_request_task"].includes(message.kind)) {
           state.sent.push(message);
         } else if (message.kind === "frontend_ready") {
           this.reply({ kind: "hub_state", hub: { app_version: "9.9.9", projects: backend.projects, recent_projects: backend.recent || [] } });
@@ -708,16 +708,68 @@ test("Issue #8086 two tabs show both sides of the PM conversation and the PM nam
   expect(errors.flat()).toEqual([]);
 });
 
+async function openThemePanel(page: Page, theme: string, origin: string) {
+  await openHome(page, theme, twoProjects, undefined, origin);
+  await page.locator("[data-home-tasks]").click();
+  await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
+    tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
+  } }), alpha.project_key);
+  await page.waitForFunction(() => (window as any).__homeSent.some((m: any) => m.kind === "load_pm_reports"));
+}
+
+test("#3431 a late correction receipt preserves another theme's draft", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
+  const server = await serveEmbeddedFrontend();
+  try {
+    await openThemePanel(page, themeOf(info.project.name), server.origin);
+    await page.evaluate(() => {
+      const win = window as any;
+      const tasks = ["First", "Second"].map(key => ({ key, title: key, status: "pending" }));
+      win.__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session",
+        request_id: win.__homeSent.find((m: any) => m.kind === "load_pm_reports").request_id,
+        version: { epoch: "tasks", revision: 1 }, snapshot: true, reports: [],
+        current: { request_tasks: { state: "ready", revision: 1, total: tasks.length, tasks } } });
+    });
+    const title = page.getByRole("textbox", { name: "Theme title" });
+    const save = page.getByRole("button", { name: "Save correction" });
+    const edit = async (key: string, revision: number) => {
+      await page.getByRole("article").filter({ hasText: key }).getByText("View theme details").click();
+      await page.evaluate(({ key, revision }) => {
+        const win = window as any;
+        win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: win.__homeSent.at(-1).request_id,
+          result: { state: "detail", key, revision, detail: { status: "pending",
+            editable_draft: { title: key, purpose: "Review", completion_conditions: ["Reviewed"] } } } });
+      }, { key, revision });
+      await expect(title).toHaveValue(key);
+      await page.getByRole("textbox", { name: "Reason", exact: true }).fill("Clarify title");
+      await title.fill(key + " draft");
+    };
+    await edit("First", 1);
+    await save.click();
+    await edit("Second", 2);
+    await expect(save).toBeDisabled();
+    await page.evaluate(() => {
+      const win = window as any;
+      const mutation = win.__homeSent.find((m: any) => m.kind === "update_pm_request_task");
+      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: mutation.request_id,
+        result: { state: "ready", receipt: { action: "update", operation_id: mutation.request.operation_id, revision: 2 } } });
+    });
+    await expect(save).toBeEnabled();
+    await expect(title).toHaveValue("Second draft");
+    await expect(title).toBeFocused();
+    await expect(page.getByText(/Theme change recorded/)).toHaveCount(0);
+  } finally {
+    await server.close();
+  }
+  expect(errors).toEqual([]);
+});
+
 test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ page }, info) => {
   const errors = collectBrowserErrors(page);
   // Task operations use the browser's secure-context crypto.randomUUID.
   const server = await serveEmbeddedFrontend();
   try {
-    await openHome(page, themeOf(info.project.name), twoProjects, undefined, server.origin);
-    await page.locator("[data-home-tasks]").click();
-    await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
-      tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
-    } }), alpha.project_key);
+    await openThemePanel(page, themeOf(info.project.name), server.origin);
     const snapshot = async (revision: number) => {
       await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length >= n, revision);
       await page.evaluate(revision => {

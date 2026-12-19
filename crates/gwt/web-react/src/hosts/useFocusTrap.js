@@ -1,16 +1,17 @@
 import { useLayoutEffect, useRef } from "react";
 
 // Keep the existing trap shared with dialogs that have not migrated yet.
-export function useFocusTrap(active, createTrap) {
+export function useFocusTrap(active, createTrap, container = null) {
   const ref = useRef(null);
   useLayoutEffect(() => {
-    if (!active || !ref.current || !createTrap) return undefined;
-    const dialog = ref.current;
+    const dialog = container ?? ref.current;
+    if (!active || !dialog || !createTrap) return undefined;
     const doc = dialog.ownerDocument;
     const previous = doc.activeElement;
     const release = createTrap(dialog, { document: doc });
-    dialog.querySelector("button")?.focus();
+    if (container) dialog.focus({ preventScroll: true });
+    else dialog.querySelector("button")?.focus();
     return () => { release(); previous?.focus?.(); };
-  }, [active, createTrap]);
+  }, [active, createTrap, container]);
   return ref;
 }

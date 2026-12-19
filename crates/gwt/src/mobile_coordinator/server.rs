@@ -2860,7 +2860,18 @@ mod tests {
             .unwrap();
         assert!(restore().is_err());
         approved.save(&devices).unwrap();
+        let mut expected = json!([{
+            "device_id": device_id,
+            "name": "Phone",
+            "project": PROJECT,
+            "expires_at": approved.devices()[0].expires_at(),
+            "revoked": false,
+        }]);
+        assert!(MobileHost::default().device_summaries().is_err());
         let (other_host, _) = restore().unwrap();
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        // Listing on the PC must neither expose keys nor enable the restored Host.
+        assert_eq!(json!(other_host.device_summaries().unwrap()), expected);
         assert!(!other_host.authorization().read().unwrap().is_enabled());
         other_host.authorization().write().unwrap().enable();
         assert!(!other_host.authorization().read().unwrap().is_enabled());
@@ -2955,6 +2966,7 @@ mod tests {
         if break_lock {
             let lock = directory.join("registry.lock");
             fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(host.device_summaries().is_err());
             assert!(matches!(
                 host.revoke_device(device_id),
                 Err(crate::mobile_connection::DeviceUpdateError::Storage(_))
@@ -2965,8 +2977,13 @@ mod tests {
             assert!(!saved.devices()[0].is_revoked());
             fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
         }
+        // The live authority retains a revocation even if saving it failed.
+        expected[0]["revoked"] = json!(break_lock);
+        assert_eq!(json!(host.device_summaries().unwrap()), expected);
         host.revoke_device(device_id).unwrap();
         assert!(active.read().unwrap().devices()[0].is_revoked());
+        expected[0]["revoked"] = json!(true);
+        assert_eq!(json!(host.device_summaries().unwrap()), expected);
         assert_eq!(active.read().unwrap().is_enabled(), !break_lock);
         let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
         assert!(saved.devices()[0].is_revoked());

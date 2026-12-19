@@ -415,6 +415,13 @@ GUI の接続先は loopback HTTP に限ります。GUI が停止処理を完了
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
 ```
 
+端末を 1 台だけ失効させるには、例の UUID を対象の端末 ID に置き換え、同じ PC で次のコマンドを実行します。
+GUI が端末ストアを復元済みで、失効を保存できた場合にだけ成功します。起動時の復元は開発中です。
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
+```
+
 計画中の自己ホスト接続には、次の前提があります。
 
 - クライアントの読込みと接続情報の交換には、スマートフォンから到達でき、ブラウザが

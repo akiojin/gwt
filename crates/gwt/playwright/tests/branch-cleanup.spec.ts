@@ -810,7 +810,15 @@ test.describe("Issue #4433 branch cleanup reconnect", () => {
     await cleanupTrigger.click();
     const modal = page.locator("#branch-cleanup-modal");
     await expect(modal).toHaveClass(/open/);
+    const dialog = modal.getByRole("dialog");
+    await expect(dialog).toBeFocused();
+    await expect(dialog).toHaveAttribute("aria-busy", "false");
+    await expect(modal).not.toHaveAttribute("aria-hidden", "true");
+    await modal.getByRole("button", { name: "Run cleanup" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(modal.getByRole("checkbox").first()).toBeFocused();
     await modal.getByRole("button", { name: "Cancel" }).click();
+    await expect(modal).toHaveAttribute("aria-hidden", "true");
     await expect(cleanupTrigger).toBeFocused();
     await cleanupTrigger.click();
     await expect(modal).toHaveClass(/open/);
@@ -821,6 +829,7 @@ test.describe("Issue #4433 branch cleanup reconnect", () => {
     await expect(force).toBeChecked();
     await modal.getByRole("button", { name: "Run cleanup" }).click();
 
+    await expect(dialog).toHaveAttribute("aria-busy", "true");
     // AC-1: the run is tagged so the backend can address it by operation.
     await page.waitForFunction(() =>
       (window as any).__sent?.some((m: any) => m.kind === "run_branch_cleanup"),
@@ -872,6 +881,7 @@ test.describe("Issue #4433 branch cleanup reconnect", () => {
     await expect(modal).toContainText("success 1");
     await expect(modal).toContainText("Deleted local branch and worktree");
 
+    await expect(dialog).toHaveAttribute("aria-busy", "false");
     await page.screenshot({ path: testInfo.outputPath("cleanup-shared-result.png") });
 
     // AC-3: closing the result releases the backend snapshot.
