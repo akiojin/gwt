@@ -1,4 +1,4 @@
-import { renderUiContent } from "../../../web/ui-content.js";
+import { renderUiContent } from "./renderUiContent.js";
 import { useLayoutEffect, useRef } from "react";
 
 // The shared UI content renderer owns the sanitized Markdown subtree.

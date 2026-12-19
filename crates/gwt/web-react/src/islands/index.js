@@ -1,3 +1,4 @@
+export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll } from "../hosts/focus.js";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
