@@ -4,7 +4,6 @@
   "crates/gwt/web/agents-surface.js",
   "crates/gwt/web/app.js",
   "crates/gwt/web/board-logs-surface.js",
-  "crates/gwt/web/branch-cleanup-modal.js",
   "crates/gwt/web/branches-cleanup-surface.js",
   "crates/gwt/web/clone-modal-focus-guard.js",
   "crates/gwt/web/control-explanations.js",

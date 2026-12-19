@@ -1,4 +1,4 @@
-import { useMigrationDialog } from "../hosts/useMigrationDialog.js";
+import { useModalDialog } from "../hosts/useModalDialog.js";
 
 const PHASE_LABELS = {
   confirm: "Preparing",
@@ -34,7 +34,7 @@ function describeRecovery(recovery) {
 
 // The shell publishes immutable snapshots, coalescing only progress frames.
 export function MigrationModal({ model: m, modalEl, dialogEl, createTrap, onMigrate, onClose }) {
-  useMigrationDialog(modalEl, dialogEl, m, createTrap);
+  useModalDialog(modalEl, dialogEl, m, createTrap);
   if (!m?.open) return null;
   if (m.stage === "running") return <>
     <h2>Migrating repository</h2>

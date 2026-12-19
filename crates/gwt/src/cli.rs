@@ -156,6 +156,7 @@ pub enum CliCommand {
     Build(BuildCommand),
     Register(RegisterCommand),
     MobileDisable,
+    MobileRevoke(uuid::Uuid),
     Update(UpdateCommand),
     PmAuthorization(pm_authorization::PmAuthorizationCommand),
     /// SPEC-3248 P8b: `verify.run` tool-generated verification records.
@@ -699,6 +700,11 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::MobileRevoke(device_id) => {
+            mobile::revoke(device_id).map_err(SpecOpsError::Operation)?;
+            out.push_str("Mobile device revoked.\n");
+            0
+        }
         CliCommand::MobileDisable => {
             mobile::disable().map_err(SpecOpsError::Operation)?;
             out.push_str("Mobile access disabled.\n");

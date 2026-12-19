@@ -3423,6 +3423,10 @@ pub enum BackendEvent {
     LogEntryAppended {
         entry: LogEvent,
     },
+    /// Issue #5016 AC-14: this client's queue dropped one or more
+    /// `log_entry_appended` under pressure. The live Logs slice now has a hole,
+    /// so the receiver re-reads it. Produced only by the client queue.
+    LogStreamGap {},
     KnowledgeRevision {
         id: String,
         knowledge_kind: KnowledgeKind,
@@ -4370,6 +4374,13 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Issue #5016 AC-14: one pending gap notice per client is enough; it only
+    // asks the receiver to re-read the Logs slice.
+    BackendEventPolicy::new(
+        "log_stream_gap",
+        BackendEventDeliveryClass::IdempotentLatest,
+        BackendEventBackpressurePolicy::LatestWins,
+    ),
     BackendEventPolicy::new(
         "knowledge_entries",
         BackendEventDeliveryClass::Snapshot,
@@ -4787,6 +4798,7 @@ impl BackendEvent {
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
+            BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
             BackendEvent::KnowledgeSearchResults { .. } => "knowledge_search_results",

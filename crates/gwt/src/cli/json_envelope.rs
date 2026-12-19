@@ -1010,6 +1010,16 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 evidence_revision: required_string(params, "evidence_revision")?,
             })
         }
+        "mobile.revoke" => {
+            reject_unknown_params(params, &["device_id"], &envelope.operation)?;
+            let device_id = required_string(params, "device_id")?;
+            CliCommand::MobileRevoke(uuid::Uuid::parse_str(&device_id).map_err(|_| {
+                CliParseError::InvalidValue {
+                    flag: "device_id",
+                    reason: "must be a UUID",
+                }
+            })?)
+        }
         "mobile.disable" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::MobileDisable
@@ -4131,7 +4141,7 @@ mod tests {
     }
 
     #[test]
-    fn mobile_disable_uses_only_the_resident_and_requires_completion() {
+    fn mobile_controls_use_only_the_resident_and_require_completion() {
         use crate::cli::tray::lock;
         use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         use std::{
@@ -4144,9 +4154,18 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let _force = ScopedEnvOverride::unset("GWT_FORCE_NEW_INSTANCE");
         let mut env = TestEnv::new(home.path().into());
-        let mut disable = || crate::cli::run_collect(&mut env, ok("mobile.disable", json!({})));
+        let id = "ab107a86-2d73-4247-b341-26786cd70623";
+        let _ = err("mobile.revoke", json!({}));
+        let _ = err("mobile.revoke", json!({"device_id":"bad"}));
+        let _ = err(
+            "mobile.revoke",
+            json!({"device_id":id, "url":"http://127.0.0.1/"}),
+        );
+        let mut control =
+            |operation, params| crate::cli::run_collect(&mut env, ok(operation, params));
         let _ = err("mobile.disable", json!({"url": "http://127.0.0.1/"}));
-        assert!(disable().is_err());
+        assert!(control("mobile.disable", json!({})).is_err());
+        assert!(control("mobile.revoke", json!({"device_id":id})).is_err());
         let mut owner = lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         owner
@@ -4154,7 +4173,12 @@ mod tests {
             .unwrap();
         let token = owner.control_token().to_owned();
         let server = std::thread::spawn(move || {
-            for status in [202, 204] {
+            for (status, expected) in [
+                (202, json!({"operation":"disable"})),
+                (204, json!({"operation":"disable"})),
+                (503, json!({"operation":"revoke","device_id":id})),
+                (204, json!({"operation":"revoke","device_id":id})),
+            ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -4169,9 +4193,9 @@ mod tests {
                 assert!(headers
                     .iter()
                     .any(|line| line == &format!("authorization: Bearer {token}")));
-                let mut body = [0; br#"{"operation":"disable"}"#.len()];
+                let mut body = vec![0; expected.to_string().len()];
                 reader.read_exact(&mut body).unwrap();
-                assert_eq!(&body, br#"{"operation":"disable"}"#);
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
                 write!(
                     stream,
                     "HTTP/1.1 {status} OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -4179,9 +4203,14 @@ mod tests {
                 .unwrap();
             }
         });
-        let error = disable().unwrap_err().to_string();
+        let error = control("mobile.disable", json!({}))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("202"), "{error}");
-        assert_eq!(disable().unwrap().0, 0);
+        assert_eq!(control("mobile.disable", json!({})).unwrap().0, 0);
+        let mut revoke = || control("mobile.revoke", json!({"device_id":id}));
+        assert!(revoke().unwrap_err().to_string().contains("503"));
+        assert_eq!(revoke().unwrap().0, 0);
         server.join().unwrap();
     }
 

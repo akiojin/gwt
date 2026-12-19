@@ -4215,7 +4215,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyBranchCleanupReceiveEvent,
       } = createBranchesCleanupSurface({
         send,
-        createNode,
         windowMap,
         focusWindowLocally,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
@@ -5642,6 +5641,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "board_history_page":
           case "log_entries":
           case "log_entry_appended":
+          case "log_stream_gap":
             applyBoardLogsReceiveEvent(event);
             break;
           case "project_board_config":

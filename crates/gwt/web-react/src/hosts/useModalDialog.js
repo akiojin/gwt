@@ -2,7 +2,7 @@ import { useLayoutEffect } from "react";
 import { useFocusTrap } from "./useFocusTrap.js";
 
 // The backdrop and dialog belong to index.html, outside the React root.
-export function useMigrationDialog(backdrop, dialog, model, createTrap) {
+export function useModalDialog(backdrop, dialog, model, createTrap) {
   const open = !!model?.open;
   const busy = model?.stage === "running";
   useLayoutEffect(() => {
