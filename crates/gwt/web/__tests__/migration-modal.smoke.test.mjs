@@ -16,8 +16,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const indexHtmlPath = resolve(here, "..", "index.html");
 const indexHtml = readFileSync(indexHtmlPath, "utf8");
 
+const originalWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = originalWindow; });
+
 function mount() {
   const { document } = parseHTML(indexHtml);
+  globalThis.window = document.defaultView;
   const modalEl = document.getElementById("migration-modal");
   assert.ok(modalEl, "expected #migration-modal in index.html");
   const dialogEl = modalEl.querySelector(".modal-shell");
@@ -185,7 +189,7 @@ test("error stage Close button invokes onClose without flipping migration_pendin
     (b) => b.textContent === "Close",
   );
   assert.ok(close, "Close button must exist on the error stage");
-  close.dispatchEvent(new modalEl.ownerDocument.defaultView.Event("click"));
+  close.dispatchEvent(new modalEl.ownerDocument.defaultView.Event("click", { bubbles: true }));
   assert.equal(
     closed,
     1,
@@ -245,13 +249,14 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   globalThis.document = document;
   t.after(() => { globalThis.document = previousDocument; });
   const source = readFileSync(resolve(here, '../project-shell-surface.js'), 'utf8')
+    .replace('renderMigrationModalView({', 'renders++; renderMigrationModalView({')
+    .concat('\nexport let renders = 0;')
     .replace(/from "\/(.*?)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
-  const { createProjectShellSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const shell = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const sent = [];
-  let renders = 0;
-  const controller = createProjectShellSurface({
+  const controller = shell.createProjectShellSurface({
     send: message => {
       if (message.kind === 'start_migration') {
         assert.equal(dialogEl.querySelector('button'), null, 'Migrate disappears before send');
@@ -259,7 +264,7 @@ test("migration progress batches frames while modal lifecycle and actions stay s
       }
       sent.push(message);
     },
-    createNode: (...args) => { if (args[0] === 'h2') renders += 1; return createNode(...args); },
+    createNode,
     windowCatalogModel: { subscribeFrame: () => () => {} },
     migrationModal: modalEl, migrationDialog: dialogEl,
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
@@ -273,24 +278,27 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   assert.deepEqual(sent, [{ kind: 'start_migration', tab_id: 'tab-1' }]);
   assert.equal(dialogEl.querySelector('button'), null);
   assert.equal(dialogEl.getAttribute('aria-busy'), 'true');
-  const initialRenders = renders;
+  const initialRenders = shell.renders;
   flush();
-  assert.equal(renders, initialRenders, 'pending frame must not repeat synchronous stage rendering');
+  assert.equal(shell.renders, initialRenders, 'pending frame must not repeat synchronous stage rendering');
+  const progressBar = dialogEl.querySelector('progress');
+  assert.equal(dialogEl.querySelector('#' + progressBar.getAttribute('aria-labelledby')).textContent, 'Validating workspace');
   const before = dialogEl.innerHTML;
   for (let percent = 1; percent <= 50; percent += 1) controller.applyMigrationReceiveEvent(progress(percent));
   controller.applyMigrationReceiveEvent({ ...progress(99), tab_id: 'unrelated' });
   assert.equal(dialogEl.innerHTML, before, 'running progress waits for the frame');
   assert.equal(frames.size, 1);
   flush();
-  assert.equal(renders, initialRenders + 1);
-  assert.equal(dialogEl.querySelector('progress').getAttribute('value'), '50');
+  assert.equal(shell.renders, initialRenders + 1);
+  assert.ok(dialogEl.querySelector('progress') === progressBar, 'progress updates preserve the labelled progress element');
+  assert.equal(progressBar.getAttribute('value'), '50');
   assert.match(dialogEl.textContent, /Building bare repository/);
   controller.applyMigrationReceiveEvent(progress(60));
   controller.applyMigrationReceiveEvent({ kind: 'migration_error', tab_id: 'tab-1', message: 'Failure' });
   assert.match(dialogEl.textContent, /Failure/);
-  const errorRenders = renders;
+  const errorRenders = shell.renders;
   flush();
-  assert.equal(renders, errorRenders);
+  assert.equal(shell.renders, errorRenders);
   dialogEl.querySelector('button').click();
   assert.equal(modalEl.classList.contains('open'), false);
   controller.applyMigrationReceiveEvent(detected);

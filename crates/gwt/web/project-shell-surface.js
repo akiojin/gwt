@@ -329,7 +329,6 @@ export function createProjectShellSurface({
           modalEl: migrationModal,
           dialogEl: migrationDialog,
           state: { migrationModal: migrationModalState },
-          createNode,
           onMigrate: () => {
             if (!migrationModalState.tabId) return;
             const tabId = migrationModalState.tabId;

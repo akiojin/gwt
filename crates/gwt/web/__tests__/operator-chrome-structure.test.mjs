@@ -2634,44 +2634,36 @@ test("Wizard activates focus-trap on open and releases it on close", () => {
 
 });
 
-test("Drawer modal renderers activate focus-trap on open and release on close", () => {
+test("Branch cleanup modal must activate focus-trap on open and release on close", () => {
   // Focus trap prevents Tab from escaping the modal into background
-  // content. Both renderers must:
+  // content. The branch cleanup renderer must:
   // - Import createFocusTrap
   // - Maintain a focusTrapMap WeakMap to track release functions
   // - Call createFocusTrap on fresh open and store the release
   // - Invoke the release before restoring focus on close
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
+  const name = "branch-cleanup-modal";
+  const src = readFileSync(resolve(here, "../branch-cleanup-modal.js"), "utf8");
+  assert.match(
+    src,
+    /import\s*\{\s*createFocusTrap\s*\}\s*from\s*"\.\/focus-trap\.js"/,
+    `${name} must import createFocusTrap from ./focus-trap.js (relative path so Node tests resolve)`,
   );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
+  assert.match(src, /const\s+focusTrapMap\s*=\s*new\s+WeakMap\(\)/, `${name} must define focusTrapMap`);
+  assert.match(
+    src,
+    /const\s+release\s*=\s*createFocusTrap\(dialogEl,\s*\{\s*document:\s*ownerDoc\s*\}\)/,
+    `${name} must activate focus trap on open with the dialog as container`,
   );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(
-      src,
-      /import\s*\{\s*createFocusTrap\s*\}\s*from\s*"\.\/focus-trap\.js"/,
-      `${name} must import createFocusTrap from ./focus-trap.js (relative path so Node tests resolve)`,
-    );
-    assert.match(src, /const\s+focusTrapMap\s*=\s*new\s+WeakMap\(\)/, `${name} must define focusTrapMap`);
-    assert.match(
-      src,
-      /const\s+release\s*=\s*createFocusTrap\(dialogEl,\s*\{\s*document:\s*ownerDoc\s*\}\)/,
-      `${name} must activate focus trap on open with the dialog as container`,
-    );
-    assert.match(
-      src,
-      /focusTrapMap\.set\(modalEl,\s*release\)/,
-      `${name} must store the trap release in focusTrapMap`,
-    );
-    assert.match(
-      src,
-      /releaseTrap\s*=\s*focusTrapMap\.get\(modalEl\)[\s\S]*if\s*\(typeof\s+releaseTrap\s*===\s*"function"\)\s*releaseTrap\(\)/,
-      `${name} must release the trap before restoring focus on close`,
-    );
-  }
+  assert.match(
+    src,
+    /focusTrapMap\.set\(modalEl,\s*release\)/,
+    `${name} must store the trap release in focusTrapMap`,
+  );
+  assert.match(
+    src,
+    /releaseTrap\s*=\s*focusTrapMap\.get\(modalEl\)[\s\S]*if\s*\(typeof\s+releaseTrap\s*===\s*"function"\)\s*releaseTrap\(\)/,
+    `${name} must release the trap before restoring focus on close`,
+  );
 });
 
 test("Dynamically-created form fields without surrounding <label> have aria-label", () => {
@@ -2732,103 +2724,57 @@ test("Every role=\"dialog\" element has a programmatic accessible name", () => {
   }
 });
 
-test("Migration progress bar references the phase label via aria-labelledby", () => {
-  // The native <progress> element gets an implicit role="progressbar"
-  // but no programmatic name unless aria-label or aria-labelledby is
-  // provided. Without it, screen readers announce just "progressbar 50%"
-  // and the user doesn't know which phase is running.
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  assert.match(
-    migrationSrc,
-    /phaseLabel\.id\s*=\s*"migration-modal-phase-label"/,
-    "expected migration phase label to have a stable id",
-  );
-  assert.match(
-    migrationSrc,
-    /progress\.setAttribute\("aria-labelledby",\s*"migration-modal-phase-label"\)/,
-    "expected migration <progress> to reference the phase label via aria-labelledby",
-  );
-});
-
-test("Drawer modal renderers signal busy state via aria-busy during async stages", () => {
-  // The branch-cleanup running stage and migration running stage are
-  // synchronous async operations. Without aria-busy, screen readers don't
+test("Branch cleanup modal must signal busy state via aria-busy during async stages", () => {
+  // Branch cleanup runs asynchronously. Without aria-busy, screen readers don't
   // signal that the dialog is in a loading state — users may try to
   // interact with controls that are about to disappear.
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
+  const name = "branch-cleanup-modal";
+  const src = readFileSync(resolve(here, "../branch-cleanup-modal.js"), "utf8");
+  assert.match(
+    src,
+    /dialogEl\.setAttribute\("aria-busy",\s*"true"\)/,
+    `${name} must set aria-busy="true" during the running stage`,
   );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
+  assert.match(
+    src,
+    /dialogEl\.setAttribute\("aria-busy",\s*"false"\)/,
+    `${name} must clear aria-busy in non-running stages`,
   );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(
-      src,
-      /dialogEl\.setAttribute\("aria-busy",\s*"true"\)/,
-      `${name} must set aria-busy="true" during the running stage`,
-    );
-    assert.match(
-      src,
-      /dialogEl\.setAttribute\("aria-busy",\s*"false"\)/,
-      `${name} must clear aria-busy in non-running stages`,
-    );
-  }
 });
 
-test("Drawer modal renderers restore focus on close (WeakMap pattern)", () => {
+test("Branch cleanup modal must restore focus on close (WeakMap pattern)", () => {
   // Companion to fresh-open focus management: when the modal closes the
   // trigger element captured at open time must regain focus, otherwise
-  // keyboard users land on document.body. Both renderers must implement
+  // keyboard users land on document.body. The branch cleanup renderer must implement
   // the WeakMap-keyed return-focus pattern.
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
-  );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
-  );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(src, /const\s+focusReturnMap\s*=\s*new\s+WeakMap\(\)/, `${name} must define focusReturnMap WeakMap`);
-    assert.match(src, /focusReturnMap\.set\(modalEl,\s*ownerDoc\.activeElement\)/, `${name} must save activeElement on open`);
-    assert.match(src, /focusReturnMap\.get\(modalEl\)/, `${name} must read trigger on close`);
-    assert.match(src, /focusReturnMap\.delete\(modalEl\)/, `${name} must clear the map after close`);
-    assert.match(src, /returnTo\.focus\(\{\s*preventScroll:\s*true\s*\}\)/, `${name} must restore focus with preventScroll`);
-  }
+  const name = "branch-cleanup-modal";
+  const src = readFileSync(resolve(here, "../branch-cleanup-modal.js"), "utf8");
+  assert.match(src, /const\s+focusReturnMap\s*=\s*new\s+WeakMap\(\)/, `${name} must define focusReturnMap WeakMap`);
+  assert.match(src, /focusReturnMap\.set\(modalEl,\s*ownerDoc\.activeElement\)/, `${name} must save activeElement on open`);
+  assert.match(src, /focusReturnMap\.get\(modalEl\)/, `${name} must read trigger on close`);
+  assert.match(src, /focusReturnMap\.delete\(modalEl\)/, `${name} must clear the map after close`);
+  assert.match(src, /returnTo\.focus\(\{\s*preventScroll:\s*true\s*\}\)/, `${name} must restore focus with preventScroll`);
 });
 
-test("Drawer modal renderers move focus into dialog on fresh open", () => {
+test("Branch cleanup modal must move focus into dialog on fresh open", () => {
   // The Hotkey overlay (PR #2440) already does this; the drawer modals
   // need parity so screen readers announce them and keyboard users land
   // inside. Re-renders during running/result stages must NOT re-move focus
   // (users keep their place navigating buttons).
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
+  const name = "branch-cleanup-modal";
+  const src = readFileSync(resolve(here, "../branch-cleanup-modal.js"), "utf8");
+  // Each renderer must capture wasOpen BEFORE adding the .open class
+  // and gate the focus move on !wasOpen.
+  assert.match(
+    src,
+    /const\s+wasOpen\s*=\s*modalEl\.classList\.contains\("open"\)/,
+    `${name} must capture wasOpen before adding the .open class`,
   );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
+  assert.match(
+    src,
+    /!wasOpen[\s\S]*dialogEl\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
+    `${name} must focus dialogEl with preventScroll only on fresh open`,
   );
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    // Each renderer must capture wasOpen BEFORE adding the .open class
-    // and gate the focus move on !wasOpen.
-    assert.match(
-      src,
-      /const\s+wasOpen\s*=\s*modalEl\.classList\.contains\("open"\)/,
-      `${name} must capture wasOpen before adding the .open class`,
-    );
-    assert.match(
-      src,
-      /!wasOpen[\s\S]*dialogEl\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
-      `${name} must focus dialogEl with preventScroll only on fresh open`,
-    );
-  }
 });
 
 test("Wizard modal manages focus on open and restores on close", () => {
@@ -2903,28 +2849,19 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   assert.doesNotMatch(appSource, /enterOverview\(/);
 });
 
-test("Drawer modal renderers toggle aria-hidden alongside .open class", () => {
-  const branchCleanupSrc = readFileSync(
-    resolve(here, "../branch-cleanup-modal.js"),
-    "utf8",
+test("Branch cleanup modal must toggle aria-hidden alongside .open class", () => {
+  const name = "branch-cleanup-modal";
+  const src = readFileSync(resolve(here, "../branch-cleanup-modal.js"), "utf8");
+  assert.match(
+    src,
+    /modalEl\.setAttribute\("aria-hidden",\s*"true"\)/,
+    `${name} must set aria-hidden="true" on close`,
   );
-  const migrationSrc = readFileSync(
-    resolve(here, "../migration-modal.js"),
-    "utf8",
+  assert.match(
+    src,
+    /modalEl\.removeAttribute\("aria-hidden"\)/,
+    `${name} must remove aria-hidden on open`,
   );
-  // Both renderers must flip aria-hidden in lockstep with the .open class.
-  for (const [src, name] of [[branchCleanupSrc, "branch-cleanup-modal"], [migrationSrc, "migration-modal"]]) {
-    assert.match(
-      src,
-      /modalEl\.setAttribute\("aria-hidden",\s*"true"\)/,
-      `${name} must set aria-hidden="true" on close`,
-    );
-    assert.match(
-      src,
-      /modalEl\.removeAttribute\("aria-hidden"\)/,
-      `${name} must remove aria-hidden on open`,
-    );
-  }
 });
 
 test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
