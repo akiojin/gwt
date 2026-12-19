@@ -3569,6 +3569,7 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     let _ = runtime.launch_wizard_cache.agent_preferences();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
+    let shim = missing_fixture_shim(&repo);
     runtime.restart_window_events("client-1", &codex_id);
     runtime.create_window_events(&runtime.test_context(), WindowPreset::Claude, None);
     let pending = runtime
@@ -3609,6 +3610,12 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
         runtime.handle_remote_owner_launch_complete(completion);
     }
 
+    assert!(shim.is_file());
+    for path in [".codex/hooks.json", ".claude/settings.local.json"] {
+        assert!(fs::read_to_string(repo.join(path))
+            .unwrap()
+            .contains("SessionStart"));
+    }
     let inventory = gwt::session_inventory::observe_sessions(&repo, &runtime.sessions_dir);
     let uncached_sessions = runtime
         .active_agent_sessions

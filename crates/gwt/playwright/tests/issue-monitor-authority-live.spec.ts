@@ -26,7 +26,7 @@ function recoveryElapsed(fixture: any): number {
   expect(elapsed, "replacement daemon recovers control and launches within five minutes").toBeLessThan(300_000);
   return elapsed;
 }
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 
 test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
   test.skip(!BASE || process.env.GWT_PLAYWRIGHT_ISSUE_5694 !== "1", "requires issue-5694-browser-check.ps1 isolation");

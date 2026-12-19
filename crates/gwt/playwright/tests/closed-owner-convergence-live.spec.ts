@@ -7,7 +7,7 @@ import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { startManagedBrowserSource } from "./_helpers/managed-browser-source";
 
-test.use({ headless: false, viewport: { width: 1600, height: 1100 } });
+test.use({ viewport: { width: 1600, height: 1100 } });
 
 test.describe("Issue #3590 closed owner terminal convergence", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_CLOSED_OWNER !== "1",

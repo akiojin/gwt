@@ -19,7 +19,10 @@ export async function withNativeHiddenPage<T, A>(
   /** Runs after the measured page natively returns to the foreground. */
   restored?: (page: NativePage) => Promise<void>,
 ): Promise<T> {
-  const server = await browserType.launchServer({ headless: false,
+  if (info.project.use.headless !== false) {
+    throw new Error("Native window checks require an explicit headed run");
+  }
+  const server = await browserType.launchServer({ headless: info.project.use.headless,
     args: ["--remote-debugging-port=0", owner], ignoreDefaultArgs: [
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows",

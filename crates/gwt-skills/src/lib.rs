@@ -9,6 +9,16 @@ pub mod coordination_guidance;
 pub mod distribute;
 pub mod git_exclude;
 pub mod git_hooks;
+#[cfg(feature = "test-support")]
+pub mod hook_probe;
+
+/// Observe real hook I/O in a test process, including calls from other crates.
+#[doc(hidden)]
+#[inline]
+pub fn observe_hook_operation(_kind: &'static str, _path: &std::path::Path) {
+    #[cfg(feature = "test-support")]
+    hook_probe::record(_kind, _path);
+}
 mod guidance;
 pub mod hooks;
 pub mod inspection_guidance;

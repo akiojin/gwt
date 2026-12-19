@@ -140,7 +140,7 @@ try {
         acceptance_duration=($BackgroundMilliseconds -ge 1800000);playwright_version=$playwrightVersion;
         native_visibility='isolated runner: focus emulation disabled; browser background defaults restored'} | ConvertTo-Json |
         Set-Content "$checkHome/launch.json" -Encoding utf8NoBOM
-    & node "$runDeps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 --headed socket-receive-backpressure-live.spec.ts @PlaywrightArguments
+    & node "$runDeps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 socket-receive-backpressure-live.spec.ts @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
     Write-Output "Browser evidence: $artifacts"
 } finally {

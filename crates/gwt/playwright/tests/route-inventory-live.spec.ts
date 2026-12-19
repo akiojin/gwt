@@ -5,6 +5,7 @@
 // browser-check instance and writes raw samples to GWT_PERF_INVENTORY_OUT.
 // The second suite is the CI regression gate for the routes already inside
 // their budget (T-016 / AC-4). See docs/perf/issue-3820/README.md.
+import { inventory } from "../launch-options.cjs";
 import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
@@ -14,8 +15,7 @@ import { startExactRelaunchFixture } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, liveGwtProjectUrl, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 
 const SAMPLES = Number(process.env.GWT_PERF_INVENTORY_SAMPLES ?? "10");
-test.use({ launchOptions: { args: ["--window-position=-32000,-32000", "--disable-backgrounding-occluded-windows",
-  "--disable-renderer-backgrounding", "--disable-background-timer-throttling"] } });
+test.use({ launchOptions: inventory });
 
 test.describe("SPEC #3820 route inventory", () => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;

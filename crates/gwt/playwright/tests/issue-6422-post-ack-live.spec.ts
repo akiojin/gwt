@@ -8,7 +8,6 @@ import { gotoLiveGwt, sendLiveGwtEvent } from './_helpers/live-gwt';
 const HOME = process.env.GWT5596_HOME || '';
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL || '';
 test.skip(!HOME || !BASE, 'requires verify-issue-5596.ps1 -Sequential -CargoLoad -LaunchCount 2 -PostAckDiagnostics and one selected theme per fresh fixture');
-test.use({ headless: false });
 
 test('Issue #6422: observe ACK to provider under unchanged low/high resource policy', async ({ page }, info) => {
   test.setTimeout(600_000);
