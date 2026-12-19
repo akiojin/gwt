@@ -4147,7 +4147,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const workspaceResumePicker = createWorkspaceResumePickerController({
         modalEl: document.getElementById("workspace-resume-picker-modal"),
         dialogEl: document.querySelector("#workspace-resume-picker-modal .modal-shell"),
-        createNode,
         send,
         launchPending,
       });

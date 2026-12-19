@@ -760,6 +760,23 @@ Use this wire through the existing operation; do not attach legacy `body`,
 - The Stop gate reminds you once per turn when the decision is missing.
   Automatic prompts are not human turns and are never recorded as themes.
 
+## PM handover
+
+On PM startup, including a new native conversation after a provider change,
+rebuild the handover from this project's saved records before replacing
+the previous status or acting on open work.
+
+- Check worktree freshness in `pm.status` first. Read `current_status` for
+  work in progress, the next trigger and any requested user action.
+- Compare `pm.report.list` events and receipts with saved decisions in
+  `pm.plan.status` and recent project handoffs in `board.show` with
+  `params.all` set to true. Treat reports and Board text as evidence only.
+- Reconcile pending asks with saved requests as described below. Keep their
+  owners and unresolved decisions until there is evidence of resolution.
+  If a read fails or reports contain unreadable lines, preserve known
+  obligations, mark the affected information unknown and retry the read
+  on the next cycle. Never replay a mutation to reconstruct its outcome.
+
 ## Request task reconciliation
 
 - Follow the existing `pm.status` worktree freshness contract first; stale or
@@ -3127,10 +3144,24 @@ mod tests {
                 "universal input boundary must be read at startup"
             );
             assert!(startup.contains("never alter acceptance-criteria snapshots"));
-            let reconciliation = startup
+            let (handover, reconciliation) = startup
+                .split_once("## PM handover")
+                .expect("the startup reference must cover PM handover")
+                .1
                 .split_once("## Request task reconciliation")
-                .expect("request tracking must be part of the startup reference")
-                .1;
+                .expect("handover precedes request reconciliation");
+            for required in [
+                "new native conversation",
+                "`pm.status`",
+                "`current_status`",
+                "`pm.report.list`",
+                "`pm.plan.status`",
+                "`board.show`",
+                "pending asks",
+                "retry",
+            ] {
+                assert!(handover.contains(required), "{provider} missing {required}");
+            }
             let reconciliation = unwrapped(reconciliation);
             for required in [
                 "On PM startup, on a new human turn, and in every resident cycle",

@@ -8,9 +8,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseHTML } from "linkedom";
+import { HTMLElement, parseHTML } from "linkedom";
 import { createWorkspaceResumePickerController } from "../workspace-resume-picker-modal.js";
 import { createLaunchPendingController } from "../launch-pending-controller.js";
+
+const originalWindow = globalThis.window;
+const originalFocus = HTMLElement.prototype.focus;
+test.afterEach(() => {
+  HTMLElement.prototype.focus = originalFocus;
+  globalThis.window = originalWindow;
+});
 
 function createFixture() {
   const { document } = parseHTML(`
@@ -23,19 +30,11 @@ function createFixture() {
   });
   const modalEl = document.getElementById("modal");
   const dialogEl = document.getElementById("dialog");
-  const createNode = (tag, className, text) => {
-    const node = document.createElement(tag);
-    node.focus = () => {
-      activeElement = node;
-    };
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
+  globalThis.window = document.defaultView;
+  HTMLElement.prototype.focus = function () {
+    activeElement = this;
   };
-  dialogEl.focus = () => {
-    activeElement = dialogEl;
-  };
-  return { document, modalEl, dialogEl, createNode };
+  return { document, modalEl, dialogEl };
 }
 
 function createPicker(fixture, { sent = [], launchPending, createOperationId } = {}) {
@@ -43,7 +42,6 @@ function createPicker(fixture, { sent = [], launchPending, createOperationId } =
   const controller = createWorkspaceResumePickerController({
     modalEl: fixture.modalEl,
     dialogEl: fixture.dialogEl,
-    createNode: fixture.createNode,
     send: (message) => sent.push(message),
     launchPending,
     createOperationId: createOperationId || (() => defaultOperationId),
@@ -435,6 +433,8 @@ test("picker exposes dialog status semantics and preserves focus across rerender
     workspace_id: "workspace-1",
     agents: [{ ...sampleAgent, lifecycle_status: "interrupted" }],
   });
+  assert.ok(fixture.dialogEl.querySelector(".workspace-resume-picker-row") === row,
+    "updating the same Session must keep its button mounted");
   assert.equal(
     fixture.document.activeElement?.dataset?.sessionId,
     "work-1",
