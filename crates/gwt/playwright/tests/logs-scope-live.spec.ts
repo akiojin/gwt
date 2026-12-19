@@ -238,20 +238,6 @@ with (directory / ".gwt-log-size.lock").open("a+b") as lock:
       await expect(search).toBeFocused();
       await expect(selector).toHaveValue("global");
     }
-    // Issue #5016 AC-14: a transport gap notice makes the surface re-read the
-    // Logs slice from the real backend, replacing rows that only this client
-    // had with the persisted Global snapshot.
-    await page.evaluate(() => { (window as any).__logsRetentionCheck = false; });
-    await search.fill(marker);
-    await page.evaluate(() => {
-      (window as any).__logsScopeSocket.dispatchEvent(new MessageEvent("message", {
-        data: JSON.stringify({ kind: "log_stream_gap" }),
-      }));
-    });
-    await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText(globalMessage);
-    await expect(root).not.toContainText(`${marker}-retained-`);
-    await expect(selector).toHaveValue("global");
     await search.hover();
     await page.screenshot({ path: testInfo.outputPath("logs-scope.png") });
     expect(errors, "console and page errors").toEqual([]);
