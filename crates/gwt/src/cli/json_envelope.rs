@@ -1010,6 +1010,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 evidence_revision: required_string(params, "evidence_revision")?,
             })
         }
+        "mobile.list_devices" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::MobileListDevices
+        }
         "mobile.revoke" => {
             reject_unknown_params(params, &["device_id"], &envelope.operation)?;
             let device_id = required_string(params, "device_id")?;
@@ -4166,18 +4170,32 @@ mod tests {
         let _ = err("mobile.disable", json!({"url": "http://127.0.0.1/"}));
         assert!(control("mobile.disable", json!({})).is_err());
         assert!(control("mobile.revoke", json!({"device_id":id})).is_err());
+        let _ = err("mobile.list_devices", json!({"url":"http://127.0.0.1/"}));
+        assert!(control("mobile.list_devices", json!({})).is_err());
         let mut owner = lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         owner
             .set_url(&format!("http://{}/", listener.local_addr().unwrap()))
             .unwrap();
         let token = owner.control_token().to_owned();
+        let devices = json!([{"device_id":id,"name":"Phone","project":"Example","expires_at":100,"revoked":true}]);
+        let payload = devices.to_string();
+        let mut unexpected = devices.clone();
+        unexpected[0]["key"] = json!("private");
+        let unexpected = unexpected.to_string();
         let server = std::thread::spawn(move || {
-            for (status, expected) in [
-                (202, json!({"operation":"disable"})),
-                (204, json!({"operation":"disable"})),
-                (503, json!({"operation":"revoke","device_id":id})),
-                (204, json!({"operation":"revoke","device_id":id})),
+            for (status, expected, response) in [
+                (202, json!({"operation":"disable"}), ""),
+                (204, json!({"operation":"disable"}), ""),
+                (503, json!({"operation":"revoke","device_id":id}), ""),
+                (204, json!({"operation":"revoke","device_id":id}), ""),
+                (503, json!({"operation":"list_devices"}), "[]"),
+                (
+                    200,
+                    json!({"operation":"list_devices"}),
+                    unexpected.as_str(),
+                ),
+                (200, json!({"operation":"list_devices"}), payload.as_str()),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -4198,7 +4216,7 @@ mod tests {
                 assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
                 write!(
                     stream,
-                    "HTTP/1.1 {status} OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()
                 )
                 .unwrap();
             }
@@ -4211,6 +4229,12 @@ mod tests {
         let mut revoke = || control("mobile.revoke", json!({"device_id":id}));
         assert!(revoke().unwrap_err().to_string().contains("503"));
         assert_eq!(revoke().unwrap().0, 0);
+        let mut list = || control("mobile.list_devices", json!({}));
+        assert!(list().unwrap_err().to_string().contains("503"));
+        assert!(!list().unwrap_err().to_string().contains("private"));
+        let (code, output) = list().unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), devices);
         server.join().unwrap();
     }
 
