@@ -81,7 +81,7 @@ export function createHomeTasksModel({ window: win, scheduleFrame }) {
       const window = pm.readPmWindowState().windows[pmId];
       if (window?.taskDetail?.status === 'loading') pm.markPmTaskDetailUnavailable(pmId, window.taskDetail.requestId);
       if (window?.taskMutation?.status === 'pending') pm.markPmTaskMutationUnavailable(pmId, window.taskMutation.requestId);
-      state.update(previous => ({ ...previous, error: 'Connection lost. Reopen Tasks to reload.' }));
+      state.update(previous => ({ ...previous, error: 'Connection lost. Reopen Themes to reload.' }));
     });
   }
   function dispose() { clearAll(); if (socket) socket.close(); socket = null; }

@@ -143,12 +143,12 @@ test('completed Task Reopen exposes a labelled reason and retains drafts on conf
   update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'completed' })]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read, { detail: { ...selectedDetail(), status: 'completed' } }));
-  const reopen = [...root.querySelectorAll('button')].find(node => node.textContent === 'Reopen task');
+  const reopen = [...root.querySelectorAll('button')].find(node => node.textContent === 'Reopen theme');
   assert.ok(reopen);
   assert.equal(reopen.hidden, false);
   reopen.click();
   assert.equal(sent.length, 0);
-  const reason = root.querySelector('[aria-label="Reason for this task change"]');
+  const reason = root.querySelector('[aria-label="Reason for this theme change"]');
   reason.value = 'The original outcome is not met';
   reason.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
   root.querySelector('.pm-chat__draft').value = 'Keep my conversation draft';
@@ -161,7 +161,7 @@ test('completed Task Reopen exposes a labelled reason and retains drafts on conf
   assert.equal(reason.value, 'The original outcome is not met');
   assert.equal(root.querySelector('.pm-chat__draft').value, 'Keep my conversation draft');
   assert.equal(reopen.getAttribute('aria-disabled'), 'true');
-  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /task changed/);
+  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /theme changed/);
 });
 
 test('Task cancellation requires a fresh selected read and correlates only its own receipt', () => {
@@ -213,9 +213,9 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   update([], null, { request_tasks: taskOverview([trackedTask('one')]) });
   const read = model.requestPmTaskDetail('pm', 'one');
   model.applyPmWindowReceiveEvent(detailReply(read));
-  const reason = root.querySelector('[aria-label="Reason for this task change"]');
+  const reason = root.querySelector('[aria-label="Reason for this theme change"]');
   assert.ok(reason, 'the selected detail exposes a labelled reason field');
-  const cancel = [...root.querySelectorAll('button')].find(node => node.textContent === 'Cancel task');
+  const cancel = [...root.querySelectorAll('button')].find(node => node.textContent === 'Cancel theme');
   cancel.click();
   assert.equal(sent.length, 0, 'empty reason cannot submit');
   reason.value = 'Withdraw this request';
@@ -228,7 +228,7 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   model.applyPmWindowReceiveEvent({ kind: 'pm_request_task', id: 'pm', request_id: sent[0].request_id,
     result: { state: 'error', code: 'conflict', message: 'The task changed. Reload details.' } });
   assert.equal(reason.value, 'Withdraw this request');
-  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /task changed/);
+  assert.match(root.querySelector('.pm-chat__task-cancel-status').textContent, /theme changed/);
   assert.equal(root.querySelector('.pm-chat__draft').value, 'Keep my chat draft');
   update([], null, { request_tasks: { state: 'error', message: 'The list read failed' } });
   const reload = model.requestPmTaskDetail('pm', 'one');
@@ -277,13 +277,13 @@ test('Tasks and Chat expose literal bounded selected detail with reload, Close a
   view.showChat();
   const draft = root.querySelector('.pm-chat__draft');
   draft.value = 'Keep my draft';
-  const button = [...root.querySelectorAll('.pm-chat__task button')].find(node => node.textContent === 'View task details');
+  const button = [...root.querySelectorAll('.pm-chat__task button')].find(node => node.textContent === 'View theme details');
   assert.ok(button, 'selected details are reachable from the shared row');
   button.click();
   const request = sent.at(-1);
   model.applyPmWindowReceiveEvent(detailReply(request));
   const detail = root.querySelector('.pm-chat__task-detail');
-  assert.equal(detail.getAttribute('aria-label'), 'Selected task details');
+  assert.equal(detail.getAttribute('aria-label'), 'Selected theme details');
   assert.match(detail.textContent, /Exact <original>\nrequest/);
   assert.match(detail.textContent, /Showing 1 of 2 completion criteria/);
   assert.match(detail.textContent, /Showing 1 of 2 evidence references/);
@@ -291,7 +291,7 @@ test('Tasks and Chat expose literal bounded selected detail with reload, Close a
   assert.match(detail.textContent, /Verified <outcome>/);
   assert.equal(detail.querySelectorAll('original,criterion,literal,outcome').length, 0);
   assert.equal(draft.value, 'Keep my draft');
-  const tasks = [...root.querySelectorAll('.pm-chat__toolbar button')].find(node => node.textContent === 'Tasks');
+  const tasks = [...root.querySelectorAll('.pm-chat__toolbar button')].find(node => node.textContent === 'Themes');
   tasks.click();
   assert.equal(detail.hidden, false);
   const reload = [...detail.querySelectorAll('button')].find(node => node.textContent === 'Reload details');
@@ -444,7 +444,7 @@ test('Task criteria disclose bounded literal previews and retain the same Task d
   assert.ok(disclosure().textContent.includes('Updated purpose'));
   model.applyPmWindowReceiveEvent(conversation([{ id: 'original', role: 'user', text: 'Original request', source_key: 'source' }]));
   assert.equal(disclosure().hasAttribute('open'), true, 'source-link arrival retains the disclosure');
-  update([], null, { request_tasks: { state: 'error', message: 'Unreadable task store' } });
+  update([], null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(disclosure().hasAttribute('open'), true, 'a stale confirmed preview stays expanded');
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list/);
   assert.equal(draft.value, 'Keep my unfinished request');
@@ -491,17 +491,17 @@ test('Task read errors preserve confirmed data in the shared immutable model and
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, before);
   assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*unavailable/is);
   assert.match(root.querySelector('.pm-chat__tasks').textContent,
-    /Last confirmed summary \(stale\): 1 of 83 recorded tasks shown \(preview limited to 50; unfinished first\)\. 7 requests await classification\./);
-  update([], null, { request_tasks: { state: 'error', message: 'Unreadable task store' } });
+    /Last confirmed summary \(stale\): 1 of 83 recorded themes shown \(preview limited to 50; unfinished first\)\. 7 requests await classification\./);
+  update([], null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, before);
   assert.equal(root.querySelectorAll('.pm-chat__task').length, 1);
-  assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*Unreadable task store/s);
+  assert.match(root.querySelector('.pm-chat__tasks').textContent, /last confirmed list.*Themes could not be read.*saved theme store/s);
   update([], 'Unreadable reports', { request_tasks: taskOverview([trackedTask('fresh')]) });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks.tasks[0].key, 'fresh',
     'Reports failure cannot hide independently confirmed Task data');
   update([], null, { request_tasks: { state: 'absent' } });
   assert.equal(root.querySelectorAll('.pm-chat__task').length, 0);
-  assert.match(root.querySelector('.pm-chat__tasks').textContent, /No request tasks have been recorded/);
+  assert.match(root.querySelector('.pm-chat__tasks').textContent, /No themes have been recorded/);
   model.bindPmWindowState('pm', 'replacement');
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, null, 'a new session clears the old projection');
 });
@@ -2126,7 +2126,7 @@ test('Progress view lists request tasks from the snapshot with snapshot totals',
   assert.match(card.textContent, /Maya/);
   const progress = root.querySelector('.task-progress');
   assert.equal(progress.parentElement.hidden, false, 'the Progress surface is visible');
-  assert.match(progress.textContent, /57 tasks/);
+  assert.match(progress.textContent, /57 themes/);
   const progressButton = [...root.querySelectorAll('.pm-chat__toolbar button')]
     .find(button => button.textContent === 'Progress');
   assert.ok(progressButton, 'the toolbar carries a Progress view button');
@@ -2145,12 +2145,12 @@ test('Home View progress opens the Progress surface', async () => {
   view.dispose();
 });
 
-test('Progress View task details switches to the Tasks view and requests the detail', async () => {
+test('Progress View theme details switches to the Tasks view and requests the detail', async () => {
   const { root, view, update, sent } = fixture();
   update([], null, { request_tasks: taskOverview([trackedTask('one', { status: 'in_progress' })]) });
   view.showProgress();
   const details = await waitForPm(() => [...root.querySelectorAll('.task-card button')]
-    .find(node => node.textContent === 'View task details'), 'the Progress detail action');
+    .find(node => node.textContent === 'View theme details'), 'the Progress detail action');
   details.click();
   assert.equal(root.querySelector('.task-progress').parentElement.hidden, true);
   assert.equal(sent.filter(request => request.kind === 'load_pm_request_task').length, 1,

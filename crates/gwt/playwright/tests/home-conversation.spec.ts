@@ -246,6 +246,21 @@ for (const width of [1440, 390]) {
 }
 
 test.describe("Home conversation with the Project Manager", () => {
+  test("Issue #8711 shows Themes and keeps the tasks route and action ID", async ({ page }, info) => {
+    await openHome(page, themeOf(info.project.name), twoProjects);
+    const entry = page.locator("[data-home-tasks]");
+    await expect(entry).toHaveAccessibleName("Themes");
+    await entry.click();
+    await expect(page.locator("[data-hub-view]")).toHaveAttribute("data-hub-view", "tasks");
+    const themes = page.getByRole("region", { name: "Themes", exact: true });
+    await expect(themes.getByRole("heading", { name: "Themes", exact: true })).toBeVisible();
+    await expect(themes.getByRole("button", { name: "Reload themes" })).toBeVisible();
+    await themes.getByRole("button", { name: "Back to Home" }).click();
+    await expect(entry).toBeVisible();
+    await page.goto(new URL("?view=tasks", page.url()).href);
+    await expect(themes).toBeVisible();
+  });
+
   test("Issue #7638 Home and the shared header refresh the designated PM avatar", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await page.clock.install();
