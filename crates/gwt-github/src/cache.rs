@@ -183,11 +183,11 @@ struct SummaryCacheKey {
 struct SummaryCacheEntry {
     root: PathBuf,
     key: SummaryCacheKey,
-    summaries: Arc<Vec<IssueSummary>>,
+    summaries: Mutex<Option<Arc<Vec<IssueSummary>>>>,
 }
 
-fn summary_cache() -> &'static Mutex<Vec<SummaryCacheEntry>> {
-    static CACHE: OnceLock<Mutex<Vec<SummaryCacheEntry>>> = OnceLock::new();
+fn summary_cache() -> &'static Mutex<Vec<Arc<SummaryCacheEntry>>> {
+    static CACHE: OnceLock<Mutex<Vec<Arc<SummaryCacheEntry>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -1036,16 +1036,35 @@ impl Cache {
         let Some(key) = self.summary_cache_key()? else {
             return Ok(Arc::new(Vec::new()));
         };
-        {
-            let cached = summary_cache()
+        // Reserve a slot before reading payloads. Only readers of this root
+        // and generation share the scan. Writers and other roots never wait
+        // for filesystem I/O under the registry lock.
+        let slot = {
+            let mut cached = summary_cache()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(entry) = cached
                 .iter()
                 .find(|entry| entry.root == self.root && entry.key == key)
             {
-                return Ok(Arc::clone(&entry.summaries));
+                Arc::clone(entry)
+            } else {
+                cached.retain(|entry| entry.root != self.root);
+                if cached.len() >= SUMMARY_CACHE_ROOT_LIMIT {
+                    cached.remove(0);
+                }
+                let entry = Arc::new(SummaryCacheEntry {
+                    root: self.root.clone(),
+                    key,
+                    summaries: Mutex::new(None),
+                });
+                cached.push(Arc::clone(&entry));
+                entry
             }
+        };
+        let mut shared = slot.summaries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rows) = shared.as_ref() {
+            return Ok(Arc::clone(rows));
         }
 
         let mut summaries = Vec::new();
@@ -1067,19 +1086,8 @@ impl Cache {
         let summaries = Arc::new(summaries);
         // A refresh overlapping the scan must not make that scan reusable.
         // Like list_entries, a single scan is not a multi-Issue transaction.
-        if self.summary_cache_key()?.as_ref() == Some(&key) {
-            let mut cached = summary_cache()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cached.retain(|entry| entry.root != self.root);
-            if cached.len() >= SUMMARY_CACHE_ROOT_LIMIT {
-                cached.remove(0);
-            }
-            cached.push(SummaryCacheEntry {
-                root: self.root.clone(),
-                key,
-                summaries: Arc::clone(&summaries),
-            });
+        if self.summary_cache_key()?.as_ref() == Some(&slot.key) {
+            *shared = Some(Arc::clone(&summaries));
         }
         Ok(summaries)
     }
@@ -1525,6 +1533,30 @@ mod summary_tests {
         fs::write(dir.join("comments/1.md"), artifact).unwrap();
         let (restored, _) = load();
         assert_eq!(restored.snapshot.comments.len(), 1);
+    }
+
+    #[test]
+    fn summaries_share_one_cold_scan_for_concurrent_windows() {
+        let temp = TempDir::new().unwrap();
+        for number in 1..=128 {
+            fixture(temp.path(), number, "body", "comment");
+        }
+        let start = std::sync::Barrier::new(2);
+        let read = || {
+            let cache = Cache::new(temp.path().to_path_buf());
+            let _ = take_payload_reads();
+            start.wait();
+            let rows = cache.list_summaries().unwrap();
+            (rows, take_payload_reads().bytes)
+        };
+        let ((first, a), (second, b)) = std::thread::scope(|scope| {
+            let other = scope.spawn(read);
+            (read(), other.join().unwrap())
+        });
+        assert_eq!(first.len(), 128);
+        assert_eq!(a.min(b), 0, "payload bytes per window: {a}, {b}");
+        assert!(a.max(b) > 0);
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]
