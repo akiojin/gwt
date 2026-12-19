@@ -50,10 +50,17 @@ test('shared projection shows missing observations as unknown and preserves save
   assert.doesNotMatch(hub.textContent, /user_continue|user continue|2026-11-03T/);
   assert.equal(hub.querySelector('[data-project-execution-status]').title, '2026-11-03T10:00:00Z');
   policy.connectionLost();
-  assert.match(hub.textContent, /unknown.*last known.*Running/i);
+  const line = hub.querySelector('[data-project-execution-status]');
+  assert.match(line.textContent, /Unknown.*Last known: Running.*ago .*\d{2}:\d{2}/);
+  assert.doesNotMatch(line.textContent, /2026-11-03T/);
+  assert.equal(line.title, status().observed_at);
+  assert.equal(line.textContent.match(/ago \(/g)?.length, 1);
   assert.match(hub.textContent, /Continue/);
-  policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'observation_unavailable', view_set_revision: 0 }));
-  assert.match(hub.textContent, /Unknown.*Last known: Running/);
+  policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'observation_unavailable',
+    observed_at: '2026-11-03T10:05:00Z', view_set_revision: 0 }));
+  assert.match(line.textContent, /Unknown.*Last known: Running.*ago .*Observed .*ago /);
+  assert.doesNotMatch(line.textContent, /2026-11-03T|observation_unavailable/);
+  assert.equal(line.title, 'Last known: 2026-11-03T10:00:00Z\nObserved: 2026-11-03T10:05:00Z');
   assert.match(hub.textContent, /Continue/);
 });
 test('actual view readiness waits for visible render and binds the received challenge once', () => {

@@ -3267,3 +3267,114 @@ mod owner_checkpoint_contract_tests {
         });
     }
 }
+
+#[test]
+fn owner_shell_prepares_only_the_resolved_git_target_before_process_setup() {
+    use crate::project_runtime::installation::prepare_owner_shell_launch;
+    use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
+    use std::{
+        fs,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".husky")).unwrap();
+    let git = |args: &[&str]| {
+        assert!(gwt_core::process::hidden_command("git")
+            .current_dir(&repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.hooksPath", ".husky/_"]);
+    fs::write(repo.join(".husky/pre-commit"), "exit 0").unwrap();
+    git(&["add", "-f", ".husky/pre-commit"]);
+    git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    git(&["branch", "fixture-new"]);
+    let current = AtomicBool::new(true);
+    let mut config = crate::launch_wizard::ShellLaunchConfig {
+        working_dir: None,
+        branch: Some("fixture-new".into()),
+        base_branch: None,
+        display_name: "Shell".into(),
+        runtime_target: Host,
+        docker_service: None,
+        docker_lifecycle_intent: Default::default(),
+        windows_shell: None,
+        env_vars: Default::default(),
+        remove_env: vec![],
+        command_override: Some("git".into()),
+        command_args_override: None,
+    };
+    let mut invalid = config.clone();
+    invalid.base_branch = Some("main".into());
+    let (rejected, calls) = gwt_skills::hook_probe::observe(|| {
+        prepare_owner_shell_launch(temp.path(), &mut invalid, &current, |_| {})
+    });
+    assert!(rejected.is_err() && calls.is_empty());
+    let shim = ".husky/_/pre-commit";
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    let target = config.working_dir.clone().unwrap();
+    assert!(!repo.join(shim).exists());
+    assert!(target.join(shim).is_file());
+    assert!(gwt_skills::missing_managed_git_hooks(&target).is_empty());
+    assert!(!target.join(".codex").exists() && !target.join(".claude").exists());
+    let trust = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(trust.parent().unwrap()).unwrap();
+    fs::write(&trust, "# user trust").unwrap();
+    let hooks = target.join(".codex/hooks.json");
+    fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    fs::write(&hooks, "user config").unwrap();
+    fs::remove_file(target.join(shim)).unwrap();
+    config.runtime_target = Docker;
+    let cancelled = prepare_owner_shell_launch(&repo, &mut config, &current, |_| {
+        current.store(false, Ordering::Release)
+    });
+    assert!(cancelled.is_err());
+    assert!(!target.join(shim).exists());
+    current.store(true, Ordering::Release);
+    // Stop at Docker setup. A missing Compose fixture must not require a daemon.
+    let mut reached = false;
+    let _launch = prepare_owner_shell_launch(&repo, &mut config, &current, |message| {
+        if message.contains("Docker") {
+            assert!(target.join(shim).is_file());
+            reached = true;
+        }
+    });
+    assert!(reached);
+    config.runtime_target = Host;
+    fs::remove_file(target.join(shim)).unwrap();
+    fs::write(target.join(shim), "foreign").unwrap();
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    assert_eq!(fs::read(target.join(shim)).unwrap(), b"foreign");
+    assert_eq!(fs::read(&hooks).unwrap(), b"user config");
+    assert_eq!(fs::read(&trust).unwrap(), b"# user trust");
+    assert!(!target.join(".codex/skills").exists());
+    fs::remove_dir_all(target.join(".husky/_")).unwrap();
+    fs::write(target.join(".husky/_"), "obstruction").unwrap();
+    let error = prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap_err();
+    assert!(
+        error.contains(&target.display().to_string()) && error.contains("hook"),
+        "{error}"
+    );
+    config.working_dir = Some(repo.clone());
+    config.branch = None;
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    assert!(repo.join(shim).is_file());
+    fs::remove_file(repo.join(shim)).unwrap();
+    let outside = temp.path().join("outside");
+    git(&["config", "core.hooksPath", outside.to_str().unwrap()]);
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    assert!(!outside.exists() && !repo.join(shim).exists());
+}

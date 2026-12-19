@@ -449,6 +449,8 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         "the registered PM owns no implementation Work despite its stale Issue link"
     );
 
+    let shim = missing_fixture_shim(&own_pm_worktree);
+    let unused = missing_fixture_shim(&repo);
     runtime.restore_open_project_windows("tab-current");
     runtime.ensure_pm_agent_for_tab("tab-current", super::super::pm::PmEnsureTrigger::Automatic);
 
@@ -464,6 +466,10 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         "exactly one real PM runtime; details={:?}; actual inventory={:?}",
         runtime.window_details,
         executor.block_on(owner.command(gwt::project_runtime::events::OwnerCommand::ListPanes)),
+    );
+    assert!(
+        shim.is_file() && !unused.exists(),
+        "PM restore must prepare only its checkout"
     );
     let id = runtime.runtimes.keys().next().unwrap().clone();
     let projection = &runtime.runtimes[&id];

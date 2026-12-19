@@ -72,14 +72,18 @@ export function mountProjectExecutionStatus(container, model, { projectTitle = '
     const title = typeof projectTitle === 'function' ? projectTitle() : projectTitle;
     const stateLabel = labels[snapshot?.effective_state] || 'Unknown';
     const unknown = state.disconnected || !snapshot || snapshot.degraded || snapshot.effective_state === 'unknown';
-    const known = state.lastKnown;
-    const current = unknown ? `Unknown${known ? ` · Last known: ${labels[known.effective_state] || 'Unknown'} (${known.observed_at || 'Unobserved'})` : ''}` : stateLabel;
+    const observed = formatObservedTime(snapshot?.observed_at);
+    const known = unknown ? state.lastKnown : null;
+    const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
+    let current = unknown ? 'Unknown' : stateLabel;
+    if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
+    if (last) current += ` · ${last.text}`;
     const choice = snapshot?.choice === 'continue' ? 'Continue' : snapshot?.choice === 'stop' ? 'Stop' : !snapshot || snapshot.degraded ? 'Unknown' : 'None';
     const reason = startReasonText(snapshot?.start_reason);
-    const observed = formatObservedTime(snapshot?.observed_at);
-    const time = observed.text;
-    line.title = observed.title;
-    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · Observed ${time}${snapshot?.degraded ? ' · Degraded' : ''}`;
+    line.title = last?.title
+      ? `Last known: ${last.title}` + (observed.title ? `\nObserved: ${observed.title}` : '')
+      : observed.title;
+    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · Observed ${observed.text}${snapshot?.degraded ? ' · Degraded' : ''}`;
     line.dataset.state = unknown ? 'unknown' : snapshot.effective_state;
     if (state.disconnected || (snapshot && unknown)) {
       const problem = state.disconnected ? 'Connection lost.' : 'Project activity could not be verified.';
