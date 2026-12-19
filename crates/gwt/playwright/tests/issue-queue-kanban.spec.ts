@@ -763,7 +763,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const issues = page.locator('.workspace-window[data-preset="issue"]');
   const root = issues.locator(".issue-bridge-root");
   const issuesRail = page.locator('.op-rail [data-surface="issues"]');
-  const settingsRail = page.locator('.op-rail [data-surface="settings"]');
+  const settingsTool = page.locator('#app-tools [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const controls = settings.locator("[data-settings-issues-controls]");
   const candidates = settings.locator("[data-settings-candidates]");
@@ -788,7 +788,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const search = root.locator(".knowledge-search");
   await root.locator('[data-action="monitor-settings"]').click();
   await expect(settings).toBeVisible();
-  await expect(settingsRail).toHaveAttribute("aria-pressed", "true");
+  await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
@@ -816,7 +816,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const left = page.getByRole("region", { name: "Left pane", exact: true });
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("settings");
+  await right.getByRole("combobox", { name: "Right pane surface" }).focus();
+  await settingsTool.click();
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(left).toHaveAttribute("data-surface", "issues");
   await expect(right).toHaveAttribute("data-surface", "settings");
@@ -846,7 +847,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(search).toHaveValue("First");
   await expect(issues.locator(".settings-tabs")).toHaveCount(0);
   await capture("issues-400");
-  await settingsRail.click();
+  await settingsTool.click();
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
@@ -2050,7 +2051,8 @@ test("live launched state survives stale cache and retains full queue positions"
 test("an unfocused Issue window reflects a launch while animation frames are suspended", async ({ page }, info) => {
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox").selectOption("settings");
+  await right.getByRole("combobox").focus();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   await right.locator(".workspace-window .titlebar").click();
   await expect(right.locator(".workspace-window")).toHaveClass(/focused/);
   await expect(page.locator('[data-id="tab-queue::issue-1"]')).not.toHaveClass(/focused/);

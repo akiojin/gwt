@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { fillLegacySlot } from "../hosts/legacy-slot.js";
@@ -372,6 +373,7 @@ export function ExecutionEnvironments({
   renderAccountUsage = () => {},
   onNavigate = () => {},
   onOpenToolManagement = () => {},
+  toolActions,
   onSetUsageCollection = () => {},
   onAdd = () => {},
   onUpdate = () => {},
@@ -402,6 +404,10 @@ export function ExecutionEnvironments({
   const environment = (model.environments || []).find(item => item.id === view.key) || null;
   return (
     <section className="exec-env" aria-label="Execution environments" data-view={view.name}>
+      <ToolNavigation current={["accounts", "account"].includes(view.name) ? "accounts" : "envs"}
+        detail={view.name !== "environments" && view.name !== "accounts"}
+        actions={{ ...toolActions, tools: onOpenToolManagement,
+          accounts: () => onNavigate("accounts"), envs: () => onNavigate("environments") }} />
       {view.name === "accounts" ? (
         <Accounts
           model={model} headingRef={headingRef} onNavigate={onNavigate} onOpenToolManagement={onOpenToolManagement}
