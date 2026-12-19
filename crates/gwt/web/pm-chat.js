@@ -931,6 +931,7 @@ export function createPmChat({ document, root, sessionId, onLogVisibility, onCha
         row = decisionMessage(item);
         chatDecisionRows.set(item.id, row);
       }
+      row.toggleAttribute('data-decision-waiting', !answered[item.id]);
       const meta = answered[item.id] ? 'Decision answered' : item.deferred ? 'Decision waiting · Deferred' : 'Decision waiting';
       if (row.firstChild.textContent !== meta) row.firstChild.textContent = meta;
       const lines = decisionMessageLines(item);

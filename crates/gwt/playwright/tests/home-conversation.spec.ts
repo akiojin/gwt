@@ -319,6 +319,31 @@ test.describe("Home conversation with the Project Manager", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Issue #8702 Home highlights decisions and opens the combined queue", async ({ page }, info) => {
+    await openHome(page, themeOf(info.project.name), twoProjects);
+    const home = page.locator("[data-home]");
+    const waiting = home.locator("[data-decision-waiting]");
+    await expect(waiting).toHaveCount(3);
+    await expect(waiting.first()).toHaveCSS("border-inline-start-width", "4px");
+    await expect(home.locator("[data-home-greeting]")).not.toHaveCSS("border-inline-start-width", "4px");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const link = home.getByRole("link", { name: "View all decisions" });
+    await expect(link).toBeInViewport();
+    await link.click();
+    await expect(home.getByRole("heading", { name: "Decisions" })).toBeVisible();
+    await expect(home.locator("[data-home-topic]")).toHaveCount(3);
+    await expect(waiting).toHaveCount(3);
+    await expect(waiting.first()).toContainText("Alpha");
+    await expect(waiting.first().locator(".gwt-home__chip--waiting")).toBeInViewport();
+    await expect(waiting.last()).toContainText("Beta");
+    await expect(link).toHaveCount(0);
+    expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath("decisions.png") });
+    await waiting.last().locator("[data-home-defer]").click();
+    await expect(waiting.last()).toContainText("Kept waiting");
+    await expect(waiting).toHaveCount(3);
+  });
+
   test("AC-2: an answer from the PM's message reaches its project and settles the topic", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await openHome(page, themeOf(testInfo.project.name), twoProjects);

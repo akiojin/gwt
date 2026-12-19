@@ -7171,6 +7171,14 @@ body.route-body--chat {
   cursor: pointer;
 }
 
+.gwt-home__all-decisions {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  color: var(--color-state-needs-input);
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+
 .gwt-home__waitjump:disabled {
   color: var(--color-text-muted);
   font-weight: 400;
@@ -7216,6 +7224,15 @@ body.route-body--chat {
   align-self: flex-end;
   border-color: var(--color-focus-ring);
   border-end-end-radius: var(--radius-sm);
+}
+
+/* Only explicit queue decisions share this cue across Home, PM chat and Decide. */
+.gwt-home__msg[data-decision-waiting],
+.pm-chat__decision[data-decision-waiting],
+.task-home__hero[data-decision-waiting],
+.task-decisions__card[data-decision-waiting] {
+  border-inline-start: 4px solid var(--color-state-needs-input);
+  background: color-mix(in oklab, var(--color-warning-soft) 44%, var(--color-surface));
 }
 
 .gwt-home__msg.is-highlighted {

@@ -119,6 +119,27 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
   assert.doesNotMatch(home().textContent, /\b(working|running|open projects?|issues?|themes?)\b/i);
 });
 
+test("Issue #8702 Home groups decisions across projects without marking ordinary PM messages", () => {
+  const conversation = { availability: "ready", messages: [{ id: "hello", role: "assistant", text: "Hello" }] };
+  const projects = [project(alpha, [dOld], { conversation }), project(beta, [dMid])];
+  const main = fixture();
+  main.load([alpha, beta], projects);
+  const link = main.home().querySelector("[data-home-all-decisions]");
+  assert.equal(link?.getAttribute("href"), "/?view=decisions");
+  const messages = main.home().querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])");
+  assert.equal(messages.length, 3);
+  assert.match(messages[0].textContent, /Hello/);
+  assert.equal(messages[0].hasAttribute("data-decision-waiting"), false);
+  assert.deepEqual(main.topics().filter(node => node.hasAttribute("data-decision-waiting"))
+    .map(node => node.dataset.homeTopic), [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+  const grouped = fixture("?view=decisions");
+  grouped.load([alpha, beta], projects);
+  assert.equal(grouped.home().querySelectorAll("[data-home-all-decisions]").length, 0);
+  assert.doesNotMatch(grouped.home().textContent, /Hello/);
+  assert.deepEqual(grouped.topics().map(node => node.dataset.homeTopic),
+    [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+});
+
 test("AC-2: an option in the PM's message answers the decision of its own project", async () => {
   const { document, home, load, sends, answers, socket, topics } = fixture();
   load([alpha, beta], twoProjects);
@@ -289,6 +310,7 @@ test("AC-3: with no project the PM guides to the ways of adding one", async () =
   assert.match(home().querySelector("[data-home-greeting]").textContent, /There are no projects yet/);
   assert.deepEqual([...home().querySelectorAll("[data-home-entry]")].map(entry => entry.dataset.homeEntry), ["github", "folder", "clone"]);
   assert.equal(home().querySelector("[data-home-waitjump]").disabled, true);
+  assert.equal(home().querySelectorAll("[data-home-all-decisions]").length, 0);
   assert.equal(home().querySelector("[data-home-send]").disabled, true);
   await click(home().querySelector('[data-home-entry="folder"]'));
   assert.deepEqual(socket.sent.at(-1), { kind: "open_project_dialog" });
