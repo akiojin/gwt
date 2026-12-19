@@ -1,3 +1,4 @@
+import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { createElement } from "react";
@@ -45,6 +46,7 @@ const islands = Object.freeze({
   "agent-history-plans": AgentHistoryPlans,
   "first-run-setup": FirstRunSetup,
   "project-autonomy": ProjectAutonomy,
+  "migration-modal": MigrationModal,
   "close-project-modal": CloseProjectModal,
 });
 
