@@ -111,9 +111,9 @@ const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
 test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
-  assert.match(mobile, /\.op-rail__group\s*\{[^}]*display:\s*contents/, "phone rail entries flow as one wrapping set");
+  assert.match(mobile, /\.op-rail__group\s*\{[^}]*width:\s*100%/, "each scope gets its own row on phones");
   assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
-  assert.doesNotMatch(mobile, /\.op-rail\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
+  assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
   assert.equal(document.querySelector("#op-theme-toggle").getAttribute("role"), "radiogroup");
@@ -438,10 +438,10 @@ test("Sidebar retires the Active Works overview in favor of the Work surface (SP
 });
 
 test("Command Rail retains navigation and direct surface entries without retired window groups (#4777)", () => {
-  const groups = Array.from(document.querySelectorAll(".op-rail > .op-rail__group")).map(
+  const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Navigate", "Surfaces"]);
+  assert.deepEqual(groups, ["Project screens", "Application tools"]);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
@@ -451,7 +451,7 @@ test("Command Rail retains navigation and direct surface entries without retired
     assert.equal(entry.textContent.trim().endsWith(label), true);
     if (command === "open-profile") assert.equal(entry.getAttribute("aria-label"), "Environment variables");
   }
-  assert.match(componentsStyle, /\.op-rail\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(componentsStyle, /\.workspace-tools\s*\{[^}]*overflow-y:\s*auto/s);
 });
 
 // #7879 / SPEC #7007 item 36: the command palette is abolished. No rail
@@ -1464,7 +1464,7 @@ test("Command Rail is always visible — hover-reveal chrome is fully retired (S
   const rail = document.getElementById("op-rail");
   assert.ok(rail, "expected #op-rail");
   assert.ok(rail.classList.contains("op-rail"), "rail root carries .op-rail");
-  assert.match(rail.getAttribute("aria-label") ?? "", /command rail/i);
+  assert.match(rail.getAttribute("aria-label") ?? "", /project screens/i);
 });
 
 test("fixed window headers offer no titlebar drag, docking, or ungroup controls", () => {
@@ -1744,7 +1744,7 @@ test("components.css retires the floating window controls toolbar CSS (SPEC-2356
   // retired together with the overlay sidebar — the rail is grid-docked.
   assert.doesNotMatch(css, /op-sidebar/);
   assert.doesNotMatch(css, /\.op-layer\b/);
-  assert.match(css, /\.op-rail\s*\{/);
+  assert.match(css, /\.workspace-tools\s*\{/);
 });
 
 test("Windows group omits canvas arrangement commands", () => {
@@ -4753,10 +4753,10 @@ test("SPEC #3206 v2: the notification bell lives in the shared header, not the r
   assert.equal(document.querySelector(".op-rail #op-notifications-button"), null);
   assert.ok(document.querySelector(".project-bar.app-head #app-head-nav"), "the header nav hosts the bell");
   // The rail group order stays intact.
-  const groups = Array.from(document.querySelectorAll(".op-rail > .op-rail__group")).map(
+  const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Navigate", "Surfaces"]);
+  assert.deepEqual(groups, ["Project screens", "Application tools"]);
 });
 
 test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle, Esc closes, badge is wired (FR-009 / FR-014)", () => {
@@ -4839,7 +4839,7 @@ test("SPEC #3206 v2: the --z-* ladder keeps the persistent drawer below the tran
     /\.operator-notice-stack\s*\{[^}]*z-index:\s*var\(--z-notice-stack\)/,
     "the notice stack takes its tier from the token",
   );
-  assert.match(frontendStyle, /\.op-rail\s*\{[^}]*z-index:\s*var\(--z-rail\)/);
+  assert.match(frontendStyle, /\.workspace-tools\s*\{[^}]*z-index:\s*var\(--z-rail\)/);
 });
 
 // SPEC-4777 T-3: the Windows rail must reveal legacy grouped windows.

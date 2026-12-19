@@ -48,6 +48,67 @@ const TICK_SECS: u64 = 30;
 /// this often (or immediately on a forced refresh).
 const CONSUMPTION_CACHE_SECS: i64 = 300;
 
+/// Resolve calendar boundaries in the host zone; an unknown zone is not UTC.
+fn landed_local_day_bounds(
+    now: UtcTimestamp,
+    zone: &jiff::tz::TimeZone,
+) -> Option<(UtcTimestamp, UtcTimestamp)> {
+    if zone.is_unknown() {
+        return None;
+    }
+    let today = jiff::Timestamp::from_second(now.timestamp())
+        .ok()?
+        .to_zoned_datetime(zone.clone());
+    let start = today.start_of_day().ok()?.timestamp().as_second();
+    let end = today
+        .tomorrow()
+        .ok()?
+        .start_of_day()
+        .ok()?
+        .timestamp()
+        .as_second();
+    Some((
+        UtcTimestamp::from_unix_seconds(start)?,
+        UtcTimestamp::from_unix_seconds(end)?,
+    ))
+}
+
+/// A complete observation and its conservatively rounded remaining lifetime.
+fn landed_measurement(
+    observation: &gwt_git::merged_pr_sync::MergedPrObservation,
+    base: &str,
+    now: UtcTimestamp,
+    zone: &jiff::tz::TimeZone,
+) -> Option<(usize, u64)> {
+    let (start, end) = landed_local_day_bounds(now, zone)?;
+    let count = observation.landed_count(base, start, end, now, SignedDuration::seconds(120))?;
+    let age_ns = now
+        .signed_duration_since(observation.observed_at)
+        .whole_nanoseconds();
+    let elapsed_ms = (age_ns + 999_999) / 1_000_000;
+    let freshness_ms = u64::try_from(120_000_i128.checked_sub(elapsed_ms)?).ok()?;
+    let day_ms =
+        u64::try_from(end.signed_duration_since(now).whole_nanoseconds() / 1_000_000).ok()?;
+    let remaining_ms = freshness_ms.min(day_ms);
+    (remaining_ms > 0).then_some((count, remaining_ms))
+}
+
+pub(crate) fn landed_metric_for_project(root: &std::path::Path) -> Option<(usize, u64)> {
+    let observation = gwt_git::merged_pr_sync::read_merged_pr_observation(root)?;
+    let base = gwt::issue_monitor::issue_monitor_implementation_base_branch(root).ok()?;
+    let zone = landed_host_timezone()?;
+    landed_measurement(&observation, &base, UtcTimestamp::now(), &zone)
+}
+
+fn landed_host_timezone() -> Option<jiff::tz::TimeZone> {
+    let value = match gwt_core::env::var("TZ") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return None,
+    };
+    jiff::tz::TimeZone::try_system_with_tz_env(value.as_deref().map(str::as_bytes)).ok()
+}
+
 /// Called when the account rows meaningfully change, alongside the client broadcast.
 ///
 /// Issue #3616: the quota classifier lives in `AppRuntime`, which only the tao
@@ -991,6 +1052,89 @@ mod performance_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landed_local_day_respects_dst_and_unknown_timezone() {
+        let at = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let bounds = landed_local_day_bounds(at, &zone).unwrap();
+        assert_eq!(bounds.0.to_rfc3339_seconds(), "2024-03-10T05:00:00Z");
+        assert_eq!(bounds.1.to_rfc3339_seconds(), "2024-03-11T04:00:00Z");
+        assert_eq!(
+            landed_local_day_bounds(at, &jiff::tz::TimeZone::unknown()),
+            None
+        );
+    }
+
+    #[test]
+    fn landed_count_requires_fresh_complete_observation_and_correct_base() {
+        use gwt_git::merged_pr_sync::{MergedPrObservation, MergedPrRecord};
+        let now = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
+        let timestamp = "2024-03-10T11:30:00Z".to_string();
+        let observation = MergedPrObservation {
+            observed_at: UtcTimestamp::parse_rfc3339("2024-03-10T11:58:01Z").unwrap(),
+            newest_updated_at: Some(timestamp.clone()),
+            oldest_updated_at: Some(timestamp.clone()),
+            exhausted: true,
+            merged: vec![MergedPrRecord {
+                number: 42,
+                head_ref: "work/issue-42".into(),
+                base_ref: Some("develop".into()),
+                merge_sha: None,
+                merged_at: Some(timestamp.clone()),
+                updated_at: timestamp,
+            }],
+        };
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        assert_eq!(
+            landed_measurement(&observation, "develop", now, &zone),
+            Some((1, 1000))
+        );
+        assert_eq!(
+            landed_measurement(&observation, "main", now, &zone),
+            Some((0, 1000))
+        );
+        let stale = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:01Z").unwrap();
+        assert_eq!(
+            landed_measurement(&observation, "develop", stale, &zone),
+            None
+        );
+        let mut incomplete = observation.clone();
+        incomplete.exhausted = false;
+        assert_eq!(landed_measurement(&incomplete, "develop", now, &zone), None);
+        assert_eq!(
+            landed_measurement(&observation, "develop", now, &jiff::tz::TimeZone::unknown()),
+            None
+        );
+    }
+
+    #[test]
+    fn landed_host_timezone_respects_scoped_override() {
+        let _tz = gwt_core::test_support::ScopedEnvOverride::set("TZ", "EST5EDT,M3.2.0,M11.1.0");
+        let zone = landed_host_timezone().unwrap();
+        let at = UtcTimestamp::parse_rfc3339("2024-03-10T12:00:00Z").unwrap();
+        let bounds = landed_local_day_bounds(at, &zone).unwrap();
+        assert_eq!(bounds.0.to_rfc3339_seconds(), "2024-03-10T05:00:00Z");
+        assert_eq!(bounds.1.to_rfc3339_seconds(), "2024-03-11T04:00:00Z");
+    }
+
+    #[test]
+    fn landed_measurement_expires_at_the_next_local_day() {
+        use gwt_git::merged_pr_sync::MergedPrObservation;
+        let now = UtcTimestamp::parse_rfc3339("2024-03-11T03:59:59Z").unwrap();
+        let observation = MergedPrObservation {
+            observed_at: now,
+            newest_updated_at: None,
+            oldest_updated_at: None,
+            exhausted: true,
+            merged: vec![],
+        };
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        assert_eq!(
+            landed_measurement(&observation, "develop", now, &zone),
+            Some((0, 1000))
+        );
+    }
 
     #[test]
     fn collect_sessions_freezes_reads_before_one_observation_clock() {

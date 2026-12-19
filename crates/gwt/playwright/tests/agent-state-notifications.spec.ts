@@ -77,6 +77,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   await page.goto(APP_URL);
   await expect(page.locator("#op-notifications-button")).toBeVisible();
   await expect(page.locator("#close-project-button")).toBeVisible();
+  await expect(page).toHaveTitle(/Notification project/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 });
 
@@ -213,7 +214,28 @@ test("Issue #5016 AC-HS3: identical Issues notices aggregate into one counted ro
   await expect(rows.first().locator(".notification-center__count")).toHaveText("×3");
   await expect(rows.nth(1)).toContainText("#4500");
   await expect(rows.nth(1).locator(".notification-center__count")).toHaveCount(0);
+  const history = rows.first().locator(".notification-center__occurrences");
+  await history.locator("summary").click();
+  await expect(history.locator("li")).toHaveCount(3);
+  await expect(history.locator("li").first()).toContainText(steering.message);
+  await expect(history.locator("time").first()).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("aggregated-history.png"), fullPage: true });
+});
+
+test("Issue #8700 repeated launch events count once in the bell and keep one row with all occurrences", async ({ page }) => {
+  await page.evaluate(() => {
+    const detail = { kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 5016 };
+    for (let i = 0; i < 4; i++) window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail }));
+  });
+  const bell = page.locator("#op-notifications-button");
+  await expect(bell.locator(".app-head__count")).toHaveText("1");
+  await bell.click();
+  const row = page.locator("#notification-center .notification-center__item");
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".notification-center__count")).toHaveText("×4");
+  await expect(row.locator(".notification-center__category")).toHaveText("Info");
+  await row.locator("summary").press("Enter");
+  await expect(row.locator("li")).toHaveCount(4);
 });
 
 test("Issue #7732 AC-1: notices carry one of three categories, counted per category, and repeats stay one row", async ({ page }, testInfo) => {

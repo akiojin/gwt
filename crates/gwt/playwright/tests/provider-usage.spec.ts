@@ -33,6 +33,40 @@ test.describe("Execution environments", () => {
   }
   const surface = (page: any) => page.locator(".exec-env");
 
+  test("Issue #8713 shares six tool sections across the ledger, settings and environment screens", async ({ page }, info) => {
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await page.locator('[data-destination="environments"]').click();
+    const nav = page.getByRole("navigation", { name: "Tool sections" });
+    const current = async (label: string) => {
+      await expect(nav).toHaveCount(1);
+      await expect(nav.locator("button")).toHaveText(["Agents", "Tools", "Accounts", "Execution environments", "Distribution", "Hooks"]);
+      await expect(nav.locator('[aria-current="page"]')).toHaveText(label);
+    };
+    await current("Execution environments");
+    await expect(nav.getByText("Distribution")).toBeDisabled();
+    await nav.getByText("Accounts").click();
+    await current("Accounts");
+    await nav.getByText("Agents").click();
+    await current("Agents");
+    await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
+    await nav.getByText("Tools", { exact: true }).click();
+    await current("Tools");
+    await expect(page.locator('[data-settings-tab="supported-agents"]')).toHaveAttribute("aria-selected", "true");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nav.getByText("Hooks").click();
+    await current("Hooks");
+    await expect(page.locator('[data-settings-tab="hooks"]')).toHaveAttribute("aria-selected", "true");
+    await expect(nav.getByText("Hooks")).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("tool-sections-390.png") });
+    await nav.getByText("Execution environments").click();
+    await current("Execution environments");
+    await page.locator('#op-rail [data-surface="agents"]').click();
+    await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
+    await expect(nav).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("the top bar opens the screen and every environment's state is visible (AC-1)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page);
