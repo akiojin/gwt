@@ -1528,8 +1528,7 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 なしで読み直してください。ストアの読取不能はエラー、未初期化は `absent` です。
 原文・Task 詳細・操作履歴は `source` / `task` / `receipt` selector に対応する
 `id` / `operation_id` を指定して 1 件ずつ取得します。対象 project の登録済み PM
-だけが使用でき、Issue・Monitor・CI・承認の権限は付与しません。この参照 API に
-自動受付や Tasks UI は接続されていません。
+だけが使用でき、Issue・Monitor・CI・承認の権限は付与しません。
 
 生成される PM skill は、起動時・新しい人間の入力時・各 resident cycle に保存済みの
 依頼を照合します。概要の revision に両 ID 一覧を固定し、必要な詳細を読み、現在の
@@ -1537,8 +1536,7 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 `pm.request_tasks.apply` へ送ります。未初期化・読取不能・途中までの取得は degraded
 として保持し、依頼が残っていない根拠にはしません。一時復旧や Monitor の空キューで
 元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
-受付です。自動受付・他のユーザー操作・Tasks UI は別の作業として
-残ります。追跡自体は Issue の起動や配信ゲートの変更を行いません。
+受付です。すべての依頼の自動受付、Issue の起動、配信ゲートの変更は行いません。
 
 登録済み PM は `search` に `scopes: ["memory"]` と依頼の目的に関する検索語を指定して、
 過去の依頼を探せます。`stale_scopes` に `memory` が含まれる場合は更新後に再検索します。
@@ -1591,8 +1589,21 @@ Reopen・Cancel・Complete は、選択 Task の projection から得た `task_k
 actor になるため、旧 operation の再実行は競合になります。現在の Task と receipt 内の
 過去状態は、それぞれの revision を保持します。欠測・読取不能は診断と回復用の参照を
 返します。receipt の参照は記録済みの結果の観測であり、新たな永続書込の成功確認では
-ありません。Tasks の詳細画面では取消と完了 Task の再開を利用できます。
-Task の編集と完了 checkbox 操作は引き続き未提供です。
+ありません。
+
+Home で **Tasks** を開き、**Project** で対象を選びます。各 Task のチェックボックスは
+完了状態の表示専用です。常設方針は **Standing instructions** にチェックボックスなしで
+表示され、Task を完了しても引き続き有効です。
+
+変更する際は **View task details** を押し、**Reason** に理由を入力します。
+
+- 編集用のデータがすべて揃っている場合は、タイトル・目的・完了条件を修正し、
+  **Save correction** で保存できます。
+- 完了にするには **Evidence** に根拠を入力し、**Mark complete** を押します。
+  PM の再評価が必要な場合は、再評価が済んでから **Reload details** で詳細を読み直します。
+- **Reopen task** で完了した Task を再開すると、PM の再評価待ちに戻ります。
+  PM は現在の完了条件を確認し、次の行動を記録します。以前の根拠だけで再び完了にはしません。
+- **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
 選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
 `selector:{kind:"native_turns"}` を読みます。現在の `provider`・`conversation_id` と、
