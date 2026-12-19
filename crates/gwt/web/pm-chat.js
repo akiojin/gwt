@@ -151,8 +151,14 @@ export function createPmWindowModel() {
         request.needsSnapshot = false;
         if (version?.epoch === event.version.epoch && version.revision === event.version.revision) return state;
         const taskOverview = event.current?.request_tasks;
-        const taskError = taskOverview?.state === 'error' ? themeError(taskOverview.message)
-          : (!taskOverview ? event.error || 'Themes are unavailable. Reload this page to try again.' : null);
+        // A newer reports envelope can carry an older TaskStore snapshot.
+        let taskError = null;
+        if (!taskOverview) taskError = event.error || 'Themes are unavailable. Reload this page to try again.';
+        else if (taskOverview.state === 'error') taskError = themeError(taskOverview.message);
+        else if (taskOverview.state === 'ready' && (!Number.isSafeInteger(taskOverview.revision)
+          || taskOverview.revision < (previous.requestTasks?.revision ?? 0))) {
+          taskError = 'The theme list is older than expected or has an invalid revision. Reload themes to try again.';
+        }
         // A Current-card failure fences only that card; saved reports still apply (#6950).
         const currentFailed = Boolean(event.error || event.current_error);
         next = { ...next, reportsVersion: event.version, error: event.error || event.current_error || null, loaded: true,
