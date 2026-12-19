@@ -8549,7 +8549,7 @@ fn resume_deferred_restart_reviews(
 /// is still current both in memory and on disk. Proposed effects are restored
 /// after the normal daemon rebase because the disk snapshot intentionally owns
 /// the previously committed journal, not additions created by this scan clone.
-fn commit_issue_monitor_scan_if_current(
+pub(crate) fn commit_issue_monitor_scan_if_current(
     project_root: &Path,
     prefs_path: &Path,
     monitor: &mut crate::IssueMonitorState,
@@ -8638,6 +8638,8 @@ fn commit_issue_monitor_scan_observed(
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + issue_monitor_prefs_timeout(),
     );
+    let history = scanned.schedule_history_publication();
+    let mut history_guard = None;
     let transaction = try_mutate_daemon_prefs_with_wait_subjects(
         Some(project_root),
         prefs_path,
@@ -8718,10 +8720,6 @@ fn commit_issue_monitor_scan_observed(
                     return Ok(false);
                 }
             }
-            if !scanned.schedule_history_current() {
-                issue_monitor_working_set_wake(project_root).notify_one();
-                return Ok(false);
-            }
             for effect in proposed_effects.iter().cloned() {
                 if !scanned
                     .pending_effects()
@@ -8746,10 +8744,21 @@ fn commit_issue_monitor_scan_observed(
             scanned.expire_stale_unbound_launches(
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
             );
-            *disk = scanned.prefs();
+            let proposal = scanned.prefs();
+            // The prefs writer persists *after* this closure returns. Keep the
+            // same guard that checked the revision until that write finishes.
+            if let Some(publication) = &history {
+                let Some(guard) = publication.try_guard() else {
+                    issue_monitor_working_set_wake(project_root).notify_one();
+                    return Ok(false);
+                };
+                history_guard = Some(guard);
+            }
+            *disk = proposal;
             Ok(true)
         },
     );
+    drop(history_guard);
     match transaction {
         Ok((committed, true)) => {
             scanned.clear_registered_profile_error_if_valid(&committed);

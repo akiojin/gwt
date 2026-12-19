@@ -7670,6 +7670,7 @@ pub fn issue_monitor_launch_plan(issue: &IssueMonitorIssue) -> IssueMonitorLaunc
 
 #[cfg(test)]
 thread_local! {
+    static BEFORE_PREFS_SAVE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static PREFS_IO_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -8203,6 +8204,10 @@ fn save_issue_monitor_prefs_unlocked(
     registry: &mut crate::agent_registry::RegistryWrite,
     mutation: bool,
 ) -> io::Result<IssueMonitorPrefs> {
+    #[cfg(test)]
+    if let Some(observe) = BEFORE_PREFS_SAVE.take() {
+        observe();
+    }
     if let Some(saved) = registry.commit(path, prefs, mutation)? {
         return Ok(saved);
     }
