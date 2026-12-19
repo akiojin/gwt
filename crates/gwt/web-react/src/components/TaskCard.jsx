@@ -22,20 +22,20 @@ export function TaskCard({
 }) {
   const needsDecision = Boolean(task.review_required) || task.status === "waiting";
   const assignee = task.assignee || "Unassigned";
+  const label = TASK_STATUS_LABELS[task.status];
+  const chip = needsDecision ? "Needs your decision" : label;
   const stage = task.wait_reason
     ? `Waiting — ${task.wait_reason}`
-    : task.next_action || TASK_STATUS_LABELS[task.status] || "In progress";
+    : task.next_action || label;
   const criteria = task.criteria_preview;
   const child = task.child_progress;
   return (
     <article className="task-card" data-task-key={task.key}>
       <div className="task-card__head">
         <h3>{task.title}</h3>
-        <span className={needsDecision ? "task-card__chip task-card__chip--attention" : "task-card__chip"}>
-          {needsDecision ? "Needs your decision" : TASK_STATUS_LABELS[task.status] || task.status}
-        </span>
+        {chip ? <span className={needsDecision ? "task-card__chip task-card__chip--attention" : "task-card__chip"}>{chip}</span> : null}
       </div>
-      <p className="task-card__line">{`${assignee} · ${stage}`}</p>
+      <p className="task-card__line">{[assignee, stage].filter(Boolean).join(" · ")}</p>
       {task.review_required && task.status !== "waiting" ? (
         <p className="task-card__review">PM reassessment required</p>
       ) : null}

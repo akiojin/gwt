@@ -132,11 +132,10 @@ body {
      and never overlays surface windows. Issue 4777 T-1 widens it to 64px so
      each surface entry carries a visible label under its icon. */
   grid-template-columns: 64px 1fr;
-  grid-template-rows: 44px 1fr 28px auto;
+  grid-template-rows: 44px 1fr auto;
   grid-template-areas:
     "projectbar projectbar"
     "rail surface"
-    "strip strip"
     "appfoot appfoot";
 }
 
@@ -777,12 +776,11 @@ body {
 @media (max-width: 860px) {
   #app {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 44px auto minmax(0, 1fr) 28px auto;
+    grid-template-rows: 44px auto minmax(0, 1fr) auto;
     grid-template-areas:
       "projectbar"
       "rail"
       "surface"
-      "strip"
       "appfoot";
   }
 
@@ -830,7 +828,7 @@ body {
    Every page carries the same header and footer. The header is a brand
    plus one row that never wraps: entries that do not fit scroll sideways,
    so a later slice can add a destination without adding a row. On a phone
-   the brand takes its own row and that row sits below it.
+   the brand and team stay together above the scrolling row.
    ============================================================ */
 
 .app-head {
@@ -874,6 +872,17 @@ body {
   flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-1);
+}
+
+.app-head__team {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.app-head__team [data-destination="pm"] .app-head__label {
+  max-width: min(14ch, 20vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .app-head__item {
@@ -956,6 +965,10 @@ body {
   text-align: center;
 }
 
+[data-destination="pm"] .app-head__count {
+  background: var(--color-state-needs-input);
+}
+
 .app-head__count[data-has-error="true"] {
   background: var(--color-state-blocked);
 }
@@ -1007,9 +1020,13 @@ body {
   padding: var(--space-2);
 }
 
-/* The footer carries the version and the PM name only (design item 155). */
+/* One footer contains the status strip and the version / PM row. */
 .app-foot {
   grid-area: appfoot;
+  min-width: 0;
+}
+
+.app-foot__info {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1045,7 +1062,9 @@ body {
   }
 
   .app-head__row {
+    order: 1;
     flex: 1 0 100%;
+    min-height: 48px; /* Match the project theme switch. */
   }
 
   .app-head__brand {
@@ -1062,7 +1081,8 @@ body {
     justify-content: center;
   }
 
-  .app-foot {
+  .app-foot__info {
+    min-height: 45px; /* 44px touch target plus the divider. */
     padding: 0 var(--space-2);
   }
 }
@@ -1070,7 +1090,7 @@ body {
 /* Issue #6476: keep every top-bar action reachable on phone-sized screens. */
 @media (max-width: 600px) {
   #app {
-    grid-template-rows: auto auto minmax(0, 1fr) 28px auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
   }
 
   .project-bar .project-actions {
@@ -1151,7 +1171,7 @@ body {
    ============================================================ */
 
 .op-status-strip {
-  grid-area: strip;
+  height: 28px;
   background: var(--color-status-strip-bg);
   color: var(--color-status-strip-fg);
   display: flex;
@@ -1194,6 +1214,18 @@ body {
 @media (max-width: 1100px) {
   .op-status-strip__cell--secondary {
     display: none;
+  }
+}
+
+/* Keep the status labels legible when even the primary cells cannot fit. */
+@media (max-width: 899px) {
+  .app-foot .op-status-strip {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .app-foot .op-status-strip__cell {
+    flex-shrink: 0;
   }
 }
 
@@ -5420,8 +5452,8 @@ button.workspace-board-ref:focus-visible {
 
 /* Keep persistence diagnostics in the shell layout, above every workspace surface. */
 #app:has(> .react-island > .workspace-state-notice) {
-  grid-template-rows: 44px auto 1fr 28px auto;
-  grid-template-areas: "projectbar projectbar" "notice notice" "rail surface" "strip strip" "appfoot appfoot";
+  grid-template-rows: 44px auto 1fr auto;
+  grid-template-areas: "projectbar projectbar" "notice notice" "rail surface" "appfoot appfoot";
 }
 .react-island { display: contents; }
 .react-island[hidden] { display: none; }
@@ -5451,13 +5483,13 @@ button.workspace-board-ref:focus-visible {
 .workspace-state-notice button:focus-visible { outline: 2px solid var(--color-focus-ring); }
 @media (max-width: 860px) {
   #app:has(> .react-island > .workspace-state-notice) {
-    grid-template-rows: 44px auto auto minmax(0, 1fr) 28px auto;
-    grid-template-areas: "projectbar" "notice" "rail" "surface" "strip" "appfoot";
+    grid-template-rows: 44px auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "projectbar" "notice" "rail" "surface" "appfoot";
   }
 }
 @media (max-width: 600px) {
   #app:has(> .react-island > .workspace-state-notice) {
-    grid-template-rows: auto auto auto minmax(0, 1fr) 28px auto;
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   }
   .workspace-state-notice span {
     max-height: 25vh;
@@ -5598,7 +5630,7 @@ button.workspace-board-ref:focus-visible {
 .task-progress[hidden] { display: none; }
 .home-tasks { max-width: 72rem; width: 100%; margin-inline: auto; }
 .home-tasks > * { flex-shrink: 0; }
-.home-tasks > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.home-tasks > header { display: flex; align-items: center; gap: var(--space-3); }
 .home-tasks > header h1 { margin: 0; font-size: var(--type-xl); }
 .home-tasks > button, .home-tasks__detail > button { align-self: flex-start; }
 .home-tasks > p:empty { display: none; }

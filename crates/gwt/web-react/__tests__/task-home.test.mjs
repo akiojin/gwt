@@ -36,6 +36,7 @@ const readyState = {
 test("home leads with the decisions waiting and a plain-language summary", () => {
   const { container, root } = mount(readyState);
   const text = container.textContent;
+  assert.ok(container.querySelector(".task-home__hero").hasAttribute("data-decision-waiting"));
   assert.match(text, /2 decisions need your attention/);
   assert.match(text, /Create theme/);
   assert.match(text, /Themes in progress/);
@@ -78,6 +79,7 @@ test("unknown state is never rendered as zero decisions", () => {
 
 test("no decisions waiting is stated plainly when the count is known zero", () => {
   const { container, root } = mount({ ...readyState, decisionsWaiting: 0 });
+  assert.equal(container.querySelector(".task-home__hero").hasAttribute("data-decision-waiting"), false);
   assert.match(container.textContent, /No decisions waiting/);
   root.unmount();
 });
@@ -117,5 +119,30 @@ test("store updates re-render the home summary on the next frame", async () => {
   // existing WorkspaceStateNotice: wait for the scheduled frame to flush.
   await new Promise(resolve => setTimeout(resolve, 250));
   assert.match(container.textContent, /1 decision needs your attention/);
+  root.unmount();
+});
+
+test("a new task state never becomes a raw chip or an invented stage", () => {
+  const { container, root } = mount({ ...readyState, overview: { ...readyState.overview,
+    tasks: [{ key: "internal_task_key", title: "Compare results", status: "awaiting_private_check", assignee: "Maya" }] } });
+  const card = container.querySelector(".task-home__card");
+  assert.match(card.textContent, /Compare results/);
+  assert.match(card.textContent, /Maya/);
+  assert.doesNotMatch(card.textContent, /awaiting_private_check|In progress|Unknown/);
+  root.unmount();
+});
+
+test("Home Tasks keeps the selection key private and omits unrecognized status codes", async () => {
+  const { HomeTasks } = await import("../src/surfaces/HomeTasks.jsx");
+  const { document } = parseHTML("<html><body></body></html>");
+  const key = "0123456789abcdef";
+  const store = createUiStateStore({ projectKey: key, window: { loaded: true, requestTasks: {
+    state: "ready", total: 1, tasks: [{ key: "a", title: "Check release", status: "pending_external_check" }],
+  } } });
+  const root = createRoot(document.body);
+  flushSync(() => root.render(createElement(HomeTasks, { store, projects: [{ project_key: key, title: key }], actions: {} })));
+  assert.equal(document.querySelector("option").value, key);
+  assert.match(document.body.textContent, /Untitled project.*Check release/);
+  assert.doesNotMatch(document.body.textContent, /0123456789abcdef|pending_external_check/);
   root.unmount();
 });

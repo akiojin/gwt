@@ -2920,6 +2920,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         last_failure_message: None,
         transient_retry_streak: 0,
         delivering_since: None,
+        deliver_fix_loops: 0,
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,

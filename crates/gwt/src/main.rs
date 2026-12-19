@@ -2331,6 +2331,7 @@ fn browser_project_input_allowed(
 )]
 #[derive(Debug, Clone)]
 enum UserEvent {
+    DisableMobile(tokio::sync::mpsc::Sender<()>),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
@@ -5555,7 +5556,7 @@ mod tests {
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
             pending_startup_auto_resume_sessions: Vec::new(),
-            startup_auto_resume_admission_in_flight: false,
+            startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
             startup_restore_drain_phase: None,
             update_resume_tab_ids: std::collections::HashSet::new(),
@@ -11881,6 +11882,9 @@ fn main() -> std::io::Result<()> {
                     }
 
                 }
+            }
+            Event::UserEvent(UserEvent::DisableMobile(reply)) => {
+                embedded_server::disable_mobile(&mut app.mobile_host, reply);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {

@@ -98,12 +98,16 @@ export function TaskProgress({
             Agent windows the PM reports as active right now. These live facts are separate from the themes above and are not merged into them.
           </p>
           <ul>
-            {activeWindows.map((item, index) => (
-              <li key={`${item.issueNumber ?? "unassigned"}-${index}`}>
-                {`${item.issueNumber ? `#${item.issueNumber}` : "Unassigned issue"} ${item.title || "Unknown title"} — Last activity `}
-                <time datetime={item.lastActivityAt || undefined}>{relativeTimeLabel(item.lastActivityAt) || "Unknown"}</time>
-              </li>
-            ))}
+            {activeWindows.map((item, index) => {
+              const activity = relativeTimeLabel(item.lastActivityAt);
+              const label = [item.issueNumber ? `#${item.issueNumber}` : "", item.title].filter(Boolean).join(" ");
+              return (
+                <li key={`${item.issueNumber ?? "unassigned"}-${index}`}>
+                  {label || "Agent window"}
+                  {activity ? <> — Last activity <time dateTime={item.lastActivityAt}>{activity}</time></> : null}
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}

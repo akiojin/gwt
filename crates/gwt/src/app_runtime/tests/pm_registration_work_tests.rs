@@ -1,5 +1,17 @@
 use super::*;
 
+#[test]
+fn pm_ensure_skips_cross_store_scan_without_live_windows() {
+    use super::super::pm::test_gate::PM_STORE_SCANS;
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = split_store_repo(temp.path());
+    let runtime = sample_runtime(temp.path(), vec![], None);
+    let before = PM_STORE_SCANS.get();
+    assert_eq!(runtime.live_pm_window_id_in_another_store(&repo.main), None);
+    assert_eq!(PM_STORE_SCANS.get(), before);
+}
+
 fn pm_restore_owner_fixture(
     runtime: &mut AppRuntime,
 ) -> (

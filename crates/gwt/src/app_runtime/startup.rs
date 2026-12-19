@@ -1299,6 +1299,7 @@ impl AppRuntime {
         self.pending_startup_auto_resume_sessions
             .iter()
             .map(|pending| pending.session.id.clone())
+            .chain(self.startup_admission_session_ids.iter().cloned())
             .chain(self.restore_launch_windows.values().flatten().cloned())
             .collect()
     }
@@ -1600,7 +1601,7 @@ impl AppRuntime {
             }
         }
 
-        if self.startup_auto_resume_admission_in_flight {
+        if !self.startup_admission_session_ids.is_empty() {
             // A newly accepted view can supersede the worker's policy facts.
             // Retain one notification until its deferred Sessions are requeued.
             self.startup_auto_resume_ready_pending = true;
@@ -1611,6 +1612,10 @@ impl AppRuntime {
             events.extend(self.startup_auto_resume_admitted_events(Vec::new()));
             return events;
         }
+        // Keep the same protection while the worker owns the queue. Otherwise
+        // a concurrent scan can settle these sessions before admission (#8121).
+        self.startup_admission_session_ids =
+            pending.iter().map(|item| item.session.id.clone()).collect();
         // Issue #5379: Project admission reads the policy, the Work items and
         // the Session lineage from disk for every queued Session, and a
         // policy-deferred Session is re-evaluated on every surface-ready round
@@ -1627,7 +1632,6 @@ impl AppRuntime {
         let candidates = std::sync::Arc::new(std::sync::Mutex::new(Some(candidates)));
         let worker_candidates = std::sync::Arc::clone(&candidates);
         let proxy = self.proxy.clone();
-        self.startup_auto_resume_admission_in_flight = true;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let Some(candidates) = worker_candidates
                 .lock()
@@ -1665,7 +1669,7 @@ impl AppRuntime {
         &mut self,
         prepared: StartupAutoResumeAdmissionPrepared,
     ) -> Vec<OutboundEvent> {
-        self.startup_auto_resume_admission_in_flight = false;
+        self.startup_admission_session_ids.clear();
         let ready_pending = std::mem::take(&mut self.startup_auto_resume_ready_pending);
         if self.agent_maintenance.busy {
             // Maintenance started while the worker ran; the deferred
