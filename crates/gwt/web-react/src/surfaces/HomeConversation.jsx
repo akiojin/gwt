@@ -290,6 +290,7 @@ export function HomeConversation({ store, actions }) {
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation}>
       <header className="gwt-home__head">
+        {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.decisionsOnly ? "Decisions" : view.pm.name}</h1>
@@ -308,7 +309,6 @@ export function HomeConversation({ store, actions }) {
           </p>
         </div>
         {!view.decisionsOnly ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Tasks</button> : null}
-        {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
       </header>
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
