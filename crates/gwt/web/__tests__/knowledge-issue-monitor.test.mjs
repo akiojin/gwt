@@ -323,7 +323,7 @@ test("monitor state renderer is exhaustive and never aliases an unknown state to
     ["blocked_by_claim", ["Blocked by claim", "needs-input"]],
     ["blocked_by_dependency", ["Blocked by dependency", "needs-input"]],
     ["skipped", ["Skipped", "idle"]],
-    ["needs_human", ["Needs human", "needs-input"]],
+    ["needs_human", ["Needs your attention", "needs-input"]],
   ]);
 
   for (const [state, [label, tone]] of expected) {

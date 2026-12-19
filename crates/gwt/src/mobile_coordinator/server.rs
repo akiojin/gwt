@@ -2807,8 +2807,8 @@ mod tests {
     async fn registered_launcher_answers_an_approved_reconnect_and_disables_on_stop() {
         use crate::{
             agent_capability::AgentCapabilityRegistry,
-            mobile_host::{credential::import_host_credential, MobileHostConfig},
-            mobile_transport::{MobileSessionLauncher, ReconnectRegistration},
+            mobile_host::{credential::import_host_credential, MobileHost, MobileHostConfig},
+            mobile_transport::{ConfiguredReconnect, MobileSessionLauncher},
             project_transport::{ClientHub, TransportState},
         };
         use futures_util::SinkExt as _;
@@ -2836,11 +2836,8 @@ mod tests {
         }).to_string()).unwrap();
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
         let home = fixture.home.clone();
-        let restore = || {
-            MobileHostConfig::load(&home, &binding, &project, || Ok(wall))
-                .unwrap()
-                .into_reconnect_host()
-        };
+        let load = || MobileHostConfig::load(&home, &binding, &project, || Ok(wall)).unwrap();
+        let restore = || load().into_reconnect_host();
         let devices = directory.join("devices.json");
         assert!(restore().is_err());
         fs::write(&devices, b"{").unwrap();
@@ -2854,10 +2851,10 @@ mod tests {
             .unwrap();
         assert!(restore().is_err());
         approved.save(&devices).unwrap();
-        let (mut host, credential) = restore().unwrap();
-        assert!(!host.authorization().read().unwrap().is_enabled());
-        host.authorization().write().unwrap().enable();
-        assert!(!host.authorization().read().unwrap().is_enabled());
+        let (other_host, _) = restore().unwrap();
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        other_host.authorization().write().unwrap().enable();
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
         assert!(matches!(restore(), Err(StoreError::Busy)));
         let server = fixture.start_at(wall).await;
         let addr = server.local_addr().unwrap();
@@ -2881,14 +2878,34 @@ mod tests {
             stopping,
             real_wall,
         );
-        let registration = ReconnectRegistration {
-            credential,
+        let registration = |tcp| ConfiguredReconnect {
+            config: load(),
             tls: fixture.client_config(),
-            tcp: TcpStream::connect(addr).await.unwrap(),
+            tcp,
             bind_ip: [127, 0, 0, 1].into(),
             allows_pane: Arc::new(|_| false),
         };
-        let client = launcher.start_reconnects(&mut host, registration).unwrap();
+        let mut host = MobileHost::default();
+        let original = Arc::clone(host.authorization());
+        let connect = || async { registration(TcpStream::connect(addr).await.unwrap()) };
+        // Another PC runtime owns the device store. A failed start cannot
+        // replace the application's authority.
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut host, connect().await),
+            Err(RegistrationClientError::DeviceStore(StoreError::Busy))
+        ));
+        assert!(Arc::ptr_eq(&original, host.authorization()));
+        drop(other_host);
+        let client = launcher
+            .start_configured_reconnects(&mut host, connect().await)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&original, host.authorization()));
+        let active = Arc::clone(host.authorization());
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut host, connect().await),
+            Err(RegistrationClientError::AlreadyRunning)
+        ));
+        assert!(Arc::ptr_eq(&active, host.authorization()));
         assert!(host.begin_registration().is_none());
         bounded(async {
             while !host.authorization().read().unwrap().is_enabled() {

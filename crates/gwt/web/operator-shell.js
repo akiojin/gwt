@@ -235,7 +235,7 @@ export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0
   const view = issueMonitorStatusStripView(status, counts);
   value.textContent = view.value;
   const needsHuman = doc.getElementById("op-strip-needs-human");
-  const needsHumanLabel = view.needsHuman == null ? "" : `Needs human ${view.needsHuman}`;
+  const needsHumanLabel = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
   if (needsHuman) {
     needsHuman.hidden = !needsHumanLabel;
     needsHuman.textContent = needsHumanLabel;
@@ -353,13 +353,15 @@ export function applyRuntimeHealth(doc, snapshot = {}, options = {}) {
 
   const queue = snapshot.queue || {};
   const state = runtimeHealthState(snapshot.state);
-  const stateLabel = runtimeHealthStateLabel(state);
+  const readings = [runtimeHealthStateLabel(state, true)];
   const cpuLabel = formatRuntimeAggregateCpu(snapshot.cpu_percent);
-  const memoryLabel = formatRuntimeMemory(snapshot.memory_bytes);
+  const memoryLabel = formatRuntimeMemory(snapshot.memory_bytes, true);
+  if (cpuLabel !== "--") readings.push(`CPU ${cpuLabel}`);
+  if (memoryLabel !== "--") readings.push(`Memory ${memoryLabel}`);
   cell.dataset.state = state;
   cell.hidden = false;
-  value.textContent = `${stateLabel} ${cpuLabel} ${memoryLabel}`;
-  const accessibleLabel = `Runtime performance ${stateLabel} ${cpuLabel} ${memoryLabel}. ${RUNTIME_HEALTH_CPU_UNITS}`;
+  value.textContent = readings.join(" · ");
+  const accessibleLabel = `Runtime performance ${value.textContent}. ${RUNTIME_HEALTH_CPU_UNITS}`;
   cell.setAttribute("aria-label", accessibleLabel);
   value.setAttribute("aria-label", accessibleLabel);
   cell.setAttribute("title", runtimeHealthTitle(snapshot, queue));
@@ -372,16 +374,16 @@ function runtimeHealthState(state) {
   return ["warming", "ok", "warn", "hot"].includes(state) ? state : "ok";
 }
 
-function runtimeHealthStateLabel(state) {
+function runtimeHealthStateLabel(state, expanded = false) {
   switch (runtimeHealthState(state)) {
     case "hot":
       return "High";
     case "warn":
       return "Elevated";
     case "warming":
-      return "Warming";
+      return expanded ? "Warming up" : "Warming";
     default:
-      return "OK";
+      return expanded ? "Normal" : "OK";
   }
 }
 
@@ -395,12 +397,12 @@ function formatRuntimeAggregateCpu(cpu) {
   return formatRuntimeCpu(Math.min(100, Math.max(0, cpu)));
 }
 
-function formatRuntimeMemory(bytes) {
+function formatRuntimeMemory(bytes, expanded = false) {
   const value = Number(bytes) || 0;
   if (value <= 0) return "--";
   const mib = value / (1024 * 1024);
-  if (mib < 1024) return `${Math.round(mib)}M`;
-  return `${(mib / 1024).toFixed(1)}G`;
+  if (mib < 1024) return `${Math.round(mib)}${expanded ? " MiB" : "M"}`;
+  return `${(mib / 1024).toFixed(1)}${expanded ? " GiB" : "G"}`;
 }
 
 function signedDelta(value) {

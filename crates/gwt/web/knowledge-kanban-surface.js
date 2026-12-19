@@ -187,7 +187,7 @@ const MONITOR_STATE_VIEWS = Object.freeze({
   blocked_by_claim: Object.freeze({ label: "Blocked by claim", tone: "needs-input" }),
   blocked_by_dependency: Object.freeze({ label: "Blocked by dependency", tone: "needs-input" }),
   skipped: Object.freeze({ label: "Skipped", tone: "idle" }),
-  needs_human: Object.freeze({ label: "Needs human", tone: "needs-input" }),
+  needs_human: Object.freeze({ label: "Needs your attention", tone: "needs-input" }),
 });
 
 export function monitorStateView(value) {

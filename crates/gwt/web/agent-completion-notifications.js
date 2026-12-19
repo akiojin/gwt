@@ -70,7 +70,7 @@ function appendStatusDetail(body, detail) {
 export function notificationForTransition(input) {
   if (input?.source === "monitor") {
     if (input.state !== "needs_human" || !Number.isSafeInteger(input.issueNumber) || input.issueNumber <= 0) return null;
-    return { kind: "needs_human", title: "Needs human", body: `Issue #${input.issueNumber} needs human attention.` };
+    return { kind: "needs_human", title: "Needs your attention", body: `Issue #${input.issueNumber} needs human attention.` };
   }
   if (input?.source !== "runtime") return null;
   const agentName = windowLabel(input.windowData);

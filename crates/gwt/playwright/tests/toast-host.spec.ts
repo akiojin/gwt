@@ -396,7 +396,7 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   await expect(badge).toHaveAttribute("data-has-error", "true");
   await bell.click();
   await expect(rows).toHaveCount(5);
-  await expect(rows.first()).toContainText("Needs human #5016");
+  await expect(rows.first()).toContainText("Needs your attention #5016");
   await expect(rows.first()).toHaveAttribute("data-level", "error");
   await expect(rows.filter({ hasText: "Repeated notice" })).toHaveCount(1);
   await expect(rows.filter({ hasText: "Repeated notice" }).locator(".notification-center__count")).toHaveText("×2");

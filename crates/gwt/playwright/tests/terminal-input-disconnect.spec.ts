@@ -125,7 +125,10 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   const terminalStatus = page.locator(".works-surface:not(.works-surface--preview) .works-full-meta");
   await page.clock.runFor(1600);
   await expect(terminalStatus).toContainText("Input unavailable");
-  await expect(page.locator(".connection-overlay")).toBeVisible();
+  const overlay = page.locator(".react-island .connection-overlay");
+  await expect(overlay).toBeVisible();
+  await expect(overlay).toHaveRole("alert");
+  await expect(overlay).toContainText("Reconnecting...");
   await page.evaluate(() => window.__disconnectFixture.reconnect());
   await page.clock.runFor(100);
   await expect(page.locator(".connection-overlay")).toHaveCount(0);

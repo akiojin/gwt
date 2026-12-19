@@ -1062,7 +1062,7 @@ test.describe("Issue Bridge load recovery", () => {
     );
     await expect(
       issueSurface.locator('[data-issue-number="3096"] .knowledge-row-badge'),
-    ).toHaveText("Needs human");
+    ).toHaveText("Needs your attention");
     await expect(
       issueSurface.locator('[data-issue-number="3097"] .knowledge-row-badge'),
     ).toHaveText("Needs triage");
