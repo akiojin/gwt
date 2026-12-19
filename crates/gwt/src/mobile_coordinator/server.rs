@@ -2805,6 +2805,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn registered_launcher_answers_an_approved_reconnect_and_disables_on_stop() {
+        exercise_registered_revocation(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_host_disables_on_unsafe_device_store_without_undoing_revocation() {
+        exercise_registered_revocation(true).await;
+    }
+
+    async fn exercise_registered_revocation(break_lock: bool) {
         use crate::{
             agent_capability::AgentCapabilityRegistry,
             mobile_host::{credential::import_host_credential, MobileHost, MobileHostConfig},
@@ -2941,13 +2950,35 @@ mod tests {
                 str0m::change::SdpAnswer::from_sdp_string(answer["sdp"].as_str().unwrap()).unwrap(),
             )
             .unwrap();
+        assert!(host.revoke_device(Uuid::new_v4()).is_err());
+        assert!(active.read().unwrap().is_enabled());
+        if break_lock {
+            let lock = directory.join("registry.lock");
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(
+                host.revoke_device(device_id),
+                Err(crate::mobile_connection::DeviceUpdateError::Storage(_))
+            ));
+            assert!(!active.read().unwrap().is_enabled());
+            assert!(active.read().unwrap().devices()[0].is_revoked());
+            let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            assert!(!saved.devices()[0].is_revoked());
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        host.revoke_device(device_id).unwrap();
+        assert!(active.read().unwrap().devices()[0].is_revoked());
+        assert_eq!(active.read().unwrap().is_enabled(), !break_lock);
+        let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+        assert!(saved.devices()[0].is_revoked());
+
         stop.send(true).unwrap();
         bounded(client).await.unwrap().unwrap();
         assert!(!host.authorization().read().unwrap().is_enabled());
         assert!(host.begin_registration().is_some());
         assert!(matches!(restore(), Err(StoreError::Busy)));
         drop(host);
-        assert!(restore().is_ok());
+        let (restored, _) = restore().unwrap();
+        assert!(restored.authorization().read().unwrap().devices()[0].is_revoked());
         wait_until_closed(&sessions).await;
         shutdown.send(()).unwrap();
         bounded(task).await.unwrap().unwrap();

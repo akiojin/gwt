@@ -140,7 +140,7 @@ impl MobileHostConfig {
         let host = MobileHost {
             registration: Default::default(),
             authorization: std::sync::Arc::new(std::sync::RwLock::new(authority)),
-            _device_store: Some(guard),
+            device_store: Some(guard),
         };
         Ok((host, self.credential))
     }
