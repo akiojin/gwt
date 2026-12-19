@@ -69,7 +69,7 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
     }, items);
     const auth = surface.locator('[data-queue-column="backlog"] .knowledge-row[data-issue-number="422401"]');
     await expect(auth).toBeVisible();
-    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs human");
+    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs your attention");
     await expect(auth.locator('[data-key="reason"]')).toHaveText(authReason);
     const quota = surface.locator('[data-queue-column="queued"] .knowledge-row[data-issue-number="422402"]');
     await expect(quota).toBeVisible();

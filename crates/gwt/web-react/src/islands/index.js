@@ -3,9 +3,10 @@
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-export { createIslandContainer, createDetachedIslandContainer } from "../hosts/island-container.js";
+export { createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
 import { TaskHome } from "../surfaces/TaskHome.jsx";
+import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
 import { TaskDecisions } from "../surfaces/TaskDecisions.jsx";
 import { TaskProgress } from "../surfaces/TaskProgress.jsx";
@@ -22,6 +23,7 @@ import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 const islands = Object.freeze({
   "workspace-state-notice": WorkspaceStateNotice,
   "task-home": TaskHome,
+  "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
   "task-decisions": TaskDecisions,
   "task-progress": TaskProgress,

@@ -169,7 +169,7 @@ test("launch requested repeats share one Issue row until dismissed or cleared", 
   receive({ ...launch, level: "error" });
   receive({ ...launch, notification_transition: "needs_human" });
   assert.equal(center.count(), 4, "errors and typed transitions remain independent events");
-  assert.match(document.body.textContent, /Needs human #3852/);
+  assert.match(document.body.textContent, /Needs your attention #3852/);
   const launchRow = document.querySelector('[data-error-key="issue-monitor:launch-requested:3852"]');
   assert.ok(launchRow);
   assert.match(launchRow.textContent, /Issues #3852/);
