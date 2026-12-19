@@ -1265,6 +1265,58 @@ fn write_legacy_codex_hooks(path: &Path, fallback_bin: &str) {
     .expect("write legacy hooks");
 }
 
+#[test]
+fn codex_repair_migrates_only_the_legacy_dispatcher_in_a_shared_event() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let hook_bin = stable_hook_bin_guard();
+    let path = dir.path().join(".codex/hooks.json");
+    write_legacy_codex_hooks(&path, r"C:\Program Files\GWT\gwtd.exe");
+    let mut root: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let groups = root["hooks"]["SessionStart"].as_array_mut().unwrap();
+    let legacy = groups[0]["hooks"][0]["command"].as_str().unwrap();
+    let before = json!({"matcher":"*", "hooks":[
+        {"type":"command","command":format!("echo '{legacy}'")},
+        {"type":"command","command":"echo user"}
+    ]});
+    let after = json!({"matcher":"*", "hooks":[{"type":"command","command":"other-tool"}]});
+    groups.insert(0, before.clone());
+    groups.push(after.clone());
+    fs::write(&path, serde_json::to_vec_pretty(&root).unwrap()).unwrap();
+
+    repair_managed_hook_configs(dir.path()).unwrap();
+    let first = fs::read(&path).unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    let groups = result["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0], before);
+    assert_eq!(groups[2], after);
+    let current = groups[1]["hooks"][0]["command"].as_str().unwrap();
+    let pin = hook_bin.path().display().to_string();
+    assert!(
+        gwt_skills::settings_local::codex_event_hook_commands_with_bin(&pin, "SessionStart")
+            .iter()
+            .any(|candidate| candidate == current)
+    );
+    let health = read_managed_hook_health(
+        &ManagedHookHealthInput::new(dir.path()).with_expected_hook_bin(pin),
+    );
+    assert!(health.issues.is_empty(), "{:?}", health.issues);
+    let report =
+        gwt_skills::register_codex_managed_hook_trust(dir.path(), &dir.path().join("config.toml"))
+            .unwrap();
+    assert!(report.untrusted_gwt_hooks.is_empty(), "{report:?}");
+    assert_eq!(report.trusted_entries.len(), 5);
+    assert!(report
+        .trusted_entries
+        .iter()
+        .any(|e| e.key.ends_with(":session_start:1:0")));
+    repair_managed_hook_configs(dir.path()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), first);
+}
+
 /// Encoded transport must remain transparent to the managed-hook auditor.
 #[test]
 fn powershell_encoded_hook_health_preserves_fallback_audit_and_flags_unsafe_transport() {

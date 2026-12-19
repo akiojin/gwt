@@ -1639,6 +1639,7 @@ fn hook_commands_for_event(root: &Value, event: &str) -> Vec<String> {
 
 fn is_managed_event_command(command: &str, event: &str) -> bool {
     command.contains(&format!("hook event {event}"))
+        && !gwt_skills::settings_local::prints_hook_example(command)
 }
 
 /// Diagnostic parsing also accepts legacy compound prefixes. The audit only

@@ -472,10 +472,42 @@ fn merge_codex_hooks(
     Ok(())
 }
 
+/// Only exclude literal output, never a compound command that may also
+/// execute a hook. Both health and trust diagnostics inspect user commands.
+pub fn prints_hook_example(command: &str) -> bool {
+    let Some((program, args)) = command.trim().split_once([' ', '\t']) else {
+        return false;
+    };
+    if !matches!(program, "echo" | "printf" | "/bin/echo" | "/usr/bin/printf") {
+        return false;
+    }
+    let mut rest = args.trim_start_matches([' ', '\t']);
+    while !rest.is_empty() {
+        let Some((_, tail)) = rest.strip_prefix('\'').and_then(|s| s.split_once('\'')) else {
+            return false;
+        };
+        rest = tail.trim_start_matches([' ', '\t']);
+    }
+    true
+}
+
 // A mention of a hook subcommand in a user's script is not a registration.
 fn is_codex_dispatcher_or_legacy(command: &str, event: &str) -> bool {
     let decoded = decode_powershell_encoded_command(command);
     let command = decoded.as_deref().unwrap_or(command);
+    // Before the runtime guard, the entire dispatcher was a single
+    // fallback assignment followed by one invocation for this event.
+    if let Some((fallback, dispatched)) = command
+        .strip_prefix(r#"gwt_bin="${GWT_BIN_PATH:-"#)
+        .and_then(|rest| rest.split_once(r#"}"; "$gwt_bin" hook event "#))
+    {
+        return dispatched == event
+            && !fallback.contains(['"', '$', '`', '}', '\n', '\r'])
+            && matches!(
+                fallback.rsplit(['/', '\\']).next(),
+                Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe")
+            );
+    }
     if command.starts_with("gwt_bin=\"${GWT_BIN_PATH:-}\";") {
         return command.ends_with(&format!(" hook event {event}; else true; fi"));
     }
@@ -2468,6 +2500,21 @@ mod tests {
         assert!(pre_tool_commands
             .iter()
             .any(|command| command.contains(" hook event PreToolUse")));
+    }
+
+    #[test]
+    fn legacy_codex_selector_requires_one_complete_dispatch_for_the_same_event() {
+        let old = r#"gwt_bin="${GWT_BIN_PATH:-gwtd}"; "$gwt_bin" hook event Stop"#;
+        assert!(is_codex_dispatcher_or_legacy(old, "Stop"));
+        assert!(!is_codex_dispatcher_or_legacy(old, "SessionStart"));
+        for user in [
+            format!("printf '%s' '{old}'"),
+            format!("{old}; echo user"),
+            old.replace("gwtd", "user-tool"),
+            old.replace("gwtd", r#"gwtd}"; echo user; foo="${x:-gwtd"#),
+        ] {
+            assert!(!is_codex_dispatcher_or_legacy(&user, "Stop"), "{user}");
+        }
     }
 
     #[test]
