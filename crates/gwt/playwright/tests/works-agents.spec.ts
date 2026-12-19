@@ -114,9 +114,12 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('[data-count="running"]')).toHaveText("2");
     await expect(works(page).locator(".work-row")).toHaveCount(3);
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("30");
+    const cards = works(page).locator(".works-counts .work-count-card");
+    await expect(cards.locator(".work-count-label")).toHaveText(["Running", "Blocked", "Idle", "Agent errors"]);
+    await expect(cards.first()).not.toHaveCSS("border-radius", "0px");
     const needsHuman = page.locator("#op-strip-needs-human");
     await expect(needsHuman).toBeVisible();
-    await expect(needsHuman).toHaveText("Needs human 2");
+    await expect(needsHuman).toHaveText("Needs attention: 2");
     await expect(needsHuman).toHaveCSS("white-space", "nowrap");
     await info.attach("works-status", { body: await page.screenshot(), contentType: "image/png" });
     await page.evaluate(() => {
@@ -125,7 +128,7 @@ test.describe("Works and Agents approved baseline", () => {
       fixture.monitorActive(3, 0);
     });
     await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("—");
-    await expect(needsHuman).toHaveText("Needs human 0");
+    await expect(needsHuman).toHaveText("Needs attention: 0");
     await openRail(page, "agents");
     // Issue #8512: the running count is not repeated on Agents.
     await expect(roster(page).locator(".roster-active")).toHaveCount(0);

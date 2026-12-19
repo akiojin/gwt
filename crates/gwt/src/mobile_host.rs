@@ -41,8 +41,12 @@ pub struct MobileHost {
 }
 
 impl MobileHost {
+    pub(crate) fn has_registration(&self) -> bool {
+        self.registration.receiver_count() != 0
+    }
+
     pub(crate) fn begin_registration(&mut self) -> Option<tokio::sync::watch::Receiver<()>> {
-        (self.registration.receiver_count() == 0).then(|| self.registration.subscribe())
+        (!self.has_registration()).then(|| self.registration.subscribe())
     }
 
     pub fn authorization(&self) -> &Arc<RwLock<MobileAuthorization>> {

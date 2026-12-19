@@ -295,7 +295,7 @@ test("typed inputs retain source authority and never infer NeedsHuman from Waiti
   assert.equal(notificationForTransition({source: "runtime", state: "needs_human"}), null);
   assert.equal(notificationForTransition({source: "monitor", state: "stopped"}), null);
   const notice = notificationForTransition({source: "monitor", state: "needs_human", issueNumber: 4665});
-  assert.equal(notice.title, "Needs human");
+  assert.equal(notice.title, "Needs your attention");
   assert.match(notice.body, /#4665/);
   assert.doesNotMatch(notice.title, /complete|finish/i);
 });

@@ -152,7 +152,10 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   // SPEC #5016 AC-HS1: the heading reads the server summary, not the listed rows.
   summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0 })); flush();
   assert.deepEqual(["running", "block", "idle", "error"].map(key => surface.element.querySelector(`[data-count="${key}"]`).textContent), ["5", "2", "1", "0"]);
-  assert.match(surface.element.querySelector(".works-counts").textContent, /RUNNING 5\s*BLOCK 2\s*IDLE 1\s*ERROR 0/);
+  assert.deepEqual(
+    [...surface.element.querySelectorAll(".works-counts .work-count-card")].map(card => card.textContent.trim()),
+    ["Running 5", "Blocked 2", "Idle 1", "Agent errors 0"],
+  );
   assert.match(surface.element.textContent, /Today.*Input.*Cache.*Output/s);
   assert.equal(surface.element.querySelector('[data-metric="today-cost"]'), null);
   assert.equal(surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "—");
