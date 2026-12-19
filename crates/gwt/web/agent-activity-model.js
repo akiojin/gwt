@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createProjectOperationId } from "./project-execution-policy-model.js";
 
 const unknownActivity = () => ({ snapshot: null, agents: [], byIssue: {}, count: null, issueCount: 0, pmCount: 0 });
 
@@ -7,7 +8,7 @@ const unknownActivity = () => ({ snapshot: null, agents: [], byIssue: {}, count:
 // agreement between the host and browser wall clocks is required.
 export function createLandedMetricModel({ projectKey, send,
   now = () => performance.now(), wallNow = () => Date.now(),
-  requestId = () => globalThis.crypto?.randomUUID?.(),
+  requestId = createProjectOperationId,
   setTimer = (callback, delay) => setTimeout(callback, delay),
   clearTimer = timer => clearTimeout(timer) }) {
   const model = createUiStateStore({ count: null });
