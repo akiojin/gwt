@@ -864,6 +864,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-detail-heading")).not.toContainText("Fixture model");
     await expect(roster(page).locator(".roster-saved-settings")).toHaveCount(0);
     await expect(roster(page).locator(".roster-detail")).not.toContainText("saved-manual-model");
+    await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00 UTC");
     await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringMatching(/Now.*#4777.*Current issue/), expect.stringContaining("Later slice"), expect.stringContaining("Earlier slice"),
