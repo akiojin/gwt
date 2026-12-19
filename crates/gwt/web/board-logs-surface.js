@@ -70,6 +70,12 @@ export function createBoardLogsSurface({
           appendLiveLogEntry(response.entry);
           return;
         }
+        if (response.kind === "log_stream_gap") {
+          // Issue #5016 AC-14: live appends were dropped in transit. Re-read
+          // every open Logs slice; an in-flight read may predate the hole.
+          resyncLogs([...logStateMap.keys()]);
+          return;
+        }
         if (!finishLogRequest(response.windowId)) return;
         const state = ensureLogState(response.windowId);
         state.loading = false;
@@ -548,6 +554,16 @@ export function createBoardLogsSurface({
         });
       }
 
+      function resyncLogs(windowIds) {
+        for (const windowId of windowIds) {
+          const logs = logStateMap.get(windowId);
+          if (!logs) continue;
+          logs.loading = false;
+          logs.pendingScope = null;
+          requestLogs(windowId);
+        }
+      }
+
       function resyncBoardLogs(windowIds) {
         for (const windowId of windowIds) {
           const board = boardStateMap.get(windowId);
@@ -560,12 +576,7 @@ export function createBoardLogsSurface({
             board.pendingLatestReload = false;
             requestBoard(windowId, true);
           }
-          const logs = logStateMap.get(windowId);
-          if (logs) {
-            logs.loading = false;
-            logs.pendingScope = null;
-            requestLogs(windowId);
-          }
+          resyncLogs([windowId]);
         }
         const projectRoot = activeProjectTab()?.project_root;
         if (projectRoot && windowIds.some(windowId => boardStateMap.has(windowId))) {
@@ -1969,6 +1980,9 @@ export function createBoardLogsSurface({
           }
           case "log_entry_appended":
             logResponseModel.update(() => ({ kind: event.kind, entry: event.entry }));
+            break;
+          case "log_stream_gap":
+            logResponseModel.update(() => ({ kind: event.kind }));
             break;
           case "board_error": {
             boardModel.update(() => ({ windowId: event.id, receipt: event }));
