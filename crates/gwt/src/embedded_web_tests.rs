@@ -3995,7 +3995,7 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
 
     assert!(
         picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && picker.contains("row.dataset.executionIntent = \"resume\""),
+            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\":\"resume\""),
         "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
     );
     assert!(
