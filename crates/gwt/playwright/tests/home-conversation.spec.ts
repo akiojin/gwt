@@ -794,12 +794,21 @@ test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ pa
       const win = window as any;
       const mutation = win.__homeSent.find((m: any) => m.kind === "cancel_pm_request_task");
       const reply = { kind: "pm_request_task", id: "pm", request_id: mutation.request_id,
-        result: { state: "ready", receipt: { action: "cancel", operation_id: mutation.request.operation_id, revision: 2 } } };
+        result: { state: "ready", receipt: { action: "cancel", operation_id: mutation.request.operation_id, revision: 3 } } };
       win.__homeEvent(reply);
       win.__homeEvent(reply);
     });
+    await page.getByRole("button", { name: "Reload details" }).click();
+    await page.evaluate(() => {
+      const win = window as any;
+      const read = win.__homeSent.findLast((m: any) => m.kind === "load_pm_request_task");
+      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: read.request_id,
+        result: { state: "detail", key: "one", revision: 2, detail: { status: "pending" } } });
+    });
     await snapshot(2);
     await expect(page.getByText("No themes yet.")).toBeVisible();
+    await expect(page.getByText(/Details may be stale/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cancel theme" })).toBeDisabled();
     await expect(page.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue("Withdraw request");
   } finally {
     await server.close();

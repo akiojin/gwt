@@ -128,6 +128,9 @@ test('Task Reopen requires fresh completed details and matches its own action re
   assert.equal(model.readPmWindowState().windows.pm.taskMutation.status, 'recorded');
   assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true);
   assert.equal(model.requestPmTaskReopen('pm', 'Old detail'), null);
+  model.applyPmWindowReceiveEvent(detailReply(model.requestPmTaskDetail('pm', 'one'), { revision: 4, detail: completed }));
+  assert.equal(model.readPmWindowState().windows.pm.taskDetail.stale, true, 'a read behind the receipt stays stale');
+  assert.equal(model.requestPmTaskReopen('pm', 'Retry from old snapshot'), null);
   model.applyPmWindowReceiveEvent(detailReply(model.requestPmTaskDetail('pm', 'one'), { revision: 5, detail: completed }));
   const retry = model.requestPmTaskReopen('pm', 'Reread before retrying');
   model.markPmTaskMutationUnavailable('pm', retry.request_id);

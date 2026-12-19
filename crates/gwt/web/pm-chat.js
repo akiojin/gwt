@@ -193,6 +193,7 @@ export function createPmWindowModel() {
             && Number.isSafeInteger(result.receipt.revision) && result.receipt.revision > mutation.revision;
           if (!recorded && result?.state !== 'error') return state;
           next = { ...next, taskMutation: { ...mutation, status: recorded ? 'recorded' : 'error',
+            receiptRevision: recorded ? result.receipt.revision : null,
             error: recorded ? null : themeError(result.message) || 'The theme change was not confirmed. Reload details before trying again.' },
             taskDetail: selected?.key === mutation.key ? { ...selected, stale: true } : selected };
           return { ...state, windows: { ...state.windows, [event.id]: { ...next, revision: next.revision + 1 } }, changedWindowId: event.id };
@@ -201,8 +202,10 @@ export function createPmWindowModel() {
         const result = event.result;
         if (result?.state === 'detail') {
           if (result.key !== selected.key) return state;
+          // The acknowledgement can arrive before the refreshed overview.
+          const receiptRevision = mutation?.key === selected.key ? mutation.receiptRevision : null;
           if (!Number.isSafeInteger(result.revision)
-            || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0)) {
+            || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0, receiptRevision || 0)) {
             next = { ...next, taskDetail: { ...selected, status: 'error', stale: true,
               error: 'The theme changed during this read. Reload details to get the current snapshot.' } };
           } else {
