@@ -415,6 +415,13 @@ GUI の接続先は loopback HTTP に限ります。GUI が停止処理を完了
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
 ```
 
+端末 ID を調べるには、同じ PC で次のコマンドを実行します。稼働中の GUI が復元した端末の ID、名前、プロジェクト、有効期限、失効状態を一覧表示します。
+端末ストアが未復元の場合はエラーになります。
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.list_devices","params":{}}' | gwtd
+```
+
 端末を 1 台だけ失効させるには、例の UUID を対象の端末 ID に置き換え、同じ PC で次のコマンドを実行します。
 GUI が端末ストアを復元済みで、失効を保存できた場合にだけ成功します。起動時の復元は開発中です。
 
