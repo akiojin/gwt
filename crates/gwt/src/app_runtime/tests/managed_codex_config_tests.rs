@@ -2533,10 +2533,18 @@ fn codex_shared_hook_trust_survives_update_restart_and_new_window() {
     write_executable_test_file(&updated_bin, "updated binary");
     let updated_bin = updated_bin.to_string_lossy().into_owned();
     let _updated_pin = gwt_skills::settings_local::ScopedHookBin::set(&updated_bin);
-    super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
-        [worktree.as_path()],
-        Some(&updated_bin),
+    let tab = sample_project_tab(
+        "restart",
+        "Restart",
+        worktree.clone(),
+        ProjectKind::Git,
+        &[],
     );
+    let mut runtime = sample_runtime(restarted_home.path(), vec![tab], Some("restart"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    runtime.bootstrap();
+    drain_queued_blocking_tasks(&tasks);
     assert_eq!(
         fs::read(shared_hooks).unwrap(),
         shared_before,

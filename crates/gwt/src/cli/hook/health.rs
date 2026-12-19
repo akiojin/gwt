@@ -766,6 +766,7 @@ fn read_managed_hook_health_with(
     input: &ManagedHookHealthInput,
     failures: &ManagedHookFailureSnapshot,
 ) -> ManagedHookHealth {
+    gwt_skills::observe_hook_operation("health", &input.worktree_root);
     let mut health = ManagedHookHealth {
         status: ManagedHookHealthStatus::Ready,
         last_event: None,
@@ -1612,9 +1613,8 @@ fn codex_root_of(hooks_path: &Path) -> PathBuf {
 /// `GWT_BIN_PATH`, no `gwtd` on PATH) failed every hook with
 /// `command not found`. The current POSIX template guards the call with
 /// `command -v`, and the PowerShell template wraps it in `try`/`catch`. A
-/// missing guard is its own issue class so the startup self-heal loop breaker —
-/// which skips a worktree whose issues are *only* `managed hook binary
-/// missing:` — can never strand a legacy config (root cause 3).
+/// missing guard is diagnosed separately from a missing binary so legacy
+/// commands remain visible until launch preparation or explicit repair.
 fn has_runtime_guard(command: &str) -> bool {
     command.contains("command -v ") || command.contains("catch {")
 }
