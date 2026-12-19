@@ -1,3 +1,4 @@
+import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
@@ -50,6 +51,7 @@ const islands = Object.freeze({
   "project-autonomy": ProjectAutonomy,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
+  "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
   "close-project-modal": CloseProjectModal,
 });

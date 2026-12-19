@@ -191,12 +191,6 @@ export function createProjectShellSurface({
           modalEl: cloneProjectModal,
           dialogEl: cloneProjectDialog,
           state: { ...modal, ...form },
-          createNode: (tagName, className, textContent) => {
-            const node = document.createElement(tagName);
-            if (className) node.className = className;
-            if (textContent !== undefined) node.textContent = textContent;
-            return node;
-          },
           onClose: closeCloneProjectModal,
           onModeChange: (mode) => {
             cloneProjectModel.update(current => ({ ...current,
@@ -531,12 +525,12 @@ export function createProjectShellSurface({
       const unsubscribeClone = cloneProjectModel.subscribe(state => state, state => {
         const previous = observedCloneState;
         observedCloneState = state;
-        if (previous && (state.modal === previous.modal || (
+        if (previous && (
           state.form === previous.form && state.modal.open && previous.modal.open
           && state.modal.cloning && previous.modal.cloning
           && Object.keys(state.modal).every(key => key === "progress"
             || Object.is(state.modal[key], previous.modal[key]))
-        ))) return;
+        )) return;
         renderProjectCloneModal();
       });
       const unsubscribeCloneFrame = cloneProjectModel.subscribeFrame(state => state.modal, modal => {
