@@ -206,6 +206,21 @@ test("Issue #8079: a project's states are separate items with space between them
   }
 });
 
+test("Issue #8706 the Hub footer follows its socket across views without project metrics", () => {
+  const { app, document, sockets } = fixture();
+  const strip = document.querySelector("footer.app-foot .op-status-strip");
+  assert.equal(strip?.textContent, "Connecting");
+  sockets[0].open();
+  for (const surface of ["home", "projects", "environments", "setup"]) {
+    app.showView(surface);
+    assert.equal(strip.textContent, "Connected");
+    assert.equal(document.querySelectorAll("footer.app-foot .op-status-strip").length, 1);
+    assert.equal(document.querySelectorAll("#op-strip-running").length, 0);
+  }
+  sockets[0].handlers.close();
+  assert.equal(strip.textContent, "Disconnected");
+});
+
 test("a disconnected force stop is reported and never replayed on reconnect", async () => {
   const { app, document, sockets, timers } = fixture();
   app.showView("projects");

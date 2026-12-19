@@ -566,7 +566,7 @@ test.describe("Project Hub and routes", () => {
  * shares, in a real browser against the deterministic route backend.
  */
 test.describe("shared header and footer", () => {
-  const destinations = ["pm", "notifications", "projects", "agents", "environments", "menu"];
+  const destinations = ["notifications", "projects", "environments", "menu", "pm", "agents"];
 
   async function openRoute(page: Page, testInfo: { project: { name: string } }, path: string) {
     const errors = collectBrowserErrors(page);
@@ -583,6 +583,46 @@ test.describe("shared header and footer", () => {
   const sentKinds = (page: Page) => page.evaluate(() =>
     (window as any).__gwtSent.map((sent: any) => `${sent.message.kind}:${sent.message.preset ?? ""}`));
 
+  test("Issue #8706 keeps PM and Agents on the right and one status footer on every route", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const dimensions = new Map<number, number[]>();
+    for (const path of ["/", "/?view=projects", "/?view=decisions", "/p/aaaaaaaaaaaaaaaa", `/p/${projectA.project_key}`]) {
+      if (path !== "/") await page.goto(new URL(path, process.env.GWT_PLAYWRIGHT_BASE_URL || ORIGIN_URL).href);
+      const footer = page.locator("footer.app-foot");
+      await expect(page.locator("footer.app-foot, .project-shell > footer")).toHaveCount(1);
+      await expect(footer.locator(".op-status-strip")).toBeVisible();
+      await expect(footer.locator(".app-foot__info .app-foot__pm")).toBeVisible();
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        const heights = await page.locator("header.app-head, footer.app-foot").evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().height));
+        if (!dimensions.has(width)) dimensions.set(width, heights);
+        expect(heights, `shared header and footer heights at ${width}px on ${path}`).toEqual(dimensions.get(width));
+        const cells = footer.locator(".op-status-strip__cell:visible");
+        if (path === `/p/${projectA.project_key}` && width === 390) {
+          await expect(cells.first()).toBeVisible();
+          expect(await cells.evaluateAll(nodes => nodes.every(cell => cell.scrollWidth <= cell.clientWidth))).toBe(true);
+          await cells.last().scrollIntoViewIfNeeded();
+          await expect(cells.last()).toBeInViewport({ ratio: 1 });
+        }
+        const row = page.locator(".app-head__row");
+        for (const end of [false, true]) {
+          await row.evaluate((node, end) => { node.scrollLeft = end ? node.scrollWidth : 0; }, end);
+          const pm = entry(page, "pm");
+          const agents = entry(page, "agents");
+          await expect(pm).toBeInViewport({ ratio: 1 });
+          await expect(agents).toBeInViewport({ ratio: 1 });
+          const left = (await pm.boundingBox())!;
+          const right = (await agents.boundingBox())!;
+          expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+          expect(left.y).toBe(right.y);
+          expect(width - right.x - right.width).toBeLessThanOrEqual(20);
+        }
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
   test("the project header opens every screen and replaces the old top-bar entries (AC-1, AC-2, AC-4)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, `/p/${projectA.project_key}`);
     await expect(page.locator(".app-head__brand")).toHaveText("gwt");
@@ -596,8 +636,8 @@ test.describe("shared header and footer", () => {
     await expect(page.locator('[aria-controls="notification-center"]')).toHaveCount(1);
     await expect(page.locator(".project-bar #app-version")).toHaveCount(0);
 
-    // The footer carries the version (with its update check) and the PM name only.
-    await expect(page.locator(".app-foot > *:visible")).toHaveCount(3);
+    // Project metrics and update controls share a single footer.
+    await expect(page.locator(".app-foot__info > *:visible")).toHaveCount(3);
     await expect(page.locator(".app-foot #app-version")).toHaveText("ve2e");
     await expect(page.locator(".app-foot .app-foot__pm")).toHaveText("PM: —");
 

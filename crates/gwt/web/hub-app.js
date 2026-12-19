@@ -87,7 +87,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}, setActiveSurface = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {} }) {
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -628,10 +628,12 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function connect() {
     if (reconnectTimer) win.clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    setConnection("connecting");
     const connection = new win.WebSocket(routeWebSocketUrl(win.location.href, null));
     socket = connection;
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
+      setConnection("connected");
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
@@ -661,6 +663,7 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     });
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
+      setConnection("disconnected");
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
@@ -734,7 +737,7 @@ export function mountHubApp({ window: win, document: doc }) {
     environments: () => app?.showView("environments"),
   } });
   const page = chrome.mountPage();
-  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion,
+  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface });
   doc.body.className = "route-body";
   doc.body.replaceChildren(page.header, app.root, app.cloneModal, app.closeModal, page.footer);
