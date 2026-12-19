@@ -623,6 +623,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "mobile.revoke",
+        aliases: &[],
+    },
+    Operation {
         name: "pane.close",
         aliases: &["pane.stop"],
     },
