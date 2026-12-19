@@ -10,6 +10,7 @@ function windowLabel(windowData) {
     windowData?.purpose_title,
     windowData?.title,
     windowData?.display_name,
+    windowData?.agent_name,
   ];
   for (const candidate of candidates) {
     const label = String(candidate || "").trim();
