@@ -40,7 +40,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
   await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /Issues:/);
   await capture("issues");
 
-  await page.locator('#op-rail [data-surface="settings"]').click();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   await expect(settings).toBeVisible();
   await settings.getByRole("tab", { name: "Issues execution settings", exact: true }).click();

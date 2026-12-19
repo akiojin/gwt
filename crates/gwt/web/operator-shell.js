@@ -103,12 +103,10 @@ function wireThemeToggle(opts) {
 // ------------------------------------------------------------
 // Command Rail command items
 // ------------------------------------------------------------
-// SPEC-3038: rail items carrying a `data-cmd` attribute (Start Work / Board /
-// Logs) dispatch onto the operator command bus; id-wired items (#tile-button
-// etc.) keep their app.js handlers untouched.
-
+// Index in project navigation and Logs / Env vars in App tools use the
+// same command bus. The other buttons keep their own handlers.
 function wireRailCommands({ doc }) {
-  const items = doc.querySelectorAll(".op-rail .op-rail__item[data-cmd]");
+  const items = doc.querySelectorAll(".workspace-tools .op-rail__item[data-cmd]");
   items.forEach((el) => {
     el.addEventListener("click", () => {
       doc.dispatchEvent(new CustomEvent("op:command", { detail: { id: el.dataset.cmd } }));

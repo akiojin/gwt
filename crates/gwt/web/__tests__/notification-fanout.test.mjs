@@ -173,12 +173,13 @@ test("launch requested repeats share one Issue row until dismissed or cleared", 
   const launchRow = document.querySelector('[data-error-key="issue-monitor:launch-requested:3852"]');
   assert.ok(launchRow);
   assert.match(launchRow.textContent, /Issues #3852/);
-  assert.equal(launchRow.querySelector(".notification-center__count"), null);
+  assert.equal(launchRow.querySelector(".notification-center__count").textContent, "×4");
   launchRow.querySelector(".notification-center__dismiss")
     .dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(center.count(), 3);
   receive(launch);
   assert.equal(center.count(), 4, "a later launch is visible after dismissal");
+  assert.equal(document.querySelector('[data-error-key="issue-monitor:launch-requested:3852"] .notification-center__count'), null);
   center.clearAll();
   receive(launch);
   assert.equal(center.count(), 1, "clear all also releases the keyed row");
@@ -252,6 +253,8 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
   receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:01:00Z; previous failure: issue #42: needs_human: decision needed" });
   assert.equal(center.count(), 3);
   assert.equal(center.unreadCount(), 0, "stable stalled cause must not rearm unread");
+  const stallRow = document.querySelector('[data-error-key*="scan_stall"]');
+  assert.equal(stallRow.querySelector(".notification-center__count").textContent, "×2");
   receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:02:00Z; previous failure: issue #43: needs_human: decision needed" });
   assert.equal(center.count(), 4, "changed human decision remains actionable");
 });
@@ -374,8 +377,8 @@ test("issue_monitor_toast is never coalesced by the receive dispatcher (history 
 test("app.js reports Issue-surface errors to the center and renders nothing in the surface (FR-017)", () => {
   const call = appSource.match(/createKnowledgeKanbanSurface\(\{[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(call, "createKnowledgeKanbanSurface call found");
-  assert.match(call, /reportSurfaceError:\s*\(error\)\s*=>\s*notificationCenter\.recordError\(error\)/);
-  assert.match(call, /resolveSurfaceError:\s*\(key\)\s*=>\s*notificationCenter\.resolveError\(key\)/);
+  assert.match(call, /reportSurfaceError:\s*\(error\)\s*=>\s*notificationCenter\.recordError\(\{ \.\.\.error, projectRoot: activeProjectTab\(\)\?\.project_root \}\)/);
+  assert.match(call, /resolveSurfaceError:\s*\(key\)\s*=>\s*notificationCenter\.resolveError\(key, activeProjectTab\(\)\?\.project_root\)/);
   // User ruling 2026-09-04: errors are read in ONE place. The Issue surface
   // gets no indicator and therefore no jump-to-center seam.
   assert.doesNotMatch(call, /openNotificationCenter/);
