@@ -19,7 +19,8 @@ export function HomeTasks({ store, projects, actions, epoch }) {
   const appliedEditReceipt = useRef(null);
   const task = current?.taskDetail?.key === selected ? current.taskDetail : null;
   const data = task?.data;
-  const mutation = current?.taskMutation;
+  // Only the selected theme owns the receipt. Pending writes still block all themes.
+  const mutation = current?.taskMutation?.key === selected ? current.taskMutation : null;
   const instructions = current?.current?.standing_instructions || [];
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function HomeTasks({ store, projects, actions, epoch }) {
     if (selected !== key) { setReason(''); setEvidence(''); setDraft(null); editKey.current = null; detailVersion.current = null; }
     setSelected(key); actions.detail(key);
   };
-  const fresh = !state.error && task?.status === 'ready' && !task.stale && mutation?.status !== 'pending' && Boolean(reason.trim());
+  const fresh = !state.error && task?.status === 'ready' && !task.stale && current.taskMutation?.status !== 'pending' && Boolean(reason.trim());
   const canComplete = fresh && ['pending', 'in_progress', 'waiting'].includes(data?.status)
     && data?.review_required === false && Number.isSafeInteger(data?.condition_revision)
     && Number.isSafeInteger(data?.review_generation) && Boolean(evidence.trim());
