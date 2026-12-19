@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHomeTasksModel } from '../home-tasks-model.js';
 
-test('project connection binds the PM before requesting a task snapshot', () => {
+function openTaskProject() {
   const connections = [];
   class Socket {
     static OPEN = 1;
@@ -24,7 +24,33 @@ test('project connection binds the PM before requesting a task snapshot', () => 
   socket.receive({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
     version: { epoch: 'one', revision: 1 }, snapshot: true, reports: [],
     current: { request_tasks: { state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Task' }] } } });
+  return { tasks, socket };
+}
+
+test('project connection binds the PM before requesting a task snapshot', () => {
+  const { tasks } = openTaskProject();
   assert.equal(tasks.read().window.requestTasks.tasks[0].title, 'Task');
+  tasks.dispose();
+});
+
+test('a duplicate mutation receipt cannot supersede the pending task snapshot', () => {
+  const { tasks, socket } = openTaskProject();
+  assert.ok(tasks.detail('one'));
+  socket.receive({ kind: 'pm_request_task', id: 'pm', request_id: socket.sent.at(-1).request_id,
+    result: { state: 'detail', key: 'one', revision: 1, detail: { status: 'pending' } } });
+  assert.ok(tasks.cancel('Withdraw request'));
+  const mutation = socket.sent.at(-1);
+  const reply = { kind: 'pm_request_task', id: 'pm', request_id: mutation.request_id,
+    result: { state: 'ready', receipt: { action: 'cancel', operation_id: mutation.request.operation_id, revision: 2 } } };
+  socket.receive(reply);
+  const refresh = socket.sent.at(-1);
+  assert.equal(refresh.kind, 'load_pm_reports');
+  socket.receive(reply);
+  socket.receive({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: refresh.request_id,
+    version: { epoch: 'one', revision: 2 }, snapshot: true, reports: [],
+    current: { request_tasks: { state: 'ready', revision: 2, total: 0, tasks: [] } } });
+  assert.equal(tasks.read().window.requestTasks.revision, 2);
+  assert.equal(socket.sent.filter(message => message.kind === 'load_pm_reports').length, 2);
   tasks.dispose();
 });
 

@@ -63,15 +63,16 @@ export function createHomeTasksModel({ window: win, scheduleFrame }) {
           send(pm.requestPmReports(pmId));
         }
       } else if (event.id === pmId && ['pm_reports', 'pm_request_task'].includes(event.kind)) {
+        const before = pm.readPmWindowState().windows[pmId]?.taskMutation;
         pm.applyPmWindowReceiveEvent(event);
         if (event.kind === 'pm_request_task') {
           const current = pm.readPmWindowState().windows[pmId];
           if ((current?.taskDetail?.requestId === event.request_id && current.taskDetail.status !== 'loading')
             || (current?.taskMutation?.requestId === event.request_id && current.taskMutation.status !== 'pending')) clearPending(event.request_id);
+          // A duplicate receipt must not supersede an in-flight snapshot.
+          if (before?.status === 'pending' && before.requestId === event.request_id
+            && current?.taskMutation?.status === 'recorded') send(pm.requestPmReports(pmId, true));
         }
-        const mutation = pm.readPmWindowState().windows[pmId]?.taskMutation;
-        if (event.kind === 'pm_request_task' && mutation?.status === 'recorded'
-          && mutation.requestId === event.request_id) send(pm.requestPmReports(pmId, true));
       }
     });
     connection.addEventListener('close', () => {
