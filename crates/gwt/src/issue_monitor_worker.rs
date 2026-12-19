@@ -1466,9 +1466,13 @@ fn project_execution_observations(
         Some(gwt_core::repo_hash::RepoIdentitySource::NestedBareRepository(path)) => path.as_path(),
         _ => project_root,
     };
-    let worktrees = gwt_git::worktree::WorktreeManager::new(project_root)
-        .list()
-        .unwrap_or_default();
+    // Listing checks every linked worktree's metadata and can contend
+    // with other observers. Only owners without an exact path need it.
+    let worktrees = std::cell::LazyCell::new(|| {
+        gwt_git::worktree::WorktreeManager::new(project_root)
+            .list()
+            .unwrap_or_default()
+    });
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     issue_numbers
         .iter()
@@ -1500,12 +1504,17 @@ fn project_execution_observations(
                 .as_deref()
                 .map(Path::new)
                 .or_else(|| {
+                    if inventory.sessions.is_empty()
+                        && inventory.uncertainties.is_empty()
+                        && diagnosis.ecr_status != Some(ExecutionControlStatus::Active)
+                        && !diagnosis.ecr_settled_by_host_reaper
+                    {
+                        return None;
+                    }
+                    let branch = format!("work/issue-{issue_number}");
                     worktrees
                         .iter()
-                        .find(|worktree| {
-                            worktree.branch.as_deref()
-                                == Some(&format!("work/issue-{issue_number}"))
-                        })
+                        .find(|worktree| worktree.branch.as_deref() == Some(branch.as_str()))
                         .map(|worktree| worktree.path.as_path())
                 });
             // A bound row can retain its slot before launch admission runs.
@@ -8364,8 +8373,8 @@ pub(crate) mod tests {
         let live_observations = read_execution_observations(worktree.path(), &[owner.number]);
         assert_eq!(
             gwt_core::process::thread_git_spawn_count() - git_spawns_before,
-            1,
-            "an exact live process must skip recovery-gate Git validation; only worktree listing is needed"
+            0,
+            "an exact live holder needs neither worktree listing nor recovery-gate Git validation"
         );
         assert_eq!(
             live_observations
