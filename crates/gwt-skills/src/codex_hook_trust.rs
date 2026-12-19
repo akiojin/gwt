@@ -1569,6 +1569,9 @@ fn is_gwt_hook_transport_command(command: &str) -> bool {
             ))
         });
     let command = decoded.as_deref().unwrap_or(command);
+    if crate::settings_local::prints_hook_example(command) {
+        return false;
+    }
     GWT_HOOK_TRANSPORT_MARKERS.iter().any(|marker| {
         command.match_indices(marker).any(|(index, _)| {
             command[..index]
@@ -3949,6 +3952,12 @@ mod tests {
             REPO_OWNED_SELF_IMPROVEMENT_STOP_COMMAND
         ));
         assert!(!is_gwt_hook_transport_command("echo ' hook event '"));
+        assert!(!is_gwt_hook_transport_command(
+            "printf '%s' 'gwtd hook event Stop'"
+        ));
+        assert!(is_gwt_hook_transport_command(
+            "echo 'user' && gwtd hook event Stop"
+        ));
     }
 
     #[test]

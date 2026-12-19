@@ -129,7 +129,13 @@ impl MobileHostConfig {
         }
         let guard = LockedDirectory::lock_directory(&self.directory, self.directory_handle)?;
         let file = open_private_file(&self.directory.join("devices.json"), false)?;
-        let authority = MobileAuthorization::restore_bound_file(file, self.credential.binding())?;
+        let mut authority =
+            MobileAuthorization::restore_bound_file(file, self.credential.binding())?;
+        // Require a lease even before the registration task starts. The task
+        // prepares its own fresh epoch when it takes ownership.
+        authority
+            .prepare_registration(&self.credential)
+            .map_err(std::io::Error::other)?;
         guard.check()?;
         let host = MobileHost {
             registration: Default::default(),

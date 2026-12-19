@@ -36,8 +36,7 @@ pub const MANAGED_CODEX_HOOK_DISCOVERY_MODE: CodexHookDiscoveryMode = CodexHookD
 /// Issue #4283: this used to be keyed on the repository's main worktree root,
 /// so a single exclusive lock covered every worktree of the repository. Almost
 /// everything a materialization writes is worktree-local, yet every pane
-/// launch, every fresh-worktree SessionStart self-heal and every startup
-/// hook-config self-heal held that one lock for the whole ~350 ms of work. The
+/// launch and every SessionStart self-heal held that one lock for the whole ~350 ms of work. The
 /// fleet serialized on it — `phase:pane.create.managed_assets` measured a p50
 /// of 34,001 ms against a 330–660 ms uncontended cost. Keying on the worktree
 /// leaves only the genuinely shared writes serialized, under
@@ -68,6 +67,23 @@ fn canonical_lock_identity(worktree: &Path) -> PathBuf {
 
 fn managed_asset_lock_dir() -> PathBuf {
     gwt_core::paths::gwt_home().join("locks/managed-assets")
+}
+
+/// Shell preparation shares the target lock with agent launches, without
+/// distributing provider assets or registering trust.
+pub(crate) fn prepare_shell_git_hooks(
+    worktree: &Path,
+    current: impl FnOnce() -> bool,
+) -> io::Result<()> {
+    with_managed_asset_lock(worktree, || {
+        if !current() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "shell launch cancelled before Git hook preparation",
+            ));
+        }
+        gwt_skills::materialize_managed_git_hooks(worktree).map(|_| ())
+    })
 }
 
 fn with_managed_asset_lock<T>(
@@ -2093,8 +2109,25 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "PROJECT-ONLY-SENTINEL").unwrap();
         }
-        super::refresh_managed_gwt_assets_for_pm_worktree_locked(&worktree).unwrap();
         let runtime = worktree.parent().unwrap().join("runtime");
+        let (_, initial) = gwt_skills::hook_probe::observe(|| {
+            super::refresh_managed_gwt_assets_for_pm_worktree_locked(&worktree).unwrap()
+        });
+        let (_, launch) = gwt_skills::hook_probe::observe(|| {
+            super::refresh_managed_gwt_assets_for_agent(&worktree, &gwt_agent::AgentId::Codex)
+                .unwrap()
+        });
+        let config = dunce::canonicalize(runtime.join(".codex/hooks.json")).unwrap();
+        for (calls, writes) in [(&initial, 1), (&launch, 0)] {
+            let count = |label| {
+                calls
+                    .iter()
+                    .filter(|(kind, path)| *kind == label && path == &config)
+                    .count()
+            };
+            assert_eq!(count("config"), 1, "{calls:?}");
+            assert_eq!(count("write"), writes, "{calls:?}");
+        }
         assert!(
             runtime.join(".claude/skills/gwt-pm/SKILL.md").is_file(),
             "PM configuration must be materialized outside the project checkout"
