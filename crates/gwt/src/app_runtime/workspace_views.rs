@@ -4607,6 +4607,56 @@ fn saved_manual_profile_revision(profile: &gwt::IssueMonitorLaunchProfile) -> St
     format!("manual-profile-v1:{:x}", Sha256::digest(bytes))
 }
 
+type RosterSessions = Vec<Arc<gwt_agent::Session>>;
+
+struct RosterSweep {
+    directory: PathBuf,
+    requested_before: u64,
+    sessions: std::sync::Weak<RosterSessions>,
+}
+
+/// One host's background roster readers. Each worker takes a ticket before
+/// waiting. A sweep can serve only tickets issued before its first read, so
+/// a notification arriving mid-sweep causes another read. The worker lock
+/// never covers Board, registry, or project-specific filtering.
+#[derive(Default)]
+pub(crate) struct RosterLedgerReads {
+    requested: std::sync::atomic::AtomicU64,
+    last: Mutex<Option<RosterSweep>>,
+}
+
+impl RosterLedgerReads {
+    fn request(&self) -> u64 {
+        self.requested
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn load(
+        &self,
+        ticket: u64,
+        dir: &Path,
+        read: impl FnOnce(&Path) -> std::io::Result<RosterSessions>,
+    ) -> std::io::Result<Arc<RosterSessions>> {
+        let mut last = lock_recover(&self.last);
+        if let Some(sweep) = last.as_ref() {
+            if ticket < sweep.requested_before && sweep.directory.as_os_str() == dir.as_os_str() {
+                if let Some(sessions) = sweep.sessions.upgrade() {
+                    return Ok(sessions);
+                }
+            }
+        }
+        *last = None;
+        let requested_before = self.requested.load(std::sync::atomic::Ordering::Relaxed);
+        let sessions = Arc::new(read(dir)?);
+        *last = Some(RosterSweep {
+            directory: dir.to_owned(),
+            requested_before,
+            sessions: Arc::downgrade(&sessions),
+        });
+        Ok(sessions)
+    }
+}
+
 fn agent_roster_view(
     context: &ProjectContext,
     sessions: &[Arc<gwt_agent::Session>],
@@ -5249,11 +5299,16 @@ impl AppRuntime {
         let worker_foreground = Arc::clone(&foreground);
         let context_owned = context.clone();
         let sessions_dir = self.sessions_dir.clone();
+        let reads = Arc::clone(&self.roster_ledger_reads);
         let choices = self.member_tuning_choices(&context.project_root);
         let proxy = self.proxy.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let sessions = gwt_agent::session_ledger::load_sessions_shared(&sessions_dir)?;
+                let sessions = reads.load(
+                    reads.request(),
+                    &sessions_dir,
+                    gwt_agent::session_ledger::load_sessions_shared,
+                )?;
                 let entries = roster_board_entries(&context_owned.project_root);
                 let complete = entries.is_ok();
                 agent_roster_view(
@@ -7556,6 +7611,54 @@ pub(super) use gwt::project_runtime::workspace::{
 #[cfg(test)]
 mod bounded_cache_merge_tests {
     use super::*;
+
+    #[test]
+    fn roster_sweep_shares_only_requests_pending_before_the_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let dir = temp.path().join("ledger");
+        let reads = RosterLedgerReads::default();
+        let first = reads.request();
+        let second = reads.request();
+        let foreign = reads.request();
+        let mut later = None;
+        let initial = reads
+            .load(first, &dir, |_| {
+                later = Some(reads.request());
+                Ok(Vec::new())
+            })
+            .unwrap();
+        let shared = reads
+            .load(second, &dir, |_| panic!("duplicate sweep"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&initial, &shared));
+        let current = reads
+            .load(later.unwrap(), &dir, |_| Ok(Vec::new()))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&current, &initial));
+        let other = reads
+            .load(foreign, temp.path(), |_| Ok(Vec::new()))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&other, &current));
+    }
+
+    #[test]
+    fn roster_sweep_retries_failures_and_releases_unused_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let reads = RosterLedgerReads::default();
+        let first = reads.request();
+        let second = reads.request();
+        assert!(reads
+            .load(first, temp.path(), |_| Err(
+                std::io::ErrorKind::PermissionDenied.into()
+            ))
+            .is_err());
+        let retry = reads.load(second, temp.path(), |_| Ok(Vec::new())).unwrap();
+        let weak = Arc::downgrade(&retry);
+        drop(retry);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[cfg(unix)]
     #[test]
