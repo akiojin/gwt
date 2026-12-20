@@ -265,21 +265,24 @@ impl TaskStore {
         }
         // Each imported source owns exactly one root. Children share its source.
         let mut imported_roots = BTreeSet::new();
+        let mut checked_tasks = BTreeSet::new();
         if snapshot.schema_version != 1
             || snapshot.revision != snapshot.receipts.len() as u64
             || snapshot
                 .receipts
                 .iter()
                 .enumerate()
+                .rev()
                 .any(|(index, receipt)| {
-                    // Cancellation retains the task. A missing child would otherwise
-                    // let its parent pass the unfinished-children check.
+                    // Receipts contain only changed tasks. Compare each task to its
+                    // latest change so a stale completion cannot hide a reopen.
                     receipt.revision != index as u64 + 1
-                        || receipt
-                            .tasks
-                            .iter()
-                            .any(|task| !snapshot.tasks.contains_key(&task.draft.id))
+                        || receipt.tasks.iter().any(|task| {
+                            checked_tasks.insert(&task.draft.id)
+                                && snapshot.tasks.get(&task.draft.id) != Some(task)
+                        })
                 })
+            || checked_tasks.len() != snapshot.tasks.len()
             || !snapshot.intake_matches_receipts()
             || snapshot
                 .sources
@@ -1110,6 +1113,39 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn stale_completion_cannot_hide_a_recorded_reopen_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        apply(&db, "finish", 2, complete("child", 1, 1)).unwrap();
+        let completed = db.read().unwrap().unwrap().tasks["child"].clone();
+        db.apply(
+            &actor(ActorKind::User),
+            &Request {
+                operation_id: "reopen".into(),
+                expected_revision: 3,
+                reason: "Missing evidence".into(),
+                action: Action::Reopen {
+                    task_id: "child".into(),
+                },
+            },
+        )
+        .unwrap();
+        let mut saved = db.read().unwrap().unwrap();
+        saved.tasks.insert("child".into(), completed);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restored = store(&dir);
+        assert!(matches!(restored.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restored, "retry", 4, complete("child", 1, 1)),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
