@@ -2297,6 +2297,14 @@ mod tests {
     #[test]
     fn agent_schedule_reassignment_is_atomic_and_stale_observations_preserve_bytes() {
         let (_temp, _home, root, sessions, roster) = fixture();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        // Older projects saved a single profile without any member binding.
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.launch_profile =
+                Some(serde_json::from_value(serde_json::json!({"agent_id": "codex"})).unwrap());
+            Ok(())
+        })
+        .unwrap();
         let before =
             mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
         assert_eq!(
@@ -2324,7 +2332,6 @@ mod tests {
             moved.members[1].issues[0].reason,
             AgentScheduleReason::AssignedByYou
         );
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
         let bytes = fs::read(&path).unwrap();
         let error = mutate_project_agent_schedule(&root, &sessions, action).unwrap_err();
         assert!(
@@ -2340,6 +2347,13 @@ mod tests {
             load_issue_monitor_prefs(&path).unwrap(),
         )
         .prefs();
+        let candidates = cold.registered_launch_profiles_for_issue(41);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].agent_id, "codex");
+        assert_eq!(
+            candidates[0].agent_member_id.as_deref(),
+            Some(roster.members[1].agent_member_id.as_str())
+        );
         let mut legacy_state = serde_json::to_value(IssueMonitorState::with_prefs(
             IssueMonitorConfig::default(),
             cold.clone(),
