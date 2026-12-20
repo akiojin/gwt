@@ -1,14 +1,21 @@
 # AGENTS.md
 
-このファイルは、このリポジトリでコードを扱う際のガイダンスを提供します。本文は「義務と発動条件、正確なコマンド、境界、完了条件」に絞っています。手順の詳細はスキルに、仕組みと解説は [docs/agent-operations.md](docs/agent-operations.md) に置きます。このファイルのサイズは `scripts/check-agents-md.mjs` が CI で検査します（上限 24 KiB・200 行）。
+手順の詳細は各スキル、理由と例は [運用文書](docs/agent-operations.md) を参照。CI の `scripts/check-agents-md.mjs` で上限 24 KiB・200 行を検査する。
 
 ## 適用範囲
 
 - **この AGENTS.md は gwt リポジトリ専用**のローカル運用ルールであり、gwt が開く任意プロジェクト向けの汎用 Agent 指示ではない。他プロジェクトを gwt で開発する場合は、そのプロジェクト自身の指示ファイルを優先する。
 - Board / Work の運用ルールは AGENTS.md に複製しない。正本は `crates/gwt-skills/src/coordination_guidance.rs` のみで、generated guidance として `.claude/skills/gwt-coordination/SKILL.md` と `.codex/skills/gwt-coordination/SKILL.md` に配信され、managed hooks と launch context でも届く。エージェント間の連絡は Use Board for agent-to-agent communication を原則とする。
-- branch / worktree の作成は gwt の Start Work / Launch materialization が担う。エージェントは `git checkout -b` や `git worktree add` を自分で実行しない（詳細は「境界」）。
-- **gwt 専用機能は「機能」として実装する。** gwt 専用の運用・挙動が必要になったら、memory や口頭運用でしのぎ続けず、Issue として登録し、skill / hooks / runtime の恒久機能として実装対象にする。gwt 自体の摩擦・機能ギャップは `gwt-feedback` で PM へ報告する。
-- **Classify before acting:** 指摘・指示を受けたら、着手前に「gwt 機能」か「このリポジトリ固有の運用」かを判定し、結果と根拠を報告に明記する。判定基準は「他プロジェクトを gwt で開いたときにも必要か」「skill / hooks / runtime / `gwtd` operation の契約に影響するか」。
+- branch / worktree は Start Work / Launch materialization に任せ、起動ブランチで作業を完結する（「境界」参照）。
+- gwt 専用の運用は Issue に登録し、skill / hooks / runtime の恒久機能として実装する。memory や口頭運用で代替しない。gwt の摩擦・機能不足は `gwt-feedback` で PM に報告する。
+- **Classify before acting:** 他プロジェクトでも必要か、skill / hooks / runtime / `gwtd` operation の契約に影響するかで、着手前に「gwt 機能」か「このリポジトリ固有の運用」かを判定し、結果と根拠を報告する。
+
+## DS-930 対応ルール
+
+- Permission Skip は承認済みの例外。代替統制を維持する。入力前に A／B／C を判定し、区分不明なら入力しない。区分 B（未公表の設計・ソース等）は会社アカウントでのみ扱う。
+- 禁止情報の入力、認証情報の漏えい、意図しない操作等が起きたら、停止 → 証拠保全 → 実物で影響特定 → 本人判断の順で対応し、台帳に記録する。
+- 作業単位で既存の台帳・Issue・PR に日時、席、ツール／モデル、入力区分、SPEC／Issue、出力の採否、関連 PR、外部への作用と承認記録を残す。パスワードやトークンの値は残さない。
+- リリース前にチェックリストで CI 全成功、監査、シークレットスキャン、対象端末での実行等を確認する。
 
 ## コマンド
 
@@ -26,8 +33,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - Lint: `cargo clippy --all-targets --all-features -- -D warnings`
 - フォーマット: `cargo fmt`
 - カバレッジ: `node scripts/coverage-summary.mjs --output-path target/coverage-summary.json -- --workspace --all-features` の後に閾値判定（「検証と完了条件」参照）。`cargo llvm-cov` を直接呼ばない。
-- コミット前: `bunx commitlint --from HEAD~1 --to HEAD`
-- 「デバッグ用サーバーを起動して」等の依頼は `browser-check` スキル（`.claude/skills/browser-check/SKILL.md`）の手順に従い、共有 URL は HTTP 200 を確認してから渡す。
+- デバッグ用サーバーは [browser-check](.claude/skills/browser-check/SKILL.md) に従い、HTTP 200 確認後に URL を共有する。
 
 ## 境界
 
@@ -40,7 +46,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 先に確認する:
 
-- 不可逆な操作、仕様選択が不可逆な場合、プロダクト判断が必要な場合はユーザーに確認する。それ以外は自律的に進める。「進めて」は承認済みタスクを完了まで進める指示であり、不要な中間確認を挟まない。
+- 不可逆な操作・不可逆な仕様選択・プロダクト判断はユーザーに確認する。それ以外は承認済みの範囲で中間確認を挟まず自律的に完了まで進める。
 
 禁止:
 
@@ -51,10 +57,10 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 ## 実装前の必須条件（SPEC・TDD）
 
 - **変更規模の大小に関わらず `feat` / `fix` / `refactor` は仕様策定・TDD を省略しない。** 適用除外は次のみ: `docs:` / `chore:` タイプの変更、1 行程度の明白な typo 修正、AGENTS.md / README.md 等の指示・説明ファイルのみの変更。`fix:` のバグ修正は除外しない（原因調査 → SPEC 確認 → TDD → 再発防止確認で扱う）。
-- **既存 SPEC の検索が最優先。** 実装前に `specs/` 配下の仕様ファイルと既存 Issue の両方を検索する（`gwt-search` の `scopes:["specs"]` は SPEC Issue の検索であり、ファイル化された仕様は `specs/` 自体も検索する）。該当する既存仕様があればそれを更新し、重複登録しない。新規 SPEC は、該当する既存 SPEC が無いことを確認した後の最終手段である。
-- **このリポジトリの仕様の正本は `specs/<領域>/<仕様ID>.md`**（`specs/core/spec-management.md`）。新しい仕様は `gwt-register-issue` の `references/spec-file.md` の手順で起草し、登録時チェックを通して仕様 PR として出す。**仕様 PR の着地条件は必須 CI の通過に一本化し、通れば自動マージする**（2026-12-10 オーナー裁定。別身元の承認は着地条件にしない）。`gwt-spec` Issue は併せて作らない。Issue 方式の SPEC は移行済みまでの既存分の更新に限る。
+- 実装前に `specs/` と既存 Issue の両方を検索する。`gwt-search` の `scopes:["specs"]` は SPEC Issue が対象。既存仕様を優先して更新し、該当なしと確認した場合のみ新設する。
+- 仕様の正本は `specs/<領域>/<仕様ID>.md`（[仕様管理](specs/core/spec-management.md)）。新規仕様は `gwt-register-issue` の `references/spec-file.md` で起草し、登録時チェック後に仕様 PR を出す。別身元の承認は不要で、必須 CI 通過のみで自動マージする。
 - 仕様策定ではユーザーインタビューを必須とし、技術実装・UX・懸念点・トレードオフまで踏み込んだ質問を、仕様が十分に詰まるまで継続する。曖昧さを推測で埋めたまま確定しない。
-- ワークフローの入口は `gwt-register-issue`（新規 work の登録）。通常の Issue から始める場合は `gwt-execute #N`。流れは `gwt-discussion → gwt-plan-spec → gwt-execute → gwt-manage-pr` で、設計の照合には `gwt-arch-review` を使う。
+- 新規 work は `gwt-register-issue`、既存 Issue は `gwt-execute #N`、調査・議論は `gwt-discussion` から始める。設計の照合には `gwt-arch-review` を使う。
 - TDD: 仕様の受け入れシナリオに基づき、**実装コードより先にテストコードを書き、RED（失敗）を確認してから実装に進む**。仕様が確定するまで実装に入らない。
 
 ## 進め方
@@ -63,7 +69,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 不具合修正は、再現手順の確立 → 原因特定 → 修正 → 再発防止確認を 1 サイクルで完了する。
 - 調査への切り替え条件: SPEC の受け入れシナリオと実装の挙動が一致しない、テストが通るのに手動確認で期待と違う、変更の下流影響・上流前提・同時変更境界を分析していない等に気づいたら、実装を止めて調査と議論に入る（入口は `gwt-discussion`）。
 - 中規模以上の作業では `tasks/todo.md` をローカル作業ログとして使い、進捗を残す（version 管理しない。恒久的に残す内容は Issue / PR / README へ転記する）。
-- サブエージェントへ委任する場合は、担当範囲・完了条件・検証観点に加え、適用される制約と該当スキル名をブリーフに明記する（スキルへ移した手順は自動では伝わらない）。
+- サブエージェントへ委任する場合は、担当範囲・完了条件・検証観点に加え、適用される制約と該当スキル名をブリーフに明記する。
 
 ## テスト規律
 
@@ -89,12 +95,12 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 自動実行では、Ready PR Gate を満たしたら Ready PR の作成から CI 自動マージまで完結させる。ユーザーへ視覚確認を依頼せず、`User Verification Result: n/a (autonomous)` と、独立した `Agent Visual Check` の結果を記録する。agent 自身の確認を人間の `confirmed` と偽らない。視覚確認の不在を理由に `execution.blocked` を打たない（`execution.blocked` は terminal であり、一時的な検証待ちに使わない）。
 - 旧 `deferred (autonomous execution)` は移行互換として扱う。`pr.list` の `deferred_user_verification` は新旧の自動実行値では `false`、manual / 一般の deferred では `true`。
 - headed E2E は `verify.run` の `params.headed_e2e_commands` に Playwright コマンドを完全一致で指定して実行する（窓を開く場合のみ `GWT_HEADED_E2E=1`）。
-- PR の着地条件は必須 CI の全成功。必須チェックの一覧と着地経路（Merge queue の代替運用）の仕組みは docs/agent-operations.md を参照。
+- PR の着地には必須 CI の全成功が必要。
 
 ## コミット規約
 
-- コミットメッセージは例外なく Conventional Commits 形式で書き、変更内容と種別（`feat` / `fix` / `docs:` 等）を 1 対 1 で一致させる（種別がバージョン判定を決めるため、嘘の種類を付けるとリリースが壊れる）。
-- コミット前に `bunx commitlint --from HEAD~1 --to HEAD` で自己検証し、エラーが出た状態で push しない。subject は 100 文字以内。
+- 全コミットを Conventional Commits 形式で書き、変更内容と種別（`feat` / `fix` / `docs:` 等）を 1 対 1 で一致させる。
+- コミット前に `bunx commitlint --from HEAD~1 --to HEAD` を実行し、エラーがあれば push しない。subject は 100 文字以内。
 - `type!:` と `BREAKING CHANGE:` footer はバージョンを決めない。メジャー昇格はユーザーが Prepare Release で `bump=major` を明示した場合のみ。
 - 1 コミットで複数タスクを抱き合わせない。変更点は日本語でコミットログに書く。
 - develop への直接 push は許可するが、`origin/develop` を取り込んだ上で fast-forward を維持し、履歴を壊さない。
@@ -108,11 +114,10 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 ## 詳細資料
 
-- 運用の仕組みと解説（Merge queue の代替運用と必須チェック、post-merge CI、カバレッジの除外対象と workflow、pre-PR 検証の導出規則、仕様策定の手順詳細と旧 Issue 方式の SPEC の扱い、Hook ペイロード契約、ブラウザ確認の手順）: [docs/agent-operations.md](docs/agent-operations.md)
-- Board / Work の運用ルール: `crates/gwt-skills/src/coordination_guidance.rs`（generated guidance の正本）
-- 性能改善の完了条件: `docs/perf/README.md`
+- [運用文書](docs/agent-operations.md)（作業例、CI・検証、仕様登録、Hook、ブラウザ確認）
+- [性能改善の完了条件](docs/perf/README.md)
 
-以下のスキル一覧は実運用の優先導線であり、該当するスキルがある場合は積極的に使用すること。
+該当するスキルを積極的に使う。以下の一覧に旧方式の案内があっても、仕様登録は上記の「実装前の必須条件」を優先し、`gwt-spec` Issue は新設しない。旧方式は移行まで既存分の更新に限る。
 
 <!-- BEGIN gwt managed skills -->
 ## Available Skills & Commands (gwt)

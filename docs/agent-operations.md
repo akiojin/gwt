@@ -2,6 +2,13 @@
 
 AGENTS.md から移した運用の仕組みと解説です。義務と発動条件は AGENTS.md が正本であり、この文書は「なぜそうなっているか」「詳細はどうなっているか」を置きます。AGENTS.md と矛盾する場合は AGENTS.md を優先し、矛盾を見つけたら直してください。
 
+## 作業の入口と手順例
+
+- 新しい不具合は `gwt-register-issue` で登録する。既存 Issue の修正なら `gwt-execute #N` から始め、同じ課題を再登録しない。
+- 仕様との不一致を調べる場合は実装を止める。設計変更を伴う場合の流れは `gwt-discussion → gwt-plan-spec → gwt-execute → gwt-manage-pr`。仕様の登録には下記のファイル方式を使う。
+- 委任先にはスキルの手順が自動で伝わらない。例えば GUI 修正の検証を委任するときは、担当範囲・完了条件・検証観点に加えて対象環境の制約と `gwt-verify` を明記する。
+- コミット種別はリリース時のバージョン判定に使われる。挙動の修正と説明だけの変更を区別し、前者には `fix:`、後者には `docs:` を使う。
+
 ## Merge queue の代替運用と必須チェック（develop の着地経路、Issue #5169）
 
 GitHub merge queue は organization 所有のリポジトリに限定され、User 所有の `akiojin/gwt` では有効化できない（#4937 の実操作は `422 Invalid rule 'merge_queue'`）。2026-10-08 のユーザー裁定で develop の `required_status_checks.strict` を `false` に変更し、必須チェックは維持した。全緑の PR は `BEHIND` でも auto-merge で着地できる。最新 base と組み合わせた事前検証は保証されないため、develop push の post-merge CI で検出し、PM が修正または revert の Issue を起票する。
