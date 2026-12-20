@@ -123,6 +123,20 @@ export function createBoardLogsSurface({
           .map((windowData) => windowData.id);
       }
 
+      function focusBoardWork(windowId, boardWork) {
+        const state = ensureBoardState(windowId);
+        pendingBoardEntryFocusId = null;
+        state.focusEntryId = null;
+        state.pendingFocusScroll = false;
+        state.boardWork = boardWork;
+        state.audienceFilter = "selected_work";
+        if (!state.composerBody && !state.composerTitle && !state.replyParentId) {
+          state.composerTarget = boardWork.ids[0];
+        }
+        requestBoard(windowId, true);
+        renderBoard(windowId);
+      }
+
       function focusBoardEntry(entryId) {
         if (!entryId) {
           focusOrSpawnPreset("board");
@@ -550,7 +564,7 @@ export function createBoardLogsSurface({
         send({
           kind: "load_board",
           id: windowId,
-          all: state.audienceFilter === "all",
+          all: state.audienceFilter === "all" || state.audienceFilter === "selected_work",
         });
       }
 
@@ -600,7 +614,7 @@ export function createBoardLogsSurface({
           id: windowId,
           before_entry_id: beforeEntryId,
           limit: 50,
-          all: state.audienceFilter === "all",
+          all: state.audienceFilter === "all" || state.audienceFilter === "selected_work",
         });
       }
 
@@ -938,12 +952,15 @@ export function createBoardLogsSurface({
       // SPEC-2959: the known Work lanes available to the Board, derived from
       // the active Work projection. Used for lane labels and the composer
       // "To:" selector.
-      function boardLaneWorkspaces() {
+      function boardLaneWorkspaces(state) {
         const works = Array.isArray(getActiveWorkProjection()?.active_works)
           ? getActiveWorkProjection().active_works
           : [];
         const result = [];
-        for (const work of works) {
+        const selected = state.boardWork?.ids[0];
+        const child = selected && !works.some(work => work.id === selected)
+          && works.flatMap(work => work.works || []).find(work => work.id === selected);
+        for (const work of child ? [...works, child] : works) {
           const id = String(work?.id || "").trim();
           if (!id) continue;
           const agents = Array.isArray(work?.agents) ? work.agents : [];
@@ -967,7 +984,7 @@ export function createBoardLogsSurface({
       // SPEC-2959 FR-018: resolve the composer "To:" value. An explicit, still
       // valid selection wins; otherwise default to the active Work, else General.
       function boardComposerTarget(state) {
-        const ids = new Set(boardLaneWorkspaces().map((work) => work.id));
+        const ids = new Set(boardLaneWorkspaces(state).map((work) => work.id));
         const explicit = state?.composerTarget;
         if (explicit === GENERAL_LANE_KEY) return GENERAL_LANE_KEY;
         if (explicit && ids.has(explicit)) return explicit;
@@ -1151,7 +1168,9 @@ export function createBoardLogsSurface({
         }
         state.currentWorkspaceId = currentProjectWorkspaceId;
 
-        const entryCountLabel = `${state.entries.length} entr${state.entries.length === 1 ? "y" : "ies"}`;
+        const visibleEntries = visibleBoardEntries(state);
+        const count = state.audienceFilter === "selected_work" ? visibleEntries.length : state.entries.length;
+        const entryCountLabel = `${count} entr${count === 1 ? "y" : "ies"}`;
         status.textContent = state.error
           ? state.error
           : state.loading
@@ -1186,7 +1205,10 @@ export function createBoardLogsSurface({
             state.forYouUnread > 0 ? `For you (${state.forYouUnread})` : "For you";
         }
         if (workspaceFilter) {
-          const workspaceActive = state.audienceFilter === "workspace";
+          const selected = state.audienceFilter === "selected_work";
+          const workspaceActive = selected || state.audienceFilter === "workspace";
+          workspaceFilter.textContent = selected ? "This work" : "Work";
+          workspaceFilter.title = selected ? state.boardWork.title : "Active works";
           workspaceFilter.setAttribute("aria-pressed", workspaceActive ? "true" : "false");
           workspaceFilter.classList.toggle("active", workspaceActive);
         }
@@ -1228,8 +1250,6 @@ export function createBoardLogsSurface({
             }
           });
         }
-
-        const visibleEntries = visibleBoardEntries(state);
 
         // Keep the timeline and unchanged cards attached, including focus and
         // text selection. These caches are pruned with the bounded entry window.
@@ -1273,7 +1293,7 @@ export function createBoardLogsSurface({
           }
           empty.textContent = state.audienceFilter === "for_you"
                 ? "No posts addressed to you."
-                : state.audienceFilter === "workspace"
+                : state.audienceFilter === "workspace" || state.audienceFilter === "selected_work"
                   ? "No posts in this Work."
                 : "No coordination entries yet.";
         } else {
@@ -1384,7 +1404,7 @@ export function createBoardLogsSurface({
         if (!state.collapsedLanes) state.collapsedLanes = {};
         if (!state.laneSeen) state.laneSeen = {};
         const lanes = groupBoardLanes(visibleEntries, {
-          workspaces: boardLaneWorkspaces(),
+          workspaces: boardLaneWorkspaces(state),
           entriesSorted: true,
         });
         const laneKeys = new Set(lanes.map((lane) => lane.key));
@@ -1395,7 +1415,7 @@ export function createBoardLogsSurface({
           }
         }
         const retainedLaneKeys = new Set(groupBoardLanes(state.entries, {
-          workspaces: boardLaneWorkspaces(), entriesSorted: true,
+          workspaces: boardLaneWorkspaces(state), entriesSorted: true,
         }).map((lane) => lane.key));
         for (const key of Object.keys(state.laneSeen)) {
           if (!retainedLaneKeys.has(key)) {
@@ -1517,7 +1537,7 @@ export function createBoardLogsSurface({
 
         const composerKey = JSON.stringify([
           state.replyParentId, entriesById.get(state.replyParentId),
-          state.submitting, boardComposerTarget(state), boardLaneWorkspaces(),
+          state.submitting, boardComposerTarget(state), boardLaneWorkspaces(state),
         ]);
         if (state.composerKey === composerKey && composer.firstChild) {
           const titleInput = composer.querySelector(".board-title-input");
@@ -1565,7 +1585,7 @@ export function createBoardLogsSurface({
         generalOption.value = GENERAL_LANE_KEY;
         generalOption.textContent = "General (broadcast)";
         toSelect.appendChild(generalOption);
-        for (const ws of boardLaneWorkspaces()) {
+        for (const ws of boardLaneWorkspaces(state)) {
           const option = document.createElement("option");
           option.value = ws.id;
           option.textContent = ws.titleSummary || ws.title || ws.branch || ws.id;
@@ -2010,6 +2030,7 @@ export function createBoardLogsSurface({
         renderLogs,
         submitBoardEntry,
         focusBoardEntry,
+        focusBoardWork,
         handleBoardHookEvent,
         appendLiveLogEntry,
         jumpToUnreadLogs,

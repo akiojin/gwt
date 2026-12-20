@@ -3998,6 +3998,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderLogs,
         submitBoardEntry,
         focusBoardEntry,
+        focusBoardWork,
         handleBoardHookEvent,
         appendLiveLogEntry,
         jumpToUnreadLogs,
@@ -6014,6 +6015,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         systemSettingsModel,
         summaryModel: projectAgentSummaryModel,
         workProjectionModel: activeWorkProjectionModel,
+        onOpenBoard: boardWork => {
+          const id = focusOrSpawnPreset("board", { boardWork });
+          if (id) focusBoardWork(id, boardWork);
+        },
         document,
         windowCatalogModel,
         activityModel: agentActivityModel,
@@ -6392,6 +6397,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             initialSurfaceSelected = true;
             windowCatalogModel.update(state => ({ ...state, pendingSurface: null }));
             requestWindowFrame(target.id);
+            if (pending.boardWork) focusBoardWork(target.id, pending.boardWork);
             return;
           }
         }
@@ -6525,7 +6531,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         frameWindow(windowData.id, { animate: false });
       }
 
-      function focusOrSpawnPreset(preset, { surfaceOwner = null } = {}) {
+      function focusOrSpawnPreset(preset, { surfaceOwner = null, boardWork = null } = {}) {
         preset = normalizeSurfacePreset(preset);
         const allWindows = activeWorkspace().windows || [];
         const existing = isSingletonSurfacePreset(preset)
@@ -6542,7 +6548,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         };
         if (surfaceOwner) message.surface_owner = surfaceOwner;
         windowCatalogModel.update(state => ({ ...state, pendingSurface: {
-          preset, surfaceOwner, tabId: state.catalog.appState.active_tab_id,
+          preset, surfaceOwner, boardWork, tabId: state.catalog.appState.active_tab_id,
         } }));
         frontendUnits.socketTransport.send(message);
         return null;

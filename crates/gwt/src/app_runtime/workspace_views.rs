@@ -1001,6 +1001,7 @@ pub(super) fn active_work_projection_from_saved_with_journal(
     let active_work_count = active_works.len();
 
     gwt::ActiveWorkProjectionView {
+        board_predecessors: Default::default(),
         id: projection.id,
         title: projection.title,
         status_category,
@@ -1035,6 +1036,7 @@ fn empty_active_work_projection_view(
     tab_title: &str,
 ) -> gwt::ActiveWorkProjectionView {
     gwt::ActiveWorkProjectionView {
+        board_predecessors: Default::default(),
         id: tab_id.to_string(),
         title: format!("{tab_title} Work"),
         status_category: "idle".to_string(),
@@ -1129,6 +1131,7 @@ fn active_work_projection_from_live_sessions(
         updated_at: now.to_rfc3339_seconds(),
     }];
     Some(gwt::ActiveWorkProjectionView {
+        board_predecessors: Default::default(),
         id: tab_id.to_string(),
         title: format!("{tab_title} workspace"),
         status_category: "active".to_string(),
@@ -1397,6 +1400,21 @@ fn workspace_agent_summary_work_id(
         agent.branch.as_deref(),
         agent.worktree_path.as_deref(),
     )
+}
+
+pub(super) fn board_predecessors(
+    items: &[gwt_core::workspace_projection::WorkItem],
+) -> std::collections::BTreeMap<String, String> {
+    items
+        .iter()
+        .filter(|item| item.id.starts_with("work-successor-"))
+        .filter_map(|item| {
+            let event = item.events.iter().find(|event| {
+                event.work_item_id == item.id && event.is_successor_lineage_anchor()
+            })?;
+            Some((item.id.clone(), event.related_work_item_id.clone()?))
+        })
+        .collect()
 }
 
 /// Resolve the Work identity for an active agent. A persisted assignment wins
@@ -3955,6 +3973,7 @@ fn prepare_active_work_projection_with_identities(
         }
         view.unwrap_or_else(|| empty_active_work_projection_view(&input.tab_id, &input.tab.title))
     };
+    view.board_predecessors = board_predecessors(&work_items.work_items);
     attach_active_work_issue_numbers(
         &mut view.active_works,
         &work_items.work_items,
@@ -4168,6 +4187,7 @@ fn bounded_active_work_projection_snapshot(
     board_refs: Vec<String>,
 ) -> gwt::ActiveWorkProjectionView {
     gwt::ActiveWorkProjectionView {
+        board_predecessors: cached.board_predecessors.clone(),
         id: cached.id.clone(),
         title: cached.title.clone(),
         status_category: cached.status_category.clone(),
@@ -7463,6 +7483,7 @@ fn build_active_work_projection(
             &sessions,
             live_process_branches,
         );
+        view.board_predecessors = board_predecessors(&work_items.0.work_items);
         attach_active_work_issue_numbers(
             &mut view.active_works,
             &work_items.0.work_items,
