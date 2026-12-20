@@ -1983,7 +1983,7 @@ mod tests {
             let members = &mut prefs.agent_roster.as_mut().unwrap().members;
             members[0].agent_id = Some("codex".into());
             members[1].agent_id = Some("claude".into());
-            let profiles = members
+            let mut profiles: Vec<IssueMonitorLaunchProfile> = members
                 .iter()
                 .map(|member| {
                     serde_json::from_value(serde_json::json!({
@@ -1995,12 +1995,18 @@ mod tests {
                     .unwrap()
                 })
                 .collect();
+            profiles[1].reasoning = Some("high".into());
+            profiles[1].runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+            profiles[1].docker_service = Some("app".into());
             prefs.set_launch_profile_pool(profiles);
             Ok(())
         })
         .unwrap();
         let snapshot =
             mutate_project_agent_schedule(&root, &sessions, AgentScheduleAction::Read).unwrap();
+        let saved_profiles = load_issue_monitor_prefs(&path)
+            .unwrap()
+            .launch_profile_pool();
         mutate_project_agent_schedule(
             &root,
             &sessions,
@@ -2026,6 +2032,13 @@ mod tests {
         assert_eq!(monitor.agent_schedule_launch_exclusion(41), None);
         let profiles = monitor.prefs().registered_launch_profiles_for_issue(41);
         assert_eq!(profiles.len(), 1);
+        assert_eq!(monitor.prefs().launch_profile_pool(), saved_profiles);
+        assert_eq!(profiles[0].reasoning.as_deref(), Some("high"));
+        assert_eq!(
+            profiles[0].runtime_target,
+            gwt_agent::LaunchRuntimeTarget::Docker
+        );
+        assert_eq!(profiles[0].docker_service.as_deref(), Some("app"));
         assert_eq!(profiles[0].agent_id, "claude");
         assert_eq!(
             profiles[0].model.as_deref(),
