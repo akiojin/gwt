@@ -280,10 +280,7 @@ impl TaskStore {
                             .iter()
                             .any(|task| !snapshot.tasks.contains_key(&task.draft.id))
                 })
-            || snapshot
-                .pending
-                .iter()
-                .any(|id| !snapshot.sources.contains_key(id))
+            || !snapshot.intake_matches_receipts()
             || snapshot
                 .sources
                 .iter()
@@ -496,6 +493,38 @@ impl TaskDraft {
 }
 
 impl Snapshot {
+    fn intake_matches_receipts(&self) -> bool {
+        // Only the first capture makes a turn pending. Replaying it after
+        // classification must not put the turn back in the inbox.
+        let mut pending_by_source = BTreeMap::new();
+        for receipt in &self.receipts {
+            match receipt.action.as_str() {
+                "capture" => {
+                    let Some(id) = &receipt.source_id else {
+                        return false;
+                    };
+                    pending_by_source.entry(id).or_insert(true);
+                }
+                "classify_non_task" | "decompose" => {
+                    let Some(pending) = receipt
+                        .source_id
+                        .as_ref()
+                        .and_then(|id| pending_by_source.get_mut(id))
+                    else {
+                        return false;
+                    };
+                    *pending = false;
+                }
+                _ => {}
+            }
+        }
+        pending_by_source.keys().copied().eq(self.sources.keys())
+            && pending_by_source
+                .into_iter()
+                .filter_map(|(id, pending)| pending.then_some(id))
+                .eq(self.pending.iter())
+    }
+
     fn task_mut(&mut self, id: &str) -> Result<&mut Task, TaskError> {
         self.tasks.get_mut(id).ok_or(TaskError::MissingTask)
     }
@@ -1029,6 +1058,40 @@ mod tests {
         );
         assert_eq!(loaded.tasks["child"].parent_id.as_deref(), Some("parent"));
         assert_eq!(loaded.receipts.len(), 2);
+    }
+
+    #[test]
+    fn pending_must_match_capture_and_classification_even_after_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        apply(&db, "capture", 0, source()).unwrap();
+        let mut missing = db.read().unwrap().unwrap();
+        missing.pending.clear();
+        let mut lost = missing.clone();
+        lost.sources.clear();
+
+        apply(
+            &db,
+            "question",
+            1,
+            json!({"kind":"classify_non_task","source_id":"turn-1"}),
+        )
+        .unwrap();
+        apply(&db, "recapture", 2, source()).unwrap();
+        let mut revived = db.read().unwrap().unwrap();
+        assert!(revived.pending.is_empty());
+        revived.pending.insert("turn-1".into());
+
+        for broken in [missing, lost, revived] {
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(db.read(), Err(TaskError::Unreadable(_))));
+            assert!(matches!(
+                apply(&db, "capture", 0, source()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
     }
 
     #[test]
