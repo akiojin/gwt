@@ -12,10 +12,12 @@ test('views render model-typed content without selecting Markdown or injecting a
       `${file}: every body must use its model content type`);
   }
   const notes = readFileSync(new URL('../../web-react/src/surfaces/ReleaseNotesWindow.jsx', import.meta.url), 'utf8');
-  const slot = readFileSync(new URL('../../web-react/src/hosts/ContentSlot.jsx', import.meta.url), 'utf8');
+  // SPEC #5016 AC-019: Release notes render the host's typed Markdown tree as
+  // React elements; no HTML string reaches the DOM.
+  const tree = readFileSync(new URL('../../web-react/src/hosts/MarkdownTree.jsx', import.meta.url), 'utf8');
   assert.doesNotMatch(notes, /markdownContent|createKnowledgeMarkdownBody|renderUiContent/);
-  assert.match(notes, /<ContentSlot content=\{section\.content\}/);
-  assert.match(slot, /renderUiContent\(node\.ownerDocument, content\)/);
+  assert.match(notes, /<MarkdownTree nodes=\{section\.content\.nodes\}/);
+  assert.doesNotMatch(tree, /innerHTML|dangerouslySetInnerHTML/);
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /createKnowledgeMarkdownBody|markdownContent|renderUiContent/);
 });

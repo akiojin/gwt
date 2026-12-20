@@ -6,10 +6,17 @@ import { parseHTML } from "linkedom";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
 
 const originalWindow = globalThis.window;
-test.afterEach(() => { globalThis.window = originalWindow; });
+test.afterEach(() => {
+  globalThis.window = originalWindow;
+});
 
-function makeFixture({ entries = sampleEntries(), focusVersion = null,
-  scheduleFrame = callback => { callback(); return () => {}; },
+function makeFixture({
+  entries = sampleEntries(),
+  focusVersion = null,
+  scheduleFrame = (callback) => {
+    callback();
+    return () => {};
+  },
   sendReceipt,
 } = {}) {
   const { document } = parseHTML(
@@ -17,7 +24,10 @@ function makeFixture({ entries = sampleEntries(), focusVersion = null,
   );
   globalThis.window = document.defaultView;
   const sent = [];
-  const send = (msg) => { sent.push(msg); return sendReceipt; };
+  const send = (msg) => {
+    sent.push(msg);
+    return sendReceipt;
+  };
   let requestSequence = 0;
   const downloadingCalls = [];
   const beginUpdateDownloading = (version) => downloadingCalls.push(version);
@@ -38,8 +48,39 @@ function makeFixture({ entries = sampleEntries(), focusVersion = null,
   };
 }
 
-function sampleEntries() {
+// SPEC #5016 AC-019 (T-HTML-3): the host sends a typed Markdown node tree.
+// Fixture items use the CHANGELOG shape "**scope:** text" or plain text.
+function itemTree(items) {
   return [
+    {
+      type: "list",
+      ordered: false,
+      items: items.map((item) => {
+        const scoped = /^\*\*([^*]+)\*\* (.*)$/.exec(item);
+        const children = scoped
+          ? [
+              { type: "strong", children: [{ type: "text", text: scoped[1] }] },
+              { type: "text", text: ` ${scoped[2]}` },
+            ]
+          : [{ type: "text", text: item }];
+        return { children: [{ type: "paragraph", children }] };
+      }),
+    },
+  ];
+}
+
+function withTrees(entries) {
+  return entries.map((entry) => ({
+    ...entry,
+    sections: entry.sections.map((section) => ({
+      ...section,
+      body_tree: itemTree(section.items),
+    })),
+  }));
+}
+
+function sampleEntries() {
+  return withTrees([
     {
       version: "9.38.0",
       date: "2026-05-19",
@@ -50,12 +91,10 @@ function sampleEntries() {
             "**gui:** Keep tao::Window alive for the event_loop lifetime",
             "**installer:** Pin gwt.exe Name",
           ],
-          body_html: "<ul><li><strong>gui:</strong> Keep tao::Window alive for the event_loop lifetime</li><li><strong>installer:</strong> Pin gwt.exe Name</li></ul>",
         },
         {
           heading: "Features",
           items: ["**serve:** Open default browser unless --no-open is passed"],
-          body_html: "<ul><li><strong>serve:</strong> Open default browser unless --no-open is passed</li></ul>",
         },
       ],
     },
@@ -66,7 +105,6 @@ function sampleEntries() {
         {
           heading: "Bug Fixes",
           items: ["Stabilize terminal resize"],
-          body_html: "<ul><li>Stabilize terminal resize</li></ul>",
         },
       ],
     },
@@ -77,17 +115,19 @@ function sampleEntries() {
         {
           heading: "Features",
           items: ["**file-tree:** Add file content read domain"],
-          body_html: "<ul><li><strong>file-tree:</strong> Add file content read domain</li></ul>",
         },
       ],
     },
-  ];
+  ]);
 }
 
-test("open() sends open_release_notes with id and focus_version", t => {
+test("open() sends open_release_notes with id and focus_version", (t) => {
   const { document, controller, sent, entries } = makeFixture();
-  Object.defineProperty(document, "activeElement", { configurable: true, writable: true,
-    value: document.getElementById("trigger") });
+  Object.defineProperty(document, "activeElement", {
+    configurable: true,
+    writable: true,
+    value: document.getElementById("trigger"),
+  });
   controller.open("9.37.0");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kind, "open_release_notes");
@@ -96,10 +136,18 @@ test("open() sends open_release_notes with id and focus_version", t => {
   const focusReturn = controller._state.focusReturn;
   document.activeElement = document.body;
   controller.reconnect();
-  assert.deepEqual(sent[1], { kind: "open_release_notes", id: "rn-test-2", focus_version: "9.37.0" });
+  assert.deepEqual(sent[1], {
+    kind: "open_release_notes",
+    id: "rn-test-2",
+    focus_version: "9.37.0",
+  });
   controller.handlePayload({ id: "rn-test-1", entries });
   controller.handleError("old error", "rn-test-1");
-  assert.equal(controller.isOpen(), false, "old responses cannot settle the replacement read");
+  assert.equal(
+    controller.isOpen(),
+    false,
+    "old responses cannot settle the replacement read",
+  );
   controller.handlePayload({ id: "rn-test-2", entries });
   assert.equal(controller.selectedVersion(), "9.37.0");
   assert.equal(controller._state.focusReturn, focusReturn);
@@ -115,14 +163,28 @@ test("open() sends open_release_notes with id and focus_version", t => {
   controller.handlePayload({ id: "rn-test-5", entries });
   controller.handleError("cancelled error", "rn-test-5");
   assert.equal(sent.length, 5);
-  assert.equal(controller.isOpen(), false, "late responses cannot reopen a cancelled read");
+  assert.equal(
+    controller.isOpen(),
+    false,
+    "late responses cannot reopen a cancelled read",
+  );
   t.mock.method(Date, "now", () => 42);
   const defaultIds = [];
-  const defaults = createReleaseNotesWindow({ document, send: message => defaultIds.push(message.id),
-    scheduleFrame: callback => { callback(); return () => {}; } });
+  const defaults = createReleaseNotesWindow({
+    document,
+    send: (message) => defaultIds.push(message.id),
+    scheduleFrame: (callback) => {
+      callback();
+      return () => {};
+    },
+  });
   defaults.open();
   defaults.reconnect();
-  assert.notEqual(defaultIds[0], defaultIds[1], "replacement IDs must differ within the same millisecond");
+  assert.notEqual(
+    defaultIds[0],
+    defaultIds[1],
+    "replacement IDs must differ within the same millisecond",
+  );
   defaults.handlePayload({ id: defaultIds[0], entries });
   assert.equal(defaults.isOpen(), false);
 });
@@ -133,9 +195,17 @@ test("open() with null focus_version sends null, not undefined", () => {
   assert.equal(sent[0].focus_version, null);
   controller.reconnect();
   controller.reconnect("another-request");
-  assert.equal(sent.length, 1, "only a matching queue replay can promote this read");
+  assert.equal(
+    sent.length,
+    1,
+    "only a matching queue replay can promote this read",
+  );
   controller.reconnect("rn-test-1");
-  assert.equal(sent.length, 1, "the existing queue sends an offline-first read once");
+  assert.equal(
+    sent.length,
+    1,
+    "the existing queue sends an offline-first read once",
+  );
   controller.reconnect();
   assert.equal(sent.length, 2, "a later disconnect replaces the now-sent read");
   controller.handleError("current error", "rn-test-2");
@@ -269,7 +339,7 @@ test("handlePayload renders heading and **bold** as DOM, not literal markup", ()
 
 test("does not interpret HTML-like text inside items", () => {
   const { document, controller } = makeFixture();
-  const entries = [
+  const entries = withTrees([
     {
       version: "1.0.0",
       date: "2025-01-01",
@@ -277,11 +347,10 @@ test("does not interpret HTML-like text inside items", () => {
         {
           heading: "Notes",
           items: ["payload <script>alert(1)</script> end"],
-          body_html: "<ul><li>payload &lt;script&gt;alert(1)&lt;/script&gt; end</li></ul>",
         },
       ],
     },
-  ];
+  ]);
   controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
   const content = document.querySelector(".release-notes-content");
   const li = content.querySelector("li");
@@ -289,48 +358,137 @@ test("does not interpret HTML-like text inside items", () => {
   assert.ok(li.textContent.includes("<script>"));
 });
 
-test("renders backend Markdown through the shared content renderer", () => {
+test("renders the typed Markdown tree as elements without parsing HTML", () => {
   const { document, controller } = makeFixture();
   controller.handlePayload({
     id: "rn-test-1",
-    entries: [{
-      version: "1.0.0",
-      sections: [{
-        heading: "Notes",
-        items: ["Use `gwt` and [docs](https://example.com)"],
-        body_html: '<ul><li>Use <code>gwt</code> and <a href="https://example.com" rel="noopener noreferrer">docs</a></li></ul>',
-      }],
-    }],
+    entries: [
+      {
+        version: "1.0.0",
+        sections: [
+          {
+            heading: "Notes",
+            items: ["Use `gwt` and [docs](https://example.com) <b>raw</b>"],
+            body_tree: [
+              {
+                type: "list",
+                ordered: false,
+                items: [
+                  {
+                    children: [
+                      {
+                        type: "paragraph",
+                        children: [
+                          { type: "text", text: "Use " },
+                          { type: "code", text: "gwt" },
+                          { type: "text", text: " and " },
+                          {
+                            type: "link",
+                            href: "https://example.com",
+                            children: [{ type: "text", text: "docs" }],
+                          },
+                          { type: "text", text: " <b>raw</b>" },
+                          { type: "unknown_kind", text: "dropped" },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
   });
 
-  const body = document.querySelector(".release-notes-section .knowledge-markdown-body");
-  assert.ok(body, "release notes should use the shared Markdown content renderer");
+  const body = document.querySelector(
+    ".release-notes-section .knowledge-markdown-body",
+  );
+  assert.ok(body, "release notes keep the shared Markdown body styling");
   assert.equal(body.querySelector("li code").textContent, "gwt");
-  assert.equal(body.querySelector("li a").getAttribute("href"), "https://example.com");
+  const link = body.querySelector("li a");
+  assert.equal(link.getAttribute("href"), "https://example.com");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(
+    body.querySelector("b"),
+    null,
+    "text that looks like HTML stays text",
+  );
+  assert.ok(body.textContent.includes("<b>raw</b>"));
+  assert.ok(
+    !body.textContent.includes("dropped"),
+    "unknown node kinds are not rendered",
+  );
   assert.equal(body.querySelectorAll("ul > li").length, 1);
 });
 
-test("payload without body_html keeps list items as plain text", () => {
+test("a link the host did not allow is not rendered as a link", () => {
   const { document, controller } = makeFixture();
   controller.handlePayload({
     id: "rn-test-1",
-    entries: [{
-      version: "1.0.0",
-      sections: [{ heading: "Notes", items: ["**literal** <script>text</script>"] }],
-    }],
+    entries: [
+      {
+        version: "1.0.0",
+        sections: [
+          {
+            heading: "Notes",
+            items: ["x"],
+            body_tree: [
+              {
+                type: "paragraph",
+                children: [
+                  {
+                    type: "link",
+                    href: "javascript:alert(1)",
+                    children: [{ type: "text", text: "label" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const body = document.querySelector(
+    ".release-notes-section .knowledge-markdown-body",
+  );
+  assert.equal(body.querySelector("a"), null);
+  assert.equal(body.textContent, "label");
+});
+
+test("payload without body_tree keeps list items as plain text", () => {
+  const { document, controller } = makeFixture();
+  controller.handlePayload({
+    id: "rn-test-1",
+    entries: [
+      {
+        version: "1.0.0",
+        sections: [
+          {
+            heading: "Notes",
+            items: ["**literal** <script>text</script>"],
+            body_html: "<ul><li><strong>stale host html</strong></li></ul>",
+          },
+        ],
+      },
+    ],
   });
 
   const item = document.querySelector(".release-notes-section li");
   assert.equal(item.textContent, "**literal** <script>text</script>");
-  assert.equal(item.children.length, 0);
+  assert.equal(
+    item.children.length,
+    0,
+    "HTML from an older host is never rendered",
+  );
 });
 
 test("sidebar click selects a different version", () => {
   const { document, controller, entries } = makeFixture();
   controller.handlePayload({ id: "rn-test-1", entries, focus_version: null });
-  const second = document.querySelectorAll(
-    ".release-notes-sidebar-item",
-  )[1];
+  const second = document.querySelectorAll(".release-notes-sidebar-item")[1];
   second.click();
   assert.equal(second.isConnected, true, "keep the clicked version mounted");
   assert.equal(controller.selectedVersion(), "9.37.0");
@@ -401,14 +559,28 @@ test("sidebar and content keep the committed snapshot when a received payload ch
   entries[1].sections[0].heading = "mutated";
   controller._select("9.37.0");
   assert.equal(controller.selectedVersion(), "9.37.0");
-  assert.equal(document.querySelector('.release-notes-sidebar-item.is-selected').dataset.version, "9.37.0");
-  assert.equal(document.querySelector('.release-notes-content h2').textContent, "v9.37.0");
-  assert.equal(document.querySelector('.release-notes-content h3').textContent, "Bug Fixes");
+  assert.equal(
+    document.querySelector(".release-notes-sidebar-item.is-selected").dataset
+      .version,
+    "9.37.0",
+  );
+  assert.equal(
+    document.querySelector(".release-notes-content h2").textContent,
+    "v9.37.0",
+  );
+  assert.equal(
+    document.querySelector(".release-notes-content h3").textContent,
+    "Bug Fixes",
+  );
 });
 
 test("handlePayload with empty entries falls back to the empty state", () => {
   const { document, controller } = makeFixture();
-  controller.handlePayload({ id: "rn-test-1", entries: [], focus_version: null });
+  controller.handlePayload({
+    id: "rn-test-1",
+    entries: [],
+    focus_version: null,
+  });
   const empty = document.querySelector(".release-notes-empty");
   assert.ok(empty);
 });
@@ -416,7 +588,10 @@ test("handlePayload with empty entries falls back to the empty state", () => {
 test("payload bursts keep synchronous lifecycle and render only the latest frame snapshot", () => {
   const frames = [];
   const { document, controller, entries, sent } = makeFixture({
-    scheduleFrame: callback => { frames.push(callback); return () => {}; },
+    scheduleFrame: (callback) => {
+      frames.push(callback);
+      return () => {};
+    },
   });
   controller.open();
   assert.equal(sent[0].kind, "open_release_notes");
@@ -426,16 +601,29 @@ test("payload bursts keep synchronous lifecycle and render only the latest frame
   assert.equal(content.childNodes.length, 0, "body waits for the frame");
   let renders = 0;
   const append = content.appendChild.bind(content);
-  content.appendChild = node => { if (node.localName === "header") renders++; return append(node); };
+  content.appendChild = (node) => {
+    if (node.localName === "header") renders++;
+    return append(node);
+  };
   for (let index = 1; index <= 50; index++) {
-    controller.handlePayload({ entries: [{ version: `9.0.${index}`, sections: [] }] });
+    controller.handlePayload({
+      entries: [{ version: `9.0.${index}`, sections: [] }],
+    });
   }
-  assert.equal(controller.selectedVersion(), "9.0.50", "model updates synchronously");
+  assert.equal(
+    controller.selectedVersion(),
+    "9.0.50",
+    "model updates synchronously",
+  );
   assert.equal(frames.length, 1);
   frames.shift()();
   assert.equal(renders, 1);
   assert.equal(content.querySelector("h2").textContent, "v9.0.50");
-  assert.equal(document.querySelector(".release-notes-sidebar-item.is-selected").dataset.version, "9.0.50");
+  assert.equal(
+    document.querySelector(".release-notes-sidebar-item.is-selected").dataset
+      .version,
+    "9.0.50",
+  );
 
   controller.handleError("latest error");
   assert.equal(renders, 1);
@@ -452,14 +640,21 @@ test("payload bursts keep synchronous lifecycle and render only the latest frame
   assert.equal(controller.isOpen(), false);
   assert.equal(controller._state.keydownHandler, null);
   frames.shift()();
-  assert.equal(document.getElementById("release-notes-window"), null, "pending frame cannot reopen a closed window");
+  assert.equal(
+    document.getElementById("release-notes-window"),
+    null,
+    "pending frame cannot reopen a closed window",
+  );
   controller.handlePayload({ entries });
   controller.close();
   controller.handlePayload({ entries, focus_version: "9.36.0" });
   assert.equal(controller.isOpen(), true);
   assert.equal(frames.length, 1);
   frames.shift()();
-  assert.equal(document.querySelector(".release-notes-content h2").textContent, "v9.36.0");
+  assert.equal(
+    document.querySelector(".release-notes-content h2").textContent,
+    "v9.36.0",
+  );
   controller.close();
 });
 
@@ -537,7 +732,9 @@ test("downgrade button click opens an in-app confirm modal and does NOT send app
   });
   const btn = document.querySelector(".release-notes-update-action");
   btn.click();
-  const confirmModal = document.querySelector(".release-notes-downgrade-confirm");
+  const confirmModal = document.querySelector(
+    ".release-notes-downgrade-confirm",
+  );
   assert.ok(confirmModal, "downgrade confirm modal must appear");
   assert.equal(
     sent.find((m) => m.kind === "apply_update_to_version"),
@@ -603,17 +800,13 @@ test("button reflects selection changes via sidebar click", () => {
   assert.ok(btn.classList.contains("is-update"));
 
   // Switch to 9.37.0 (current) → disabled.
-  document
-    .querySelectorAll(".release-notes-sidebar-item")[1]
-    .click();
+  document.querySelectorAll(".release-notes-sidebar-item")[1].click();
   btn = document.querySelector(".release-notes-update-action");
   assert.ok(btn.classList.contains("is-current"));
   assert.equal(btn.disabled, true);
 
   // Switch to 9.36.0 (older) → Downgrade.
-  document
-    .querySelectorAll(".release-notes-sidebar-item")[2]
-    .click();
+  document.querySelectorAll(".release-notes-sidebar-item")[2].click();
   btn = document.querySelector(".release-notes-update-action");
   assert.ok(btn.classList.contains("is-downgrade"));
 });
@@ -650,9 +843,7 @@ test("downgrade Confirm also calls beginUpdateDownloading before sending apply",
   document.querySelector(".release-notes-update-action").click();
   // Confirm modal is shown — no apply, no downloading yet.
   assert.equal(downloadingCalls.length, 0);
-  document
-    .querySelector(".release-notes-downgrade-confirm__confirm")
-    .click();
+  document.querySelector(".release-notes-downgrade-confirm__confirm").click();
   assert.deepEqual(downloadingCalls, ["9.36.0"]);
   const applyMessage = sent.find((m) => m.kind === "apply_update_to_version");
   assert.equal(applyMessage.version, "9.36.0");
