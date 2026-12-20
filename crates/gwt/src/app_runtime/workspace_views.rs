@@ -495,6 +495,7 @@ impl<'a> ProjectionDependencyScan<'a> {
         &mut self,
         path: &Path,
         depth: usize,
+        overtaken: impl Fn() -> bool,
     ) -> std::io::Result<(Vec<PathBuf>, Vec<ProjectionDependencyStamp>)> {
         let built = self.built.entry(depth).or_default();
         if let Some(unit) = built.get(path) {
@@ -505,7 +506,7 @@ impl<'a> ProjectionDependencyScan<'a> {
             .and_then(|units| units.get(&depth))
             .and_then(|units| units.get(path))
         {
-            if projection_dependencies_unchanged(&unit.directories) {
+            if projection_dependencies_unchanged(&unit.directories, &overtaken) {
                 built.insert(path.to_path_buf(), unit.clone());
                 return Ok((unit.files.clone(), unit.directories.clone()));
             }
@@ -514,7 +515,7 @@ impl<'a> ProjectionDependencyScan<'a> {
         PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(count.get() + 1));
         let mut files = Vec::new();
         let mut directories = Vec::new();
-        projection_dependency_files(path, depth, &mut files, &mut directories)?;
+        projection_dependency_files(path, depth, &mut files, &mut directories, &overtaken)?;
         built.insert(
             path.to_path_buf(),
             ProjectionDependencyScanUnit {
@@ -659,7 +660,7 @@ impl ActiveWorkProjectionFingerprint {
             (input.issue_link_cache_dir.join("issue-links"), 0),
             (gwt_core::paths::gwt_error_ledger_dir(), 0),
         ] {
-            let (files, stamps) = scan.scan(&directory, depth).ok()?;
+            let (files, stamps) = scan.scan(&directory, depth, || input.overtaken()).ok()?;
             paths.extend(files);
             directories.extend(stamps);
         }
@@ -680,7 +681,9 @@ impl ActiveWorkProjectionFingerprint {
                 );
                 continue;
             }
-            let (mut own_files, stamps) = scan.scan(&root.join(".gwt/skill-state"), 2).ok()?;
+            let (mut own_files, stamps) = scan
+                .scan(&root.join(".gwt/skill-state"), 2, || input.overtaken())
+                .ok()?;
             paths.extend(own_files.iter().cloned());
             directories.extend(stamps);
             paths.extend(
@@ -699,7 +702,7 @@ impl ActiveWorkProjectionFingerprint {
                     root,
                     &scope.hash,
                 );
-                let (files, stamps) = scan.scan(&trusted, 2).ok()?;
+                let (files, stamps) = scan.scan(&trusted, 2, || input.overtaken()).ok()?;
                 own_files.extend(files.iter().cloned());
                 paths.extend(files);
                 directories.extend(stamps);
@@ -753,10 +756,13 @@ fn projection_dependency_stamp(path: &Path) -> std::io::Result<Option<(SystemTim
     }
 }
 
-fn projection_dependencies_unchanged(stamps: &[ProjectionDependencyStamp]) -> bool {
-    stamps
-        .iter()
-        .all(|(path, before)| projection_dependency_stamp(path).is_ok_and(|after| after == *before))
+fn projection_dependencies_unchanged(
+    stamps: &[ProjectionDependencyStamp],
+    overtaken: impl Fn() -> bool,
+) -> bool {
+    stamps.iter().all(|(path, before)| {
+        !overtaken() && projection_dependency_stamp(path).is_ok_and(|after| after == *before)
+    })
 }
 
 fn projection_work_items_stamp(project_root: &Path) -> Option<[Option<(SystemTime, u64)>; 3]> {
@@ -777,7 +783,12 @@ fn projection_dependency_files(
     depth: usize,
     files: &mut Vec<PathBuf>,
     directories: &mut Vec<ProjectionDependencyStamp>,
+    overtaken: &impl Fn() -> bool,
 ) -> std::io::Result<()> {
+    // A superseded walk must not install a partial unit in the manifest.
+    if overtaken() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
     // A directory stamp from before enumeration detects additions and
     // removals without enumerating the directory again after the build.
     directories.push((path.to_path_buf(), projection_dependency_stamp(path)?));
@@ -790,11 +801,14 @@ fn projection_dependency_files(
         Err(error) => return Err(error),
     };
     for entry in entries {
+        if overtaken() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let entry = entry?;
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() && depth > 0 {
-            projection_dependency_files(&path, depth - 1, files, directories)?;
+            projection_dependency_files(&path, depth - 1, files, directories, overtaken)?;
         } else if kind.is_file()
             && matches!(
                 path.extension().and_then(|ext| ext.to_str()),
@@ -3953,6 +3967,9 @@ fn prepare_active_work_projection_with_identities(
     );
     attach_agent_names(&mut view, &agent_names_for_tab(&input.tab));
     view.local_agent_activity = local_activity.clone();
+    if input.overtaken() {
+        return Ok(None);
+    }
     let projection_ms = projection_started.elapsed().as_millis() as u64;
     let event = BackendEvent::ActiveWorkProjection {
         projection: Box::new(view),
@@ -3978,8 +3995,8 @@ fn prepare_active_work_projection_with_identities(
             .filter(|(fingerprint, directories)| {
                 work_items_stamp.is_some()
                     && work_items_stamp == projection_work_items_stamp(&input.project_root)
-                    && projection_dependencies_unchanged(directories)
-                    && projection_dependencies_unchanged(&fingerprint.files)
+                    && projection_dependencies_unchanged(directories, || input.overtaken())
+                    && projection_dependencies_unchanged(&fingerprint.files, || input.overtaken())
                     && repo_identities.dependencies_unchanged()
                     && owner_ledgers.dependencies_unchanged()
                     // A hook audit can discover paths outside the original
@@ -9217,6 +9234,43 @@ mod projection_fingerprint_manifest_tests {
 
     fn reset_enumerations() {
         PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(0));
+    }
+
+    #[test]
+    fn a_superseded_directory_walk_cannot_cache_a_partial_unit() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let dir = temp.path().join("entries");
+        std::fs::create_dir(&dir).unwrap();
+        for file in ["a.toml", "b.toml", "c.json"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let checks = std::cell::Cell::new(0);
+        let mut scan = ProjectionDependencyScan::new(None, false);
+        let stale = scan.scan(&dir, 0, || {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        });
+        assert_eq!(stale.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert!(scan.built.values().all(HashMap::is_empty));
+        let (files, _) = scan.scan(&dir, 0, || false).unwrap();
+        assert_eq!(files.len(), 3);
+    }
+
+    #[test]
+    fn a_superseded_final_recheck_cannot_certify_the_memo() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let files = ["a", "b", "c"].map(|name| (temp.path().join(name), None));
+        let checks = std::cell::Cell::new(0);
+        assert!(!projection_dependencies_unchanged(&files, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 2
+        }));
+        assert_eq!(checks.get(), 2);
+        assert!(projection_dependencies_unchanged(&files, || false));
+        std::fs::write(&files[2].0, "changed").unwrap();
+        assert!(!projection_dependencies_unchanged(&files, || false));
     }
 
     #[test]
