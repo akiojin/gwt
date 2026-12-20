@@ -9713,6 +9713,23 @@ impl OwnerState {
             eprintln!("owner readiness finalization refused: outcome_committed={}, exact={exact}, snapshot_current={snapshot_current}, readback={readback}, token_current={token_current}, closing={closing}",
                 outcome.committed());
         }
+        self.trace_monitor_stage(
+            &fence.id,
+            "readiness",
+            if !exact {
+                "session_changed"
+            } else if !outcome.committed() {
+                "commit_failed"
+            } else if !snapshot_current {
+                "snapshot_changed"
+            } else if !readback {
+                "readback_failed"
+            } else if !committed {
+                "grant_changed"
+            } else {
+                "committed"
+            },
+        );
         if committed {
             if let Some(agent) = self
                 .runtimes
@@ -11060,6 +11077,15 @@ impl OwnerState {
         } else {
             event.source_event.as_deref() == Some("UserPromptSubmit")
         };
+        if progress
+            && self
+                .runtimes
+                .get(&id)
+                .and_then(|r| r.agent.as_ref())
+                .is_some_and(|a| a.monitor_startup_at.is_some())
+        {
+            self.trace_monitor_stage(&id, "work_start", "confirmed");
+        }
         if hook_status.is_none() && !progress {
             return;
         }
@@ -12659,6 +12685,15 @@ impl OwnerState {
         self.commit_monitor_launch(&id);
     }
 
+    fn trace_monitor_stage(&self, id: &str, stage: &'static str, outcome: &'static str) {
+        let Some(launch) = self.monitor_launch(id) else {
+            return;
+        };
+        if let Some(delivery) = launch.feedback.issue_monitor_delivery_id.as_deref() {
+            crate::launch_trace::mark(delivery, &launch.session_id, stage, outcome);
+        }
+    }
+
     fn commit_monitor_launch(&mut self, id: &str) {
         let Some(launch) = self.monitor_launch(id) else {
             return;
@@ -12898,6 +12933,14 @@ impl OwnerState {
                     .lock()
                     .ok()
                     .map(|pane| pane.screen().contents());
+                if let Some(delivery) = launch.feedback.issue_monitor_delivery_id.as_deref() {
+                    crate::launch_trace::mark(
+                        delivery,
+                        &launch.session_id,
+                        "startup_timeout",
+                        crate::launch_trace::screen_kind(issue, screen.as_deref()),
+                    );
+                }
                 let detail =
                     super::monitor::monitor_startup_failure_detail(issue, screen.as_deref());
                 self.runtimes

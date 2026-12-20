@@ -1225,6 +1225,16 @@ pub fn install_agent_launch(
             .as_ref()
             .is_some_and(|context| context.issue_monitor_issue_number.is_some());
     let spawn_attempted = std::cell::Cell::new(false);
+    let delivery = input
+        .launch_feedback_context
+        .as_ref()
+        .and_then(|f| f.issue_monitor_delivery_id.as_deref());
+    let on_attempt = || {
+        spawn_attempted.set(true);
+        if let Some(id) = delivery {
+            crate::launch_trace::send(id, &session_id);
+        }
+    };
     let spawn_pane = || {
         if automatic_review_restore {
             // A capacity hold leaves the exact saved source eligible for restore.
@@ -1239,7 +1249,7 @@ pub fn install_agent_launch(
                 incarnation,
                 expected,
                 &mut handshake,
-                || spawn_attempted.set(true),
+                on_attempt,
             )
         } else {
             let policy_gate = process_launch
@@ -1255,7 +1265,7 @@ pub fn install_agent_launch(
                 incarnation,
                 Some((&input.sessions_dir, &session_id)),
                 monitor_admission || automatic_review_restore,
-                || spawn_attempted.set(true),
+                on_attempt,
             )
         }
     };
@@ -1302,6 +1312,20 @@ pub fn install_agent_launch(
     } else {
         spawn_pane()
     };
+    if let Some(id) = delivery {
+        crate::launch_trace::mark(
+            id,
+            &session_id,
+            "pty_spawn",
+            if spawn.is_ok() {
+                "started"
+            } else if spawn_attempted.get() {
+                "failed"
+            } else {
+                "not_attempted"
+            },
+        );
+    }
     input.physical_spawn_started |= spawn_attempted.get();
     let pane = match spawn {
         Ok(pane) => pane,
