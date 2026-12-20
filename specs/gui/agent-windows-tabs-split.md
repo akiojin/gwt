@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on:
@@ -199,7 +199,7 @@ supersedes_issues:
 - **AC-075**（T-27 追補）: Real provider catalog/capability handling rejects unsupported tool/model/reasoning combinations with actionable errors/retry, preserves saved values on retrieval failure and prevents cross-Agent/project leakage. Catalog absence alone does not prove a legitimate existing custom model unsupported. T-27f must establish the canonical writer/capability-validation boundary, including the current free-form model contract, and prove both unsupported rejection and legitimate-value preservation before acceptance.（検証方法：原典 AC-75。原典では未チェック）。
 - **AC-076**（T-27 追補）: Legacy/unset/conflicting profiles and project switching preserve source settings and identity with idempotent/recoverable handling; the common surface routes to the exact project rather than an unqualified snapshot. Unknown running values stay unknown.（検証方法：原典 AC-76。原典では未チェック）。
 - **AC-077**（T-27 追補）: Existing unit/native tests and real headed Chromium dark/light at desktop and about 400px verify PM/implementation saves, current versus configured values, next NEW launch reflection, project switching/reload and no cross-Agent leakage or console/page errors. The PM conversation/status remains available and duplicate model/reasoning editors are removed.（検証方法：原典 AC-77。原典では未チェック）。
-- **AC-078**（PA-1）: target member を実際に変更する Reassign では、その member 自身の登録 provider に一致する選択 profile のない target を保存前に明確な理由で拒否し、schedule revision/予約/roster/registry/prefs を変えず、claim/launch を発生させない（検証方法：原典 AC-78、2026-11-02 の PA 節。#6749 裁定で変更後 AC-78〜AC-080 は再検証前として未チェックへ戻された）。
+- **AC-078**（PA-1）: 担当を変更する際、登録ツールの起動候補がない場合は保存前に理由を示して拒否し、予約、スケジュールの版、名簿、レジストリ、設定を変更せず、claim や起動を行わない。本人専用の候補がなくても、同じツールの一般候補（`prefer_for` が空）があれば、他の起動条件を満たす限り、再割り当て先の本人設定で起動できる。#7775 / PR #7818 で待機中の登録メンバーを選定できるようになったため改訂。（検証方法：既存の再割り当て、候補不足の理由表示、起動設定の復元テスト。）
 - **AC-079**（PA-2）: 自身の登録providerに一致するprofileが選択済みの正当なtargetへの再割当はAssignedByYouとexact memberを保持して成功する。busyだけを新しい保存拒否条件にせず、provider/model/reasoning/runtime/permissions/pool順序を変更しない。（検証方法：原典 AC-79）。
 - **AC-080**（PA-3）: 旧不適合予約を削除・自動再割当せず、通常予約のprimary不一致と明示予約先の登録provider/profile不一致またはprofile不足の原因を表示する。fresh 3 CAS付きの既存schedule.reassignを利用でき、正常な明示操作で回復する。（検証方法：原典 AC-80）。
 - **AC-081**（PA-4）: provider 適合以外の既存 host/project・busy・switch pin・pending claim/delivery・exact replay 防御と legacy unbound pool の挙動を維持する（検証方法：原典 AC-81）。
@@ -340,3 +340,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v9 r1（2026-12-14、#8576） FR-T27-PM1・FR-025 の PM 起動プロファイルを端末共通の `machine-state/pm-settings.json` に変更した。プロジェクト別の一時停止と登録は `project-state/agents.json` に保存する。
 - v10 r1（2026-12-14、#8553） AC-024 で端末の名簿とプロジェクトの履歴を分離し、AC-104 に帰属修復、入力待ち、強制停止の確認条件を追加した。
 - v11 r1（2026-12-19、#4777 PM 裁定） #7775 / PR #7818 に合わせて個別休止と復帰の要件を廃止し、AC-083・AC-83a〜AC-83c を旧定義として残した。FR-023 に旧データの移行、AC-085 に現行の検証範囲、AC-105 に自動復帰とプロジェクト単位のドレイン停止を明記した。
+- v12 r1（2026-12-20、#4777 PM 裁定） #7775 / PR #7818 に合わせ、AC-078 で登録ツールの候補がない場合と一般候補から本人の設定を使える場合を区別した。
