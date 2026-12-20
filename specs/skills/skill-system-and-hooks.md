@@ -2,11 +2,13 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 5
+version: 6
 revision: 1
 status: current
-depends_on: []
+depends_on:
+  - issue-completion-settlement
 issues:
+  - 8815
   - 8653
   - 1935
 supersedes_issues:
@@ -52,12 +54,17 @@ gwt バイナリへ埋め込まれたスキル bundle の Worktree への配布�
 - existing six-state health display and exact labeled metadata acceptance, with same seven backend cases (no Cartesian expansion), plus one pre-existing CI fixture observing exact Closed(error=None) physical completion. Production hook/UI/owner/trust/lifecycle/guard/threads behavior is unchanged. Review's three intents were addressed and replied on PR #6676. Original d05 normal CI2066PASS/1FAIL and its old coverage, local daemon-source/Node26 trace FAILs, unknown original CI mailbox order, historical4735/3165/6576 FAIL/UNKNOWN and all budgets remain preserved. This record supersedes only the active T-HUX2-022 current-head AC907 pending status; it does not retroactively change any old failure.（補完 2026-12-10：原典 spec コメント 6623555809 452 行、「2026-11-03 T-HUX2-022 finite slice delivered (PR #6676)」の「Scope:」段落）
 - durable job/status API、新store/queue/configレイヤ、writer/trust/launch/runtime owner契約の再設計、別owner4777の復元精算修正。（補完 2026-12-10：原典 spec コメント 6623556045 76 行、「2026-11-03 PR6687 review remediation Plan」の「Non-goals:」段落）
 - timeout値の増加、global default変更、unknown/rejected時のfallback緩和、test assertionの弱体化、4777の他source取込、branch/cherry-pick/worktree操作、親Issue全体やinstalled own-actorの受入。（補完 2026-12-10：原典 spec コメント 6623556045 93 行、「2026-11-03 repeated coverage failure: bounded existing dependency repair」の「Non-goals:」段落）
+- 振る舞いを変えない変更（FR-218〜FR-229）の Out of Scope：新しいスキル、作業種別の分類表、PM 専用の完了条件の一覧、別の台帳、プロジェクト別の配布設定、エージェントの起動・終了を止める新しい制約。
+- 振る舞いを変えない変更（FR-218〜FR-229）の Out of Scope：壊れた変更の着地を止める仕組み。マージの条件は各リポジトリの CI と保護規則が持つ（issue-monitor-autonomous-mode の FR-018）。
+- 振る舞いを変えない変更（FR-218〜FR-229）の Out of Scope：独立レビューを使えないプロジェクトでの代替証拠。通常の基準すべてに関わるため issue-completion-settlement の所掌とする。
 
 ## 用語
 
 - **managed asset**：gwt が生成・再生成するスキル、コマンド、hook 設定、guidance ファイルの総称。
 - **self-heal**：対象を実際に使う準備、hook 発火、明示修復で既存の管理対象を現行形式へ整合する処理。GUI 起動だけでは予約も実行もしない。
 - **stable fallback**：managed hook command が指す binary の解決規則（FR-HBIN-001）。worktree-local build を指さない。
+- **維持する振る舞い**：その変更で変えないと約束する、外から観測できる振る舞い。出力、エラー、副作用（通知や試行の回数など）を含む。
+- **再演**：過去の変更を、変更前の版から同じ依頼でやり直し、手順や条件の有無による結果の差を比べる評価。
 
 ## 振る舞い
 
@@ -69,6 +76,7 @@ gwt バイナリへ埋め込まれたスキル bundle の Worktree への配布�
 - US-6: Skill-aware autonomous Stop-block（P1、実装済み）。
 - US-7: Coordination Guidance Generator（2026-05-13 Update）。Board / Workspace operational body の正本は coordination_guidance.rs の SKILL_BODY_EN で、生成 SKILL.md として両 provider へ配布される。
 - US-8: Keep managed-hook governance independent from worktree lifetime（2026-08-04 Update、Issue #3398、P0）。managed hook は worktree-local build ではなく stable fallback を指す。
+- US-9: 振る舞いを変えない変更を、既存の実行手順の分岐で進める（2026-12-21 Update、Issue #8815）。席は着手時に「変えないと約束する振る舞いは何か」に答える。約束した部分は、変更前に通ったテストを同じ期待値のまま変更後も通す。意図して変える部分は、従来どおり RED から始める。混合作業では振る舞いごとに分ける。差分が確定したら、変更した既存経路と回答を 1 回突き合わせる。
 
 ### ID の無い追加要件（転記時付番）
 
@@ -154,7 +162,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-016**: `gwt-discussion` が DDD ドメイン発見を実行する。
 - **FR-017**: `gwt-discussion` が SPEC 粒度判定のために BC 境界チェックを使用する。
 - **FR-018**: `gwt-plan-spec` が SDD アーキテクチャ設計を実行する。
-- **FR-019**: `gwt-build-spec` が TDD Red-Green-Refactor ループを提供する。
+- **FR-019**: `gwt-build-spec` が TDD Red-Green-Refactor ループを提供する。（v6 補足：維持する振る舞いの部分は RED を求めず、FR-218〜FR-223 に従う。現行の入口は `gwt-execute`）
 - **FR-020**: gwt-arch-review がコードベース分析レポートを生成する。
 - **FR-020a**: gwt-arch-review の public scope contract は --scope repo / --scope changed --base <ref> とする。
 - **FR-020b**: scope 引数が省略された場合は、実行前に scope selection UI を出す。
@@ -276,6 +284,23 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
 - **FR-216**: フックの画面（Hook Center）は、managed hook の監査と再生成（FR-HUX2-003 の監査・修復ビュー）だけでなく、利用者のスクリプトを登録する場所を持つ。登録では、タイミングの選択とスクリプトの指定ができる（#7007 項目210）。
+
+### 振る舞いを変えない変更の分岐（2026-12-21、Issue #8815）
+
+背景：`gwt-execute` は 3 つのモードすべてで、失敗するテストを先に書くことを求める。振る舞いを変えない変更には正しく失敗するテストがないため、この手順に従えない。FR-218〜FR-226 は席の手順（第1段）、FR-227〜FR-229 は PM の完了認定への昇格（第2段）を定める。
+
+- **FR-218**: `gwt-execute` は、design-gated・direct・standalone の 3 モードに共通の手順として、維持する振る舞いの部分に使う分岐を 1 つ持つ。新しいスキルは作らない。
+- **FR-219**: 分岐の入口は、着手時に席が答える 1 問「この変更で、変えないと約束する振る舞いは何か」とする。コミットの種別、件名、変更行数では判定しない。約束がない作業には分岐を使わない。混合作業では、約束した部分だけに使う。PM による事前の種別判定は求めない。
+- **FR-220**: 維持する振る舞いの部分は、次の順で進める。(1) その振る舞いを観測する既存テストを、変更前の版で通す。(2) 観測が欠けている振る舞いにだけテストを足し、変更前の版で通す。(3) 小分けに変更し、同じテストを同じ期待値のまま通す。既存テストで足りる場合はテストを足さない。観測方法（操作の仕方や対象の指定）の変更は、期待する結果の変更と分けて記録する。
+- **FR-221**: 意図して変える振る舞いの部分は、従来の RED → GREEN で進める。変更前から失敗しているテストを、維持した証拠にしない。変更前の版での成功を RED と記録しない。
+- **FR-222**: 維持する振る舞いは、既存の仕様の基準があればその ID を参照し、なければ担当 Issue の受け入れ条件に 1 行で書く。変更前後の版、テストと結果、意図した差、未確認の点は、既存の PR と検証の記録に残す。
+- **FR-223**: 席は、差分が確定して最終検証を始める前に 1 回、変更した既存経路の出力・エラー・副作用を FR-219 の回答と突き合わせる。「約束なし」と答えた場合も行う。その後に本番コードが変わったときは、変わった部分だけをやり直す。新しく足しただけの経路は対象にしない。漏れがあれば着手時の回答を更新し、変更前の版で観測する。意図した差なら受け入れ条件に明記する。変更前の版を観測できない場合は「未確認」と記録し、維持できたとは書かない。
+- **FR-224**: 席は、元に戻せる範囲の最小の変更案を記録して続行する。公開契約の変更など、元に戻しにくい判断だけ承認を求める。
+- **FR-225**: 「同じ形の繰り返しが 3 回以上になるまで抽象化しない」と「残骸は参照がないと確かめてから消し、再びテストする」は推奨とし、完了条件にしない。
+- **FR-226**: 分岐は Claude と Codex の両方へ同じ内容で配る。gwt リポジトリの AGENTS.md は `refactor` にも RED を求めているため、分岐の配布と同じ変更で整合させる。他プロジェクトの指示ファイルは書き換えない。
+- **FR-227**: PM の完了認定に加える条件の候補は「適用対象の各基準で、変更前と着地内容に対応する版の観測が同じ期待を満たし、未説明の差異が残っていないこと」とする。目的は着地後の誤完了の防止であり、着地の阻止ではない。独立レビューは、テストがその振る舞いを実際に観測しているかを判定し、PM はその結果と証拠の対応を確認する。証拠が足りなければ再検証、違反なら修正を手配する。既存の証拠で補える記入漏れだけを理由に認定を保留しない。FR-229 で昇格が決まるまでは、この候補を認定に使わず、issue-completion-settlement も変更しない。
+- **FR-228**: 昇格の前に、席の手順（FR-218〜FR-223）と PM の認定（FR-227）の効き目を、再演で別々に評価する。席の手順は、分岐の有無で、既知の不具合を防げたか、着地前に見つけたかを比べる。PM の認定は、分岐を使った同じ成果物と証拠に対し、従来の条件なら閉じたものを正しく未認定にできたかを比べる。どちらも、正しい変更で増えた不要な保留・停止と追加時間を並べて示す。判定者には、後で不具合が見つかった変更かどうかを知らせない。件数と合格の目安は、使える事例の数と判定のばらつきを確かめてから、再演の計画で決める。着地件数などの前後比較は、運用の負担の観測に限って使う。
+- **FR-229**: 第2段への昇格は、FR-228 の結果を添えてオーナーが決める。昇格時に見直し日を決める。見直しで対象案件が足りなければ判定を保留し、条件を維持して見直し日を延ばす。対象が十分あって防いだ例がなければ推奨へ戻す。誤った保留が防いだ例に見合わなければ、推奨へ戻すか条件を狭める。昇格・変更・取り下げを、進行中の作業へさかのぼって適用しない。
 
 ## 受け入れ基準
 
@@ -544,6 +569,17 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - **AC-909**: offline/unmatched socketでrepairをqueueせず、live送信とread recoveryは維持。lost repairは旧replyを採用せずunknownを保持し、通常read/refreshが前回修復結果を誤って消さない。同rootはbusyの相関付きerror、別rootは並行可、正常/IO error/spawn失敗/closure破棄でflight解放。元のlive headed暗明で安全なmanaged command driftがGUI repair後に期待bytesへ戻り、no-opを見逃さない。fresh完全matrix、独立review/threads、必須CI/scoped coverageと通常配送まで継続。（補完 2026-12-10：原典 spec コメント 6623556045 77 行、「2026-11-03 PR6687 review remediation Plan」の「Acceptance:」段落。元は ID なし、補完時に付番）
 - **AC-910**: 元Completed restore/terminal convergenceの既存testsを追加した全canonical matrixにPASS、元のassertは不変、失敗時は既tracing captureでboundary errorを出す。修正後exact-head必須CI/coverage成功まで配送を完了扱いにしない。前2FAIL/旧UNKNOWNを保存。（補完 2026-12-10：原典 spec コメント 6623556045 94 行、「2026-11-03 repeated coverage failure: bounded existing dependency repair」の「Acceptance:」段落。元は ID なし、補完時に付番）
 
+### 振る舞いを変えない変更の分岐（2026-12-21、Issue #8815）
+
+- **AC-911**: 配布される `gwt-execute` の手順に、3 モード共通の分岐が 1 つあり、入口の 1 問、変更前に通すテスト、同じ期待値での再実行、差分確定時の見直しが書かれている。Claude 向けと Codex 向けの内容は一致する（検証方法：配布スキルの契約テスト。FR-218〜FR-221・FR-223・FR-226）。
+- **AC-912**: 振る舞いを維持する変更の試行で、約束した振る舞いのテストが変更前後の両方の版で同じ期待値のまま通った記録が残り、変更前の成功が RED と記録されていない（検証方法：試行の PR と検証記録の確認。FR-220〜FR-222）。
+- **AC-913**: 維持する部分と変える部分が混じる変更の試行で、維持する部分だけに分岐が使われ、変える部分には RED → GREEN の記録がある（検証方法：試行の PR と検証記録の確認。FR-219・FR-221）。
+- **AC-914**: 着手時の回答に漏れた既存の副作用（例：失敗通知の再送で試行数が二重に増える）を含む変更の試行で、差分確定時の見直しが漏れを挙げ、変更前の版での観測か「未確認」のどちらかが記録される（検証方法：漏れを仕込んだ試行の記録の確認。FR-223）。
+- **AC-915**: 既存テストで約束した振る舞いをすべて観測できる変更の試行で、新しいテストも承認待ちも増えない（検証方法：試行の差分と記録の確認。FR-220・FR-224）。
+- **AC-916**: gwt リポジトリの AGENTS.md と `gwt-execute` が、維持する部分に RED を求めない点で一致している（検証方法：両方の文面の確認。FR-226）。
+- **AC-917**: 再演の報告に、席の手順と PM の認定の結果が別々に示され、それぞれに不要な保留・停止の件数と追加時間があり、判定者に正解を伏せたことが記録されている（検証方法：再演の報告の確認。FR-228）。
+- **AC-918**: オーナーの昇格の決定が記録されるまで、FR-227 の候補を理由に完了認定が保留されない（検証方法：完了認定の仕様と認定の記録の確認。FR-227・FR-229）。
+
 ## 非機能要件
 
 - **NF-001**: 管理対象 Claude/Codex hook の再生成は、ユーザー定義 hook と無関係な top-level 設定の 100% を保持しなければならない。（原典 NFR-001）
@@ -563,6 +599,7 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - プロセス環境の thread-local seam（process-env-thread-local-seam、#4072）：materialization pin isolation の serialization gate の一部（N4/N10）。
 - セマンティック検索基盤（semantic-search-infrastructure）：gwt-search の検索実装の owner。
 - 実行 owner Issue 群：#3398（stable hook binary routing）、#3393（recovery）、#3510（pane.list）、#3534（Windows launch preparation）、#3567（per-destination resolver）、#3830（pane endpoint authority）、#3839（pin isolation）、#4125、#4172（入力遅延診断）、#4195、#4267、#4623（LC fallback）、#4798、#4896（Windows 実機 Codex 起動）、#4956、#5270、#5609。
+- Issue の完了認定と精算（issue-completion-settlement）：観測・認定・精算の分担と、通常の基準に必要な証拠の owner。FR-227〜FR-229 はこの分担の上で候補と昇格の手順だけを定める。
 
 ## 変更履歴
 
@@ -573,3 +610,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v2 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555809、「Issue #4267: Provider-specific generated guidance」）で FR-4267-2 の直後に続き、仕様のどこにも無かった「Acceptance: …」の行（FR-4267-1・FR-4267-2 の受け入れ条件と、足してはならないものの列挙。1 行）を、FR-4267-2 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
 - v3 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）に同じ ID の定義が無い行 130 件と、原典の ID なしの規範的な箇条を照合した。FR-212 に、落ちていた「#4798 AC-2 clarification」の後半 1 文と原典の見出し語を戻した（差し替え 1 件）。原典に在って仕様に無かった受け入れシナリオ・成功基準・受け入れの箇条 82 件を AC-109〜AC-190 として、ID つきの AS-BC-1〜4・AS-LC-01〜06（10 件）を原典の ID のまま、2026-05-13 Review closure の closure contract を FR-217 として足した。対象外の節に、原典の Out of Scope の項目 11 件（2026-08-04 Update 4、2026-08-12 Correction 3、Phase 29 Addendum 2、Issue #4125 の節 1、Issue #5609 の節 1）を足した。振る舞いの節の Issue #4125 の段落に、訳で落ちていた条件を含む原文 2 箇条を併記した。ほかの行は変更なし。
 - v4 r1（2026-12-10、#8149）：段落単位の欠け 10 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 7 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-908〜AC-910 の 3 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
+- v6 r1（2026-12-21、#8815）：振る舞いを変えない変更の分岐を追加した（US-9、FR-218〜FR-229、AC-911〜AC-918、用語 2 件、対象外 3 行、依存仕様 1 件）。FR-019 に、維持する部分は RED を求めない旨の補足を付けた。根拠は Issue #8815 の 2 席の議論と収束判定（コメント 7890332267・7890411731）。ほかの行は変更なし。
