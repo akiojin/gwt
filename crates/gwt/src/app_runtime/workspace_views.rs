@@ -7545,6 +7545,7 @@ mod bounded_cache_merge_tests {
     fn roster_path_reuses_only_the_same_live_directory() {
         use std::{cell::Cell, os::unix::fs::symlink};
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let own = temp.path().join("own");
         let other = temp.path().join("other");
         let link = temp.path().join("alias");
@@ -7585,6 +7586,7 @@ mod bounded_cache_merge_tests {
     #[test]
     fn roster_path_resolution_errors_are_retried() {
         let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let root = dunce::canonicalize(temp.path()).unwrap();
         let mut fail = true;
         let mut matches = roster_path_matcher(&root, |_| {
