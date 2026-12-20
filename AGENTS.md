@@ -75,7 +75,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 ## 検証と完了条件
 
-- このリポジトリの変更をレビューするときは [REVIEW.md](REVIEW.md) の確認観点と通過条件に従う。
+- レビューは [REVIEW.md](REVIEW.md) に従う。
 - エラーが残っている状態、未検証の状態で「完了」としない。実行不能な検証がある場合は、未実施理由・代替確認・残リスクを明示する。
 - 完了前にセルフチェックする: 対象 SPEC が最新か / 全テスト通過・lint と型チェック成功か / 未実装・TODO が残っていないか / コミット＆プッシュ済みか / diff は最小で余計なファイルやデバッグ残骸が無いか。
 - カバレッジの gate は 2 本: `gwt-core` と `gwt` は行カバレッジ 90% 以上（`node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"`）、残りの domain crates は 80% 以上（`--scope-exclude`）。PR の着地には必須チェック `coverage / Rust Coverage` の成功が必要で、ローカルで workspace 全体 90% を証明する義務はない。**未測定・集計失敗は「未測定（理由）」「集計失敗（理由）」と報告し、「未達」と報告しない。** 報告には対象 SHA・スコープ・除外の有無・covered / total lines・割合・適用閾値を併記する。除外対象の一覧と workflow の仕組みは docs/agent-operations.md を参照。
