@@ -9,7 +9,7 @@ use gwt_github::{Cache, CacheEntry, IssueState, IssueSummary, SectionName};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    board_remote::markdown::{render_markdown_html, MarkdownHtmlProfile},
+    board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock},
     issue_cache::{
         issue_cache_root_for_repo_path, issue_cache_root_for_repo_path_or_detached,
         sync_issue_cache_from_remote_if_stale_with_fingerprint,
@@ -196,8 +196,10 @@ pub struct KnowledgeRelatedWorkView {
 pub struct KnowledgeDetailSection {
     pub title: String,
     pub body: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body_html: Option<String>,
+    /// SPEC #5016 AC-019: the Markdown body as an allow-listed node tree,
+    /// so the frontend never receives host-built HTML.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_tree: Vec<MarkdownBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1058,7 +1060,7 @@ fn knowledge_detail_section(
     let body = body.into();
     KnowledgeDetailSection {
         title: title.into(),
-        body_html: Some(render_markdown_html(&body, MarkdownHtmlProfile::Knowledge)),
+        body_tree: markdown_to_tree(&body),
         body,
     }
 }
@@ -1967,7 +1969,7 @@ Extra context.
     }
 
     #[test]
-    fn knowledge_detail_sections_include_sanitized_markdown_html() {
+    fn knowledge_detail_sections_send_a_typed_markdown_tree() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2011,18 +2013,23 @@ Extra context.
             .expect("description section");
 
         assert_eq!(description.body, raw_body.trim());
-        let html = description
-            .body_html
-            .as_deref()
-            .expect("description should include sanitized markdown html");
-        assert!(html.contains("<h1>Markdown title</h1>"), "{html}");
-        assert!(html.contains("<table>"), "{html}");
-        assert!(html.contains("type=\"checkbox\""), "{html}");
-        assert!(html.contains("disabled"), "{html}");
-        assert!(html.contains("checked"), "{html}");
-        assert!(!html.contains("<script"), "{html}");
-        assert!(!html.contains("onclick"), "{html}");
-        assert!(!html.contains("javascript:"), "{html}");
+        // SPEC #5016 AC-019 (T-HTML-3): the wire carries a typed Markdown
+        // tree, never host-built HTML.
+        let wire = serde_json::to_value(description).expect("section json");
+        let text = wire.to_string();
+        assert!(!text.contains("_html"), "{text}");
+        let tree = wire["body_tree"].as_array().expect("body_tree array");
+        assert_eq!(tree[0]["type"], "heading", "{text}");
+        assert_eq!(tree[0]["level"], 1, "{text}");
+        assert_eq!(tree[0]["children"][0]["text"], "Markdown title", "{text}");
+        assert_eq!(tree[1]["type"], "list", "{text}");
+        assert_eq!(tree[1]["items"][0]["checked"], true, "{text}");
+        assert!(tree[1]["items"][1].get("checked").is_none(), "{text}");
+        assert_eq!(tree[2]["type"], "table", "{text}");
+        assert_eq!(tree[2]["rows"][0][1][0]["text"], "B", "{text}");
+        // Raw HTML stays literal text; the javascript: link never becomes a link.
+        assert!(text.contains("<script>alert('xss')</script>"), "{text}");
+        assert!(!text.contains("\"type\":\"link\""), "{text}");
     }
 
     #[derive(Debug, Default)]

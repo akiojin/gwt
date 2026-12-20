@@ -337,7 +337,8 @@ test("Kanban card click uses targeted Issue/SPEC selection", () => {
 test("Knowledge detail pane renders section bodies through sanitized Markdown helper", () => {
   assert.match(
     appSource,
-    /content: \{ type: "markdown"/,
+    // SPEC #5016 AC-019: sections carry the host's typed Markdown tree.
+    /content: \{ type: "markdown_tree", nodes: /,
     "expected a shared Markdown body helper for Knowledge detail sections",
   );
   assert.match(

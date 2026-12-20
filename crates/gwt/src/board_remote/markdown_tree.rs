@@ -8,10 +8,10 @@
 //! http, https and mailto.
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A block-level node.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MarkdownBlock {
     Paragraph {
@@ -43,7 +43,7 @@ pub enum MarkdownBlock {
 }
 
 /// One list item. `checked` is present only for task-list items.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkdownListItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
@@ -51,7 +51,7 @@ pub struct MarkdownListItem {
 }
 
 /// An inline node.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MarkdownInline {
     Text {

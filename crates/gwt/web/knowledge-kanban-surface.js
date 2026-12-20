@@ -5981,7 +5981,7 @@ export function createKnowledgeKanbanSurface({
           }
           state.detail = event.detail ? { ...event.detail,
             sections: (event.detail.sections || []).map(section => ({ ...section,
-              content: { type: "markdown", body: section.body || "", body_html: section.body_html || "" } })) } : null;
+              content: { type: "markdown_tree", nodes: Array.isArray(section.body_tree) ? section.body_tree : [], body: section.body || "" } })) } : null;
           state.selectedNumber = event.detail?.number ?? state.selectedNumber ?? null;
           if (matchesLoadRequest) {
             finishKnowledgeLoad(state, event.id, event.knowledge_kind);
