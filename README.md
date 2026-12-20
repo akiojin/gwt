@@ -1819,6 +1819,14 @@ unreadable Task store, create a Task or grant instruction or execution authority
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
 
+For example, “Always reply in Japanese and translate this guide” contains
+two requests. The PM uses `decompose` to track the translation as a
+Task, even if the source is marked `standing`. The language
+preference applies to future replies and follows the standing instruction
+rules. The PM records this distinction in the `reason` for `pm.request_tasks.apply`.
+Use `classify_non_task` only if the source contains no task. Completing the
+translation leaves the language preference in effect.
+
 Incoming prompts in the registered PM are preserved before the latest Q&A receipt
 is replaced, including repeated text and questions. These are unverified input
 candidates, not authenticated human sources, Tasks or instruction authority. The
