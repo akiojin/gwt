@@ -1027,25 +1027,25 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                         flag: "project",
                         reason: "expected a project key",
                     })?;
-            CliCommand::MobileRestoreDisabled(binding, project)
+            CliCommand::Mobile(super::MobileCommand::RestoreDisabled(binding, project))
         }
         "mobile.list_devices" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
-            CliCommand::MobileListDevices
+            CliCommand::Mobile(super::MobileCommand::ListDevices)
         }
         "mobile.revoke" => {
             reject_unknown_params(params, &["device_id"], &envelope.operation)?;
             let device_id = required_string(params, "device_id")?;
-            CliCommand::MobileRevoke(uuid::Uuid::parse_str(&device_id).map_err(|_| {
-                CliParseError::InvalidValue {
+            CliCommand::Mobile(super::MobileCommand::Revoke(
+                uuid::Uuid::parse_str(&device_id).map_err(|_| CliParseError::InvalidValue {
                     flag: "device_id",
                     reason: "must be a UUID",
-                }
-            })?)
+                })?,
+            ))
         }
         "mobile.disable" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
-            CliCommand::MobileDisable
+            CliCommand::Mobile(super::MobileCommand::Disable)
         }
         "update.settings.status" => CliCommand::Update(super::UpdateCommand::SettingsStatus {
             project_root: optional_path(params, "project_root")?,

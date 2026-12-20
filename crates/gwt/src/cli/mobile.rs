@@ -1,5 +1,41 @@
 //! PC-only mobile controls use the running GUI's private tray lock.
-pub(super) fn restore_disabled(
+use super::{serde_as_api_error, SpecOpsError};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MobileCommand {
+    Disable,
+    RestoreDisabled(
+        crate::mobile_connection::HostBinding,
+        gwt_core::repo_hash::ProjectKey,
+    ),
+    ListDevices,
+    Revoke(uuid::Uuid),
+}
+
+pub(super) fn run(command: MobileCommand, out: &mut String) -> Result<i32, SpecOpsError> {
+    match command {
+        MobileCommand::RestoreDisabled(binding, project) => {
+            restore_disabled(binding, project).map_err(SpecOpsError::Operation)?;
+            out.push_str("Mobile devices restored with access disabled.\n");
+        }
+        MobileCommand::ListDevices => {
+            let devices = list_devices().map_err(SpecOpsError::Operation)?;
+            out.push_str(&serde_json::to_string(&devices).map_err(serde_as_api_error)?);
+            out.push('\n');
+        }
+        MobileCommand::Revoke(device_id) => {
+            revoke(device_id).map_err(SpecOpsError::Operation)?;
+            out.push_str("Mobile device revoked.\n");
+        }
+        MobileCommand::Disable => {
+            disable().map_err(SpecOpsError::Operation)?;
+            out.push_str("Mobile access disabled.\n");
+        }
+    }
+    Ok(0)
+}
+
+fn restore_disabled(
     binding: crate::mobile_connection::HostBinding,
     project: gwt_core::repo_hash::ProjectKey,
 ) -> Result<(), String> {
@@ -9,21 +45,21 @@ pub(super) fn restore_disabled(
     )
 }
 
-pub(super) fn disable() -> Result<(), String> {
+fn disable() -> Result<(), String> {
     send(
         serde_json::json!({"operation":"disable"}),
         "mobile shutdown",
     )
 }
 
-pub(super) fn revoke(device_id: uuid::Uuid) -> Result<(), String> {
+fn revoke(device_id: uuid::Uuid) -> Result<(), String> {
     send(
         serde_json::json!({"operation":"revoke", "device_id":device_id}),
         "mobile device revocation",
     )
 }
 
-pub(super) fn list_devices() -> Result<Vec<crate::mobile_host::DeviceSummary>, String> {
+fn list_devices() -> Result<Vec<crate::mobile_host::DeviceSummary>, String> {
     use std::io::Read;
     let response = request(serde_json::json!({"operation":"list_devices"}))?;
     if response.status() != reqwest::StatusCode::OK {
