@@ -2797,7 +2797,7 @@ enum UserEvent {
         request_id: u64,
         version: Option<gwt::protocol::PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<gwt::protocol::PmReportView>,
+        reports: Vec<gwt_core::pm_report::PmReport>,
         current: Option<Box<gwt::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
         current_error: Option<String>,

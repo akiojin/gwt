@@ -172,9 +172,9 @@ export function createPmWindowModel() {
           ...decisionSnapshot(previous, event.decisions),
           reports: event.error || !reportsSent ? previous.reports : event.reports.map(report => ({ ...report,
             content: report.structured ? { type: 'text', body: reportDisplayText(report) }
-              : { type: 'markdown', body: report.body || '', body_html: report.body_html || '' },
-            detailsContent: report.structured ? { type: 'markdown', body: reportDetailsMarkdown(report.structured),
-              body_html: report.details_html || '' } : null })) };
+              : { type: 'markdown', body: report.body || '' },
+            // SPEC #5016 AC-019: only durable Markdown is kept; host HTML is not.
+            detailsContent: report.structured ? { type: 'markdown', body: reportDetailsMarkdown(report.structured) } : null })) };
         if (next.taskDetail?.data && (taskError || (taskOverview?.revision > next.taskDetail.revision))) {
           next.taskDetail = { ...next.taskDetail, stale: true };
         }

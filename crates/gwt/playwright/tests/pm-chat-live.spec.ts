@@ -1657,7 +1657,10 @@ test.describe('RPT-F Reports (isolated checkout)', () => {
         await expect(qaRow.locator('details')).toHaveCount(0);
         const projected = await page.evaluate(id => (window as any).__gwtPlaywrightMessages.map((entry: any) => entry.payload)
           .findLast((message: any) => message.kind === 'pm_reports' && message.reports?.some((row: any) => row.id === id)), first.reports[0].id);
-        expect(projected.reports.find((row: any) => row.id === first.reports[0].id).details_html).toContain('TAIL: item 48 preserved');
+        // SPEC #5016 AC-019: the host sends the durable details, not render-only HTML.
+        const projectedRow = projected.reports.find((row: any) => row.id === first.reports[0].id);
+        expect(projectedRow.structured.details).toContain('TAIL: item 48 preserved');
+        expect(Object.keys(projectedRow).filter(key => key.endsWith('_html'))).toEqual([]);
         await saveEvidence('pm-report-view', JSON.stringify(projected), 'application/json');
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         await reports.locator(`article[data-report-id="${resolved.reports[0].id}"]`).scrollIntoViewIfNeeded();

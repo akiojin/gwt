@@ -5,14 +5,12 @@ import { parseHTML } from 'linkedom';
 import { createPmChat, createPmWindowModel } from '../pm-chat.js';
 
 const report = (id = 'one') => ({ id, kind: 'progress', created_at: '2026-10-11T00:00:00Z',
-  body: '# Update\n\n**Ready** and `code`\n\n- checked\n\n```sh\ncargo test\n```',
-  body_html: '<h1>Update</h1><p><strong>Ready</strong> and <code>code</code></p><ul><li>checked</li></ul><pre><code>cargo test</code></pre>' });
+  body: '# Update\n\n**Ready** and `code`\n\n- checked\n\n```sh\ncargo test\n```' });
 
 const structuredReport = (id = 'typed') => ({ ...report(id),
-  body: 'Ready <literal>\nNext: Check delivery', body_html: '<p>Ready Next: Check delivery</p>',
+  body: 'Ready <literal>\nNext: Check delivery',
   structured: { summary: { result: 'Ready', next_action: 'Check delivery' },
-    details: '**All checks passed.**', refs: ['https://example.com/issues/3431'] },
-  details_html: '<p><strong>All checks passed.</strong></p><ul><li><a href="https://example.com/issues/3431">https://example.com/issues/3431</a></li></ul>' });
+    details: '**All checks passed.**', refs: ['https://example.com/issues/3431'] } });
 
 function fixture({ tasksDefault = false, onOpenTerminal } = {}) {
   const { document } = parseHTML('<html><body><div id="host"></div></body></html>');
@@ -583,7 +581,7 @@ test('Reports deltas without a report list keep the list the window already hold
   assert.deepEqual(model.readPmWindowState().windows.pm.reports, [], 'a present empty list still replaces');
 });
 
-test('Reports commits the content type before any view renders it', () => {
+test('Reports commits durable Markdown, not host HTML, before any view renders it', () => {
   const model = createPmWindowModel();
   model.bindPmWindowState('pm', 'session');
   const incoming = report();
@@ -591,9 +589,11 @@ test('Reports commits the content type before any view renders it', () => {
   model.applyPmWindowReceiveEvent({ kind: 'pm_reports', id: 'pm', session_id: 'session', reports: [incoming],
     request_id: request.request_id, version: { epoch: 'fixture', revision: 1 }, snapshot: true });
   const committed = model.readPmWindowState().windows.pm.reports[0];
-  assert.deepEqual(committed.content, { type: 'markdown', body: incoming.body, body_html: incoming.body_html });
-  incoming.body_html = '<p>changed outside the model</p>';
-  assert.match(committed.content.body_html, /<strong>Ready<\/strong>/);
+  // SPEC #5016 AC-019: the model keeps the durable Markdown only. HTML from
+  // an older host is not committed, so no view renders host-built markup.
+  assert.deepEqual(committed.content, { type: 'markdown', body: incoming.body });
+  incoming.body = 'changed outside the model';
+  assert.match(committed.content.body, /\*\*Ready\*\*/);
   assert.ok(Object.isFrozen(committed.content));
 });
 
@@ -695,14 +695,16 @@ test('Live facts needs_human reads the shared attention count, not the facts fie
   assert.doesNotMatch(facts(), /needs_human|Needs your attention/);
 });
 
-test('Reports renders shared Markdown, metadata and copy, with no input or submit surface', async () => {
+// SPEC #5016 AC-019: the host no longer sends render-only HTML, so the
+// retired Reports view shows the durable Markdown as literal text.
+test('Reports renders durable Markdown as text, metadata and copy, with no input or submit surface', async () => {
   const { root, update, copied } = fixture();
   update([report()]);
   assert.equal(root.querySelector('[role="log"]').getAttribute('aria-label'), 'PM reports');
-  assert.equal(root.querySelector('.pm-chat__transcript h1').textContent, 'Update');
-  assert.equal(root.querySelector('article strong').textContent, 'Ready');
-  assert.equal(root.querySelector('li').textContent, 'checked');
-  assert.equal(root.querySelector('pre code').textContent, 'cargo test');
+  const body = root.querySelector('article .knowledge-markdown-body');
+  assert.ok(body.classList.contains('is-plaintext'));
+  assert.equal(body.textContent, report().body);
+  assert.equal(root.querySelector('.pm-chat__transcript h1, article strong, pre code'), null);
   assert.equal(root.querySelector('article time').getAttribute('datetime'), report().created_at);
   assert.match(root.textContent, /progress/);
   // Reports remain read-only; Chat and the selected Task cancellation accept input.
@@ -726,7 +728,8 @@ test('Q&A separates safe question text from the Markdown answer and copies both'
   assert.equal(question.querySelector('.pm-chat__question').textContent, qa.question);
   assert.equal(question.querySelector('img'), null);
   assert.equal(answer.querySelector('h2').textContent, 'A');
-  assert.equal(answer.querySelector('.knowledge-markdown-body strong').textContent, 'Ready');
+  assert.equal(answer.querySelector('.knowledge-markdown-body').textContent, qa.body);
+  assert.equal(answer.querySelector('strong'), null);
   root.querySelector('[aria-label="Copy report"]').click();
   await Promise.resolve();
   assert.deepEqual(copied, [`Q: ${qa.question}\n\nA:\n${qa.body}`]);
@@ -758,7 +761,6 @@ test('structured Reports show a compact overview and copy all expandable details
   const incoming = structuredReport();
   const complete = `${'詳細'.repeat(9000)}\n\nTAIL: item 48 remains available`;
   incoming.structured.details = complete;
-  incoming.details_html = `<p>${complete}</p><p><strong>Complete evidence</strong></p><ul><li><a href="${incoming.structured.refs[0]}">Issue evidence</a></li></ul>`;
   update([incoming]);
   const article = root.querySelector('article');
   const details = article.querySelector('details');
@@ -771,8 +773,8 @@ test('structured Reports show a compact overview and copy all expandable details
   assert.equal(overview.querySelector('literal'), null);
   assert.ok(details.querySelector('.knowledge-markdown-body'), 'details use the common Markdown renderer');
   assert.ok(details.textContent.includes(complete), 'all 18k characters and the final item survive');
-  assert.equal(details.querySelector('strong').textContent, 'Complete evidence');
-  assert.equal(details.querySelector('a').getAttribute('href'), incoming.structured.refs[0]);
+  assert.ok(details.textContent.includes(`- ${incoming.structured.refs[0]}`), 'references stay as literal text');
+  assert.equal(details.querySelector('a, strong'), null);
   article.querySelector('[aria-label="Copy report"]').click();
   await Promise.resolve();
   assert.deepEqual(copied, [`${incoming.body}\n\n${complete}\n\n- ${incoming.structured.refs[0]}`]);
@@ -781,10 +783,9 @@ test('structured Reports show a compact overview and copy all expandable details
 test('structured details have a safe text fallback while legacy, peer and Q&A retain full content', () => {
   const { root, update } = fixture();
   const incoming = structuredReport();
-  delete incoming.details_html;
   incoming.structured.details = '<script>literal detail</script>\nLast detail';
   const legacy = report('legacy');
-  const peer = { ...report('pm-peer-one'), body: 'Complete peer text', body_html: '<p>Complete peer text</p>' };
+  const peer = { ...report('pm-peer-one'), body: 'Complete peer text' };
   const qa = { ...report('qa'), kind: 'qa', question: 'Explain every result.' };
   update([incoming, legacy, peer, qa]);
   const articles = Array.from(root.querySelectorAll('article'));
@@ -801,9 +802,9 @@ test('structured details have a safe text fallback while legacy, peer and Q&A re
 
 test('structured summary-only reports omit empty Details while refs-only reports retain disclosure and raw Copy', async () => {
   const { root, update, copied } = fixture();
-  const empty = { ...structuredReport('empty'), structured: { summary: { result: 'Ready' }, details: '', refs: [] }, details_html: '' };
+  const empty = { ...structuredReport('empty'), structured: { summary: { result: 'Ready' }, details: '', refs: [] } };
   const refsOnly = { ...structuredReport('refs-only'), structured: { summary: { result: 'Ready' }, details: '',
-    refs: ['https://example.com/issues/3431'] }, details_html: '<ul><li><a href="https://example.com/issues/3431">https://example.com/issues/3431</a></li></ul>' };
+    refs: ['https://example.com/issues/3431'] } };
   update([empty, refsOnly]);
   assert.equal(root.querySelector('article[data-report-id="empty"] details') === null, true);
   empty.structured.details = ' \n ';
@@ -813,7 +814,7 @@ test('structured summary-only reports omit empty Details while refs-only reports
   assert.equal(emptyRow.querySelector('details') === null, true, 'whitespace has no detail content to expand');
   assert.equal(emptyRow.querySelector('.pm-chat__text').textContent, empty.body);
   assert.ok(refsRow.querySelector('details'), 'references alone remain expandable');
-  assert.equal(refsRow.querySelector('a').getAttribute('href'), refsOnly.structured.refs[0]);
+  assert.ok(refsRow.querySelector('details').textContent.includes(refsOnly.structured.refs[0]));
   refsRow.querySelector('[aria-label="Copy report"]').click();
   await Promise.resolve();
   assert.deepEqual(copied, [`${refsOnly.body}\n\n- ${refsOnly.structured.refs[0]}`]);

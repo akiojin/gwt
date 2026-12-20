@@ -449,11 +449,7 @@ impl AppRuntime {
                 request_id,
                 version: Some(next_version),
                 snapshot: version.is_none(),
-                reports: data
-                    .reports
-                    .into_iter()
-                    .map(gwt::protocol::PmReportView::from)
-                    .collect(),
+                reports: data.reports,
                 current: data.current.map(Box::new),
                 error: data.error,
                 current_error: data.current_error,
