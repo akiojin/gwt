@@ -92,7 +92,10 @@ test("Hook Center audits and regenerates the selected project's managed configur
     expect(managedStop, "only a recognized managed Stop command may receive drift").toBeDefined();
     const commandLiteral = JSON.stringify(managedStop.command);
     expect(originalText).toContain(commandLiteral);
-    const drift = originalText.replace(commandLiteral, JSON.stringify(`${managedStop.command} `));
+    // A trailing space makes the dispatcher an unrecognized user command.
+    // Use the pre-guard dispatcher that regeneration explicitly migrates.
+    const legacyStop = 'gwt_bin="${GWT_BIN_PATH:-gwtd}"; "$gwt_bin" hook event Stop';
+    const drift = originalText.replace(commandLiteral, JSON.stringify(legacyStop));
     expect(drift).not.toBe(originalText);
     expect(JSON.parse(drift).hooks.Stop).toBeDefined();
     try {
