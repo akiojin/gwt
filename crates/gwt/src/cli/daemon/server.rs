@@ -27361,6 +27361,8 @@ exit 1
                             &mut monitor,
                             &project_root,
                         );
+                        // A restored Prepared claim waits for its scan row before submission.
+                        monitor.record_candidate(sample_issue_monitor_issue(42));
                         Ok(monitor)
                     })),
                     ..Default::default()
