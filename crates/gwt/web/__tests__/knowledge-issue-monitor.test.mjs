@@ -110,6 +110,19 @@ async function makeFixture(options = {}) {
   return { body, document, mod, sent, surface, load, windowMap, notices, opened, reports, setLiveAgents, activity };
 }
 
+// SPEC #5016 AC-HS1: the strip reads only the derived operator summary, which the
+// app feeds from the Issues model. Return one cleanup for both.
+async function stripFromDerivedSummary(subscribeIssueMonitorStatus, document, monitorModel) {
+  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+  const operator = createProjectPageMetadata({ project: false, send() {},
+    scheduleFrame: run => { run(); return () => {}; },
+    document: { title: "", addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {}, navigator: {} } });
+  const bridge = monitorModel.subscribe(state => state, state => operator.applyMonitor(state));
+  const strip = subscribeIssueMonitorStatus(document, operator.summary);
+  return () => { strip(); bridge(); };
+}
+
 test("Issue #3165: missing saved settings explain why Start has not launched an agent", async (t) => {
   const { body, surface, sent } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
@@ -370,7 +383,7 @@ test("Monitor Queue and slots read one immutable model projection in both views"
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   const assertCounts = (queue, active, maxActive) => {
     assert.equal(body.querySelector('[data-metric="queue"]').textContent, `Queue ${queue}`);
     assert.equal(body.querySelector('[data-metric="capacity"]').textContent, `${active} of ${maxActive}`);
@@ -412,7 +425,7 @@ test("awaiting attention derives one union count that the strip and Issues pill 
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   assert.equal(surface.issueMonitorModel.read().decisionAttention?.count, null,
     "no inbox snapshot is unknown, not zero");
   const steering = { reason: "Retry budget needs PM steering", requested_at: "2026-11-13T00:00:00Z", count: 2 };
@@ -460,7 +473,7 @@ test("awaiting attention adds each PM window's unanswered decisions once", async
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   surface.applyPmDecisions("pm-1", { waiting: 2, ids: ["d-1", "d-2"] });
   assert.equal(surface.issueMonitorModel.read().decisionAttention.summary,
     "Awaiting attention 2 | PM decisions 2", "decisions count before any inbox snapshot");
@@ -499,7 +512,7 @@ test("awaiting attention counts an Issue with an unresolved review once", async 
   strip.id = "op-strip-issue-monitor";
   strip.innerHTML = '<span id="op-strip-issue-monitor-value"></span>';
   document.body.appendChild(strip);
-  t.after(subscribeIssueMonitorStatus(document, surface.issueMonitorModel));
+  t.after(await stripFromDerivedSummary(subscribeIssueMonitorStatus, document, surface.issueMonitorModel));
   surface.applyIssueMonitorInbox([71, 72].map(number => ({
     issue: { number, title: `Issue ${number}`, state: "open" },
     state: number === 71 ? "needs_human" : "queued",

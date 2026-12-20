@@ -8,9 +8,8 @@ export function projectDisplayName(project, fallback = "Untitled project") {
 
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 
-// SPEC 5016 AC-HS1: the single projection of the server aggregate. The tab
-// title, the status strip and the Works and Agents headings read this value; no
-// surface recounts agents from its own input.
+// SPEC 5016 AC-HS1: the agent counts of the derived operator summary, a
+// projection of the server aggregate. No surface recounts agents itself.
 export function projectAgentSummary(aggregate = {}) {
   return Object.freeze({
     running: count(aggregate?.running_count),
@@ -18,6 +17,44 @@ export function projectAgentSummary(aggregate = {}) {
     idle: count(aggregate?.idle_count),
     error: count(aggregate?.error_count),
   });
+}
+
+const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
+const text = (value) => (typeof value === "string" ? value : "");
+
+// SPEC 5016 AC-HS1: the one derived state for operator attention. Agent
+// counts come from the server aggregate; the waiting queue, the combined
+// judgment-waiting value and the Auto-run status come from the Issues model;
+// stuck work and its reasons come from the Work projection. The status strip,
+// the tab title and the Works heading read only this value.
+function deriveOperatorSummary({ aggregate = {}, monitor = null, stuck = "" } = {}) {
+  const counts = monitor?.counts ?? DEFAULT_MONITOR_COUNTS;
+  const status = monitor?.status ?? {};
+  const decision = monitor?.decisionAttention;
+  return Object.freeze({
+    ...projectAgentSummary(aggregate),
+    queued: count(counts.queue),
+    active: count(counts.active),
+    maxActive: count(counts.maxActive),
+    autoRun: Object.freeze({
+      enabled: Boolean(status.enabled),
+      state: status.state ?? null,
+      quota_hold: status.quota_hold ?? null,
+      last_error: status.last_error ?? null,
+      needs_human_count: status.needs_human_count ?? null,
+    }),
+    awaitingDecision: Object.freeze({
+      count: Number.isInteger(decision?.count) && decision.count >= 0 ? decision.count : null,
+      summary: text(decision?.summary),
+    }),
+    stuck: text(stuck),
+  });
+}
+
+// A source change that leaves every derived value equal keeps the snapshot.
+function nextOperatorSummary(previous, inputs) {
+  const next = deriveOperatorSummary(inputs);
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
 }
 
 // Metadata is a projection of the server aggregate, including off-screen windows.
@@ -30,7 +67,15 @@ export function createProjectPageMetadata({
 } = {}) {
   let name = "Project";
   const model = createUiStateStore({ running_count: 0, block_count: 0, idle_count: 0, error_count: 0, unread: false }, { scheduleFrame });
-  const summary = createUiStateStore(projectAgentSummary(model.read()), { scheduleFrame });
+  // SPEC 5016 AC-HS1: the latest input of each source and their one derived summary.
+  let inputs = { aggregate: model.read(), monitor: null, stuck: "" };
+  const summary = createUiStateStore(deriveOperatorSummary(inputs), { scheduleFrame });
+  function publishSummary(change) {
+    inputs = { ...inputs, ...change };
+    summary.update(previous => nextOperatorSummary(previous, inputs));
+  }
+  function applyMonitor(value) { publishSummary({ monitor: value ?? null }); }
+  function applyStuck(value) { publishSummary({ stuck: value }); }
   let latestRevision = -1;
   let attentionSyncPending = false;
   function render() {
@@ -83,9 +128,9 @@ export function createProjectPageMetadata({
   function update(value) {
     if (!value || value.revision < latestRevision) return;
     latestRevision = value.revision;
+    // The derived summary first: the title's frame selector reads it.
+    publishSummary({ aggregate: value });
     model.update(() => value);
-    const next = projectAgentSummary(value);
-    summary.update(previous => (["running", "block", "idle", "error"].every(key => previous[key] === next[key]) ? previous : next));
   }
   function resetConnection() {
     latestRevision = -1;
@@ -112,8 +157,9 @@ export function createProjectPageMetadata({
       attributes: true, attributeFilter: ["data-theme"],
     });
   }
+  // The title reads the derived summary; only `unread` comes from the aggregate.
   model.subscribeFrame(aggregate => {
-    const { running, block, error } = projectAgentSummary(aggregate);
+    const { running, block, error } = summary.read();
     return JSON.stringify([Boolean(aggregate.unread), running, block, error > 0]);
   }, render);
   model.subscribe(aggregate => aggregate, () => {
@@ -123,5 +169,5 @@ export function createProjectPageMetadata({
     }
     acknowledge();
   });
-  return { setProjectName, update, resetConnection, reportAttention, summary };
+  return { setProjectName, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
 }
