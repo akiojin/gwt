@@ -4,8 +4,12 @@ import { parseHTML } from "linkedom";
 
 import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
 
+const originalWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = originalWindow; });
+
 function createContext() {
   const { document, window } = parseHTML("<!doctype html><body></body>");
+  globalThis.window = window;
   const saved = [];
   const cancelled = [];
   const agent = {
@@ -38,7 +42,7 @@ function click(window, element) {
   element.dispatchEvent(new window.Event("click", { bubbles: true }));
 }
 
-test("custom agent env editor can add rename remove and save env rows", () => {
+test("custom agent env editor can add rename remove and save env rows", async () => {
   const { document, window, agent, saved } = createContext();
 
   const rows = () => [...document.querySelectorAll("[data-role='custom-agent-env-row']")];
@@ -47,15 +51,15 @@ test("custom agent env editor can add rename remove and save env rows", () => {
   const firstKey = rows()[0].querySelector("[data-role='custom-agent-env-key']");
   firstKey.value = "ANTHROPIC_AUTH_TOKEN";
 
-  click(window, rows()[1].querySelector("[data-role='custom-agent-env-remove']"));
+  await click(window, rows()[1].querySelector("[data-role='custom-agent-env-remove']"));
   assert.equal(rows().length, 1);
 
-  click(window, document.querySelector("[data-role='custom-agent-env-add']"));
+  await click(window, document.querySelector("[data-role='custom-agent-env-add']"));
   const added = rows()[1];
   added.querySelector("[data-role='custom-agent-env-key']").value = "ANTHROPIC_BASE_URL";
   added.querySelector("[data-role='custom-agent-env-value']").value = "https://api.example.test";
 
-  click(window, document.querySelector("[data-role='custom-agent-env-save']"));
+  await click(window, document.querySelector("[data-role='custom-agent-env-save']"));
 
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0].env, {
@@ -68,16 +72,16 @@ test("custom agent env editor can add rename remove and save env rows", () => {
   });
 });
 
-test("custom agent env editor ignores blank keys and preserves agent fields", () => {
+test("custom agent env editor ignores blank keys and preserves agent fields", async () => {
   const { document, window, saved } = createContext();
 
-  click(window, document.querySelector("[data-role='custom-agent-env-add']"));
+  await click(window, document.querySelector("[data-role='custom-agent-env-add']"));
   const rows = [...document.querySelectorAll("[data-role='custom-agent-env-row']")];
   const added = rows[rows.length - 1];
   added.querySelector("[data-role='custom-agent-env-key']").value = "   ";
   added.querySelector("[data-role='custom-agent-env-value']").value = "ignored";
 
-  click(window, document.querySelector("[data-role='custom-agent-env-save']"));
+  await click(window, document.querySelector("[data-role='custom-agent-env-save']"));
 
   assert.equal(saved.length, 1);
   assert.equal(saved[0].id, "claude-proxy");
@@ -92,4 +96,16 @@ test("custom agent env editor ignores blank keys and preserves agent fields", ()
   assert.equal(saved[0].env.ANTHROPIC_API_KEY, "redacted");
   assert.equal(saved[0].env.ANTHROPIC_BASE_URL, "http://proxy.local:32768");
   assert.equal(Object.keys(saved[0].env).length, 2);
+});
+
+test("editor identifies the active draft and preserves the other row when removing the first", async () => {
+  const { document, window, agent, saved, cancelled } = createContext();
+  const editor = document.querySelector('[data-role="custom-agent-env-editor"]');
+  assert.equal(editor.dataset.agentId, agent.id);
+  const [, retained] = editor.querySelectorAll('[data-role="custom-agent-env-row"]');
+  await click(window, editor.querySelector('[data-role="custom-agent-env-remove"]'));
+  assert.equal(editor.querySelector('[data-role="custom-agent-env-row"]'), retained);
+  await click(window, editor.querySelector('[data-role="custom-agent-env-cancel"]'));
+  assert.deepEqual(saved, []);
+  assert.equal(cancelled.length, 1);
 });
