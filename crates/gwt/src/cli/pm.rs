@@ -1878,6 +1878,31 @@ mod tests {
                 assert_eq!(capture(request.clone()).0, 1);
             }
             assert_eq!(fs::read(&state_path).unwrap(), saved);
+
+            // The replacement PM can recover the second turn before any Q&A
+            // post, even when the provider's original transcript is offline.
+            fs::rename(&path, path.with_extension("offline")).unwrap();
+            assert_eq!(read(json!({"kind":"native_turns"})).0, 1);
+            let pending = read(json!({"kind":"pending"})).1;
+            let second_id = &inventory.1["turns"][1]["source_id"];
+            assert_eq!(pending["ids"], json!([second_id]));
+            let recovered = read(json!({"kind":"source","id":second_id})).1;
+            assert_eq!(recovered["source"]["original"], original);
+            let resume = json!({
+                "operation_id":"resume-second","expected_revision":pending["revision"],
+                "reason":"Recover the unfinished request after PM replacement",
+                "action":{"kind":"decompose","source_id":second_id,"children":[],"root":{
+                    "id":"recovered","title":"Recovered request","purpose":original,
+                    "completion_conditions":["Verify the original outcome"],
+                    "issue_numbers":[],"goal_ids":[],"assignee":null
+                }}
+            });
+            let result = invoke(&repo, "pm.request_tasks.apply", resume.clone());
+            assert_eq!(result.0, 0, "{}", result.1);
+            assert_eq!(result.1["receipt"]["actor"]["id"], "pm-b");
+            assert_eq!(invoke(&repo, "pm.request_tasks.apply", resume), result);
+            assert_eq!(read(json!({"kind":"pending"})).1["ids"], json!([]));
+            assert_eq!(read(json!({"kind":"tasks"})).1["ids"], json!(["recovered"]));
         }
     }
 
