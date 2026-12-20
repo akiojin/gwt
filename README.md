@@ -424,9 +424,8 @@ server.
 ### Mobile access (in development)
 
 Safe access from iOS Safari and Android Chrome is being developed in
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). Device authorization
-and device-record persistence are implemented as internal foundations, but are
-not connected to the running server. Mobile pairing, encrypted remote transport,
+[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). The running GUI can restore and revoke saved devices locally.
+Mobile pairing, encrypted remote transport,
 automatic Direct/Relay selection, and validation on physical phones are not available yet.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
@@ -437,6 +436,17 @@ the GUI confirms shutdown. Saved device records are preserved.
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
+
+To restore an existing private device store on the same PC, replace the
+example Host ID, coordinator origin and project key with independently
+verified values. They must match the Host configuration described below.
+The GUI keeps access disabled and does not contact the coordinator.
+A live registration or a store already in use prevents replacement.
+Windows private storage is unsupported.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
 ```
 
 To find the device ID on the same PC, list the devices restored by the
@@ -1775,8 +1785,12 @@ Select **View task details** and enter a **Reason** before making a change.
   If the task requires PM reassessment, wait for the PM to review it and
   choose **Reload details** before trying again.
 - **Reopen task** returns a completed task to the PM for reassessment.
-  The PM checks the current criteria and records the next action. Previous
-  evidence alone cannot close the task again.
+  The PM checks the current criteria and records the next action.
+  To complete the task again, include at least one reference to fresh evidence
+  that was absent from all earlier review generations of this task.
+  Adding spaces around an old reference doesn't count. If you see
+  `stale_review`, reload the details and check the current criteria.
+  Leave the task open until you can verify the outcome.
 - **Cancel task** cancels tracking without stopping agents or changing Issues
   or pull requests.
 

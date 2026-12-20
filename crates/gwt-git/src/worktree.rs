@@ -2049,6 +2049,17 @@ fn first_child_bare_repository(repo_path: &Path) -> Option<PathBuf> {
 /// caller's subsequent git call reports the real failure.
 pub fn effective_repo_root(repo_path: &Path) -> PathBuf {
     if gwt_core::paths::git_repository_discovery_possible(repo_path) {
+        // An ancestor .git is only a discovery hint. In a Workspace Home it
+        // can send ref and blob reads to the parent instead of the repository
+        // whose worktrees we enumerated. Keep explicit and direct roots intact.
+        if gwt_core::env::var_os("GIT_DIR").is_none()
+            && matches!(repo_path.join(".git").try_exists(), Ok(false))
+            && gwt_core::repo_hash::resolve_git_dir(repo_path).is_none()
+        {
+            if let Some(child) = gwt_core::repo_hash::repository_common_dir(repo_path) {
+                return normalize_windows_child_process_path(&child);
+            }
+        }
         return repo_path.to_path_buf();
     }
     main_worktree_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf())
@@ -3010,6 +3021,35 @@ prunable gitdir file points to non-existent location
             before,
             "workspace-home resolution must not spawn git (Issue #3629)"
         );
+    }
+
+    #[test]
+    fn effective_repo_root_uses_the_workspace_bare_repo_despite_an_ancestor_gitfile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let workspace = tmp.path().join("project");
+        let bare = workspace.join("project.git");
+        std::fs::write(tmp.path().join(".git"), "not a gitdir file").unwrap();
+        init_bare_git_repo(&bare);
+
+        let before = gwt_core::process::thread_git_spawn_count();
+        let resolved = effective_repo_root(&workspace);
+        assert_eq!(gwt_core::process::thread_git_spawn_count(), before);
+        assert_eq!(
+            comparable_path(&resolved),
+            comparable_path(&std::fs::canonicalize(&bare).unwrap())
+        );
+        assert!(crate::refs::list_origin_refs_with_commit(&workspace)
+            .unwrap()
+            .is_empty());
+
+        let marker = workspace.join(".git");
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(effective_repo_root(&workspace), workspace);
+        std::fs::remove_dir(marker).unwrap();
+        // A second repository must not cause an arbitrary child selection.
+        init_bare_git_repo(&workspace.join("second.git"));
+        assert_eq!(effective_repo_root(&workspace), workspace);
     }
 
     #[test]

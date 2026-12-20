@@ -401,8 +401,8 @@ URL を stderr に出して exit 0 で終了します。
 
 iOS Safari / Android Chrome から安全に操作する接続機能を
 [SPEC #6476](https://github.com/akiojin/gwt/issues/6476) で開発しています。
-端末認可と端末情報の永続保存は内部基盤として実装済みですが、稼働するサーバーには
-未接続です。モバイルのペアリング、暗号化されたリモート通信、Direct / Relay の自動選択、
+稼働中の GUI で保存済みの端末情報をローカルに復元し、端末を失効できます。
+モバイルのペアリング、暗号化されたリモート通信、Direct / Relay の自動選択、
 実機での検証はまだ提供・完了していません。`--bind` は待受アドレスを変更するだけで、
 これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
@@ -413,6 +413,15 @@ GUI の接続先は loopback HTTP に限ります。GUI が停止処理を完了
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
+
+同じ PC で既存の私有端末ストアを復元するには、例の Host ID、coordinator の origin、
+Project キーを別途確認した値に置き換えます。後述の Host 設定と一致する必要があります。
+GUI は接続を無効に保ち、coordinator と通信しません。登録中や端末ストアの使用中は
+置き換えを拒否します。Windows の私有保存には未対応です。
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
 ```
 
 端末 ID を調べるには、同じ PC で次のコマンドを実行します。稼働中の GUI が復元した端末の ID、名前、プロジェクト、有効期限、失効状態を一覧表示します。
@@ -1616,7 +1625,12 @@ Home で **Tasks** を開き、**Project** で対象を選びます。各 Task �
 - 完了にするには **Evidence** に根拠を入力し、**Mark complete** を押します。
   PM の再評価が必要な場合は、再評価が済んでから **Reload details** で詳細を読み直します。
 - **Reopen task** で完了した Task を再開すると、PM の再評価待ちに戻ります。
-  PM は現在の完了条件を確認し、次の行動を記録します。以前の根拠だけで再び完了にはしません。
+  PM は現在の完了条件を確認し、次の行動を記録します。
+  再び完了にするには、この Task の過去のどの評価世代でも使っていない、
+  新しい確認結果への参照を少なくとも 1 件含めてください。
+  以前の参照の前後に空白を足しても同じ参照として扱います。
+  `stale_review` が表示されたら詳細を読み直し、現在の完了条件を確認してください。
+  結果を確認できるまでは未完了のままにします。
 - **Cancel task** で追跡を取り消しても、Agent は停止せず、Issue や PR も変わりません。
 
 選択した native 入力を受け付けるには、登録済み PM が `pm.request_tasks.read` の
