@@ -951,6 +951,9 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
 // Harness v5 (#5016 PM ruling A'): both trees render all five agent terminals. The before
 // tree shows canvas windows (undocked here); the after tree's Works surface (#4777) already
 // hosts one xterm per running agent, so it needs no layout change.
+// Harness v6 (#5016 T-RNDR): never resize the PTY behind a mounted xterm. The xterm owns its
+// grid; a forced PTY grid it does not follow makes snapshots carry the PTY's scroll region
+// (DECSTBM), which pins stale rows under a taller xterm. Each tree's real grid is recorded.
 async function showMeasuredTerminal(page: Page, id: string) {
   const works = page.locator(`.works-terminal[data-window-id="${id}"] .xterm-rows`);
   // The Works surface mounts each terminal once its agent runs.
@@ -961,12 +964,10 @@ async function showMeasuredTerminal(page: Page, id: string) {
     // Works keeps every running terminal mounted and updating in a visibility:hidden
     // cache; only an opened one paints. The probe measures DOM commit and the next
     // animation frame, never paint, so an attached renderer is the measured unit.
-    await sendLiveGwtEvent(page, { kind: 'update_terminal_grid', id, cols: 50, rows: 16 });
     await expect(works).toBeAttached();
     return;
   }
   await sendLiveGwtEvent(page, { kind: 'undock_agent_window', id });
-  await sendLiveGwtEvent(page, { kind: 'update_terminal_grid', id, cols: 50, rows: 16 });
   await expect(page.locator(`.workspace-window[data-id="${id}"] .xterm-rows`)).toBeVisible();
 }
 
@@ -1006,6 +1007,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   });
   const rows: any[] = [];
   const ids: string[] = [];
+  let terminalGrids: { id: string; cols: number | null; rows: number | null }[] = [];
   let probe: any;
   let complete = false;
   let elapsed = 0;
@@ -1035,6 +1037,10 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
       }, { timeout: 90_000 }).toBe(true);
     }
     for (const id of ids) await showMeasuredTerminal(page, id);
+    terminalGrids = await page.evaluate(windowIds => windowIds.map(id => {
+      const metrics = (window as any).__gwtTerminalTestApi?.metrics?.(id);
+      return { id, cols: metrics?.cols ?? null, rows: metrics?.rows ?? null };
+    }), ids);
     const fixedRendererPids = rendererPids((await browserCdp.send('SystemInfo.getProcessInfo')).processInfo);
     clockBrackets.push(await browserClock(page));
     await page.evaluate(windowIds => (window as any).__gwtPullRenderProbe.start(windowIds), ids);
@@ -1156,7 +1162,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         cpu: { start: firstCpu.at, end: lastCpu.at, counter_start: firstCpu.counter, counter_end: lastCpu.counter,
           initial_probe_duration_ms: firstCpuProbeDuration, start_lateness_ms: firstCpu.at - barrierAt } },
       host_cpu_semantics: 'Whole-host busy/total CPU ratio and loadavg are numeric covariates only. Missing and overrun slots remain explicit; common observed coverage is required; host conditions never exclude data or change strict metric acceptance.',
-      window_metadata: probe?.window_metadata ?? [],
+      window_metadata: probe?.window_metadata ?? [], terminal_grids: terminalGrids,
       metrics: { ...Object.fromEntries(['renderer_rss_bytes', 'renderer_heap_bytes']
         .map(name => [name, numericStats(measuredRows.map(row => (row as any)[name]))])),
         backend_cpu_percent: rateStatistics(measuredRows.map(row => row.backend_cpu_percent), firstCpu, lastCpu, 100),
