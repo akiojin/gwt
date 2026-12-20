@@ -424,6 +424,12 @@ GUI は接続を無効に保ち、coordinator と通信しません。登録中�
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
 ```
 
+モバイルアクセスが有効かどうかを確認するには、同じ PC で次のコマンドを実行します。稼働中の GUI が返す `enabled` は有効状態だけを示します。接続の成立や個別の端末の操作権限は確認できません。
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
+```
+
 端末 ID を調べるには、同じ PC で次のコマンドを実行します。稼働中の GUI が復元した端末の ID、名前、プロジェクト、有効期限、失効状態を一覧表示します。
 端末ストアが未復元の場合はエラーになります。
 
