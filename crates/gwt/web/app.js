@@ -541,7 +541,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // /launch-wizard-surface.js.
       let activeWorkProjection = null;
       const { model: activeWorkProjectionModel, applyActiveWorkProjectionReceiveEvent } = createActiveWorkProjectionModel();
-      subscribeWorkAttentionSummary(document, activeWorkProjectionModel);
       const agentKanbanPendingPlacement =
         createAgentKanbanPendingPlacementController();
       // SPEC-3064 Phase 3 (E6b): branchCleanupWindowId and the synthetic
@@ -3972,7 +3971,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
       });
-      subscribeIssueMonitorStatus(document, issueMonitorModel);
       issueMonitorModel.subscribe(model => model.status, status =>
         updateCtaController.handleIssueMonitorStatus(status));
       windowCatalogModel.subscribe(model => model.catalog, () =>
@@ -5107,6 +5105,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({ document, window, send });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
+      // the one derived operator summary; the strip, the tab title and the Works
+      // heading read only that summary.
+      issueMonitorModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
+      activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
+        summary => projectPageMetadata.applyStuck(summary));
+      subscribeIssueMonitorStatus(document, projectAgentSummaryModel);
+      subscribeWorkAttentionSummary(document, projectAgentSummaryModel);
       projectAgentSummaryModel.subscribe(summary => summary, () => recomputeOperatorTelemetry());
 
       const agentCompletionNotifier = createAgentCompletionNotifier({

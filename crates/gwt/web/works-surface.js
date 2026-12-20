@@ -468,7 +468,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
       for (const { row, work } of entries.values()) row.querySelector(".work-board").hidden = !boardWork(work);
     }),
-    workProjectionModel?.subscribeFrame(state => state?.projection?.attentionSummary?.summary ?? "", summary => {
+    // SPEC #5016 AC-HS1: the BLOCK reasons are the derived summary's stuck value.
+    summaryModel?.subscribeFrame(state => state?.stuck ?? "", summary => {
       element.querySelector('[data-count="block"]').parentElement.title = summary;
     }),
   ];

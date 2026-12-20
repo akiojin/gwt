@@ -200,25 +200,28 @@ export function applyTelemetryCounts(doc, counts = {}) {
   if ("branches" in counts) setText("op-strip-branches", counts.branches ?? "—");
 }
 
+// SPEC #5016 AC-HS1: `model` is the derived operator summary; the stuck
+// summary is read from it, never from the Work projection.
 export function subscribeWorkAttentionSummary(doc, model) {
-  return model.subscribeFrame(state => state?.projection?.attentionSummary?.summary ?? "", summary => {
+  return model.subscribeFrame(state => state?.stuck ?? "", summary => {
     const cell = doc.querySelector(".op-status-strip__cell--waiting");
     if (cell) cell.title = summary;
   });
 }
 
+// SPEC #5016 AC-HS1/HS2: `model` is the derived operator summary. The strip
+// reads its Auto-run status, queue counts and combined attention value only.
 export function subscribeIssueMonitorStatus(doc, model) {
   let selected;
   let selectedKey;
   return model.subscribeFrame(state => {
-    // SPEC #5016 AC-HS1/HS2: read only the model's combined attention value.
-    const summary = state.decisionAttention?.summary;
+    const summary = state.awaitingDecision?.summary ?? "";
+    const counts = { queue: state.queued ?? 0, active: state.active ?? 0, maxActive: state.maxActive ?? 1 };
     // Subscribe to the strip's presentation, not unrelated Monitor settings.
-    const key = JSON.stringify([issueMonitorStatusStripView(state.status ?? {},
-      state.counts ?? { queue: 0, active: 0, maxActive: 1 }), summary]);
+    const key = JSON.stringify([issueMonitorStatusStripView(state.autoRun ?? {}, counts), summary]);
     if (!selected || selectedKey !== key) {
       selectedKey = key;
-      selected = { status: state.status, counts: state.counts, summary };
+      selected = { status: state.autoRun, counts, summary };
     }
     return selected;
   }, state => renderIssueMonitorStatus(doc, state, state.summary));
