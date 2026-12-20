@@ -554,7 +554,7 @@ function installMeasurementProbe() {
               branch: wizard?.branch_name,
               runtime_options: (wizard?.runtime_target_options ?? []).map((option: any) => option.value),
               busy: Boolean(wizard?.is_hydrating || wizard?.runtime_resolution_pending || wizard?.launch_materialization_pending),
-              failed: Boolean(wizard?.error), enabled: Boolean(wizard?.primary_action_enabled),
+              failed: Boolean(wizard?.error), error: wizard?.error ?? null, enabled: Boolean(wizard?.primary_action_enabled),
             };
             return;
           }
@@ -895,7 +895,9 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
   const action = async (value: any) => {
     const after = await cursor();
     await sendLiveGwtEvent(page, { kind: 'launch_wizard_action', action: value,
-      });
+      // The before tree (046f94d660) still places the launched window and refuses without
+      // bounds; later trees retired placement (1bf8868b39) and ignore the field.
+      bounds: { x: 30, y: 50, width: 440, height: 350 } });
     return waitWizard(after, value.kind === 'set_agent' ? { agent: value.agent_id }
       : value.kind === 'set_runtime_target' ? { runtime: 'host' }
         : value.kind === 'set_branch_name' ? { branch: value.value }
@@ -930,7 +932,7 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
   await expect(wizard.getByLabel('Agent', { exact: true })).toBeVisible();
   let state = await action({ kind: 'set_agent', agent_id: `pull-render-${index}` });
   for (let attempt = 0; attempt < 12 && state.open; attempt++) {
-    if (state.failed) throw new Error(`Workload ${index} Launch Wizard refused`);
+    if (state.failed) throw new Error(`Workload ${index} Launch Wizard refused: ${JSON.stringify(state.error)}`);
     expect(state.agent).toBe(`pull-render-${index}`);
     if (state.runtime !== 'host' && state.runtime_options.includes('host')) {
       state = await action({ kind: 'set_runtime_target', target: 'Host' });

@@ -5,7 +5,7 @@
 // --mode smoke --seconds 10 checks the harness only; it can never pass AC-17.
 import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { hostname, homedir, tmpdir } from 'node:os';
@@ -537,6 +537,12 @@ async function run(options) {
   // Harness v5: no PM. The PM Reports surface was retired (8c69dd61c5); disabling PM
   // auto-start keeps a resident PM agent out of both trees' measured load.
   seedFixturePm(projectState);
+  // The before tree (046f94d660) predates the machine-state PM policy (373e96e7a8) and
+  // reads this opt-out from project-state/pm.json. A tree with the cutover exits during
+  // startup when that legacy file is present, so seed it only into a tree without it.
+  if (!existsSync(path.join(ROOT, 'crates/gwt/src/agents_migration.rs'))) {
+    await json(path.join(projectState, 'pm.json'), { settings: { auto_start: false } });
+  }
   const branch = 'develop';
   const workloadFile = path.join(home, 'fixed-task.cjs');
   await writeFile(workloadFile, WORKLOAD_SOURCE);
