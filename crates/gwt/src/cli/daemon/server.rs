@@ -13998,6 +13998,20 @@ if [ "$GWT_FAKE_GH_MODE" = "candidate_reconciliation_slow" ]; then
   printf '%s\n' '[]'
   exit 0
 fi
+if [ "$GWT_FAKE_GH_MODE" = "working_set_recovery" ]; then
+  printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
+  case "$1 $2" in
+    "issue view")
+      printf '%s\n' '{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","updatedAt":"2026-12-16T09:00:00Z","author":{"login":"author"},"comments":[]}'
+      ;;
+    "api graphql")
+      printf '%s\n' '{"data":{"repository":{"i44":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
+      ;;
+    "api repos/"*) printf '[]\n' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 if [ "$GWT_FAKE_GH_MODE" = "working_set" ]; then
   # Issue #8651: the working-set reader reads queued Issues by number.
   printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
@@ -20830,6 +20844,108 @@ exit 0
             }
             assert_eq!(numbers(&driver), [44]);
         }
+    }
+
+    #[test]
+    fn issue_8651_stale_head_recovers_without_a_delta_or_manual_edit() {
+        use crate::issue_cache as cache;
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let gh = write_fake_gh_issue_list(temp.path());
+        let _path = prepend_fake_gh_to_path(&gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set_recovery");
+        let calls = temp.path().join("calls");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                autonomous_mode: false,
+                ..Default::default()
+            },
+            &[44, 45, 46],
+        );
+        let root = cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        cache::seed_launch_snapshot(&root, &prefs);
+        let load = || cache::load_monitor_working_set(&root, "example/repo").unwrap();
+        let mut set = load();
+        let cursor = "2026-12-16T10:00:00Z";
+        set.cursor = Some(cache::MonitorWorkingSetCursor {
+            through: cursor.into(),
+            numbers_at_through: Default::default(),
+        });
+        let head = set.rows.get_mut(&44).unwrap();
+        head.updated_at = "2026-12-16T08:00:00Z".into();
+        head.evidence.launch = None;
+        head.evidence.linked_prs.as_mut().unwrap().for_revision = head.updated_at.clone();
+        cache::publish_test_set(&root, &mut set);
+        let targets = cache::MonitorWorkingSetTargets {
+            queue: set.queue.clone(),
+            head: vec![44],
+            active: vec![],
+        };
+        let run = || {
+            let mut published = Vec::new();
+            let pass = cache::refresh_monitor_working_set(
+                &repo,
+                &root,
+                "example/repo",
+                &prefs,
+                &targets,
+                &mut |generation| published.push(generation),
+            )
+            .unwrap();
+            assert_eq!(pass.delta_requests, 1, "{:?}", pass.failures);
+            assert_eq!(pass.delta_rows, 0);
+            let result = load();
+            assert_eq!(
+                published.last(),
+                Some(&result.generation),
+                "{:?}",
+                pass.failures
+            );
+            assert_eq!(result.cursor.as_ref().unwrap().through, cursor);
+            assert_eq!(result.queue, set.queue);
+            result
+        };
+        let selected = |set| {
+            crate::issue_monitor_worker::CandidateSnapshot::select(
+                Some(set),
+                &targets,
+                &prefs,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+        };
+        let updated = run();
+        assert_eq!(selected(&updated).deferred, Some(44));
+        let head = &updated.rows[&44];
+        assert_eq!(head.updated_at, "2026-12-16T09:00:00Z");
+        assert!(head.evidence.launch.is_none() && head.evidence.linked_prs.is_none());
+        let ready = run();
+        assert!(selected(&ready).rows.contains_key(&44));
+        let head = &ready.rows[&44];
+        assert_eq!(
+            head.evidence.linked_prs.as_ref().unwrap().for_revision,
+            head.updated_at
+        );
+        assert_eq!(
+            head.evidence.launch.as_ref().unwrap().for_revision,
+            head.updated_at
+        );
+        assert_eq!(
+            fs::read_to_string(calls)
+                .unwrap()
+                .matches("issue view 44")
+                .count(),
+            2
+        );
     }
 
     /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
