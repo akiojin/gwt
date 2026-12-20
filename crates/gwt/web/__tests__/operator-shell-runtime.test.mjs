@@ -1110,3 +1110,76 @@ test("Issue #7519: all four running counters read the same server aggregate", as
   }
   works.dispose(); agents.dispose();
 });
+
+// SPEC #5016 AC-HS2: one input sequence drives every operator surface. Each value
+// shown on two surfaces must come out identical, or this test fails.
+test("AC-HS2: the strip, tab title and Works heading never disagree on one input", async () => {
+  const { applyTelemetryCounts, subscribeIssueMonitorStatus, subscribeWorkAttentionSummary } = await importOperatorShell();
+  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+  const { createWorksSurface } = await import("../works-surface.js");
+  const { document } = parseHTML(html);
+  const frames = new Set();
+  const scheduleFrame = fn => { frames.add(fn); return () => frames.delete(fn); };
+  const flush = () => { while (frames.size) for (const fn of [...frames]) { frames.delete(fn); fn(); } };
+  document.hasFocus = () => false;
+  const window = { addEventListener() {}, navigator: {}, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const metadata = createProjectPageMetadata({ document, window, scheduleFrame, send() {} });
+  metadata.setProjectName("Repo");
+  const store = value => createUiStateStore(value, { scheduleFrame });
+  const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows: [] } }] } };
+  const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store({ agents: [] }),
+    rosterModel: store({ members: [] }), systemSettingsModel: store({ worksPreviewLines: 3 }), summaryModel: metadata.summary,
+    windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
+  document.body.append(works.element);
+  // The production wiring: the strip subscribes to the derived summary, as in app.js.
+  const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
+  for (const subscriber of ["subscribeIssueMonitorStatus", "subscribeWorkAttentionSummary"]) {
+    const calls = appSource.match(new RegExp(`\\b${subscriber}\\(document, [A-Za-z]+\\)`, "g")) ?? [];
+    assert.deepEqual(calls, [`${subscriber}(document, projectAgentSummaryModel)`],
+      `${subscriber} reads only the derived operator summary`);
+  }
+  const unsubscribers = [subscribeIssueMonitorStatus(document, metadata.summary),
+    subscribeWorkAttentionSummary(document, metadata.summary)];
+  const strip = () => {
+    const summary = metadata.summary.read();
+    applyTelemetryCounts(document, { running: summary.running, idle: summary.idle, waiting: summary.block, error: summary.error });
+  };
+  const inputs = [
+    { aggregate: { running_count: 3, block_count: 2, idle_count: 1, error_count: 0 },
+      monitor: { status: { enabled: true, state: "active" }, counts: { queue: 4, active: 1, maxActive: 2 },
+        decisionAttention: { count: 2, summary: "Awaiting attention 2 | Needs human 1 | Review holds 1 | PM steering 0" } },
+      stuck: "Ship change: Await review" },
+    { aggregate: { running_count: 0, block_count: 5, idle_count: 0, error_count: 1 },
+      monitor: { status: { enabled: true, state: "active" }, counts: { queue: 0, active: 0, maxActive: 2 },
+        decisionAttention: { count: 0, summary: "Awaiting attention 0 | Needs human 0 | Review holds 0 | PM steering 0" } },
+      stuck: "" },
+  ];
+  for (const [index, { aggregate, monitor, stuck }] of inputs.entries()) {
+    metadata.update({ ...aggregate, unread: false, revision: index + 1 });
+    metadata.applyMonitor(monitor);
+    metadata.applyStuck(stuck);
+    flush(); strip(); await new Promise(resolve => setTimeout(resolve, 100)); flush();
+    const derived = metadata.summary.read();
+    const [, titleRunning, titleBlock] = document.title.match(/(\d+) running · (\d+) blocked/);
+    const heading = key => works.element.querySelector(`[data-count="${key}"]`).textContent;
+    const shown = {
+      running: [titleRunning, document.getElementById("op-strip-running").textContent, heading("running")],
+      block: [titleBlock, document.getElementById("op-strip-waiting").textContent, heading("block")],
+      stuck: [document.querySelector(".op-status-strip__cell--waiting").title,
+        works.element.querySelector('[data-count="block"]').parentElement.title],
+    };
+    for (const [key, values] of Object.entries(shown)) {
+      assert.equal(new Set(values).size, 1, `${key} differs between surfaces: ${JSON.stringify(values)}`);
+    }
+    assert.deepEqual(shown.running[0], String(derived.running));
+    assert.deepEqual(shown.block[0], String(derived.block));
+    assert.equal(shown.stuck[0], derived.stuck);
+    const queueView = document.getElementById("op-strip-issue-monitor-value").textContent;
+    assert.equal(queueView, `Running · ${derived.queued} queued · ${derived.active} of ${derived.maxActive} active`,
+      "the strip queue counts are the derived counts");
+    assert.ok(document.getElementById("op-strip-issue-monitor").title.includes(derived.awaitingDecision.summary),
+      "the strip attention is the derived awaiting-decision summary");
+  }
+  for (const unsubscribe of unsubscribers) unsubscribe();
+  works.dispose();
+});
