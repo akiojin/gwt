@@ -815,6 +815,7 @@ impl ClientQueue {
         };
         match effective_class {
             QueueClass::IdempotentLatest => {
+                Self::order_projection_family(&mut state, message.kind);
                 if let Some(entry) = state
                     .entries
                     .iter_mut()
@@ -905,6 +906,23 @@ impl ClientQueue {
     /// Issue #4095: a streamed chunk whose pane stream position is at or
     /// below a snapshot this queue already holds is reproduced by that
     /// snapshot; delivering it afterwards would re-apply its cursor moves.
+    /// SPEC #5016 AC-14: the full Active Work projection and its patch carry
+    /// one slice, so in-place coalescing by kind alone could deliver an older
+    /// one after a newer one. A full projection supersedes every queued
+    /// patch. A patch never stays ahead of a queued full projection: it
+    /// leaves its old position and re-enters behind it.
+    fn order_projection_family(state: &mut ClientQueueState, kind: &str) {
+        const FULL: &str = "active_work_projection";
+        const PATCH: &str = "active_work_projection_patch";
+        match kind {
+            FULL => state.entries.retain(|entry| entry.kind != PATCH),
+            PATCH if state.entries.iter().any(|entry| entry.kind == FULL) => {
+                state.entries.retain(|entry| entry.kind != PATCH);
+            }
+            _ => {}
+        }
+    }
+
     fn superseded_by_snapshot(state: &ClientQueueState, message: &PreparedOutbound) -> bool {
         if message.kind != "terminal_output" {
             return false;
@@ -5888,6 +5906,68 @@ mod tests {
         assert!(
             payloads[0].contains("project_index_status"),
             "replacement keeps the original queue position"
+        );
+    }
+
+    fn projection_event(full: bool, title: &str) -> BackendEvent {
+        let projection = serde_json::from_value(serde_json::json!({
+            "id": "projection", "title": title,
+            "status_category": "idle", "status_text": "Paused",
+            "active_agents": 0, "blocked_agents": 0,
+            "board_refs": [], "journal_entries": [], "works": [], "agents": []
+        }))
+        .expect("projection fixture");
+        if full {
+            BackendEvent::ActiveWorkProjection {
+                projection: Box::new(projection),
+            }
+        } else {
+            BackendEvent::ActiveWorkProjectionPatch {
+                projection: Box::new(projection),
+            }
+        }
+    }
+
+    fn drained_projection_titles(queue: &ClientQueue) -> Vec<String> {
+        drain_all(queue)
+            .0
+            .iter()
+            .filter_map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                let kind = value.get("kind")?.as_str()?;
+                kind.starts_with("active_work_projection").then(|| {
+                    value
+                        .pointer("/projection/title")?
+                        .as_str()
+                        .map(str::to_owned)
+                })?
+            })
+            .collect()
+    }
+
+    // SPEC #5016 AC-14: the full projection and its patch carry the same
+    // slice. Coalescing either kind in place must never let an older one be
+    // delivered after a newer one.
+    #[test]
+    fn client_queue_never_delivers_an_older_projection_after_a_newer_one() {
+        let queue = ClientQueue::default();
+        queue.enqueue(&prepare_outbound(&projection_event(true, "A")));
+        queue.enqueue(&prepare_outbound(&projection_event(false, "B")));
+        queue.enqueue(&prepare_outbound(&projection_event(true, "C")));
+        assert_eq!(
+            drained_projection_titles(&queue).last().map(String::as_str),
+            Some("C"),
+            "a full projection supersedes every patch queued before it"
+        );
+
+        let queue = ClientQueue::default();
+        queue.enqueue(&prepare_outbound(&projection_event(false, "P1")));
+        queue.enqueue(&prepare_outbound(&projection_event(true, "F")));
+        queue.enqueue(&prepare_outbound(&projection_event(false, "P2")));
+        assert_eq!(
+            drained_projection_titles(&queue),
+            vec!["F".to_owned(), "P2".to_owned()],
+            "a patch is delivered after the full projection it follows"
         );
     }
 
