@@ -2113,6 +2113,7 @@ fn app_runtime_local_driver_surfaces_remote_claim_failures_in_the_monitor_snapsh
         };
         let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
         monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
+        monitor.record_candidate(owner_monitor_issue(42));
         monitor
             .prepare_pending_effect(
                 "claim-effect-42",

@@ -27762,6 +27762,7 @@ exit 1
         prepared_claim.state = crate::IssueMonitorEffectState::Prepared;
         let mut mixed = monitor_for(vec![denied_settlement.clone(), prepared_claim]);
         mixed.terminal_queue_push(&[42], "test", now);
+        mixed.record_candidate(sample_issue_monitor_issue(42));
         crate::save_issue_monitor_prefs(&prefs_path, &mixed.prefs()).unwrap();
         let (selected, allow_submit) =
             super::select_issue_monitor_effect(&prefs_path, &mut mixed, &project_permit, now)
@@ -30002,6 +30003,56 @@ exit 1
         assert_eq!(
             persisted.pending_launch_deliveries[0].claim_owner,
             "host/session"
+        );
+    }
+
+    #[test]
+    fn recovered_prepared_claim_waits_for_its_inbox_row_before_submission() {
+        let _budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().unwrap();
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let now = "2026-09-22T00:00:00Z";
+        let permit = super::IssueMonitorEffectPermitToken::always_open();
+        let config = crate::IssueMonitorConfig {
+            enabled: true,
+            max_active: 1,
+            ..Default::default()
+        };
+        let mut scanned = test_monitor(config.clone());
+        scanned.set_gui_connected(true);
+        scanned.terminal_queue_push(&[42], "test", now);
+        scanned.record_candidate(sample_issue_monitor_issue(42));
+        assert_eq!(
+            scanned.prepare_claim_effects_with_probe("host/session", now, 1, |_| false),
+            1
+        );
+        let prepared = scanned.pending_effects()[0].clone();
+        crate::save_issue_monitor_prefs(&prefs_path, &scanned.prefs()).unwrap();
+
+        // #8121: the journal committed but mirror publication timed out, so
+        // the driver adopted the journal without the scan's in-memory inbox.
+        let reload = || crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let mut driver = test_monitor_with_prefs(config.clone(), reload());
+        driver.set_gui_connected(true);
+        assert!(driver.inbox_item(42).is_none());
+        assert!(
+            super::select_issue_monitor_effect(&prefs_path, &mut driver, &permit, now).is_none()
+        );
+        assert_eq!(reload().pending_effects, std::slice::from_ref(&prepared));
+
+        driver.record_candidate(sample_issue_monitor_issue(42));
+        let (attempt, submit) =
+            super::select_issue_monitor_effect(&prefs_path, &mut driver, &permit, now).unwrap();
+        assert!(submit);
+        assert_eq!(attempt.attempt_key(), prepared.attempt_key());
+        assert_eq!(attempt.payload, prepared.payload);
+        assert_eq!(attempt.state, crate::IssueMonitorEffectState::Attempting);
+
+        // A possibly submitted attempt still needs reconciliation on restart.
+        let mut restarted = test_monitor_with_prefs(config, reload());
+        assert_eq!(
+            super::select_issue_monitor_effect(&prefs_path, &mut restarted, &permit, now),
+            Some((attempt, true))
         );
     }
 
