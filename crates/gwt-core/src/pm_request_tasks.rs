@@ -880,6 +880,69 @@ mod tests {
     }
 
     #[test]
+    fn history_retry_after_user_reopen_preserves_the_original_task_and_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let mut history = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":null,
+                "status":"completed","completion_evidence":["  "]},
+            "root":draft("first")
+        });
+        history["root"]["goal_ids"] = json!(["original-goal"]);
+        let original = apply(&db, "import", 0, history.clone()).unwrap();
+        assert_eq!(original.tasks[0].status, TaskStatus::Pending);
+        apply(&db, "finish", 1, complete("first", 1, 1)).unwrap();
+        let reopen = Request {
+            operation_id: "reopen".into(),
+            expected_revision: 2,
+            reason: "The original goal is not met".into(),
+            action: Action::Reopen {
+                task_id: "first".into(),
+            },
+        };
+        let reopened = db.apply(&actor(ActorKind::User), &reopen).unwrap();
+        let before = db.read().unwrap().unwrap();
+        drop(db);
+
+        let restored = store(&dir);
+        assert_eq!(
+            apply(&restored, "import", 0, history.clone()).unwrap(),
+            original
+        );
+        assert_eq!(restored.read().unwrap().unwrap(), before);
+        history["root"] = draft("replacement");
+        let retry = restored
+            .apply(
+                &Actor {
+                    kind: ActorKind::Pm,
+                    id: "replacement-pm".into(),
+                },
+                &Request {
+                    operation_id: "retry".into(),
+                    expected_revision: 3,
+                    reason: "Retry with the new import policy".into(),
+                    action: serde_json::from_value(history).unwrap(),
+                },
+            )
+            .unwrap();
+        assert_eq!(retry.action, "history_already_imported");
+        assert!(retry.tasks.is_empty());
+        let saved = restored.read().unwrap().unwrap();
+        assert_eq!(saved.tasks, before.tasks);
+        assert_eq!(saved.unverified_history, before.unverified_history);
+        assert!(saved.receipts.starts_with(&before.receipts));
+        assert!(saved.receipts.contains(&reopened));
+        let task = &saved.tasks["first"];
+        assert_eq!(task.source_id, "legacy");
+        assert_eq!(task.draft.goal_ids, ["original-goal"]);
+        assert_eq!(task.status, TaskStatus::Pending);
+        assert!(task.review_required);
+        assert_eq!(task.review_generation, 2);
+        assert!(task.completion.is_none());
+    }
+
+    #[test]
     fn pending_source_survives_restart_and_cannot_be_replaced_or_decomposed_twice() {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
