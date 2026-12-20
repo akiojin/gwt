@@ -5590,6 +5590,7 @@ mod tests {
             active_work_projection_refresh: std::cell::RefCell::new(
                 super::app_runtime::ActiveWorkProjectionRefreshBroker::default(),
             ),
+            roster_ledger_reads: Arc::default(),
             active_work_session_ledger_cache: Arc::new(Mutex::new(
                 crate::session_ledger_cache::SessionLedgerCache::new(),
             )),

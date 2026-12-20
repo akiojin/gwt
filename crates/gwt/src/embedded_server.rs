@@ -851,9 +851,15 @@ async fn project_open_control_handler(
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum MobileControl {
+    RestoreDisabled {
+        binding: gwt::mobile_connection::HostBinding,
+        project: String,
+    },
     ListDevices {},
     Disable {},
-    Revoke { device_id: Uuid },
+    Revoke {
+        device_id: Uuid,
+    },
 }
 
 pub(super) enum MobileControlReply {
@@ -905,14 +911,33 @@ impl MobileControl {
         reply: tokio::sync::mpsc::Sender<MobileControlReply>,
     ) {
         match self {
+            Self::RestoreDisabled { binding, project } => {
+                use gwt::mobile_host::{HostConfigError, MobileHostConfig};
+                let (Some(home), Ok(project)) = (
+                    gwt_config::home::user_home(),
+                    gwt_core::repo_hash::ProjectKey::parse(&project),
+                ) else {
+                    return;
+                };
+                let Ok(config) = MobileHostConfig::load(&home, &binding, &project, || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|time| time.as_secs())
+                        .map_err(|_| HostConfigError::ClockUnavailable)
+                }) else {
+                    return;
+                };
+                if host.restore_disabled(config).is_err() {
+                    return;
+                }
+            }
             Self::ListDevices {} => {
                 if let Ok(devices) = host.device_summaries() {
                     let _ = reply.try_send(MobileControlReply::Devices(devices));
                 }
                 return;
             }
-            // Drop revokes retained input authority and closes the registration lifetime.
-            Self::Disable {} => *host = Default::default(),
+            Self::Disable {} => host.disable(),
             Self::Revoke { device_id } => {
                 if host.revoke_device(device_id).is_err() {
                     // Closing without an ACK reports 503 without exposing storage details.
@@ -5728,7 +5753,27 @@ mod tests {
         let device_id = uuid::Uuid::new_v4();
         let revoke = serde_json::json!({"operation":"revoke","device_id":device_id});
         let list = serde_json::json!({"operation":"list_devices"});
+        let host_id = uuid::Uuid::new_v4();
+        let restore = serde_json::json!({
+            "operation": "restore_disabled",
+            "binding": {
+                "host_id": host_id,
+                "coordinator_origin": "https://coordinator.example",
+            },
+            "project": "0123456789abcdef",
+        });
+        let mut unexpected = restore.clone();
+        unexpected["path"] = serde_json::json!("elsewhere");
         for (request, status) in [
+            (
+                client.post(&endpoint).json(&restore),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&restore),
+                StatusCode::FORBIDDEN,
+            ),
+            (request().json(&unexpected), StatusCode::BAD_REQUEST),
             (client.post(&endpoint).json(&list), StatusCode::UNAUTHORIZED),
             (
                 request().header(ORIGIN, "null").json(&list),
@@ -5800,6 +5845,68 @@ mod tests {
             (command, reply, response)
         };
         let mut host = gwt::mobile_host::MobileHost::default();
+        #[cfg(unix)]
+        {
+            use gwt::{
+                mobile_connection::{HostBinding, MobileAuthorization},
+                mobile_coordinator::storage::CoordinatorStore,
+                mobile_host::credential::import_host_credential,
+            };
+            use std::{fs, os::unix::fs::PermissionsExt};
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let source = tempfile::tempdir().unwrap();
+            fs::set_permissions(source.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let mut store = CoordinatorStore::initialize(source.path(), 100).unwrap();
+            let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+            let binding: HostBinding = serde_json::from_value(restore["binding"].clone()).unwrap();
+            let issued = store
+                .issue(
+                    "https://coordinator.example",
+                    host_id,
+                    std::slice::from_ref(&project),
+                    u64::MAX,
+                    100,
+                )
+                .unwrap();
+            for name in [".gwt", ".gwt/mobile", ".gwt/mobile/host"] {
+                let path = home.path().join(name);
+                fs::create_dir(&path).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let dir = home.path().join(".gwt/mobile/host");
+            let imported =
+                import_host_credential(home.path(), &issued.path, &binding, &project, || Ok(100))
+                    .unwrap();
+            let config = dir.join("config.json");
+            fs::write(&config,serde_json::json!({"schema_version":1,"binding":binding,"project":project.as_str(),"identity":imported.identity}).to_string()).unwrap();
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+            let devices = dir.join("devices.json");
+            MobileAuthorization::load_bound(&devices, &binding)
+                .unwrap()
+                .save(&devices)
+                .unwrap();
+            let mut foreign = restore.clone();
+            foreign["project"] = serde_json::json!("aaaaaaaaaaaaaaaa");
+            for (body, status) in [
+                (&foreign, StatusCode::SERVICE_UNAVAILABLE),
+                (&restore, StatusCode::NO_CONTENT),
+                (&restore, StatusCode::SERVICE_UNAVAILABLE),
+            ] {
+                let before = host.authorization().clone();
+                let (command, reply, response) = dispatch(body);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), status);
+                received.recv().unwrap();
+                assert_eq!(
+                    std::sync::Arc::ptr_eq(&before, host.authorization()),
+                    !status.is_success()
+                );
+                assert!(!host.authorization().read().unwrap().is_enabled());
+            }
+            assert!(host.device_summaries().unwrap().is_empty());
+            host.disable();
+        }
         let (command, reply, response) = dispatch(&list);
         command.apply(&mut host, reply);
         assert_eq!(

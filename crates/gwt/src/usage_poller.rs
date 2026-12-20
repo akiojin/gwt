@@ -539,10 +539,12 @@ impl Poller {
         self.transcripts.begin_poll();
         let config = Settings::load().unwrap_or_default().usage;
         let store = gwt::execution_environments::load().unwrap_or_default();
-        self.codex_owners = codex_owners(
-            &crate::session_ledger_cache::SessionLedgerCache::new()
-                .load_shared(&gwt_core::paths::gwt_sessions_dir()),
-        );
+        let ledger = crate::session_ledger_cache::SessionLedgerCache::new()
+            .read_for_usage(&gwt_core::paths::gwt_sessions_dir());
+        self.codex_owners = ledger
+            .as_ref()
+            .map(|read| codex_owners(read.sessions()))
+            .unwrap_or_default();
         // The registry borrows the poller for this poll only.
         let (providers, mut accounts) = {
             let mut registry = sources::default_account_sources();
@@ -576,7 +578,7 @@ impl Poller {
             ),
         );
         let consumption = self.consumption(&config, &accounts, now, force);
-        let sessions = collect_sessions(&config, &mut self.transcripts);
+        let sessions = collect_sessions(&config, &mut self.transcripts, ledger);
         self.transcripts.end_poll();
         UsageSnapshot {
             accounts,
@@ -827,8 +829,12 @@ fn is_active_status(status: AgentStatus) -> bool {
     )
 }
 
-fn collect_sessions(config: &UsageConfig, cache: &mut UsageCache) -> Vec<SessionUsage> {
-    collect_sessions_with_clock(config, cache, UtcTimestamp::now)
+fn collect_sessions(
+    config: &UsageConfig,
+    cache: &mut UsageCache,
+    ledger: Option<gwt_agent::session_ledger::SessionLedgerRead>,
+) -> Vec<SessionUsage> {
+    collect_sessions_with_clock(config, cache, ledger, UtcTimestamp::now)
 }
 
 /// Read only conversations referenced by the gwt ledger. Historical rows keep
@@ -841,12 +847,13 @@ fn collect_sessions_at(
     cache: &mut UsageCache,
     now: UtcTimestamp,
 ) -> Vec<SessionUsage> {
-    collect_sessions_with_clock(config, cache, || now)
+    collect_sessions_with_clock(config, cache, None, || now)
 }
 
 fn collect_sessions_with_clock(
     config: &UsageConfig,
     cache: &mut UsageCache,
+    ledger: Option<gwt_agent::session_ledger::SessionLedgerRead>,
     clock: impl FnOnce() -> UtcTimestamp,
 ) -> Vec<SessionUsage> {
     #[derive(PartialEq, Eq)]
@@ -858,7 +865,10 @@ fn collect_sessions_with_clock(
     let mut out = Vec::new();
     let dir = gwt_core::paths::gwt_sessions_dir();
     let codex_home = codex::codex_home();
-    let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir);
+    let sessions = match ledger {
+        Some(read) if read.directory() == dir => read.into_current().unwrap_or_default(),
+        _ => crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir),
+    };
     let mut references = Vec::new();
     let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
     for session in sessions {
@@ -1202,7 +1212,7 @@ mod tests {
         };
         let mut cache = UsageCache::default();
         let identity_calls_before = CONFIRMED_IDENTITY_CALLS.get();
-        let rows = collect_sessions_with_clock(&config, &mut cache, || {
+        let rows = collect_sessions_with_clock(&config, &mut cache, None, || {
             // This append occurs after observation ends and belongs to the next poll.
             for (provider, _, path) in &paths {
                 std::fs::OpenOptions::new()
@@ -1273,6 +1283,12 @@ mod tests {
         let mut predecessor = make_session("current", "member-a", AgentStatus::Stopped);
         predecessor.created_at = current.created_at - SignedDuration::seconds(1);
         predecessor.save(&sessions_dir).unwrap();
+        // A second owner appears during account polling. The later session
+        // view must see this ambiguity even with a successful first read.
+        let ledger = crate::session_ledger_cache::SessionLedgerCache::new()
+            .read_for_usage(&sessions_dir)
+            .unwrap();
+        assert_eq!(ledger.sessions().len(), 2);
         for session in [
             make_session("ambiguous", "member-b", AgentStatus::Stopped),
             make_session("stopped", "member-a", AgentStatus::Stopped),
@@ -1297,7 +1313,7 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let rows = collect_sessions(&config, &mut UsageCache::default());
+        let rows = collect_sessions(&config, &mut UsageCache::default(), Some(ledger));
         assert_eq!(
             rows.len(),
             6,
@@ -1717,6 +1733,7 @@ mod tests {
                         claude_account_enabled: false,
                     },
                     &mut UsageCache::default(),
+                    None,
                 );
             }
         });

@@ -1,6 +1,13 @@
 use super::*;
 
 fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks::TaskStore {
+    pm_request_task_fixture(repo, false)
+}
+
+fn pm_request_task_fixture(
+    repo: &Path,
+    capture_only: bool,
+) -> gwt_core::pm_request_tasks::TaskStore {
     use gwt_core::pm_request_tasks::{
         Action, Actor, ActorKind, IntakeSource, Request, TaskDraft, TaskStore,
     };
@@ -68,7 +75,10 @@ fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks:
                     action,
                 },
             )
-            .expect("seed completed request task");
+            .expect("seed request task");
+        if capture_only {
+            break;
+        }
     }
     store
 }
@@ -3912,6 +3922,15 @@ fn check_pm_restart(
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
 
+    let pending_request = matches!(failure_mode, Some(RestartFailure::Cleaned)).then(|| {
+        let snapshot = pm_request_task_fixture(&repo, true)
+            .read()
+            .unwrap()
+            .unwrap();
+        assert!(snapshot.pending.contains("synthetic-source"));
+        snapshot
+    });
+
     let pm_worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
     fs::create_dir_all(pm_worktree.parent().expect("parent")).expect("pm dir");
     run_git(
@@ -4132,6 +4151,11 @@ fn check_pm_restart(
         let pending = &runtime.pending_launch_completions;
         assert_eq!(pending.len(), 1);
         assert!(!pending.values().next().unwrap().pm_restart_resume);
+        let before = pending_request.expect("cleaned restart fixture");
+        let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)
+            .read()
+            .unwrap();
+        assert_eq!(recovered.as_ref(), Some(&before));
     }
 }
 

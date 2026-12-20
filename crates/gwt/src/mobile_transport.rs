@@ -869,7 +869,7 @@ impl MobileSessionLauncher {
         if host.has_registration() {
             return Err(RegistrationClientError::AlreadyRunning);
         }
-        let (mut restored, credential) = selection.config.into_reconnect_host()?;
+        let (mut restored, credential) = host.prepare_restore(selection.config)?;
         let task = self.start_reconnects(
             &mut restored,
             ReconnectRegistration {
@@ -894,9 +894,7 @@ impl MobileSessionLauncher {
         if self.is_stopped() {
             return Err(AuthorizationError::Disabled.into());
         }
-        let mut lifetime = host
-            .begin_registration()
-            .ok_or(RegistrationClientError::AlreadyRunning)?;
+        let mut lifetime = host.begin_registration()?;
         let authority = host.authorization().clone();
         let routes = ReconnectRoutes {
             host: registration.credential.binding().clone(),
