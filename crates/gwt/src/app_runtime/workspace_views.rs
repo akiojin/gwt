@@ -4750,6 +4750,43 @@ fn roster_board_entries(project_root: &Path) -> gwt_core::error::Result<RosterBo
     Ok(history)
 }
 
+// Scope matches to this one roster. Recheck the directory identity on
+// every hit: a symlink or one of its ancestors can change during a read.
+#[cfg(unix)]
+fn roster_directory_identity(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    meta.is_dir()
+        .then(|| (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+}
+
+fn roster_path_matcher<'a>(
+    root: &'a Path,
+    mut resolve: impl FnMut(&Path) -> std::io::Result<PathBuf> + 'a,
+) -> impl FnMut(&Path) -> bool + 'a {
+    #[cfg(unix)]
+    let mut known = HashMap::new();
+    move |path| {
+        #[cfg(unix)]
+        if let Some(&(identity, matched)) = known.get(path.as_os_str()) {
+            if roster_directory_identity(path) == Some(identity) {
+                return matched;
+            }
+            known.remove(path.as_os_str());
+        }
+        let Ok(resolved) = resolve(path) else {
+            // Retain the original lexical fallback, but never cache a failure.
+            return path == root;
+        };
+        let matched = resolved == root;
+        #[cfg(unix)]
+        if let Some(identity) = roster_directory_identity(&resolved) {
+            known.insert(path.as_os_str().to_owned(), (identity, matched));
+        }
+        matched
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn agent_roster_view_from_snapshot(
     context: &ProjectContext,
@@ -4771,6 +4808,7 @@ fn agent_roster_view_from_snapshot(
     let normalized_root =
         dunce::canonicalize(&context.project_root).unwrap_or_else(|_| context.project_root.clone());
     let repo_hash = gwt_core::repo_hash::detect_repo_hash(&context.project_root);
+    let mut matches_root = roster_path_matcher(&normalized_root, |path| dunce::canonicalize(path));
     let all_sessions = sessions;
     let sessions: Vec<_> = sessions
         .iter()
@@ -4778,18 +4816,12 @@ fn agent_roster_view_from_snapshot(
             repo_hash
                 .as_ref()
                 .is_some_and(|hash| session.repo_hash.as_deref() == Some(hash.as_str()))
-                || dunce::canonicalize(
+                || matches_root(
                     session
                         .project_state_root
                         .as_deref()
                         .unwrap_or(&session.worktree_path),
                 )
-                .unwrap_or_else(|_| {
-                    session
-                        .project_state_root
-                        .clone()
-                        .unwrap_or_else(|| session.worktree_path.clone())
-                }) == normalized_root
         })
         .collect();
     let member_ids: BTreeMap<_, _> = sessions
@@ -7507,6 +7539,65 @@ pub(super) use gwt::project_runtime::workspace::{
 #[cfg(test)]
 mod bounded_cache_merge_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn roster_path_reuses_only_the_same_live_directory() {
+        use std::{cell::Cell, os::unix::fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let own = temp.path().join("own");
+        let other = temp.path().join("other");
+        let link = temp.path().join("alias");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let root = dunce::canonicalize(&own).unwrap();
+        let calls = Cell::new(0);
+        let mut matches = roster_path_matcher(&root, |path| {
+            calls.set(calls.get() + 1);
+            dunce::canonicalize(path)
+        });
+
+        assert!(!matches(&link));
+        symlink(&own, &link).unwrap();
+        assert!(matches(&link));
+        assert!(matches(&link));
+        assert_eq!(calls.get(), 2, "one failure and one successful resolution");
+        std::fs::remove_file(&link).unwrap();
+        symlink(&other, &link).unwrap();
+        assert!(!matches(&link));
+        assert!(!matches(&other));
+        std::fs::remove_dir(&other).unwrap();
+        assert!(!matches(&link));
+        std::fs::remove_file(&link).unwrap();
+        symlink(&own, &link).unwrap();
+        assert!(matches(&link));
+        std::fs::remove_dir(&own).unwrap();
+        assert!(
+            !matches(&link),
+            "a vanished target cannot keep its cached match"
+        );
+        assert!(
+            matches(&root),
+            "unresolved paths keep the original lexical fallback"
+        );
+    }
+
+    #[test]
+    fn roster_path_resolution_errors_are_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let mut fail = true;
+        let mut matches = roster_path_matcher(&root, |_| {
+            if std::mem::take(&mut fail) {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(root.clone())
+            }
+        });
+        let alias = root.join("alias");
+        assert!(!matches(&alias));
+        assert!(matches(&alias));
+    }
 
     #[test]
     fn roster_assignment_summaries_keep_both_projects_without_claiming_liveness() {
