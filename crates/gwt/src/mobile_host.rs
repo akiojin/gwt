@@ -53,6 +53,13 @@ pub struct MobileHost {
     device_store: Option<crate::mobile_coordinator::storage::LockedDirectory>,
 }
 
+/// PC-only snapshot. This flag does not authorize any operation.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileStatus {
+    pub enabled: bool,
+}
+
 impl MobileHost {
     pub(crate) fn has_registration(&self) -> bool {
         self.registration.receiver_count() != 0

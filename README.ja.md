@@ -424,6 +424,12 @@ GUI は接続を無効に保ち、coordinator と通信しません。登録中�
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
 ```
 
+モバイルアクセスが有効かどうかを確認するには、同じ PC で次のコマンドを実行します。稼働中の GUI が返す `enabled` は有効状態だけを示します。接続の成立や個別の端末の操作権限は確認できません。
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
+```
+
 端末 ID を調べるには、同じ PC で次のコマンドを実行します。稼働中の GUI が復元した端末の ID、名前、プロジェクト、有効期限、失効状態を一覧表示します。
 端末ストアが未復元の場合はエラーになります。
 
@@ -1561,6 +1567,13 @@ source ID、`{"selector":{"kind":"tasks","limit":50}}` は完了・取消を含�
 元の依頼を完了扱いにしません。この手順の対象は保存済みの追跡と選択した native 入力の
 受付です。すべての依頼の自動受付、Issue の起動、配信ゲートの変更は行いません。
 
+一時復旧後は未完了のタスクに戻り、元の目的と関連 Issue の最新の進捗を照合します。
+次の作業や状態が変わったら、`pm.request_tasks.apply` の `progress` に元の `task_id`、
+現在の `status`、具体的な `next_action` を指定します。たとえばサービスが復旧しても
+根本修正のテスト結果を待っている場合は、`status` を `waiting` にし、`wait_reason` に
+待っているテスト名、`next_action` に結果が出た後の確認事項を記録します。
+進捗を更新しても再評価待ちは解除されません。
+
 登録済み PM は `search` に `scopes: ["memory"]` と依頼の目的に関する検索語を指定して、
 過去の依頼を探せます。`stale_scopes` に `memory` が含まれる場合は更新後に再検索します。
 検索結果は条件に合う履歴に限られます。見つからない依頼や読めない依頼は未確認のまま残します。
@@ -1656,6 +1669,13 @@ capture せず degraded として保持します。読取不能の Task スト�
 Task を作成したり、指示権限・実行権限を付与したりする操作ではありません。
 PM は pending source を読んでから既存の `decompose` / `classify_non_task` を使い、
 質問を実行 Task にしません。
+
+たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
+完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
+`decompose` で Task にします。今後の回答言語は常設指示の規則に従って扱い、
+両者を区別した理由を `pm.request_tasks.apply` の `reason` に残します。
+`classify_non_task` は原文に作業が含まれない場合に限って使います。
+翻訳を完了しても回答言語の方針は引き続き有効です。
 
 登録済み PM への入力は、最新の Q&A receipt を置き換える前に保存されます。同じ本文の
 再入力や質問も保持しますが、未認証の入力候補であり、人間の source・Task・指示権限

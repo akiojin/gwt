@@ -13998,6 +13998,20 @@ if [ "$GWT_FAKE_GH_MODE" = "candidate_reconciliation_slow" ]; then
   printf '%s\n' '[]'
   exit 0
 fi
+if [ "$GWT_FAKE_GH_MODE" = "working_set_recovery" ]; then
+  printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
+  case "$1 $2" in
+    "issue view")
+      printf '%s\n' '{"number":44,"title":"Queued issue","body":"Queued body","labels":[{"name":"bug"},{"name":"gwt-queued"}],"state":"OPEN","updatedAt":"2026-12-16T09:00:00Z","author":{"login":"author"},"comments":[]}'
+      ;;
+    "api graphql")
+      printf '%s\n' '{"data":{"repository":{"i44":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
+      ;;
+    "api repos/"*) printf '[]\n' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 if [ "$GWT_FAKE_GH_MODE" = "working_set" ]; then
   # Issue #8651: the working-set reader reads queued Issues by number.
   printf '%s\n' "$*" >> "$GWT_FAKE_GH_CALL_LOG"
@@ -20832,6 +20846,108 @@ exit 0
         }
     }
 
+    #[test]
+    fn issue_8651_stale_head_recovers_without_a_delta_or_manual_edit() {
+        use crate::issue_cache as cache;
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let gh = write_fake_gh_issue_list(temp.path());
+        let _path = prepend_fake_gh_to_path(&gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set_recovery");
+        let calls = temp.path().join("calls");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs = scheduled_issue_monitor_prefs(
+            crate::IssueMonitorPrefs {
+                autonomous_mode: false,
+                ..Default::default()
+            },
+            &[44, 45, 46],
+        );
+        let root = cache::issue_cache_root_for_repo_path(&repo).unwrap();
+        cache::seed_launch_snapshot(&root, &prefs);
+        let load = || cache::load_monitor_working_set(&root, "example/repo").unwrap();
+        let mut set = load();
+        let cursor = "2026-12-16T10:00:00Z";
+        set.cursor = Some(cache::MonitorWorkingSetCursor {
+            through: cursor.into(),
+            numbers_at_through: Default::default(),
+        });
+        let head = set.rows.get_mut(&44).unwrap();
+        head.updated_at = "2026-12-16T08:00:00Z".into();
+        head.evidence.launch = None;
+        head.evidence.linked_prs.as_mut().unwrap().for_revision = head.updated_at.clone();
+        cache::publish_test_set(&root, &mut set);
+        let targets = cache::MonitorWorkingSetTargets {
+            queue: set.queue.clone(),
+            head: vec![44],
+            active: vec![],
+        };
+        let run = || {
+            let mut published = Vec::new();
+            let pass = cache::refresh_monitor_working_set(
+                &repo,
+                &root,
+                "example/repo",
+                &prefs,
+                &targets,
+                &mut |generation| published.push(generation),
+            )
+            .unwrap();
+            assert_eq!(pass.delta_requests, 1, "{:?}", pass.failures);
+            assert_eq!(pass.delta_rows, 0);
+            let result = load();
+            assert_eq!(
+                published.last(),
+                Some(&result.generation),
+                "{:?}",
+                pass.failures
+            );
+            assert_eq!(result.cursor.as_ref().unwrap().through, cursor);
+            assert_eq!(result.queue, set.queue);
+            result
+        };
+        let selected = |set| {
+            crate::issue_monitor_worker::CandidateSnapshot::select(
+                Some(set),
+                &targets,
+                &prefs,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+        };
+        let updated = run();
+        assert_eq!(selected(&updated).deferred, Some(44));
+        let head = &updated.rows[&44];
+        assert_eq!(head.updated_at, "2026-12-16T09:00:00Z");
+        assert!(head.evidence.launch.is_none() && head.evidence.linked_prs.is_none());
+        let ready = run();
+        assert!(selected(&ready).rows.contains_key(&44));
+        let head = &ready.rows[&44];
+        assert_eq!(
+            head.evidence.linked_prs.as_ref().unwrap().for_revision,
+            head.updated_at
+        );
+        assert_eq!(
+            head.evidence.launch.as_ref().unwrap().for_revision,
+            head.updated_at
+        );
+        assert_eq!(
+            fs::read_to_string(calls)
+                .unwrap()
+                .matches("issue view 44")
+                .count(),
+            2
+        );
+    }
+
     /// Issue #8651 (FR-8651-5/6/9/10): the daemon's working-set pass reads the
     /// queue head by number into the working set, reads nothing while the
     /// Monitor is off, leaves a pass another reader holds, and never reads
@@ -27245,6 +27361,8 @@ exit 1
                             &mut monitor,
                             &project_root,
                         );
+                        // A restored Prepared claim waits for its scan row before submission.
+                        monitor.record_candidate(sample_issue_monitor_issue(42));
                         Ok(monitor)
                     })),
                     ..Default::default()
@@ -27646,6 +27764,7 @@ exit 1
         prepared_claim.state = crate::IssueMonitorEffectState::Prepared;
         let mut mixed = monitor_for(vec![denied_settlement.clone(), prepared_claim]);
         mixed.terminal_queue_push(&[42], "test", now);
+        mixed.record_candidate(sample_issue_monitor_issue(42));
         crate::save_issue_monitor_prefs(&prefs_path, &mixed.prefs()).unwrap();
         let (selected, allow_submit) =
             super::select_issue_monitor_effect(&prefs_path, &mut mixed, &project_permit, now)
@@ -29886,6 +30005,56 @@ exit 1
         assert_eq!(
             persisted.pending_launch_deliveries[0].claim_owner,
             "host/session"
+        );
+    }
+
+    #[test]
+    fn recovered_prepared_claim_waits_for_its_inbox_row_before_submission() {
+        let _budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().unwrap();
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let now = "2026-09-22T00:00:00Z";
+        let permit = super::IssueMonitorEffectPermitToken::always_open();
+        let config = crate::IssueMonitorConfig {
+            enabled: true,
+            max_active: 1,
+            ..Default::default()
+        };
+        let mut scanned = test_monitor(config.clone());
+        scanned.set_gui_connected(true);
+        scanned.terminal_queue_push(&[42], "test", now);
+        scanned.record_candidate(sample_issue_monitor_issue(42));
+        assert_eq!(
+            scanned.prepare_claim_effects_with_probe("host/session", now, 1, |_| false),
+            1
+        );
+        let prepared = scanned.pending_effects()[0].clone();
+        crate::save_issue_monitor_prefs(&prefs_path, &scanned.prefs()).unwrap();
+
+        // #8121: the journal committed but mirror publication timed out, so
+        // the driver adopted the journal without the scan's in-memory inbox.
+        let reload = || crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let mut driver = test_monitor_with_prefs(config.clone(), reload());
+        driver.set_gui_connected(true);
+        assert!(driver.inbox_item(42).is_none());
+        assert!(
+            super::select_issue_monitor_effect(&prefs_path, &mut driver, &permit, now).is_none()
+        );
+        assert_eq!(reload().pending_effects, std::slice::from_ref(&prepared));
+
+        driver.record_candidate(sample_issue_monitor_issue(42));
+        let (attempt, submit) =
+            super::select_issue_monitor_effect(&prefs_path, &mut driver, &permit, now).unwrap();
+        assert!(submit);
+        assert_eq!(attempt.attempt_key(), prepared.attempt_key());
+        assert_eq!(attempt.payload, prepared.payload);
+        assert_eq!(attempt.state, crate::IssueMonitorEffectState::Attempting);
+
+        // A possibly submitted attempt still needs reconciliation on restart.
+        let mut restarted = test_monitor_with_prefs(config, reload());
+        assert_eq!(
+            super::select_issue_monitor_effect(&prefs_path, &mut restarted, &permit, now),
+            Some((attempt, true))
         );
     }
 

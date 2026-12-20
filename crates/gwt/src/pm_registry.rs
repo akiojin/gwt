@@ -748,8 +748,9 @@ struct PmDeliveryLookupAnswer {
     receipts: Vec<PmDeliveryReceipt>,
 }
 
-static PM_DELIVERY_LOOKUP_ANSWER: std::sync::Mutex<Option<PmDeliveryLookupAnswer>> =
-    std::sync::Mutex::new(None);
+type PmDeliveryLookupCache = std::sync::Mutex<Option<PmDeliveryLookupAnswer>>;
+
+static PM_DELIVERY_LOOKUP_ANSWER: PmDeliveryLookupCache = PmDeliveryLookupCache::new(None);
 
 #[cfg(test)]
 thread_local! {
@@ -762,6 +763,7 @@ thread_local! {
 /// seconds (#8121). Every other row must still be a complete object, so a
 /// torn row stays a hard error; writers keep decoding every row.
 fn load_pm_delivery_operation_receipts_unlocked(
+    cache: &PmDeliveryLookupCache,
     path: &Path,
     operation_id: &str,
 ) -> io::Result<Vec<PmDeliveryReceipt>> {
@@ -771,7 +773,7 @@ fn load_pm_delivery_operation_receipts_unlocked(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut answer = PM_DELIVERY_LOOKUP_ANSWER
+    let mut answer = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(answer) = answer.as_ref().filter(|answer| {
@@ -932,8 +934,16 @@ pub fn pm_delivery_receipt_for_operation(
     path: &Path,
     operation_id: &str,
 ) -> io::Result<Option<PmDeliveryReceipt>> {
+    pm_delivery_receipt_with_cache(&PM_DELIVERY_LOOKUP_ANSWER, path, operation_id)
+}
+
+fn pm_delivery_receipt_with_cache(
+    cache: &PmDeliveryLookupCache,
+    path: &Path,
+    operation_id: &str,
+) -> io::Result<Option<PmDeliveryReceipt>> {
     with_pm_prefs_lock(path, || {
-        let receipts = load_pm_delivery_operation_receipts_unlocked(path, operation_id)?;
+        let receipts = load_pm_delivery_operation_receipts_unlocked(cache, path, operation_id)?;
         Ok(validated_pm_delivery_operation(&receipts, operation_id)?
             .last()
             .copied()
@@ -9794,16 +9804,30 @@ mod tests {
         };
         let prepared_row = serde_json::to_string(&prepared).unwrap();
         fs::write(&path, format!("{prepared_row}\n")).unwrap();
+        // Measure consecutive lookups in one cache. The process-wide slot
+        // can legitimately be evicted by another test's unrelated log.
+        let cache = PmDeliveryLookupCache::new(None);
+        let lookup = || pm_delivery_receipt_with_cache(&cache, &path, &prepared.operation_id);
         let scans_before = PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get);
         // A held PM wake repeats this lookup every few seconds against a log
         // nobody appended to (#8121): only the first one scans it.
-        for _ in 0..3 {
-            assert_eq!(
-                pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
-                    .unwrap()
-                    .unwrap(),
-                prepared
-            );
+        for read in 0..3 {
+            assert_eq!(lookup().unwrap().unwrap(), prepared);
+            if read == 0 {
+                // Force the interleaving from #8121: another test looks up a
+                // different log between our first and second reads.
+                let other = dir.path().join("other.jsonl");
+                fs::write(&other, "").unwrap();
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        assert_eq!(
+                            pm_delivery_receipt_for_operation(&other, &prepared.operation_id)
+                                .unwrap(),
+                            None
+                        );
+                    });
+                });
+            }
         }
         assert_eq!(
             PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
@@ -9823,12 +9847,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(
-            pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
-                .unwrap()
-                .unwrap(),
-            verified
-        );
+        assert_eq!(lookup().unwrap().unwrap(), verified);
         assert_eq!(
             PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
             2

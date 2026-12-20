@@ -271,7 +271,15 @@ impl TaskStore {
                 .receipts
                 .iter()
                 .enumerate()
-                .any(|(index, receipt)| receipt.revision != index as u64 + 1)
+                .any(|(index, receipt)| {
+                    // Cancellation retains the task. A missing child would otherwise
+                    // let its parent pass the unfinished-children check.
+                    receipt.revision != index as u64 + 1
+                        || receipt
+                            .tasks
+                            .iter()
+                            .any(|task| !snapshot.tasks.contains_key(&task.draft.id))
+                })
             || snapshot
                 .pending
                 .iter()
@@ -1021,6 +1029,24 @@ mod tests {
         );
         assert_eq!(loaded.tasks["child"].parent_id.as_deref(), Some("parent"));
         assert_eq!(loaded.receipts.len(), 2);
+    }
+
+    #[test]
+    fn missing_recorded_child_cannot_allow_parent_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        seed(&store);
+        let mut snapshot = store.read().unwrap().unwrap();
+        snapshot.tasks.remove("child").unwrap();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+
+        let result = apply(&store, "complete-parent", 2, complete("parent", 1, 1));
+        assert!(
+            matches!(result, Err(TaskError::Unreadable(_))),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
     }
 
     #[test]
