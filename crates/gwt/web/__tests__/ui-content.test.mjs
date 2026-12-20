@@ -49,3 +49,55 @@ test('repository label chips validate external color and keep names as text', as
   assert.equal(chip.querySelector('bug'), null);
   assert.equal(ui.createRepositoryLabelChip(document, 'bad', 'red;display:none').getAttribute('style'), null);
 });
+
+// SPEC #5016 AC-019 (T-HTML-3): Knowledge sends a typed Markdown tree that the
+// shared renderer maps to elements without parsing any HTML string.
+test('markdown_tree content renders host nodes as elements and keeps raw HTML literal', () => {
+  const { document } = parseHTML('<html><body></body></html>');
+  const nodes = [
+    { type: 'heading', level: 2, children: [{ type: 'text', text: 'Title' }] },
+    { type: 'list', ordered: false, items: [
+      { checked: true, children: [{ type: 'paragraph', children: [{ type: 'text', text: 'done' }] }] },
+      { children: [{ type: 'paragraph', children: [
+        { type: 'strong', children: [{ type: 'text', text: 'bold' }] },
+        { type: 'text', text: ' <img src=x onerror=alert(1)> ' },
+        { type: 'link', href: 'https://example.com/a', children: [{ type: 'text', text: 'site' }] },
+        { type: 'link', href: 'javascript:alert(1)', children: [{ type: 'text', text: 'bad' }] },
+        { type: 'unknown_kind', text: 'dropped' },
+      ] }] },
+    ] },
+    { type: 'table', head: [[{ type: 'text', text: 'Key' }]], rows: [[[{ type: 'code', text: 'A' }]]] },
+  ];
+  const node = renderUiContent(document, { type: 'markdown_tree', nodes, body: 'raw' }, 'knowledge-section-body');
+  assert.ok(node.classList.contains('knowledge-section-body'));
+  assert.ok(node.classList.contains('knowledge-markdown-body'));
+  assert.ok(!node.classList.contains('is-plaintext'));
+  assert.equal(node.querySelector('h2').textContent, 'Title');
+  const box = node.querySelector('li input[type="checkbox"]');
+  assert.ok(box.hasAttribute('checked') && box.hasAttribute('disabled'));
+  assert.equal(node.querySelector('li strong').textContent, 'bold');
+  assert.equal(node.querySelector('img'), null);
+  assert.match(node.textContent, /<img src=x onerror=alert\(1\)>/);
+  const links = node.querySelectorAll('a');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].getAttribute('href'), 'https://example.com/a');
+  assert.equal(links[0].getAttribute('rel'), 'noopener noreferrer');
+  assert.match(node.textContent, /bad/);
+  assert.doesNotMatch(node.textContent, /dropped/);
+  assert.equal(node.querySelector('table th').textContent, 'Key');
+  assert.equal(node.querySelector('table td code').textContent, 'A');
+});
+
+test('markdown_tree content without nodes falls back to the plaintext body', () => {
+  const { document } = parseHTML('<html><body></body></html>');
+  const node = renderUiContent(document, { type: 'markdown_tree', nodes: [], body: '<b>raw</b>' });
+  assert.ok(node.classList.contains('is-plaintext'));
+  assert.equal(node.querySelector('b'), null);
+  assert.equal(node.textContent, '<b>raw</b>');
+});
+
+test('Knowledge sections carry the host tree, never host HTML', () => {
+  const source = readFileSync(new URL('../knowledge-kanban-surface.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /body_html/);
+  assert.match(source, /type: "markdown_tree", nodes: /);
+});

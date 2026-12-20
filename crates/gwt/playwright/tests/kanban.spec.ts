@@ -372,13 +372,20 @@ test.describe("Issue Bridge load recovery", () => {
       const request = window.__knowledgeLoadMessages.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
       window.__issueBridgeFixtureSocket.emit({ ...request, kind: "knowledge_detail", detail: {
         number: 3096, title: "Completed shared detail", subtitle: "#3096", state: "open", labels: ["bug"],
-        sections: [{ title: "Description", body: "Completed shared Markdown", body_html: "<p>Completed shared <strong>Markdown</strong></p>" }],
+        // SPEC #5016 AC-019: the host sends a typed Markdown tree, not HTML.
+        sections: [{ title: "Description", body: "Completed shared **Markdown** <b>raw</b>", body_tree: [{ type: "paragraph", children: [
+          { type: "text", text: "Completed shared " },
+          { type: "strong", children: [{ type: "text", text: "Markdown" }] },
+          { type: "text", text: " <b>raw</b>" },
+        ] }] }],
         related_works: [],
         launch_issue_number: 3096,
       } });
     });
     await expect(pane.locator(".knowledge-detail-title")).toHaveText("Completed shared detail");
     await expect(pane.locator("strong")).toHaveText("Markdown");
+    await expect(pane.locator(".knowledge-section-body b")).toHaveCount(0);
+    await expect(pane.locator(".knowledge-section-body")).toContainText("<b>raw</b>");
     expect(await page.evaluate(() => {
       const receipt = (window as any).__knowledgeDetailReceipt;
       return receipt && [Object.isFrozen(receipt), Object.isFrozen(receipt.detail),
