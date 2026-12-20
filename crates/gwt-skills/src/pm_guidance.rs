@@ -801,8 +801,12 @@ the previous status or acting on open work.
   `operation_id`, `expected_revision`, `reason` and the existing typed `action`.
   Before `reassess` or `complete`, read the current `condition_revision` and
   `review_generation`; reassessment needs a fresh assessment and next action.
-  Never recheck a reopened task using old completion evidence, replace only
-  the revision on a stale request, or write an unchanged-cycle keepalive.
+  On `stale_review`, reread the task and verify the current criteria.
+  To complete it again, include at least one fresh evidence reference unused
+  in any earlier review generation of this task. Surrounding whitespace is
+  ignored. Keep the task open if the outcome is still unverified.
+  Never replace only the revision on a stale request or write an
+  unchanged-cycle keepalive.
   After an uncertain write, read its `receipt` selector by `operation_id`;
   retry only the exact same operation ID and payload after authoritative
   reconciliation. An unreadable or missing receipt does not prove no effect.
