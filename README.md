@@ -1775,8 +1775,12 @@ Select **View task details** and enter a **Reason** before making a change.
   If the task requires PM reassessment, wait for the PM to review it and
   choose **Reload details** before trying again.
 - **Reopen task** returns a completed task to the PM for reassessment.
-  The PM checks the current criteria and records the next action. Previous
-  evidence alone cannot close the task again.
+  The PM checks the current criteria and records the next action.
+  To complete the task again, include at least one reference to fresh evidence
+  that was absent from all earlier review generations of this task.
+  Adding spaces around an old reference doesn't count. If you see
+  `stale_review`, reload the details and check the current criteria.
+  Leave the task open until you can verify the outcome.
 - **Cancel task** cancels tracking without stopping agents or changing Issues
   or pull requests.
 
