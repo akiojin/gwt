@@ -1702,6 +1702,14 @@ Monitor queue do not complete the original request. This guidance covers saved
 tracking and selected native intake. It does not automatically capture every
 request, launch Issues or change delivery gates.
 
+After a temporary recovery, return to the unfinished task. Check the original
+goal against the latest progress on linked Issues. If the next step or status
+has changed, use the `progress` action of `pm.request_tasks.apply` with the
+original `task_id`, current `status` and a concrete `next_action`. For example,
+if service is back but the underlying fix awaits a test, set `status` to
+`waiting`, name the pending test in `wait_reason` and describe what to check
+when it finishes. A progress update leaves any required reassessment pending.
+
 To find a past request, the registered PM can run `search` with
 `scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
 `memory`, wait for the refresh and search again. Search results cover only
