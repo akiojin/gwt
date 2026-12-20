@@ -15,5 +15,20 @@
     "security-guidance@claude-plugins-official": true,
     "serena@claude-plugins-official": false,
     "typescript-lsp@claude-plugins-official": true
+  },
+  "permissions": {
+    "deny": [
+      "Read(./**/.env)",
+      "Read(./**/.env.local)",
+      "Read(./**/.env.production)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean -f)",
+      "Bash(git clean -f -- *)",
+      "Bash(git clean -df)",
+      "Bash(git clean -df -- *)",
+      "Bash(git clean -fd)",
+      "Bash(git clean -fd -- *)",
+      "Bash(git stash drop *)"
+    ]
   }
 }

@@ -2819,16 +2819,13 @@ pub(crate) fn working_set_queue_version(prefs: &crate::IssueMonitorPrefs) -> Str
 pub(crate) fn read_launch_evidence(
     root: &Path,
     repository: &str,
-    row: &crate::issue_cache::MonitorWorkingSetRow,
+    snapshot: gwt_github::IssueSnapshot,
     prs: &[crate::cli::LinkedPrSummary],
     prefs: &crate::IssueMonitorPrefs,
     branches: &gwt_git::pr_status::OpenPrInventory,
 ) -> Result<crate::issue_cache::MonitorLaunchEvidence, String> {
-    let number = row.number;
-    let snapshot = crate::issue_cache::fetch_monitor_snapshot(root, IssueNumber(number))?;
-    if snapshot.number.0 != number || !row.same_revision(&snapshot) {
-        return Err("Issue changed during observation".into());
-    }
+    let number = snapshot.number.0;
+    let is_open = snapshot.state == IssueState::Open;
     let issue = if gwt_github::body::is_spec_body(&snapshot.body) {
         let comments = snapshot
             .comments
@@ -2851,18 +2848,18 @@ pub(crate) fn read_launch_evidence(
             author_login: snapshot.author_login,
             title: snapshot.title,
             labels: snapshot.labels,
-            state: if row.open {
+            state: if is_open {
                 IssueMonitorIssueState::Open
             } else {
                 IssueMonitorIssueState::Closed
             },
             body: Some(snapshot.body),
             url: None,
-            updated_at: Some(row.updated_at.clone()),
+            updated_at: Some(snapshot.updated_at.0),
             readiness: IssueMonitorReadiness::NotApplicable,
         }
     };
-    let urgent = if row.open
+    let urgent = if is_open
         && issue
             .labels
             .iter()
@@ -2918,7 +2915,7 @@ pub(crate) fn read_launch_evidence(
     .remove(&number)
     .ok_or("unobserved hold")?;
     let completed = linked_pr_completion_is_fresh_for_issue(&issue, prs);
-    let protection = if prefs.autonomous_mode && row.open && !completed && hold.is_none() {
+    let protection = if prefs.autonomous_mode && is_open && !completed && hold.is_none() {
         let base = try_resolve_default_base_branch(root).map_err(|e| e.to_string())?;
         let status = fetch_branch_protection_for_monitor(root, repository, &base)
             .map_err(|e| e.to_string())?;
