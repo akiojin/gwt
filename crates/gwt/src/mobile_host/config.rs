@@ -53,6 +53,19 @@ pub struct MobileHostConfig {
     directory_handle: std::fs::File,
 }
 
+impl MobileHost {
+    /// Restore a validated PC selection without registering or enabling access.
+    /// Never replace a live registration or discard a pending revocation.
+    pub fn restore_disabled(&mut self, config: MobileHostConfig) -> Result<(), StoreError> {
+        if self.has_registration() || self.device_store.is_some() {
+            return Err(StoreError::Busy);
+        }
+        let (restored, _) = config.into_reconnect_host()?;
+        *self = restored;
+        Ok(())
+    }
+}
+
 impl MobileHostConfig {
     /// Read `HOME/.gwt/mobile/host/config.json` and its selected immutable copy.
     /// Home ancestors must be trusted/non-replaceable. Directories must already

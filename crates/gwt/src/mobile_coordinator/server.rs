@@ -2849,6 +2849,11 @@ mod tests {
         let restore = || load().into_reconnect_host();
         let devices = directory.join("devices.json");
         assert!(restore().is_err());
+        let mut startup = MobileHost::default();
+        let previous = Arc::clone(startup.authorization());
+        assert!(startup.restore_disabled(load()).is_err());
+        assert!(Arc::ptr_eq(&previous, startup.authorization()));
+        assert!(!devices.exists());
         fs::write(&devices, b"{").unwrap();
         fs::set_permissions(&devices, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(restore().is_err());
@@ -2868,7 +2873,24 @@ mod tests {
             "revoked": false,
         }]);
         assert!(MobileHost::default().device_summaries().is_err());
-        let (other_host, _) = restore().unwrap();
+        previous.write().unwrap().enable();
+        let registration = startup.begin_registration().unwrap();
+        assert!(matches!(
+            startup.restore_disabled(load()),
+            Err(StoreError::Busy)
+        ));
+        assert!(Arc::ptr_eq(&previous, startup.authorization()));
+        drop(registration);
+        startup.restore_disabled(load()).unwrap();
+        assert!(!previous.read().unwrap().is_enabled());
+        assert!(!startup.has_registration());
+        let mut other_host = startup;
+        let restored_authority = Arc::clone(other_host.authorization());
+        assert!(matches!(
+            other_host.restore_disabled(load()),
+            Err(StoreError::Busy)
+        ));
+        assert!(Arc::ptr_eq(&restored_authority, other_host.authorization()));
         assert!(!other_host.authorization().read().unwrap().is_enabled());
         // Listing on the PC must neither expose keys nor enable the restored Host.
         assert_eq!(json!(other_host.device_summaries().unwrap()), expected);
@@ -2977,6 +2999,9 @@ mod tests {
             assert!(!saved.devices()[0].is_revoked());
             fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
         }
+        // A second restore must not replace an unsaved in-memory revocation.
+        assert!(host.restore_disabled(load()).is_err());
+        assert!(Arc::ptr_eq(&active, host.authorization()));
         // The live authority retains a revocation even if saving it failed.
         expected[0]["revoked"] = json!(break_lock);
         assert_eq!(json!(host.device_summaries().unwrap()), expected);
@@ -2994,7 +3019,10 @@ mod tests {
         assert!(host.begin_registration().is_some());
         assert!(matches!(restore(), Err(StoreError::Busy)));
         drop(host);
-        let (restored, _) = restore().unwrap();
+        let mut restored = MobileHost::default();
+        restored.restore_disabled(load()).unwrap();
+        assert!(!restored.authorization().read().unwrap().is_enabled());
+        assert_eq!(json!(restored.device_summaries().unwrap()), expected);
         assert!(restored.authorization().read().unwrap().devices()[0].is_revoked());
         wait_until_closed(&sessions).await;
         shutdown.send(()).unwrap();
