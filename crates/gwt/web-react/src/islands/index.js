@@ -1,4 +1,5 @@
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
+export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll } from "../hosts/focus.js";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";

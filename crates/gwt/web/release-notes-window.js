@@ -12,7 +12,6 @@
 // and `app.js` forwards it here.
 
 import { focusWithoutScroll, mountIsland, createIslandContainer, removeIslandContainer } from "./react/islands.js";
-import { createFocusTrap } from "./focus-trap.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 let releaseNotesRequestSequence = 0;
@@ -77,7 +76,7 @@ export function createReleaseNotesWindow({
     return {
       snapshot,
       title: state.mode === "about" ? "About GWT" : "Release notes",
-      select, close, apply, createFocusTrap,
+      select, close, apply,
     };
   }
 

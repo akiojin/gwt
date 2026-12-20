@@ -7,7 +7,6 @@ import { mountIsland } from "./react/islands.js";
 // backend continuation coordinator when the session is linked; Work-level
 // Continue work owns successor generations.
 
-import { createFocusTrap } from "./focus-trap.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
 
 function isResumableSessionCandidate(agent) {
@@ -105,7 +104,7 @@ export function createWorkspaceResumePickerController({
     if (!modalEl || !dialogEl || (!island && !state.open)) return;
     const active = dialogEl.ownerDocument.activeElement;
     const props = {
-      modalEl, dialogEl, createTrap: createFocusTrap,
+      modalEl, dialogEl,
       open: state.open, pendingSessionId: state.pendingSessionId, error: state.error,
       agents: state.agents.filter(isResumableSessionCandidate),
       focusedSessionId: dialogEl.contains(active) ? active?.dataset?.sessionId : null,

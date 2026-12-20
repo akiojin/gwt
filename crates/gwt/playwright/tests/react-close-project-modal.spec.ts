@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { installEmbeddedRoutes, ORIGIN_URL } from "./_helpers/embedded-frontend";
 
-test("close project React dialog traps focus and reconciles the saved choice", async ({ page }) => {
+test("close project React dialog traps focus and reconciles the saved choice", async ({ page }, info) => {
+  const theme = info.project.name.endsWith("light") ? "light" : "dark";
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await installEmbeddedRoutes(page);
   await page.route(`${ORIGIN_URL}modal-fixture`, route => route.fulfill({ contentType: "text/html", body: `<!doctype html>
-    <html><head><link rel="stylesheet" href="/styles/tokens.css"><link rel="stylesheet" href="/styles/components.css"></head>
+    <html data-theme="${theme}"><head><link rel="stylesheet" href="/styles/tokens.css"><link rel="stylesheet" href="/styles/components.css"></head>
     <body><button id="origin">Close Project</button><script type="module">
       import { createCloseProjectController } from '/close-project-confirm-modal.js';
       const sent = []; window.sent = sent;
@@ -23,6 +24,10 @@ test("close project React dialog traps focus and reconciles the saved choice", a
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.getByRole("button", { name: "Stop" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.screenshot({ path: info.outputPath("focus-trap.png") });
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(origin).toBeFocused();

@@ -26,12 +26,12 @@ function Results({ state, onSelect }) {
 }
 
 export function ProjectCloneModal({
-  modalEl, dialogEl, state: s, createTrap, onClose, onModeChange, onUrlChange,
+  modalEl, dialogEl, state: s, onClose, onModeChange, onUrlChange,
   onParentSelect, onParentChange, onSearchQueryChange, onSearch, onRepositorySelect, onClone,
 }) {
   useModalDialog(modalEl, dialogEl, {
     open: s?.open, stage: s?.open && (s.cloning || s.searching) ? "running" : "idle",
-  }, createTrap);
+  });
   if (!s?.open) return null;
   const search = s.mode === "search";
   const url = search ? s.selectedRepositoryUrl : s.url;
