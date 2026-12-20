@@ -262,6 +262,8 @@ thread_local! {
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static MATERIALIZED_LOCAL_SOURCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    #[cfg(unix)]
+    static GROUP_HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_BUCKET_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_SHARD_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_SHARD_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3097,12 +3099,51 @@ impl ShardBucketSnapshots {
             version: u32,
             group: Option<GroupScanRecord>,
         }
-        let bytes = std::fs::read(self.path.as_ref()?).ok()?;
+        use std::io::Read;
+        // The group follows all bucket descriptors in the JSON file. Reuse
+        // just this header, never the result of checking the live buckets.
+        type Headers = HashMap<PathBuf, ([u8; 32], GroupScanRecord)>;
+        static HEADERS: OnceLock<Mutex<Headers>> = OnceLock::new();
+        const MAX_HEADERS: usize = 4096;
+        let headers = || {
+            HEADERS
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let path = self.path.as_ref()?;
+        let file = std::fs::File::open(path).ok()?;
+        let identity = || {
+            if !cfg!(unix) {
+                return None;
+            }
+            file.metadata()
+                .ok()
+                .and_then(|m| local_payloads::file_identity(&m))
+        };
+        let before = identity();
+        if let Some(stamp) = before {
+            if let Some((_, record)) = headers().get(path).filter(|(saved, _)| *saved == stamp) {
+                return Some(self.loaded_group.insert(record.clone()));
+            }
+        }
+        #[cfg(all(test, unix))]
+        GROUP_HEADER_READS.set(GROUP_HEADER_READS.get() + 1);
+        let mut bytes = Vec::new();
+        (&file).read_to_end(&mut bytes).ok()?;
         let header: Header = serde_json::from_slice(&bytes).ok()?;
         if header.version != SHARD_BUCKET_SNAPSHOT_VERSION {
             return None;
         }
-        self.loaded_group = header.group;
+        let record = header.group?;
+        if let Some(stamp) = before.filter(|_| identity() == before) {
+            let mut cache = headers();
+            if cache.len() >= MAX_HEADERS && !cache.contains_key(path) {
+                cache.clear();
+            }
+            cache.insert(path.clone(), (stamp, record.clone()));
+        }
+        self.loaded_group = Some(record);
         self.loaded_group.as_ref()
     }
 
@@ -3675,6 +3716,45 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].0, second);
         assert_eq!(stat_count, 0, "the unchanged sibling bucket stays cached");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_record_reuses_only_an_unchanged_sidecar() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let path = temp.path().join("snapshot.json");
+        let write = |path: &Path, snapshot: &str| {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "version": SHARD_BUCKET_SNAPSHOT_VERSION, "buckets": {},
+                "group": {"snapshot":snapshot,"source_count":1,"legacy":null,
+                          "events_dir":null,"buckets_digest":"digest"}
+            }))
+            .unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let read = || {
+            ShardBucketSnapshots {
+                path: Some(path.clone()),
+                ..Default::default()
+            }
+            .group_record()
+            .map(|r| r.snapshot.clone())
+        };
+        write(&path, "first");
+        GROUP_HEADER_READS.set(0);
+        assert_eq!(read().as_deref(), Some("first"));
+        assert_eq!(read().as_deref(), Some("first"));
+        let reads = GROUP_HEADER_READS.get();
+        let replacement = temp.path().join("new.json");
+        write(&replacement, "other");
+        std::fs::rename(replacement, &path).unwrap();
+        assert_eq!(read().as_deref(), Some("other"));
+        std::fs::write(&path, b"{").unwrap();
+        assert!(read().is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(read().is_none());
+        assert_eq!(reads, 1, "the second lookup must skip the sidecar body");
     }
 
     /// Issue #8121: once a full scan records the group in the sidecar, the
