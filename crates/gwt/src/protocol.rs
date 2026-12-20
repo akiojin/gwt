@@ -28,28 +28,6 @@ pub struct PmReportsVersion {
     pub revision: u64,
 }
 
-/// PM replies are Markdown; their render-only HTML comes from the same host
-/// sanitizer as Reports. User text stays plain so the client never parses it.
-fn serialize_pm_conversation_snapshot<S: serde::Serializer>(
-    snapshot: &crate::pm_conversation::PmConversationSnapshot,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    use crate::pm_conversation::PmConversationRole;
-    let mut rendered = serde_json::to_value(snapshot).map_err(serde::ser::Error::custom)?;
-    for (message, value) in snapshot
-        .messages
-        .iter()
-        .zip(rendered["messages"].as_array_mut().into_iter().flatten())
-    {
-        if message.role == PmConversationRole::Assistant {
-            value["text_html"] = serde_json::Value::String(
-                crate::board_remote::markdown::markdown_to_html(&message.text),
-            );
-        }
-    }
-    rendered.serialize(serializer)
-}
-
 fn serialize_release_notes_entries<S: serde::Serializer>(
     entries: &[gwt_core::release_notes::ReleaseEntry],
     serializer: S,
@@ -2993,7 +2971,6 @@ pub enum BackendEvent {
     PmConversation {
         id: String,
         session_id: Option<String>,
-        #[serde(serialize_with = "serialize_pm_conversation_snapshot")]
         snapshot: crate::pm_conversation::PmConversationSnapshot,
     },
     /// Issue #7639: client-scoped reply to [`FrontendEvent::LoadHomeConversation`].
@@ -6312,7 +6289,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_conversation_renders_only_assistant_markdown_on_the_host() {
+    fn pm_conversation_sends_durable_text_without_host_html() {
         use crate::pm_conversation::{
             PmConversationAvailability, PmConversationMessage, PmConversationRole,
             PmConversationSnapshot,
@@ -6350,11 +6327,10 @@ mod tests {
         assert!(messages[0].get("text_html").is_none());
         assert_eq!(messages[1]["text"], snapshot.messages[1].text);
         assert!(messages[1].get("source_key").is_none());
-        let html = messages[1]["text_html"].as_str().unwrap();
-        for tag in ["<h1>", "<li>", "<table>", "<pre>"] {
-            assert!(html.contains(tag), "{tag} missing from {html}");
-        }
-        assert!(!html.contains("<script"), "{html}");
+        // SPEC #5016 AC-019: the host sends the durable text only, never
+        // render-only HTML assembled for a view.
+        assert!(messages[1].get("text_html").is_none());
+        assert_eq!(value["snapshot"], serde_json::to_value(&snapshot).unwrap());
         assert_eq!(value["snapshot"]["availability"], "ready");
     }
 

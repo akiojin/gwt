@@ -184,8 +184,8 @@ test.describe('PM reports', () => {
         socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'pm_conversation', id, session_id: session,
           snapshot: { conversation_id: 'chat-fixture', availability: 'ready', detail: null, messages: [
             { id: 'u1', role: 'user', text: 'Ship <b>it</b>?' },
-            { id: 'a0', role: 'assistant', text: 'Checking the queue.', text_html: '<p>Checking the queue.</p>' },
-            { id: 'a1', role: 'assistant', text: '# Plan', text_html: '<h1>Plan</h1><ul><li>Verify</li></ul><table><thead><tr><th>Check</th></tr></thead><tbody><tr><td>CI</td></tr></tbody></table><pre><code>cargo test</code></pre>' },
+            { id: 'a0', role: 'assistant', text: 'Checking the queue.' },
+            { id: 'a1', role: 'assistant', text: '# Plan' },
           ] } }) }));
       }, { id, session: SESSION });
       const user = chat.locator('.pm-chat__bubble--user');
@@ -201,8 +201,9 @@ test.describe('PM reports', () => {
       await expect(folded).toBeVisible();
       expect((await earlier.boundingBox())!.y).toBeLessThan((await assistant.boundingBox())!.y);
       await expect(user.locator('b')).toHaveCount(0);
-      await expect(assistant.getByRole('heading', { name: 'Plan' })).toBeVisible();
-      await expect(assistant.locator('table')).toBeVisible();
+      // SPEC #5016 AC-019: the host sends text only, so the bubble shows the Markdown as text.
+      await expect(assistant).toContainText('# Plan');
+      await expect(assistant.getByRole('heading')).toHaveCount(0);
       const userBox = (await user.boundingBox())!, assistantBox = (await assistant.boundingBox())!, chatBox = (await chat.boundingBox())!;
       expect(userBox.x + userBox.width).toBeGreaterThan(chatBox.x + chatBox.width - 40);
       expect(assistantBox.x).toBeLessThan(chatBox.x + 40);

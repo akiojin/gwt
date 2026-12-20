@@ -1551,7 +1551,12 @@ test('Chat shows the PM conversation as user-right and PM-left bubbles (AC-3431-
   assert.ok(bubbles[1].classList.contains('pm-chat__bubble--assistant'));
   assert.equal(bubbles[0].querySelector('b'), null, 'user text is never parsed as HTML');
   assert.match(bubbles[0].textContent, /Ship <b>it<\/b>\?/);
-  assert.ok(bubbles[1].querySelector('h1') && bubbles[1].querySelector('table') && bubbles[1].querySelector('pre'));
+  // SPEC #5016 AC-019: the model keeps the durable text only; HTML from an
+  // older host is not committed, so the bubble shows the Markdown as text.
+  assert.equal(bubbles[1].querySelector('h1, table, pre'), null);
+  assert.match(bubbles[1].textContent, /# Plan/);
+  assert.deepEqual(model.readPmWindowState().windows.pm.conversation.messages[1].content,
+    { type: 'markdown', body: '# Plan' });
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1, 'Reports stay report-only');
   view.showReports();
   assert.equal(chat.hidden, true);
