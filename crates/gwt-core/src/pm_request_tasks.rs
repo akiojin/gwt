@@ -261,6 +261,8 @@ impl TaskStore {
                     .into(),
             ));
         }
+        // Each imported source owns exactly one root. Children share its source.
+        let mut imported_roots = BTreeSet::new();
         if snapshot.schema_version != 1
             || snapshot.revision != snapshot.receipts.len() as u64
             || snapshot
@@ -285,6 +287,9 @@ impl TaskStore {
                 id != &task.draft.id
                     || (!snapshot.sources.contains_key(&task.source_id)
                         && !snapshot.unverified_history.contains_key(&task.source_id))
+                    || (task.parent_id.is_none()
+                        && snapshot.unverified_history.contains_key(&task.source_id)
+                        && !imported_roots.insert(&task.source_id))
                     || task.parent_id.as_ref().is_some_and(|parent| {
                         snapshot
                             .tasks
@@ -292,6 +297,7 @@ impl TaskStore {
                             .is_none_or(|parent| parent.source_id != task.source_id)
                     })
             })
+            || imported_roots.len() != snapshot.unverified_history.len()
         {
             return Err(TaskError::Unreadable(
                 "invalid request task snapshot".into(),
@@ -1257,6 +1263,47 @@ mod tests {
             foreign_store.read(),
             Err(TaskError::ForeignProject)
         ));
+    }
+
+    #[test]
+    fn history_retry_refuses_missing_or_duplicate_import_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let import = json!({
+            "kind":"import_history",
+            "source":{"id":"legacy","project_key":"project-a","original":null,
+                "status":"unknown","completion_evidence":[]},
+            "root":draft("first")
+        });
+        apply(&db, "import", 0, import.clone()).unwrap();
+        let saved = db.read().unwrap().unwrap();
+        apply(
+            &db,
+            "child",
+            1,
+            json!({
+                "kind":"add_child","parent_id":"first","child":draft("child")
+            }),
+        )
+        .unwrap();
+        assert_eq!(db.read().unwrap().unwrap().tasks.len(), 2);
+        for duplicate in [false, true] {
+            let mut broken = saved.clone();
+            if duplicate {
+                let mut second = broken.tasks["first"].clone();
+                second.draft.id = "second".into();
+                broken.tasks.insert("second".into(), second);
+            } else {
+                broken.tasks.clear();
+            }
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            std::fs::write(&db.path, &bytes).unwrap();
+            assert!(matches!(
+                apply(&db, "retry", 1, import.clone()),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
+        }
     }
 
     #[test]
