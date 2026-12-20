@@ -449,6 +449,12 @@ Windows private storage is unsupported.
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
 ```
 
+To check whether mobile access is enabled, run this on the same PC. The running GUI returns only the `enabled` flag. It does not confirm connectivity or permission for a particular device.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
+```
+
 To find the device ID on the same PC, list the devices restored by the
 running GUI. Each entry includes the ID, name, project, expiry and revocation
 status. If the store has not been restored, the command returns an error.
