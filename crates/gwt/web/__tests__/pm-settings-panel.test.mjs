@@ -966,11 +966,19 @@ test("#8553: repair requires an explicit local Session and current registration 
   assert.doesNotMatch(view.textContent, /Different project/);
   panel.applyRepair(receipt);
   assert.match(view.textContent, /Different project/);
+  assert.ok(view.querySelector('[data-react-island="pm-registration-repair"]'));
+  const chooseSession = select => {
+    select.options[1].selected = true;
+    select.dispatchEvent(new view.ownerDocument.defaultView.Event("change", { bubbles: true }));
+  };
+  const previous = find("-session");
+  chooseSession(previous);
+  assert.equal(find("-register").disabled, false);
+  panel.applyRepair({ ...receipt, candidates: [...receipt.candidates] });
   const select = find("-session");
   assert.equal(select.options.length, 2);
   assert.equal(find("-register").disabled, true);
-  select.options[1].selected = true;
-  select.dispatchEvent(changeEvent(view.ownerDocument));
+  chooseSession(select);
   find("-register").click();
   assert.deepEqual(sent.at(-1), { kind: "repair_pm_registration", project_key: "project", revision: "r1", session_id: "a" });
   panel.applyRepair({ ...receipt, error: "Registration changed" });
