@@ -1823,6 +1823,22 @@ mod tests {
             second["operation_id"] = json!("capture-2");
             second["expected_revision"] = json!(1);
             second["id"] = json!("native-2");
+            // The hook sees identical text before the second native ID arrives.
+            // It must preserve the observation without assigning it to turn one.
+            crate::cli::hook::pm_reporting::handle_user_prompt_submit(
+                &worktree,
+                &json!({"prompt":original}).to_string(),
+            )
+            .unwrap();
+            let candidates = read(json!({"kind":"candidates"})).1;
+            let [candidate_id] = candidates["ids"].as_array().unwrap().as_slice() else {
+                panic!("expected exactly one input observation");
+            };
+            let candidate = json!({"kind":"candidate","id":candidate_id});
+            let observation = read(candidate.clone()).1["candidate"].clone();
+            assert_eq!(observation["state"], "unverified");
+            assert_eq!(observation["original"], original);
+            assert!(observation.get("source_id").is_none());
             assert_eq!(capture(second.clone()).0, 1);
             assert_eq!(fs::read(&state_path).unwrap(), saved);
             rows.push(row("native-2"));
@@ -1883,6 +1899,7 @@ mod tests {
             // post, even when the provider's original transcript is offline.
             fs::rename(&path, path.with_extension("offline")).unwrap();
             assert_eq!(read(json!({"kind":"native_turns"})).0, 1);
+            assert_eq!(read(candidate).1["candidate"], observation);
             let pending = read(json!({"kind":"pending"})).1;
             let second_id = &inventory.1["turns"][1]["source_id"];
             assert_eq!(pending["ids"], json!([second_id]));
