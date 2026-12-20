@@ -3192,9 +3192,10 @@ callback per store using the latest snapshot. A 100 ms timer keeps rendering
 when animation frames stop; unsubscribe or dispose cancels pending work. Usage
 uses this path for its status summary, popover, settings, and Workspace view.
 The shared
-`ui-content.js` renderer selects plaintext or backend-sanitized Markdown from
-the content type. Assign `{ type: 'markdown', body, body_html }` to a record's
-`content` when accepting it into the model. Views pass that committed content
+`ui-content.js` renderer selects plaintext or the backend's typed Markdown
+tree from the content type. Assign `{ type: 'markdown_tree', nodes, body }`
+(the host's `body_tree`) to a record's `content` when accepting it into the
+model; the renderer maps nodes to elements and never parses HTML. Views pass that committed content
 to `renderUiContent`; they do not choose Markdown or accept an injected renderer.
 See [SPEC-5016](https://github.com/akiojin/gwt/issues/5016) for
 the migration inventory and acceptance criteria.
