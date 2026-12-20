@@ -266,6 +266,7 @@ impl TaskStore {
         // Each imported source owns exactly one root. Children share its source.
         let mut imported_roots = BTreeSet::new();
         let mut checked_tasks = BTreeSet::new();
+        let mut operation_ids = BTreeSet::new();
         if snapshot.schema_version != 1
             || snapshot.revision != snapshot.receipts.len() as u64
             || snapshot
@@ -277,6 +278,7 @@ impl TaskStore {
                     // Receipts contain only changed tasks. Compare each task to its
                     // latest change so a stale completion cannot hide a reopen.
                     receipt.revision != index as u64 + 1
+                        || !operation_ids.insert(&receipt.operation_id)
                         || receipt.tasks.iter().any(|task| {
                             checked_tasks.insert(&task.draft.id)
                                 && snapshot.tasks.get(&task.draft.id) != Some(task)
@@ -1320,6 +1322,23 @@ mod tests {
             })
         ));
         assert_eq!(store.read().unwrap().unwrap().revision, 3);
+    }
+
+    #[test]
+    fn ambiguous_operation_id_cannot_acknowledge_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        seed(&store);
+        let mut snapshot = store.read().unwrap().unwrap();
+        snapshot.receipts[1].operation_id = "capture".into();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+
+        assert!(matches!(
+            apply(&store, "capture", 0, source()),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
     }
 
     #[test]
