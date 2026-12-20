@@ -198,13 +198,11 @@ impl AppRuntime {
         match gwt::board_provider::post_entry(&tab.project_root, entry) {
             Ok(snapshot) => {
                 publish_board_change(&tab.project_root, snapshot.board.entries.len());
-                // Capture the milestone entry before attaching the serialize-only
-                // `body_html`, so workspace milestone persistence stays clean.
                 let latest_entry = snapshot.board.entries.last().cloned();
                 // A future-dated or concurrent post may be last in the snapshot.
                 // Remote providers may replace the draft ID: retain their prior
                 // snapshot acknowledgement when no exact identity is available.
-                let mut entries = match snapshot
+                let entries = match snapshot
                     .board
                     .entries
                     .iter()
@@ -213,7 +211,6 @@ impl AppRuntime {
                     Some(entry) => vec![entry.clone()],
                     None => snapshot.board.entries,
                 };
-                attach_board_body_html(&mut entries);
                 let mut events = vec![OutboundEvent::reply(
                     client_id,
                     BackendEvent::BoardEntries {
@@ -460,53 +457,6 @@ fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) 
     // continues to drive single-instance updates on other platforms.
 }
 
-/// Populate the serialize-only `body_html` display field on each entry from its
-/// Markdown `body` (SPEC-2963). Called at every `BoardEntries` emit boundary so
-/// the web UI renders server-sanitized HTML, while the JSONL event log (which
-/// `skip_serializing`s a `None` `body_html`) never stores it.
-pub(crate) fn attach_board_body_html(entries: &mut [coordination::BoardEntry]) {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<BoardBodyHtmlCache>> =
-        std::sync::OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for entry in entries.iter_mut() {
-        entry.body_html =
-            Some(cache.html_for(entry, gwt::board_remote::markdown::markdown_to_html));
-    }
-}
-
-/// Bound the display-only memo independently of the persisted Board history.
-/// Keep the source too: remote providers can reuse IDs in different channels.
-#[derive(Default)]
-struct BoardBodyHtmlCache {
-    entries: HashMap<String, (UtcTimestamp, String, String)>,
-}
-
-impl BoardBodyHtmlCache {
-    fn html_for(
-        &mut self,
-        entry: &coordination::BoardEntry,
-        render: impl FnOnce(&str) -> String,
-    ) -> String {
-        if let Some((updated_at, body, html)) = self.entries.get(&entry.id) {
-            if *updated_at == entry.updated_at && *body == entry.body {
-                return html.clone();
-            }
-        }
-        let html = render(&entry.body);
-        if self.entries.len() >= coordination::HOT_PROJECTION_ENTRY_LIMIT * 4 {
-            self.entries.clear();
-        }
-        self.entries.insert(
-            entry.id.clone(),
-            (entry.updated_at, entry.body.clone(), html.clone()),
-        );
-        html
-    }
-}
-
 fn board_snapshot_events(
     project_root: &Path,
     client_id: &str,
@@ -526,8 +476,7 @@ fn board_snapshot_events(
     };
     match snapshot_result {
         Ok(snapshot) => {
-            let mut entries = snapshot.board.entries;
-            attach_board_body_html(&mut entries);
+            let entries = snapshot.board.entries;
             vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardEntries {
@@ -565,8 +514,7 @@ fn board_history_events(
     };
     match page_result {
         Ok(page) => {
-            let mut entries = page.entries;
-            attach_board_body_html(&mut entries);
+            let entries = page.entries;
             vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardHistoryPage {
@@ -1061,7 +1009,6 @@ pub(crate) fn run_board_projection_refresh(
         if entries.is_empty() {
             continue;
         }
-        attach_board_body_html(&mut entries);
         refreshed.events.push(OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::BoardEntries {
@@ -1182,32 +1129,5 @@ mod tests {
         let (_, changed) = persist_workspace_board_milestone(&project, &entry, true).unwrap();
         assert!(!changed);
         assert!(persist_workspace_board_milestone(&project, &entry, false).is_err());
-    }
-
-    #[test]
-    fn board_body_html_memo_reuses_versions_and_invalidates_changed_bodies() {
-        let mut cache = BoardBodyHtmlCache::default();
-        let mut entry = coordination::BoardEntry::new(
-            coordination::AuthorKind::Agent,
-            "test",
-            BoardEntryKind::Status,
-            "**old**",
-            None,
-            None,
-            vec![],
-            vec![],
-        );
-        let first = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
-        assert_eq!(
-            cache.html_for(&entry, |_| panic!("unchanged body rendered again")),
-            first
-        );
-        entry.updated_at += time::Duration::seconds(1);
-        entry.body = "**new**".into();
-        let next = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
-        assert!(next.contains("<strong>new</strong>"));
-        // The display cache is shared across providers: guard reused channel IDs.
-        entry.body = "other channel".into();
-        assert_eq!(cache.html_for(&entry, str::to_string), "other channel");
     }
 }

@@ -1370,9 +1370,9 @@ export function createBoardLogsSurface({
           if (entry.title) {
             card.appendChild(createNode("div", "board-message-title", entry.title));
           }
-          // SPEC-2963: the body is authored in Markdown; render the
-          // server-sanitized `body_html` (falls back to plaintext when absent),
-          // using the content type committed by the model.
+          // SPEC-2963: the body is authored in Markdown. SPEC #5016 AC-019:
+          // render the host's typed tree (plaintext when absent), using the
+          // content type committed by the model.
           card.appendChild(renderUiContent(document, entry.content, "board-message-body"));
           const messageActions = createNode("div", "board-message-actions");
           const replyButton = createNode("button", "board-reply-button", "Reply");
@@ -1982,14 +1982,14 @@ export function createBoardLogsSurface({
           case "board_entries": {
             boardModel.update(() => ({ windowId: event.id, receipt: { ...event,
               entries: (event.entries || []).map(entry => ({ ...entry,
-                content: { type: "markdown", body: entry.body || "", body_html: entry.body_html || "" } })),
+                content: { type: "markdown_tree", nodes: Array.isArray(entry.body_tree) ? entry.body_tree : [], body: entry.body || "" } })),
             } }));
             break;
           }
           case "board_history_page": {
             boardModel.update(() => ({ windowId: event.id, receipt: { ...event,
               entries: (event.entries || []).map(entry => ({ ...entry,
-                content: { type: "markdown", body: entry.body || "", body_html: entry.body_html || "" } })),
+                content: { type: "markdown_tree", nodes: Array.isArray(entry.body_tree) ? entry.body_tree : [], body: entry.body || "" } })),
             } }));
             break;
           }

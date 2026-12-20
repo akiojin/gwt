@@ -1,7 +1,7 @@
 export { renderUiContent } from "./react/islands.js";
 
 export function markdownContent(section) {
-  return { type: 'markdown', body: section?.body || '', body_html: section?.body_html || '' };
+  return { type: 'markdown', body: section?.body || '' };
 }
 
 // GitHub colors are external data, never CSS supplied by a label name.

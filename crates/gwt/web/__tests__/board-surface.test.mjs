@@ -86,7 +86,7 @@ test("Board surface wires all active Work ids into currentWorkspaceIds (SPEC-235
   assert.match(appSource, /currentWorkspaceId:\s*currentProjectWorkspaceId/);
 });
 
-test("Board message body renders sanitized server Markdown with a plaintext fallback (SPEC-2963)", () => {
+test("Board message body renders the typed Markdown tree with a plaintext fallback (SPEC-2963)", () => {
   // Both cards use the typed content renderer. Its DOM behavior is covered by
   // ui-content.test.mjs; this contract preserves the shared wiring and styles.
   assert.match(
@@ -95,7 +95,8 @@ test("Board message body renders sanitized server Markdown with a plaintext fall
   );
   assert.match(
     appSource,
-    /content: \{ type: "markdown", body: entry\.body/,
+    // SPEC #5016 AC-019: the body arrives as the host's typed Markdown tree.
+    /content: \{ type: "markdown_tree", nodes: Array\.isArray\(entry\.body_tree\)/,
   );
   // Only the plaintext fallback forces pre-wrap; rendered HTML lays itself out.
   assert.match(

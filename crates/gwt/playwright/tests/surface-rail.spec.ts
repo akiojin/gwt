@@ -256,10 +256,22 @@ test.describe("Surface rail", () => {
       kind: "board_entries", id: "board-window", has_more_before: false,
       entries: ["session-one", "session-resumed"].map((session, index) => ({
         id: session, author_kind: "agent", author: "Codex", body: `Agent update ${index}`,
+        // SPEC #5016 AC-019: the host sends the body as a typed Markdown tree.
+        body_tree: [{ type: "paragraph", children: [
+          { type: "text", text: "Agent " },
+          { type: "strong", children: [{ type: "text", text: "update" }] },
+          { type: "text", text: " <b>raw</b> " },
+          { type: "code", text: `${index}` },
+        ] }],
         origin_agent_id: "codex", origin_session_id: session,
         created_at: `2026-10-16T00:00:0${index}Z`,
       })),
     }));
+    const firstBody = main.locator('[data-board-entry-id="session-one"] .board-message-body');
+    await expect(firstBody.locator("strong")).toHaveText("update");
+    await expect(firstBody.locator("code")).toHaveText("0");
+    await expect(firstBody.locator("b")).toHaveCount(0);
+    await expect(firstBody).toContainText("<b>raw</b>");
     await main.locator('[data-board-entry-id="session-one"] .board-origin-button').click();
     await expect(main).toHaveAttribute("data-surface", "works");
     await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
