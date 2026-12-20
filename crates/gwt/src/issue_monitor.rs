@@ -18966,6 +18966,14 @@ impl IssueMonitorState {
         if self.claim_effect_is_blocked_by_admission(&effect.payload) {
             return false;
         }
+        // #8121: a committed journal can be recovered before a scan has
+        // rebuilt the inbox (e.g. mirror publication timed out). Submitting
+        // now would force apply_confirmed_claim to release the grant. An
+        // Attempting claim may already exist remotely and needs readback.
+        if let IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } = effect.payload {
+            return effect.state == IssueMonitorEffectState::Attempting
+                || self.inbox_item(issue_number).is_some();
+        }
         let IssueMonitorEffectPayload::RenewClaim {
             issue_number,
             claim_id,

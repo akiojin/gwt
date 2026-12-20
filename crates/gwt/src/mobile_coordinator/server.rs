@@ -2948,7 +2948,7 @@ mod tests {
         assert!(Arc::ptr_eq(&restored_authority, other_host.authorization()));
         fs::rename(&moved, &lock).unwrap();
         drop(other_host);
-        let client = launcher
+        let mut client = launcher
             .start_configured_reconnects(&mut host, connect().await)
             .unwrap();
         assert!(!Arc::ptr_eq(&original, host.authorization()));
@@ -2958,7 +2958,10 @@ mod tests {
             Err(RegistrationClientError::AlreadyRunning)
         ));
         assert!(Arc::ptr_eq(&active, host.authorization()));
-        assert!(host.begin_registration().is_none());
+        assert!(matches!(
+            host.begin_registration(),
+            Err(RegistrationClientError::AlreadyRunning)
+        ));
         bounded(async {
             while !host.authorization().read().unwrap().is_enabled() {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -3007,6 +3010,17 @@ mod tests {
             assert!(active.read().unwrap().devices()[0].is_revoked());
             let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
             assert!(!saved.devices()[0].is_revoked());
+            // PC disable must stop registration without losing the unsaved revocation.
+            host.disable();
+            host.disable();
+            bounded(&mut client).await.unwrap().unwrap();
+            assert!(matches!(
+                host.begin_registration(),
+                Err(RegistrationClientError::Authority(
+                    crate::mobile_connection::AuthorizationError::Disabled
+                ))
+            ));
+            assert!(Arc::ptr_eq(&active, host.authorization()));
             fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
         }
         // A second restore must not replace an unsaved in-memory revocation.
@@ -3023,12 +3037,15 @@ mod tests {
         let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
         assert!(saved.devices()[0].is_revoked());
 
-        stop.send(true).unwrap();
-        bounded(client).await.unwrap().unwrap();
+        if !break_lock {
+            stop.send(true).unwrap();
+            bounded(client).await.unwrap().unwrap();
+        }
         assert!(!host.authorization().read().unwrap().is_enabled());
-        assert!(host.begin_registration().is_some());
+        assert!(host.begin_registration().is_ok());
         assert!(matches!(restore(), Err(StoreError::Busy)));
-        drop(host);
+        // Once persisted, PC disable releases the store for a fresh restore.
+        host.disable();
         let mut restored = MobileHost::default();
         restored.restore_disabled(load()).unwrap();
         assert!(!restored.authorization().read().unwrap().is_enabled());

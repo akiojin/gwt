@@ -424,9 +424,8 @@ server.
 ### Mobile access (in development)
 
 Safe access from iOS Safari and Android Chrome is being developed in
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). Device authorization
-and device-record persistence are implemented as internal foundations, but are
-not connected to the running server. Mobile pairing, encrypted remote transport,
+[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). The running GUI can restore and revoke saved devices locally.
+Mobile pairing, encrypted remote transport,
 automatic Direct/Relay selection, and validation on physical phones are not available yet.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
@@ -437,6 +436,23 @@ the GUI confirms shutdown. Saved device records are preserved.
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
+
+To restore an existing private device store on the same PC, replace the
+example Host ID, coordinator origin and project key with independently
+verified values. They must match the Host configuration described below.
+The GUI keeps access disabled and does not contact the coordinator.
+A live registration or a store already in use prevents replacement.
+Windows private storage is unsupported.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
+```
+
+To check whether mobile access is enabled, run this on the same PC. The running GUI returns only the `enabled` flag. It does not confirm connectivity or permission for a particular device.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
 ```
 
 To find the device ID on the same PC, list the devices restored by the
@@ -1702,6 +1718,14 @@ Monitor queue do not complete the original request. This guidance covers saved
 tracking and selected native intake. It does not automatically capture every
 request, launch Issues or change delivery gates.
 
+After a temporary recovery, return to the unfinished task. Check the original
+goal against the latest progress on linked Issues. If the next step or status
+has changed, use the `progress` action of `pm.request_tasks.apply` with the
+original `task_id`, current `status` and a concrete `next_action`. For example,
+if service is back but the underlying fix awaits a test, set `status` to
+`waiting`, name the pending test in `wait_reason` and describe what to check
+when it finishes. A progress update leaves any required reassessment pending.
+
 To find a past request, the registered PM can run `search` with
 `scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
 `memory`, wait for the refresh and search again. Search results cover only
@@ -1775,8 +1799,12 @@ Select **View task details** and enter a **Reason** before making a change.
   If the task requires PM reassessment, wait for the PM to review it and
   choose **Reload details** before trying again.
 - **Reopen task** returns a completed task to the PM for reassessment.
-  The PM checks the current criteria and records the next action. Previous
-  evidence alone cannot close the task again.
+  The PM checks the current criteria and records the next action.
+  To complete the task again, include at least one reference to fresh evidence
+  that was absent from all earlier review generations of this task.
+  Adding spaces around an old reference doesn't count. If you see
+  `stale_review`, reload the details and check the current criteria.
+  Leave the task open until you can verify the outcome.
 - **Cancel task** cancels tracking without stopping agents or changing Issues
   or pull requests.
 
@@ -1806,6 +1834,14 @@ digest causes no capture and remains degraded. Capture does not reset an
 unreadable Task store, create a Task or grant instruction or execution authority.
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
+
+For example, “Always reply in Japanese and translate this guide” contains
+two requests. The PM uses `decompose` to track the translation as a
+Task, even if the source is marked `standing`. The language
+preference applies to future replies and follows the standing instruction
+rules. The PM records this distinction in the `reason` for `pm.request_tasks.apply`.
+Use `classify_non_task` only if the source contains no task. Completing the
+translation leaves the language preference in effect.
 
 Incoming prompts in the registered PM are preserved before the latest Q&A receipt
 is replaced, including repeated text and questions. These are unverified input

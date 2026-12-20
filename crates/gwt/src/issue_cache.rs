@@ -1351,6 +1351,14 @@ impl MonitorWorkingSetRow {
         }
     }
 
+    fn has_newer_snapshot(&self, snapshot: &IssueSnapshot) -> bool {
+        snapshot.number.0 == self.number
+            && UtcTimestamp::parse_from_rfc3339(&snapshot.updated_at.0)
+                .ok()
+                .zip(UtcTimestamp::parse_from_rfc3339(&self.updated_at).ok())
+                .is_some_and(|(observed, held)| observed > held)
+    }
+
     pub(crate) fn same_revision(&self, snapshot: &IssueSnapshot) -> bool {
         self.updated_at == snapshot.updated_at.0
             && self.open == (snapshot.state == IssueState::Open)
@@ -1984,19 +1992,55 @@ pub fn refresh_monitor_working_set(
         let branches = inventory.get_or_insert_with(|| {
             gwt_git::pr_status::try_fetch_open_pr_inventory_for_monitor(repo_path)
         });
-        let result = branches
-            .as_ref()
-            .map_err(ToString::to_string)
-            .and_then(|branches| {
-                crate::issue_monitor_worker::read_launch_evidence(
-                    repo_path,
-                    repository,
-                    row,
-                    &linked.value,
-                    prefs,
-                    branches,
-                )
-            });
+        let (branches, snapshot) =
+            match branches
+                .as_ref()
+                .map_err(ToString::to_string)
+                .and_then(|branches| {
+                    fetch_monitor_snapshot(repo_path, IssueNumber(*number))
+                        .map(|snapshot| (branches, snapshot))
+                }) {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    pass.failures
+                        .push(format!("launch evidence #{number}: {reason}"));
+                    continue;
+                }
+            };
+        // A missed update can be older than the delta lookback. Reuse the
+        // numbered read, but never bind the old timeline to the new revision.
+        if row.has_newer_snapshot(&snapshot) {
+            gwt_core::operation_deadline::ensure_remaining("Issues launch evidence")
+                .map_err(|e| e.to_string())?;
+            *row = MonitorWorkingSetRow::from_snapshot(
+                &snapshot,
+                &now.to_rfc3339_seconds(),
+                row.scope,
+            );
+            pass.rows_changed = true;
+            publish_pass(
+                cache_root,
+                &mut set,
+                UtcTimestamp::now(),
+                &mut pass,
+                on_publish,
+            )?;
+            continue;
+        }
+        if row.number != *number || !row.same_revision(&snapshot) {
+            pass.failures.push(format!(
+                "launch evidence #{number}: Issue changed during observation"
+            ));
+            continue;
+        }
+        let result = crate::issue_monitor_worker::read_launch_evidence(
+            repo_path,
+            repository,
+            snapshot,
+            &linked.value,
+            prefs,
+            branches,
+        );
         match result {
             Ok(mut value) => {
                 let deliveries = merged.get_or_insert_with(|| {
@@ -2196,6 +2240,19 @@ mod tests {
 
         fn no_issue_reads(number: u64) -> Result<IssueSnapshot, String> {
             panic!("a tracked row is kept current by the delta, not re-read: #{number}")
+        }
+
+        #[test]
+        fn issue_8651_stale_head_ignores_older_ambiguous_or_unrelated_observations() {
+            let head = row(44, T0, MonitorWorkingSetScope::Head);
+            for observed in [
+                snapshot(44, "2026-12-16T09:59:59Z", &[]),
+                snapshot(44, T0, &["different"]),
+                snapshot(44, "invalid", &[]),
+                snapshot(45, "2026-12-16T10:01:00Z", &[]),
+            ] {
+                assert!(!head.has_newer_snapshot(&observed));
+            }
         }
 
         /// FR-8651-7/9: with a cursor, a pass reads only what changed after it

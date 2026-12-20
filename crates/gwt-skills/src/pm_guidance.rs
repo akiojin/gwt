@@ -799,10 +799,19 @@ the previous status or acting on open work.
   owner progress, wait reasons and evidence before choosing the next action.
 - Use `pm.request_tasks.apply` only for a justified tracking change, with
   `operation_id`, `expected_revision`, `reason` and the existing typed `action`.
+  After temporary recovery, return to the unfinished task and compare its
+  original goal with fresh progress on linked Issues. If tracking changed,
+  use `progress` with the original `task_id`, current unfinished `status`
+  and a concrete `next_action`. For `waiting`, include a nonempty
+  `wait_reason` naming the dependency. Progress does not clear `review_required`.
   Before `reassess` or `complete`, read the current `condition_revision` and
   `review_generation`; reassessment needs a fresh assessment and next action.
-  Never recheck a reopened task using old completion evidence, replace only
-  the revision on a stale request, or write an unchanged-cycle keepalive.
+  On `stale_review`, reread the task and verify the current criteria.
+  To complete it again, include at least one fresh evidence reference unused
+  in any earlier review generation of this task. Surrounding whitespace is
+  ignored. Keep the task open if the outcome is still unverified.
+  Never replace only the revision on a stale request or write an
+  unchanged-cycle keepalive.
   After an uncertain write, read its `receipt` selector by `operation_id`;
   retry only the exact same operation ID and payload after authoritative
   reconciliation. An unreadable or missing receipt does not prove no effect.
@@ -818,6 +827,12 @@ the previous status or acting on open work.
   mutation and the Tasks UI are not connected by these operations.
   Do not infer a continuing-policy classification from `standing` or
   `superseded_by:null` alone; use the existing instruction rules separately.
+  For a pending source, record why the request has a defined outcome or applies
+  to future work in the apply request's `reason`. Use `decompose` for a
+  concrete deliverable even if the record is marked `standing`. If the same
+  turn also sets a continuing policy, track the deliverable and handle the
+  policy separately. Use `classify_non_task` only when no task remains to
+  extract. Task classification cannot activate or supersede a policy.
   Tracking changes grant no Issue, Monitor, CI or approval authority and never
   launch or requeue an Issue by themselves.
 - For a historical request found through the existing instruction-memory

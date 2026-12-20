@@ -5,7 +5,7 @@
 // --mode smoke --seconds 10 checks the harness only; it can never pass AC-17.
 import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { hostname, homedir, tmpdir } from 'node:os';
@@ -31,13 +31,6 @@ export function parseOptions(args) {
   return { mode: values.mode, seconds, agents: 5, theme: values.theme, out: values.out,
     baseline: values.baseline, contains_5335: values['contains-5335'],
     validate_only: values['validate-only'], ac17_pass: false };
-}
-
-export function reportDeadlineOffsetMs(seconds, index) {
-  const count = Math.ceil(seconds / 5);
-  // Reserve ten seconds for completion; short diagnostic smoke keeps its cadence.
-  if (seconds <= 10 || count === 1) return 1000 + index * 5000;
-  return 1000 + (seconds * 1000 - 11_000) * index / (count - 1);
 }
 
 function statistics(values) {
@@ -202,8 +195,8 @@ export function pairedComparison(before, after, beforeB) {
 export function validateMeasurementTiming(run) {
   const reasons = new Set();
   const ws = run?.timing?.ws, cpu = run?.timing?.cpu;
-  const rows = run?.raw?.seconds, reports = run?.report_timings;
-  if (!ws || !cpu || !Array.isArray(rows) || !Array.isArray(reports)) return ['timing metadata missing'];
+  const rows = run?.raw?.seconds;
+  if (!ws || !cpu || !Array.isArray(rows)) return ['timing metadata missing'];
   const finite = (...values) => values.every(Number.isFinite);
   const barrier = run.timing.barrier_at;
   if (run.timing.browser_clock_rule !== undefined) {
@@ -242,14 +235,6 @@ export function validateMeasurementTiming(run) {
   }
   if (!equal(previousCpu, cpu.end) || !equal(cpuCounter, cpu.counter_end)
     || !equal(run.metrics?.backend_cpu_percent?.mean, 100 * (cpu.counter_end - cpu.counter_start) / ((cpu.end - cpu.start) / 1000))) reasons.add('CPU counter/window mismatch');
-  if (reports.length !== Math.ceil(run.seconds / 5) || reports.length !== run.reports_posted) reasons.add('Reports metadata incomplete');
-  reports.forEach((report, index) => {
-    const deadline = barrier + reportDeadlineOffsetMs(run.seconds, index);
-    if (!finite(report.deadline, report.started, report.finished, report.pid) || report.sequence !== index + 1
-      || report.deadline !== deadline || report.started < deadline || report.started >= deadline + 5000) reasons.add('Reports cadence missed');
-    if (report.finished < report.started || report.finished > ws.end || report.exit_code !== 0 || report.timed_out !== false) reasons.add('Reports completion/window mismatch');
-    if (report.finished - report.started > 30_000) reasons.add('Reports timeout');
-  });
   return [...reasons];
 }
 
@@ -278,7 +263,6 @@ function measurementFailures(label, run, mode) {
   if (!(run?.metrics?.dom_latency_ms?.count >= 9000) || !(run?.metrics?.render_frame_latency_ms?.count >= 9000)) {
     failures.push(`${label} latency observations are incomplete`);
   }
-  if (run?.reports_posted !== 360) failures.push(`${label} Reports workload is incomplete`);
   return failures;
 }
 
@@ -288,7 +272,6 @@ const COMPARISON_METRICS = ['backend_cpu_percent', 'renderer_rss_bytes', 'render
 export function compareMeasurements(before, after) {
   const failures = [...measurementFailures('baseline', before, 'before'), ...measurementFailures('after', after, 'after')];
   if (JSON.stringify(before?.environment) !== JSON.stringify(after?.environment)) failures.push('environment/workload mismatch');
-  if (before?.reports_posted !== after?.reports_posted) failures.push('Reports workload mismatch');
   let paired;
   try { paired = pairedComparison(before, after); }
   catch (error) { failures.push(error.message); return failures; }
@@ -549,16 +532,18 @@ async function run(options) {
   const projectState = path.join(state, 'projects', hash, 'project-state');
   await mkdir(projectState, { recursive: true });
   const json = (file, value) => writeFile(file, JSON.stringify(value));
-  seedFixturePm(projectState, { registration: {
-    session_id: 'pm-pull-render-fixture', agent_id: 'codex', worktree_path: project, created_at: '2026-10-13T00:00:00Z' } });
   await json(path.join(projectState, 'issue-monitor.json'), { enabled: false, max_active_agents: 5, priority_order: [] });
   await json(path.join(state, 'session.json'), { tabs: [{ id: 'pull-render', title: 'Pull render measurement', project_root: project, kind: 'git' }], active_tab_id: 'pull-render', recent_projects: [] });
-  await json(path.join(state, 'projects', hash, 'workspace.json'), { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{
-    id: 'pm-reports', title: 'PM', preset: 'agent', geometry: { x: 970, y: 450, width: 440, height: 350 },
-    z_index: 1, status: 'stopped', session_id: 'pm-pull-render-fixture', agent_id: 'codex', persist: true }], next_z_index: 2 });
-  await mkdir(path.join(state, 'sessions'));
+  // Harness v5: no PM. The PM Reports surface was retired (8c69dd61c5); disabling PM
+  // auto-start keeps a resident PM agent out of both trees' measured load.
+  seedFixturePm(projectState);
+  // The before tree (046f94d660) predates the machine-state PM policy (373e96e7a8) and
+  // reads this opt-out from project-state/pm.json. A tree with the cutover exits during
+  // startup when that legacy file is present, so seed it only into a tree without it.
+  if (!existsSync(path.join(ROOT, 'crates/gwt/src/agents_migration.rs'))) {
+    await json(path.join(projectState, 'pm.json'), { settings: { auto_start: false } });
+  }
   const branch = 'develop';
-  await writeFile(path.join(state, 'sessions/pm-pull-render-fixture.toml'), `id = "pm-pull-render-fixture"\nworktree_path = ${JSON.stringify(project)}\nbranch = ${JSON.stringify(branch)}\nagent_id = { type = "Codex" }\nstatus = "Stopped"\ncreated_at = "2026-10-13T00:00:00Z"\nupdated_at = "2026-10-13T00:00:00Z"\nlast_activity_at = "2026-10-13T00:00:00Z"\n`);
   const workloadFile = path.join(home, 'fixed-task.cjs');
   await writeFile(workloadFile, WORKLOAD_SOURCE);
   const barrier = path.join(home, 'start.json');
@@ -602,7 +587,6 @@ async function run(options) {
       source_diff_sha256: createHash('sha256').update(sourceDiff.stdout).digest('hex'), source_dirty: sourceDiff.stdout.length > 0,
       host: hostname(), platform: process.platform, architecture: process.arch, profile: 'debug',
       binary_sha256: createHash('sha256').update(await readFile(gwt)).digest('hex'),
-      report_deadlines_ms: Array.from({ length: Math.ceil(options.seconds / 5) }, (_, index) => reportDeadlineOffsetMs(options.seconds, index)),
       workload_hash: createHash('sha256').update(WORKLOAD_SOURCE).digest('hex'), agentDir, barrier };
     manifest.fixture_hash = createHash('sha256').update(fixtureText).update(fixtureCommit).digest('hex');
     manifest.fixture_commit = fixtureCommit;

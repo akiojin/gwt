@@ -627,7 +627,15 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "mobile.restore_disabled",
+        aliases: &[],
+    },
+    Operation {
         name: "mobile.revoke",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.status",
         aliases: &[],
     },
     Operation {

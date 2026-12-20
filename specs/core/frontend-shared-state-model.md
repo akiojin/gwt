@@ -3,7 +3,7 @@ id: frontend-shared-state-model
 title: フロントエンドの共有状態モデルとプル形式描画を gwt の標準方式にする
 area: core
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - frontend-protocol
@@ -102,6 +102,8 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 - **AC-024**: AC-17 の測定では、#5335 の着地前と後を区別して記録する。（検証方法：原典「2026-10-13 追補」の「関連」段落。元は ID なし、転記時に付番。文中の AC-17 は本仕様の AC-018）。
 - **AC-025**: 同Session/同generationのnative結果とreadbackを保存し、Completed/PASSを発行しない。既terminal Workは書き換えず、nativeが示す対象限定のbuild.abort回復手順に従う。精算が拒否された場合は原拒否を保全し、raw stateへ介入しない。（補完 2026-12-10：原典 spec コメント 6817489297「Bounded verification exit after wait expiry (2026-11-02 JST)」の「Acceptance:」段落。元は ID なし、補完時に付番）
 
+AC-018 / AC-023 の比較条件の注記（2026-12-20 追記、PM 裁定 Board f28b95c6 への回答。AC の文面は変えない）: 測定 harness（`scripts/measure-pull-render.mjs` と `crates/gwt/playwright/tests/pull-render-performance.spec.ts`、harness v5）は、移行前後の両 tree で「稼働 5 agent・描画 5 端末」に条件を揃える。before は canvas 窓 5 つ、after は Works 面（#4777）が稼働中の各 agent に 1 つずつ持つ端末である。after の Works 面の端末は、開いた 1 つ以外は `visibility: hidden` の領域で DOM を更新し続けるため、両 tree で揃うのは「RAW 出力 → xterm の DOM 反映 → 次フレーム」までで、描画（paint）の回数は揃わない。この差は #4777 による製品の振る舞いとして CPU 側に表れる。旧 harness の Reports 負荷（5 秒ごとの PM 報告投稿）と Reports 由来の指標（保持件数・本文量・投稿件数の一致）は、PM タブの廃止（8c69dd61c5）で面が消滅したため比較対象から外す。代替の指標は追加しない（RAW 出力の更新→描画遅延 `dom_latency_ms` / `render_frame_latency_ms` は元から 5 端末すべてで測っている）。PM は両 tree とも自動起動させない。harness v6（2026-12-20、T-RNDR）は、表示中の xterm の背後で PTY の grid（cols/rows）を変更しない。各端末の grid は xterm 自身の fit に任せ、実際の cols/rows を結果の `terminal_grids` に記録する（PTY と xterm の行数が食い違うと、snapshot が持つスクロール領域で下段の行が古い内容のまま残り、反映の停止に見えるため）。
+
 ## 非機能要件
 
 なし（原典に独立した非機能要件の節はない。性能に関する数値（AC-013 の 1 秒、AC-016 のメモリ上限、AC-018 の実測比較）は受け入れ基準側に置かれている）。
@@ -126,3 +128,5 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（FR-001〜FR-011、AC-001〜AC-022）を原典（Issue #5016 の spec コメント 6817488962／6817489297）と照合した。原典の文が落ちていた受け入れ基準 2 行（AC-003：対象面の選定理由と、Reports／Execution log の内容を維持する旨・共有するものの定義。AC-004：「マークダウン描画のように」）を原典の全文に差し替えた。原典にあって本ファイルに無かった ID なしの規範的な箇条 4 件を原文のまま追加した（受け入れ基準 AC-023：2026-10-15 の AC-17 比較判定の改訂、AC-024：AC-17 の測定で #5335 の着地前後を区別する指示。対象外へ 2 件：2026-10-06 追加裁定の「変更しない」範囲）。既存の ID の付け替えはない。FR-001〜FR-011（転記時に AC から起こした要約）は変更していない。
 - v4 r1（2026-12-10、#8149）：段落単位の欠け 3 件を原典から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 2 行（APC-CONT の「Out of scope:」、Bounded verification exit の「Non-goals / Untouched:」）、受け入れ基準に AC-025（Bounded verification exit の「Acceptance:」。元は ID なし、補完時に付番）。補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v5 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-014。文面は変えていない。
+- v5 r2（2026-12-20、#5016）：受け入れ基準の節に、AC-018 / AC-023 の比較条件の注記（harness v5：稼働 5・描画 5 に統一、Reports 負荷と Reports 由来の指標を面の廃止により除外）を追加した（PM 裁定 2026-12-20）。既存の AC の文面と ID は変えていない。
+- v5 r3（2026-12-20、#5016）：同じ注記に harness v6（PTY の grid を xterm の背後で変更しない、実際の grid を記録する）を追記した（PM 裁定 2026-12-20 04:29Z）。既存の AC の文面と ID は変えていない。

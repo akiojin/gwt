@@ -3158,7 +3158,6 @@ export function createSettingsSurface({
                   renderSettingsAgentList();
                 },
               });
-              editor.dataset.agentId = agent.id;
               section.appendChild(editor);
             }
             scroll.appendChild(section);
