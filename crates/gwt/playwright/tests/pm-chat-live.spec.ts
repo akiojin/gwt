@@ -2767,5 +2767,25 @@ test('Issue #3431 Home Tasks completes a saved request with evidence', async ({ 
     const screenshot = info.outputPath(`home-tasks-${theme}.png`);
     await page.screenshot({ path: screenshot, fullPage: true, animations: 'disabled' });
     await info.attach('Home Tasks', { path: screenshot, contentType: 'image/png' });
+
+    await tasks.getByRole('button', { name: 'View theme details: Corrected fixture report' }).click();
+    await tasks.getByLabel('Reason').fill('Report needs another review');
+    const reopen = tasks.getByRole('button', { name: 'Reopen theme' });
+    await expect(reopen).toBeEnabled();
+    await reopen.focus();
+    await expect(reopen).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).tasks[taskId]).toMatchObject({
+      status: 'pending', review_required: true, completion: null,
+    });
+    await expect(tasks.getByLabel('Completed: Corrected fixture report')).not.toBeChecked();
+    await expect(tasks.getByText('PM reassessment required', { exact: true })).toBeVisible();
+    await tasks.getByRole('button', { name: 'Reload details' }).click();
+    await expect(tasks.getByText('PM reassessment is required before completion.')).toBeVisible();
+    await tasks.getByLabel('Reason').fill('Verified delivery');
+    await tasks.getByLabel('Evidence').fill('Fixture report delivered');
+    await expect(tasks.getByRole('button', { name: 'Mark complete' })).toBeDisabled();
+    await expect(tasks.getByRole('button', { name: 'Cancel theme' })).toBeEnabled();
+    expect(errors).toEqual([]);
   } finally { await target.stop(); }
 });

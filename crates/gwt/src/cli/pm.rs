@@ -1823,6 +1823,22 @@ mod tests {
             second["operation_id"] = json!("capture-2");
             second["expected_revision"] = json!(1);
             second["id"] = json!("native-2");
+            // The hook sees identical text before the second native ID arrives.
+            // It must preserve the observation without assigning it to turn one.
+            crate::cli::hook::pm_reporting::handle_user_prompt_submit(
+                &worktree,
+                &json!({"prompt":original}).to_string(),
+            )
+            .unwrap();
+            let candidates = read(json!({"kind":"candidates"})).1;
+            let [candidate_id] = candidates["ids"].as_array().unwrap().as_slice() else {
+                panic!("expected exactly one input observation");
+            };
+            let candidate = json!({"kind":"candidate","id":candidate_id});
+            let observation = read(candidate.clone()).1["candidate"].clone();
+            assert_eq!(observation["state"], "unverified");
+            assert_eq!(observation["original"], original);
+            assert!(observation.get("source_id").is_none());
             assert_eq!(capture(second.clone()).0, 1);
             assert_eq!(fs::read(&state_path).unwrap(), saved);
             rows.push(row("native-2"));
@@ -1878,6 +1894,32 @@ mod tests {
                 assert_eq!(capture(request.clone()).0, 1);
             }
             assert_eq!(fs::read(&state_path).unwrap(), saved);
+
+            // The replacement PM can recover the second turn before any Q&A
+            // post, even when the provider's original transcript is offline.
+            fs::rename(&path, path.with_extension("offline")).unwrap();
+            assert_eq!(read(json!({"kind":"native_turns"})).0, 1);
+            assert_eq!(read(candidate).1["candidate"], observation);
+            let pending = read(json!({"kind":"pending"})).1;
+            let second_id = &inventory.1["turns"][1]["source_id"];
+            assert_eq!(pending["ids"], json!([second_id]));
+            let recovered = read(json!({"kind":"source","id":second_id})).1;
+            assert_eq!(recovered["source"]["original"], original);
+            let resume = json!({
+                "operation_id":"resume-second","expected_revision":pending["revision"],
+                "reason":"Recover the unfinished request after PM replacement",
+                "action":{"kind":"decompose","source_id":second_id,"children":[],"root":{
+                    "id":"recovered","title":"Recovered request","purpose":original,
+                    "completion_conditions":["Verify the original outcome"],
+                    "issue_numbers":[],"goal_ids":[],"assignee":null
+                }}
+            });
+            let result = invoke(&repo, "pm.request_tasks.apply", resume.clone());
+            assert_eq!(result.0, 0, "{}", result.1);
+            assert_eq!(result.1["receipt"]["actor"]["id"], "pm-b");
+            assert_eq!(invoke(&repo, "pm.request_tasks.apply", resume), result);
+            assert_eq!(read(json!({"kind":"pending"})).1["ids"], json!([]));
+            assert_eq!(read(json!({"kind":"tasks"})).1["ids"], json!(["recovered"]));
         }
     }
 
