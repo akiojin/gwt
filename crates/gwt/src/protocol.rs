@@ -28,64 +28,6 @@ pub struct PmReportsVersion {
     pub revision: u64,
 }
 
-/// Render-only HTML is derived from durable report Markdown on the host.
-#[derive(Debug, Clone, Serialize)]
-pub struct PmReportView {
-    #[serde(flatten)]
-    pub report: gwt_core::pm_report::PmReport,
-    pub body_html: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details_html: Option<String>,
-}
-
-impl From<gwt_core::pm_report::PmReport> for PmReportView {
-    fn from(report: gwt_core::pm_report::PmReport) -> Self {
-        let body_html = if report.structured.is_some() {
-            String::new()
-        } else {
-            crate::board_remote::markdown::markdown_to_html(&report.body)
-        };
-        let details_html = report.structured.as_ref().map(|structured| {
-            let mut html = crate::board_remote::markdown::markdown_to_html(&structured.details);
-            if !structured.refs.is_empty() {
-                html.push_str(&crate::board_remote::markdown::markdown_to_html(
-                    &structured
-                        .refs
-                        .iter()
-                        .map(|reference| {
-                            let web_url = reqwest::Url::parse(reference).is_ok_and(|url| {
-                                matches!(url.scheme(), "http" | "https") && url.has_host()
-                            }) && !reference
-                                .chars()
-                                .any(|ch| ch.is_whitespace() || matches!(ch, '<' | '>'));
-                            if web_url {
-                                format!("- <{reference}>")
-                            } else {
-                                let literal =
-                                    reference.chars().fold(String::new(), |mut text, ch| {
-                                        if ch.is_ascii_punctuation() {
-                                            text.push('\\');
-                                        }
-                                        text.push(ch);
-                                        text
-                                    });
-                                format!("- {literal}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ));
-            }
-            html
-        });
-        Self {
-            report,
-            body_html,
-            details_html,
-        }
-    }
-}
-
 /// PM replies are Markdown; their render-only HTML comes from the same host
 /// sanitizer as Reports. User text stays plain so the client never parses it.
 fn serialize_pm_conversation_snapshot<S: serde::Serializer>(
@@ -3073,7 +3015,7 @@ pub enum BackendEvent {
         request_id: u64,
         version: Option<PmReportsVersion>,
         snapshot: bool,
-        reports: Vec<PmReportView>,
+        reports: Vec<gwt_core::pm_report::PmReport>,
         #[serde(skip_serializing_if = "Option::is_none")]
         current: Option<Box<crate::pm_current::PmCurrentSnapshot>>,
         error: Option<String>,
@@ -5040,7 +4982,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_reports_wire_uses_safe_shared_markdown_and_client_scoped_snapshot() {
+    fn pm_reports_wire_sends_durable_reports_without_host_html_and_client_scoped_snapshot() {
         let request: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "load_pm_reports", "id": "pm"
         }))
@@ -5064,72 +5006,56 @@ mod tests {
             decisions: None,
             request_id: 7, version: Some(version.clone()), snapshot: false,
             current: None,
-            reports: vec![super::PmReportView::from(gwt_core::pm_report::PmReport {
+            reports: vec![gwt_core::pm_report::PmReport {
                 structured: None,
                 id: "one".into(), kind: gwt_core::pm_report::PmReportKind::Progress, question: None,
                 body: "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>".into(),
                 created_at: gwt_core::timestamp::UtcTimestamp::now(),
-            }), super::PmReportView::from(serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
+            }, serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
                 "id": "qa", "kind": "qa", "question": "Can we ship?",
                 "body": "**Yes.** Checks passed.", "created_at": "2026-10-13T00:00:00Z"
-            })).unwrap()), super::PmReportView::from(serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
+            })).unwrap(), serde_json::from_value::<gwt_core::pm_report::PmReport>(serde_json::json!({
                 "id": "structured", "kind": "progress", "body": "Ready",
                 "created_at": "2026-10-13T00:00:00Z",
                 "structured": {"summary": {"result": "Ready"}, "details": "**Details** <script>bad()</script>",
                     "refs": ["https://example.com/issues/3431?a=1&b=2", "http://example.com/evidence",
                         "Issue #3431", "<b>literal</b>", "[label](https://example.com/not-a-url-ref)", "javascript:alert(1)"]}
-            })).unwrap())],
+            })).unwrap()],
         };
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["request_id"], 7);
         assert_eq!(value["version"], serde_json::to_value(version).unwrap());
         assert_eq!(value["snapshot"], false);
-        let html = value["reports"][0]["body_html"].as_str().unwrap();
-        for expected in [
-            "<h1>Report</h1>",
-            "<strong>Ready</strong>",
-            "<code>code</code>",
-            "<li>Item</li>",
-            "<pre><code",
-        ] {
-            assert!(html.contains(expected), "missing {expected}: {html}");
+        // SPEC #5016 AC-019: the host sends the durable report, never
+        // render-only HTML assembled for a view.
+        for (index, report) in value["reports"].as_array().unwrap().iter().enumerate() {
+            let keys = report
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(
+                keys.iter().all(|key| !key.ends_with("_html")),
+                "report {index} carries host-rendered HTML: {keys:?}"
+            );
         }
-        assert!(!html.contains("<script>"));
+        assert_eq!(
+            value["reports"][0]["body"],
+            "# Report\n\n**Ready** and `code`\n\n- Item\n\n```sh\ncargo test\n```\n<script>bad()</script>"
+        );
         assert_eq!(value["reports"][0]["kind"], "progress");
         assert_eq!(value["reports"][1]["kind"], "qa");
         assert_eq!(value["reports"][1]["question"], "Can we ship?");
-        assert!(value["reports"][1]["body_html"]
-            .as_str()
-            .unwrap()
-            .contains("<strong>Yes.</strong>"));
-        let details = value["reports"][2]["details_html"].as_str().unwrap();
-        assert!(details.contains("href=\"https://example.com/issues/3431?a=1&amp;b=2\""));
-        assert!(details.contains("href=\"http://example.com/evidence\""));
-        assert_eq!(details.matches("<a ").count(), 2);
-        assert!(details.contains("Issue #3431"));
-        assert!(details.contains("&lt;b&gt;literal&lt;/b&gt;"));
-        assert!(details.contains("[label](https://example.com/not-a-url-ref)"));
-        assert!(!details.contains("<script>"));
-        assert!(!details.contains("href=\"javascript:"));
+        assert_eq!(value["reports"][1]["body"], "**Yes.** Checks passed.");
+        assert_eq!(
+            value["reports"][2]["structured"]["details"],
+            "**Details** <script>bad()</script>"
+        );
         assert_eq!(
             value["reports"][2]["structured"]["refs"][0],
             "https://example.com/issues/3431?a=1&b=2"
         );
-        let BackendEvent::PmReports { reports, .. } = &event else {
-            unreachable!()
-        };
-        for incomplete_details in [
-            "```\nunclosed code block",
-            "Visible evidence\n\n<!-- hidden",
-        ] {
-            let mut report = reports[2].report.clone();
-            report.structured.as_mut().unwrap().details = incomplete_details.into();
-            let projected = super::PmReportView::from(report);
-            let html = projected.details_html.unwrap();
-            assert_eq!(html.matches("<a ").count(), 2, "{incomplete_details}");
-            assert!(html.contains("href=\"https://example.com/issues/3431?a=1&amp;b=2\""));
-            assert!(html.contains("href=\"http://example.com/evidence\""));
-        }
         assert_eq!(
             event.delivery_policy().delivery,
             BackendEventDeliveryClass::Snapshot
