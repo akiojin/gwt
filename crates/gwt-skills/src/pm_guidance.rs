@@ -799,6 +799,11 @@ the previous status or acting on open work.
   owner progress, wait reasons and evidence before choosing the next action.
 - Use `pm.request_tasks.apply` only for a justified tracking change, with
   `operation_id`, `expected_revision`, `reason` and the existing typed `action`.
+  After temporary recovery, return to the unfinished task and compare its
+  original goal with fresh progress on linked Issues. If tracking changed,
+  use `progress` with the original `task_id`, current unfinished `status`
+  and a concrete `next_action`. For `waiting`, include a nonempty
+  `wait_reason` naming the dependency. Progress does not clear `review_required`.
   Before `reassess` or `complete`, read the current `condition_revision` and
   `review_generation`; reassessment needs a fresh assessment and next action.
   On `stale_review`, reread the task and verify the current criteria.
