@@ -17,6 +17,57 @@ test.describe("Project Manager Settings", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   test.setTimeout(60_000);
 
+  test("PM registration repair clears stale choices and confirms the current revision", async ({ page }, info) => {
+    await withLiveGwtBackendLock(BASE, info, async () => {
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      const theme = info.project.name.endsWith("light") ? "light" : "dark";
+      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+      await gotoLiveGwt(page, BASE);
+      // Exercise the embedded controller without altering a real PM registration.
+      await page.evaluate(async () => {
+        const path = "/pm-settings-panel.js";
+        const { createPmSettingsPanel } = await import(path);
+        const host = document.createElement("dialog");
+        document.body.append(host);
+        host.showModal();
+        const sent: unknown[] = [];
+        const panel = createPmSettingsPanel({
+          document, projectKey: "fixture", send: (message: unknown) => sent.push(message),
+        });
+        panel.mount(host);
+        panel.applyStatus({ project_key: "fixture", available: false });
+        const receive = (revision: string) => panel.applyRepair({
+          project_key: "fixture", revision, reason: "Invalid registration",
+          candidates: [{ session_id: "local", agent_id: "codex", created_at: "2026-12-14" }],
+        });
+        Object.assign(window, { repairFixture: { receive, sent } });
+      });
+      const panel = page.locator("dialog[open]").filter({ has: page.locator('[data-role="pm-repair"]') });
+      await panel.locator('[data-role="pm-repair"]').click();
+      const receive = (revision: string) =>
+        page.evaluate(value => (window as any).repairFixture.receive(value), revision);
+      await receive("first");
+      const select = panel.locator('[data-role="pm-repair-session"]');
+      const register = panel.locator('[data-role="pm-repair-register"]');
+      await select.selectOption("local");
+      await expect(register).toBeEnabled();
+      await receive("current");
+      await expect(select).toHaveValue("");
+      await expect(register).toBeDisabled();
+      await select.selectOption("local");
+      page.once("dialog", dialog => dialog.accept());
+      await register.click();
+      await expect(panel.getByText("Saving registration…")).toBeVisible();
+      expect(await page.evaluate(() => (window as any).repairFixture.sent)).toEqual([
+        { kind: "get_pm_repair", project_key: "fixture" },
+        { kind: "repair_pm_registration", project_key: "fixture", revision: "current", session_id: "local" },
+      ]);
+      expect(errors).toEqual([]);
+    });
+  });
+
   test("rail routing, pause/resume, validation, persistence, and theme remain live", async ({
     page,
   }, testInfo) => {

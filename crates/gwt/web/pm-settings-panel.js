@@ -6,6 +6,7 @@
 
 import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { mountIsland } from "./react/islands.js";
 import { agentAvatar } from "./agent-avatar.js";
 
 const DEFAULT_LOOP_INTERVAL_SECS = 60;
@@ -169,7 +170,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
   function releaseMount(container) {
     const view = mounts.get(container);
-    if (repairView === view) repairView = null;
+    if (repairView === view) closeRepair();
     view?.drain?.unmount();
     view?.unsubscribe?.();
     view?.explanations.dispose();
@@ -202,7 +203,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
   function closeRepair() {
     if (!repairView) return;
-    repairView.repairBody.replaceChildren();
+    repairView.island.unmount();
     repairView.repairBody.hidden = true;
     repairView = null;
   }
@@ -210,57 +211,31 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   function applyRepair(event) {
     if (!repairView || event?.project_key !== projectKey) return;
     if (event.saved) return closeRepair();
-    const { repairBody } = repairView;
-    repairBody.replaceChildren();
-    const note = el("p", "settings-status", event.error || event.reason || "No invalid registration for this project.");
-    note.setAttribute("role", event.error ? "alert" : "status");
-    repairBody.append(note);
-    if (event.error || !event.revision) return;
+    const view = repairView;
+    // A new receipt invalidates the previous selection even at the same revision.
+    const key = ++view.receipt;
     const save = sessionId => {
-      if (repairView?.repairBody !== repairBody || !repairBody.isConnected || model.read().repairProjectKey !== projectKey) return;
+      if (repairView !== view || view.receipt !== key || !view.repairBody.isConnected
+        || model.read().repairProjectKey !== projectKey) return;
       const action = sessionId ? `Register Session ${sessionId} as Project Manager` : "Unlink the invalid PM registration";
       if (!ask(`${action} for ${projectName() || projectKey}?\n\nSaved Sessions and other projects will be preserved.`)) return;
-      repairBody.replaceChildren(el("p", "settings-status", "Saving registration…"));
+      view.island.update({ message: "Saving registration…" });
       if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
-        repairBody.textContent = "Disconnected. Reopen Repair PM registration after reconnecting.";
+        view.island.update({ message: "Disconnected. Reopen Repair PM registration after reconnecting.", error: true });
       }
     };
-    if (event.reason) {
-      const unlink = el("button", "wizard-button", "Unlink invalid registration");
-      unlink.type = "button";
-      unlink.dataset.role = "pm-repair-unlink";
-      unlink.addEventListener("click", () => save(null));
-      repairBody.append(unlink);
-    }
-    if (event.candidates?.length) {
-      const label = el("label", "pm-repair-candidates", "Verified Sessions for this project");
-      const select = el("select", "settings-select");
-      select.dataset.role = "pm-repair-session";
-      select.append(newOption("", "Choose a Session…"));
-      for (const candidate of event.candidates) {
-        select.append(newOption(candidate.session_id, `${candidate.agent_id} · ${candidate.created_at} · ${candidate.session_id}`));
-      }
-      const register = el("button", "wizard-button", "Register selected Session");
-      register.type = "button";
-      register.dataset.role = "pm-repair-register";
-      register.disabled = true;
-      select.addEventListener("change", () => { register.disabled = !select.value; });
-      register.addEventListener("click", () => { if (!register.disabled && select.value) save(select.value); });
-      label.append(select);
-      repairBody.append(label, register);
-    } else {
-      repairBody.append(el("p", "settings-help", "No eligible Sessions. To start over, use Restart with New Conversation."));
-    }
-    const cancel = el("button", "text-button", "Cancel");
-    cancel.type = "button";
-    cancel.addEventListener("click", closeRepair);
-    repairBody.append(cancel);
-  }
-
-  function newOption(value, text) {
-    const option = el("option", "", text);
-    option.value = value;
-    return option;
+    view.island.update({
+      key,
+      message: event.error || event.reason || "No invalid registration for this project.",
+      error: Boolean(event.error),
+      allowUnlink: Boolean(event.reason),
+      candidates: (event.candidates ?? []).map(candidate => ({
+        id: candidate.session_id,
+        label: `${candidate.agent_id} · ${candidate.created_at} · ${candidate.session_id}`,
+      })),
+      onSave: !event.error && event.revision ? save : null,
+      onCancel: closeRepair,
+    });
   }
 
   function pruneDetachedMounts() {
@@ -555,7 +530,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       closeRepair();
       repairView = view;
       repairBody.hidden = false;
-      repairBody.append(el("p", "settings-status", "Checking PM registration…"));
+      view.receipt = 0;
+      view.island = mountIsland("pm-registration-repair", repairBody, { message: "Checking PM registration…" });
       dispatch({ kind: "get_pm_repair", project_key: projectKey });
     });
 

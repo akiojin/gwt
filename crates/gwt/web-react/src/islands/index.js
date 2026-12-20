@@ -33,8 +33,10 @@ import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
+import { PmRegistrationRepair } from "../surfaces/PmRegistrationRepair.jsx";
 
 const islands = Object.freeze({
+  "pm-registration-repair": PmRegistrationRepair,
   "custom-agent-env-editor": CustomAgentEnvEditor,
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
