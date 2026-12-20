@@ -1,3 +1,4 @@
+import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll } from "../hosts/focus.js";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
@@ -31,6 +32,7 @@ import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 
 const islands = Object.freeze({
+  "index-settings": IndexSettings,
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
   "task-home": TaskHome,
