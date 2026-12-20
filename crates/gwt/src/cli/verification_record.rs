@@ -3102,26 +3102,33 @@ fn work_event_dirty_paths_for_diagnosis_at(
         }
     }
     let scanned = work_event_dirty_paths(worktree);
-    let mut cache = work_event_scan_cache();
-    cache.remove(worktree);
+    work_event_scan_cache().remove(worktree);
     // Reuse only a scan that nothing raced: the same facts before and after,
     // all older than the timestamp resolution.
-    if let (Ok(dirty), Some((digest, newest)), Some(after)) =
-        (&scanned, before, work_event_store_fingerprint(worktree))
-    {
+    if let (Ok(dirty), Some((digest, newest))) = (&scanned, before) {
         let settled = newest.is_none_or(|newest| {
             now.duration_since(newest)
                 .is_ok_and(|age| age >= WORK_EVENT_SCAN_SETTLE)
         });
-        if digest == after.0 && settled {
+        if settled && work_event_store_fingerprint(worktree).is_some_and(|after| digest == after.0)
+        {
+            // Never hold the process-wide cache lock across filesystem I/O.
+            let mut cache = work_event_scan_cache();
             if cache.len() >= WORK_EVENT_SCAN_CACHE_LIMIT {
                 cache.clear();
             }
-            cache.insert(worktree.to_path_buf(), (digest, dirty.clone()));
+            cache
+                .entry(worktree.to_path_buf())
+                .or_insert_with(|| (digest, dirty.clone()));
             return (scanned, Some(digest));
         }
     }
     (scanned, None)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK_EVENT_FINGERPRINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Digest and newest timestamp of the files that decide the Work event
@@ -3134,6 +3141,8 @@ fn work_event_dirty_paths_for_diagnosis_at(
 fn work_event_store_fingerprint(
     worktree: &Path,
 ) -> Option<([u8; 32], Option<std::time::SystemTime>)> {
+    #[cfg(test)]
+    WORK_EVENT_FINGERPRINT_READS.set(WORK_EVENT_FINGERPRINT_READS.get() + 1);
     let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
     let common_dir = gwt_core::repo_hash::repository_common_dir(worktree)?;
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -3151,25 +3160,46 @@ fn work_event_store_fingerprint(
         paths.push(common_dir.join(branch_ref));
     }
     paths.extend(super::trusted_store::trusted_dir_for_worktree(worktree));
-    match fs::read_dir(&store) {
-        Ok(entries) => {
-            let mut children = entries
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<io::Result<Vec<_>>>()
-                .ok()?;
-            children.sort();
-            paths.extend(children);
+    // Unix DirEntry metadata may be relative to an open directory. Reject
+    // the whole observation if the path was rebound during enumeration.
+    #[cfg(unix)]
+    let store_identity = || {
+        use std::os::unix::fs::MetadataExt;
+        match fs::metadata(&store) {
+            Ok(m) => Some(Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+            Err(_) => None,
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+    };
+    #[cfg(unix)]
+    let before = store_identity()?;
+    let mut children = match fs::read_dir(&store) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>().ok()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(_) => return None,
-    }
+    };
+    // Every child has the same prefix. Only compare the final component.
+    children.sort_by_cached_key(fs::DirEntry::file_name);
 
     let mut hasher = Sha256::new();
     hasher.update(head.as_bytes());
     let mut newest = None;
-    for path in paths {
+    let fixed = paths.into_iter().map(|path| {
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    let children = children.into_iter().map(|entry| {
+        let path = entry.path();
+        #[cfg(unix)]
+        let metadata = entry.metadata();
+        // Windows DirEntry can contain attributes cached at enumeration.
+        #[cfg(not(unix))]
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    for (path, metadata) in fixed.chain(children) {
         hasher.update(path.to_string_lossy().as_bytes());
-        match fs::symlink_metadata(&path) {
+        match metadata {
             Ok(metadata) => {
                 let modified = metadata.modified().ok()?;
                 let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -3181,6 +3211,10 @@ fn work_event_store_fingerprint(
             Err(error) if error.kind() == ErrorKind::NotFound => hasher.update([0]),
             Err(_) => return None,
         }
+    }
+    #[cfg(unix)]
+    if before != store_identity()? {
+        return None;
     }
     Some((hasher.finalize().into(), newest))
 }
@@ -16902,6 +16936,18 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.commit("chore(work): record pending Work events");
         assert_eq!(scan(), (Vec::new(), 1), "a commit is re-read");
         assert_eq!(scan(), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn work_event_diagnosis_scan_skips_recheck_for_unsettled_store() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        WORK_EVENT_FINGERPRINT_READS.set(0);
+        let (dirty, stamp) =
+            work_event_dirty_paths_for_diagnosis_at(&fixture.repo, std::time::UNIX_EPOCH);
+        assert_eq!(dirty.unwrap().len(), 1);
+        assert!(stamp.is_none());
+        assert_eq!(WORK_EVENT_FINGERPRINT_READS.get(), 1);
     }
 
     #[test]
