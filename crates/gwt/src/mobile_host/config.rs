@@ -159,6 +159,7 @@ impl MobileHostConfig {
         guard.check()?;
         let host = MobileHost {
             registration: Default::default(),
+            unsaved_revocation: false,
             authorization: std::sync::Arc::new(std::sync::RwLock::new(authority)),
             device_store: Some(guard),
         };

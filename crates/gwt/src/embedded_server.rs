@@ -911,8 +911,7 @@ impl MobileControl {
                 }
                 return;
             }
-            // Drop revokes retained input authority and closes the registration lifetime.
-            Self::Disable {} => *host = Default::default(),
+            Self::Disable {} => host.disable(),
             Self::Revoke { device_id } => {
                 if host.revoke_device(device_id).is_err() {
                     // Closing without an ACK reports 503 without exposing storage details.
