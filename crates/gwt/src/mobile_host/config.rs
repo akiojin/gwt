@@ -57,12 +57,19 @@ impl MobileHost {
     /// Restore a validated PC selection without registering or enabling access.
     /// Never replace a live registration or discard a pending revocation.
     pub fn restore_disabled(&mut self, config: MobileHostConfig) -> Result<(), StoreError> {
+        let (restored, _) = self.prepare_restore(config)?;
+        *self = restored;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_restore(
+        &self,
+        config: MobileHostConfig,
+    ) -> Result<(Self, LoadedHostCredential), StoreError> {
         if self.has_registration() || self.device_store.is_some() {
             return Err(StoreError::Busy);
         }
-        let (restored, _) = config.into_reconnect_host()?;
-        *self = restored;
-        Ok(())
+        config.into_reconnect_host()
     }
 }
 

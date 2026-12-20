@@ -869,7 +869,7 @@ impl MobileSessionLauncher {
         if host.has_registration() {
             return Err(RegistrationClientError::AlreadyRunning);
         }
-        let (mut restored, credential) = selection.config.into_reconnect_host()?;
+        let (mut restored, credential) = host.prepare_restore(selection.config)?;
         let task = self.start_reconnects(
             &mut restored,
             ReconnectRegistration {

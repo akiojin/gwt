@@ -2937,6 +2937,16 @@ mod tests {
             Err(RegistrationClientError::DeviceStore(StoreError::Busy))
         ));
         assert!(Arc::ptr_eq(&original, host.authorization()));
+        // Moving the lock must not let a configured start replace the live store.
+        let lock = directory.join("registry.lock");
+        let moved = directory.join("moved.lock");
+        fs::rename(&lock, &moved).unwrap();
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut other_host, connect().await),
+            Err(RegistrationClientError::DeviceStore(StoreError::Busy))
+        ));
+        assert!(Arc::ptr_eq(&restored_authority, other_host.authorization()));
+        fs::rename(&moved, &lock).unwrap();
         drop(other_host);
         let client = launcher
             .start_configured_reconnects(&mut host, connect().await)
