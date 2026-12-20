@@ -1,3 +1,4 @@
+import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
@@ -33,6 +34,7 @@ import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 
 const islands = Object.freeze({
+  "hook-center": HookCenter,
   "index-settings": IndexSettings,
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,

@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { renderHookCenterPanel } from "../hook-center-panel.js";
 
+const originalWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = originalWindow; });
+
 test("Hook Center renders observations, exact trust gaps and unexecuted repair steps as text", () => {
   const { document } = parseHTML("<html><body><section></section></body></html>");
+  globalThis.window = document.defaultView;
   const panel = document.querySelector("section");
   const report = {
     health: { status: "needs_attention", issues: ["Binary skew"], last_event: "Stop" },
@@ -44,6 +48,7 @@ test("Hook Center renders observations, exact trust gaps and unexecuted repair s
 
 test("Hook Center lists the registered hooks from the audit and registers one from a timing and a script location", () => {
   const { document, Event } = parseHTML("<html><body><section></section></body></html>");
+  globalThis.window = document.defaultView;
   const panel = document.querySelector("section");
   const changes = [];
   const render = userHooks => renderHookCenterPanel(panel, {
@@ -61,9 +66,16 @@ test("Hook Center lists the registered hooks from the audit and registers one fr
   assert.deepEqual([...timing.options].map(option => [option.value, option.textContent]),
     [["session_start", "Session start"], ["stop", "Stop"]]);
   for (const option of timing.options) option.selected = option.value === "stop";
-  timing.dispatchEvent(new Event("change"));
+  timing.dispatchEvent(new Event("change", { bubbles: true }));
   script.value = ".gwt/hooks/notify.sh";
-  script.dispatchEvent(new Event("input"));
+  script.dispatchEvent(new Event("input", { bubbles: true }));
+  // A sibling project's audit can redraw this loaded panel during editing.
+  render({ hooks: [], error: null, change_error: null });
+  assert.equal(script.isConnected, true, "preserve the active script field across loaded reports");
+  assert.equal(panel.querySelector('[data-role="user-hook-script"]'), script);
+  assert.equal(script.value, ".gwt/hooks/notify.sh");
+  assert.equal(panel.querySelector('[data-role="user-hook-timing"]'), timing);
+  assert.equal(timing.value, "stop");
   panel.querySelector('[data-action="register-user-hook"]').click();
   assert.deepEqual(changes, [{ action: "register", timing: "stop", script: ".gwt/hooks/notify.sh" }]);
 
