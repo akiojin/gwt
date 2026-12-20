@@ -1747,11 +1747,32 @@ async fn hook_live_handler(
     State(state): State<TransportState>,
     Json(mut event): Json<RuntimeHookEvent>,
 ) -> StatusCode {
+    let received_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
+    let source_event = match event.source_event.as_deref() {
+        Some(
+            source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
+            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
+        ) => source,
+        None => "none",
+        _ => "other",
+    };
     let Some(grant) = agent_capability_grant(&headers, &state) else {
+        crate::launch_trace::hook(
+            event.gwt_session_id.as_deref(),
+            source_event,
+            "invalid_grant",
+            &received_at,
+        );
         return StatusCode::UNAUTHORIZED;
     };
     let principal = grant.principal();
     if event.gwt_session_id.as_deref() != Some(principal.session_id()) {
+        crate::launch_trace::hook(
+            Some(principal.session_id()),
+            source_event,
+            "session_mismatch",
+            &received_at,
+        );
         tracing::warn!(
             target: "gwt_security",
             "hook-live session claim did not match the authenticated agent capability"
@@ -1768,14 +1789,12 @@ async fn hook_live_handler(
             .to_string_lossy()
             .into_owned(),
     );
-    let source_event = match event.source_event.as_deref() {
-        Some(
-            source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
-            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
-        ) => source,
-        None => "none",
-        _ => "other",
-    };
+    crate::launch_trace::hook(
+        Some(principal.session_id()),
+        source_event,
+        "authenticated",
+        &received_at,
+    );
     let occurred_at =
         if gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&event.occurred_at).is_ok() {
             event.occurred_at.as_str()
@@ -4038,6 +4057,18 @@ mod tests {
             .await
             .unwrap();
         });
+        crate::launch_trace::send("launch:test-8812", "transport-session");
+        let rejected = reqwest::Client::new()
+            .post(format!("http://{addr}/internal/hook-live"))
+            .bearer_auth(&grant.token)
+            .json(&serde_json::json!({
+                "kind": "runtime_state", "gwt_session_id": "private-forged-session",
+                "source_event": "private-hook-content", "occurred_at": "2026-09-28T00:00:00Z"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
         let response = reqwest::Client::new()
             .post(format!("http://{addr}/internal/hook-live"))
             .bearer_auth(&grant.token)
@@ -4071,6 +4102,30 @@ mod tests {
         assert_eq!(receipt["fields"]["gwt_session_id"], "transport-session");
         assert_eq!(receipt["fields"]["source_event"], "PostToolUse");
         assert_eq!(receipt["fields"]["occurred_at"], "2026-09-28T00:00:00Z");
+        assert!(
+            records.iter().any(|record| {
+                record["fields"]["stage"] == "hook_auth"
+                    && record["fields"]["outcome"] == "session_mismatch"
+            }),
+            "a received but rejected hook must be distinguishable from no receipt"
+        );
+        let steps: Vec<_> = records
+            .iter()
+            .map(|r| &r["fields"])
+            .filter(|f| f["delivery_id"] == "launch:test-8812")
+            .map(|f| (f["stage"].as_str().unwrap(), f["outcome"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("initial_send", "spawn_requested"),
+                ("hook_receipt", "received"),
+                ("hook_auth", "session_mismatch"),
+                ("hook_receipt", "received"),
+                ("hook_auth", "authenticated")
+            ]
+        );
+        assert!(!text.contains("private-forged-session"));
         for private in [
             grant.token.as_str(),
             "private-provider-id",

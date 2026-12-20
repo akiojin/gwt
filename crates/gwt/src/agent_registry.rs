@@ -5042,6 +5042,7 @@ impl RegistryWrite {
                 decoded = None;
             }
             let source = &current.sources[&key];
+            crate::launch_trace::readback(&key, &source.transaction_id);
             if decoded.is_none() {
                 decoded = Some(decode(Some(&source.after_json))?);
             }
@@ -5245,20 +5246,48 @@ impl RegistryWrite {
         // The sole logical commit point for an Active transaction. Its mirror
         // was serialized, fingerprinted and decoded just above.
         if registry.store.split && !global_changed {
-            save_record(&next, key, &source.transaction_id)?;
+            save_record(&next, key, &source.transaction_id).inspect_err(|e| {
+                crate::launch_trace::save_failed(
+                    key,
+                    &source.transaction_id,
+                    &next.sources[key].transaction_id,
+                    prefs,
+                    "authority_save",
+                    e,
+                )
+            })?;
         } else if self.core_lock.is_some() {
-            save_proving(&next, Mirrors::None)?;
+            save_proving(&next, Mirrors::None).inspect_err(|e| {
+                crate::launch_trace::save_failed(
+                    key,
+                    &source.transaction_id,
+                    &next.sources[key].transaction_id,
+                    prefs,
+                    "authority_save",
+                    e,
+                )
+            })?;
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Agent registry changed; reload the exact project before retrying",
             ));
         }
+        let previous = source.transaction_id.clone();
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
         self.mirrors_current = false;
-        publish_verified(&next.sources[key], path)?;
+        publish_verified(&next.sources[key], path).inspect_err(|e| {
+            crate::launch_trace::save_failed(
+                key,
+                &previous,
+                &next.sources[key].transaction_id,
+                prefs,
+                "mirror_save",
+                e,
+            )
+        })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
         Ok(Some(saved))
