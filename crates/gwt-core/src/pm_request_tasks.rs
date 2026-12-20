@@ -52,6 +52,12 @@ pub struct IntakeSource {
     pub authority: crate::user_instruction::InstructionAuthority,
 }
 
+impl IntakeSource {
+    fn matches_captured_prompt(&self) -> bool {
+        self.authority.prompt_sha256 == crate::pm_authorization::digest(self.original.as_bytes())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskDraft {
@@ -286,10 +292,11 @@ impl TaskStore {
                 })
             || checked_tasks.len() != snapshot.tasks.len()
             || !snapshot.intake_matches_receipts()
-            || snapshot
-                .sources
-                .iter()
-                .any(|(id, source)| id != &source.id || source.project_key != self.project_key)
+            || snapshot.sources.iter().any(|(id, source)| {
+                id != &source.id
+                    || source.project_key != self.project_key
+                    || !source.matches_captured_prompt()
+            })
             || snapshot.unverified_history.iter().any(|(id, source)| {
                 id != &source.id
                     || source.project_key != self.project_key
@@ -360,9 +367,7 @@ impl TaskStore {
             ] {
                 require_text(value)?;
             }
-            if source.authority.prompt_sha256
-                != crate::pm_authorization::digest(source.original.as_bytes())
-            {
+            if !source.matches_captured_prompt() {
                 return Err(TaskError::Invalid(
                     "source does not match the captured prompt hash".into(),
                 ));
@@ -1115,6 +1120,25 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn changed_original_cannot_be_used_to_complete_a_task_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        seed(&db);
+        let mut saved = db.read().unwrap().unwrap();
+        saved.sources.get_mut("turn-1").unwrap().original.push('!');
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&db.path, &bytes).unwrap();
+
+        let restored = store(&dir);
+        assert!(matches!(restored.read(), Err(TaskError::Unreadable(_))));
+        assert!(matches!(
+            apply(&restored, "finish", 2, complete("child", 1, 1)),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert_eq!(std::fs::read(&db.path).unwrap(), bytes);
     }
 
     #[test]
