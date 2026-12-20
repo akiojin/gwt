@@ -855,6 +855,7 @@ pub(super) enum MobileControl {
         binding: gwt::mobile_connection::HostBinding,
         project: String,
     },
+    Status {},
     ListDevices {},
     Disable {},
     Revoke {
@@ -864,6 +865,7 @@ pub(super) enum MobileControl {
 
 pub(super) enum MobileControlReply {
     Ack,
+    Status(gwt::mobile_host::MobileStatus),
     Devices(Vec<gwt::mobile_host::DeviceSummary>),
 }
 
@@ -893,6 +895,11 @@ async fn mobile_control_handler(
     let (reply, mut result) = tokio::sync::mpsc::channel(1);
     state.proxy.send(UserEvent::MobileControl(command, reply));
     match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
+        Ok(Some(MobileControlReply::Status(status))) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(status),
+        )
+            .into_response(),
         Ok(Some(MobileControlReply::Devices(devices))) => (
             [(axum::http::header::CACHE_CONTROL, "no-store")],
             Json(devices),
@@ -930,6 +937,16 @@ impl MobileControl {
                 if host.restore_disabled(config).is_err() {
                     return;
                 }
+            }
+            Self::Status {} => {
+                if let Ok(authority) = host.authorization().read() {
+                    let _ = reply.try_send(MobileControlReply::Status(
+                        gwt::mobile_host::MobileStatus {
+                            enabled: authority.is_enabled(),
+                        },
+                    ));
+                }
+                return;
             }
             Self::ListDevices {} => {
                 if let Ok(devices) = host.device_summaries() {
@@ -5762,6 +5779,7 @@ mod tests {
             },
             "project": "0123456789abcdef",
         });
+        let status = serde_json::json!({"operation":"status"});
         let mut unexpected = restore.clone();
         unexpected["path"] = serde_json::json!("elsewhere");
         for (request, status) in [
@@ -5774,6 +5792,18 @@ mod tests {
                 StatusCode::FORBIDDEN,
             ),
             (request().json(&unexpected), StatusCode::BAD_REQUEST),
+            (
+                client.post(&endpoint).json(&status),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&status),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"status","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
             (client.post(&endpoint).json(&list), StatusCode::UNAUTHORIZED),
             (
                 request().header(ORIGIN, "null").json(&list),
@@ -5845,6 +5875,23 @@ mod tests {
             (command, reply, response)
         };
         let mut host = gwt::mobile_host::MobileHost::default();
+        for enabled in [false, true] {
+            if enabled {
+                host.authorization().write().unwrap().enable();
+            }
+            let (command, reply, response) = dispatch(&status);
+            command.apply(&mut host, reply);
+            let response = response.join().unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                response.json::<serde_json::Value>().unwrap(),
+                serde_json::json!({"enabled":enabled})
+            );
+            received.recv().unwrap();
+            assert_eq!(host.authorization().read().unwrap().is_enabled(), enabled);
+        }
+        host.disable();
         #[cfg(unix)]
         {
             use gwt::{
@@ -5905,6 +5952,45 @@ mod tests {
                 assert!(!host.authorization().read().unwrap().is_enabled());
             }
             assert!(host.device_summaries().unwrap().is_empty());
+            host.disable();
+
+            let mut approved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            approved.enable();
+            let key = ring::agreement::EphemeralPrivateKey::generate(
+                &ring::agreement::ECDH_P256,
+                &ring::rand::SystemRandom::new(),
+            )
+            .unwrap()
+            .compute_public_key()
+            .unwrap();
+            let pairing = approved
+                .request_pairing("Phone", key.as_ref(), project, 100)
+                .unwrap();
+            let phone = approved.approve(&pairing.id, 100).unwrap();
+            approved.save(&devices).unwrap();
+            let (command, reply, response) = dispatch(&restore);
+            command.apply(&mut host, reply);
+            assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
+            received.recv().unwrap();
+
+            let revoke_phone = serde_json::json!({"operation":"revoke","device_id":phone.id()});
+            let lock = dir.join("registry.lock");
+            // An in-memory revocation alone must never produce a successful HTTP reply.
+            for (mode, expected, persisted) in [
+                (0o644, StatusCode::SERVICE_UNAVAILABLE, false),
+                (0o600, StatusCode::NO_CONTENT, true),
+            ] {
+                fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+                let (command, reply, response) = dispatch(&revoke_phone);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), expected);
+                received.recv().unwrap();
+                let live = host.authorization().read().unwrap();
+                assert!(live.devices()[0].is_revoked());
+                assert!(!live.is_enabled());
+                let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+                assert_eq!(saved.devices()[0].is_revoked(), persisted);
+            }
             host.disable();
         }
         let (command, reply, response) = dispatch(&list);

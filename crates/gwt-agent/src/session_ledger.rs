@@ -29,7 +29,14 @@ pub struct SessionLedgerCache {
     pub parse_count: u64,
 }
 
-static CACHES: OnceLock<Mutex<HashMap<PathBuf, SessionLedgerCache>>> = OnceLock::new();
+type SharedLedger = Arc<Mutex<SessionLedgerCache>>;
+
+static CACHES: OnceLock<Mutex<HashMap<PathBuf, SharedLedger>>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    static DIRECTORY_CACHE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(all(test, windows))]
 thread_local! {
@@ -240,38 +247,57 @@ pub fn load_session_candidate(sessions_dir: &Path, session_id: &str) -> Option<c
     crate::validate_session_id_path_component(session_id).ok()?;
     let path = sessions_dir.join(format!("{session_id}.toml"));
     let (mtime, size) = candidate_metadata(None, &path)?;
-    if with_shared_cache(sessions_dir, |cache| {
-        cache.is_cached_failure(&path, mtime, size)
-    })
-    .0
-    {
+    let (ledger, _, _) = directory_cache(sessions_dir);
+    if with_ledger(&ledger, |cache| cache.is_cached_failure(&path, mtime, size)).0 {
         return None;
     }
     // Preserve startup's bounded parallel parsing: the fresh read is outside
     // the shared guard; only the negative check and result commit are locked.
     let parsed = SessionLedgerCache::parse_entry(&path, true);
-    with_shared_cache(sessions_dir, |cache| {
+    with_ledger(&ledger, |cache| {
         cache.commit_entry(&path, mtime, size, parsed, true)
     })
     .0
     .map(Arc::unwrap_or_clone)
 }
 
-// File reads, parsing, and normalization happen outside the shared guard.
-// Guard durations include only cache lookup/commit/pruning.
-fn with_shared_cache<T>(
-    sessions_dir: &Path,
-    load: impl FnOnce(&mut SessionLedgerCache) -> T,
-) -> (T, Duration, Duration, u64) {
+// Resolve once per sweep. Never hold the directory registry while locking
+// a ledger, or either lock while reading files and parsing Sessions.
+fn directory_cache(sessions_dir: &Path) -> (SharedLedger, Duration, Duration) {
     let started = Instant::now();
+    #[cfg(test)]
+    DIRECTORY_CACHE_LOOKUPS.with(|count| count.set(count.get() + 1));
     let mut caches = CACHES
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let locked = Instant::now();
-    let cache = caches.entry(sessions_dir.to_path_buf()).or_default();
+    let ledger = caches
+        .entry(sessions_dir.to_path_buf())
+        .or_default()
+        .clone();
+    (ledger, locked.elapsed(), locked.duration_since(started))
+}
+
+#[cfg(test)]
+fn with_shared_cache<T>(
+    sessions_dir: &Path,
+    load: impl FnOnce(&mut SessionLedgerCache) -> T,
+) -> (T, Duration, Duration, u64) {
+    with_ledger(&directory_cache(sessions_dir).0, load)
+}
+
+fn with_ledger<T>(
+    ledger: &SharedLedger,
+    load: impl FnOnce(&mut SessionLedgerCache) -> T,
+) -> (T, Duration, Duration, u64) {
+    let started = Instant::now();
+    let mut cache = ledger
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let locked = Instant::now();
     let previous_parse_count = cache.parse_count;
-    let result = load(cache);
+    let result = load(&mut cache);
     let parse_attempts = cache.parse_count - previous_parse_count;
     (
         result,
@@ -433,8 +459,7 @@ fn sweep_shared(
 ) -> std::io::Result<Vec<Arc<crate::Session>>> {
     let started = Instant::now();
     let mut seen = HashSet::new();
-    let mut hold = Duration::ZERO;
-    let mut wait = Duration::ZERO;
+    let (ledger, mut hold, mut wait) = directory_cache(sessions_dir);
     let mut parse_attempts = 0;
     let result = std::fs::read_dir(sessions_dir).map(|dir| {
         let mut sessions = Vec::new();
@@ -452,14 +477,14 @@ fn sweep_shared(
             };
             observe(Some((&path, mtime, size)));
             let (cached, held, waited, _) =
-                with_shared_cache(sessions_dir, |cache| cache.cached_entry(&path, mtime, size));
+                with_ledger(&ledger, |cache| cache.cached_entry(&path, mtime, size));
             hold += held;
             wait += waited;
             let session = if let Some(session) = cached {
                 session
             } else {
                 let parsed = SessionLedgerCache::parse_entry(&path, false);
-                let (session, held, waited, attempts) = with_shared_cache(sessions_dir, |cache| {
+                let (session, held, waited, attempts) = with_ledger(&ledger, |cache| {
                     cache.commit_entry(&path, mtime, size, parsed, false)
                 });
                 hold += held;
@@ -474,7 +499,7 @@ fn sweep_shared(
         }
         sessions
     });
-    let (_, held, waited, _) = with_shared_cache(sessions_dir, |cache| {
+    let (_, held, waited, _) = with_ledger(&ledger, |cache| {
         cache.entries.retain(|path, _| seen.contains(path));
     });
     hold += held;
@@ -593,7 +618,13 @@ mod tests {
         let first = load_sessions_shared(tmp.path()).expect("first shared load");
         #[cfg(windows)]
         let before_metadata = CANDIDATE_PATH_METADATA_READS.with(std::cell::Cell::get);
+        let lookups = DIRECTORY_CACHE_LOOKUPS.with(std::cell::Cell::get);
         let second = load_sessions_shared(tmp.path()).expect("unchanged shared load");
+        assert_eq!(
+            DIRECTORY_CACHE_LOOKUPS.with(std::cell::Cell::get) - lookups,
+            1,
+            "resolve the directory cache once per sweep, including pruning"
+        );
         #[cfg(windows)]
         assert_eq!(
             CANDIDATE_PATH_METADATA_READS.with(std::cell::Cell::get) - before_metadata,

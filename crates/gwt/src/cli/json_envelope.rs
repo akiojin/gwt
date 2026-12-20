@@ -1029,6 +1029,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     })?;
             CliCommand::Mobile(super::MobileCommand::RestoreDisabled(binding, project))
         }
+        "mobile.status" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::Mobile(super::MobileCommand::Status)
+        }
         "mobile.list_devices" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::Mobile(super::MobileCommand::ListDevices)
@@ -4198,6 +4202,8 @@ mod tests {
         let _ = err("mobile.disable", json!({"url": "http://127.0.0.1/"}));
         assert!(control("mobile.disable", json!({})).is_err());
         assert!(control("mobile.revoke", json!({"device_id":id})).is_err());
+        let _ = err("mobile.status", json!({"enabled":true}));
+        assert!(control("mobile.status", json!({})).is_err());
         let _ = err("mobile.list_devices", json!({"url":"http://127.0.0.1/"}));
         assert!(control("mobile.list_devices", json!({})).is_err());
         let mut owner = lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
@@ -4229,6 +4235,12 @@ mod tests {
                     unexpected.as_str(),
                 ),
                 (200, json!({"operation":"list_devices"}), payload.as_str()),
+                (
+                    200,
+                    json!({"operation":"status"}),
+                    r#"{"enabled":true,"extra":1}"#,
+                ),
+                (200, json!({"operation":"status"}), r#"{"enabled":false}"#),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -4269,6 +4281,12 @@ mod tests {
         let (code, output) = list().unwrap();
         assert_eq!(code, 0);
         assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), devices);
+        assert!(control("mobile.status", json!({})).is_err());
+        let (_, output) = control("mobile.status", json!({})).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({"enabled":false})
+        );
         server.join().unwrap();
     }
 

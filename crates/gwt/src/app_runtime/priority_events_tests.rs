@@ -752,3 +752,74 @@ fn owner_output_queue_preserves_contiguous_bytes_up_to_one_pty_batch() {
         assert!(queue.pop_front().is_none());
     }
 }
+
+// Issue #5016 T-RNDR: five agents stream at once, so a pane's pending output is
+// rarely the queue tail. Discarding it across another pane's output forged a
+// gap that the GUI repaired with a full-scrollback snapshot per pane, about
+// every two seconds. Other panes' outputs do not order this pane's bytes, so
+// the slot merges losslessly and moves to the tail behind them.
+#[test]
+fn owner_output_merges_across_other_pane_output_without_forging_a_gap() {
+    use gwt::project_runtime::events::OwnerEvent;
+    let context = ProjectContext {
+        tab_id: "a".into(),
+        project_key: gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap(),
+        generation: 1,
+        project_root: "/project-a".into(),
+    };
+    let identity = gwt::daemon_subscriber::ProjectOwnerIdentity {
+        pid: 42,
+        host_started_at: 100,
+        host_instance_id: "owner".into(),
+    };
+    let output = |id: &str, seq, previous_seq, data: &[u8]| UserEvent::ProjectOwnerEvent {
+        context: context.clone(),
+        connection_id: 1,
+        identity: identity.clone(),
+        event: OwnerEvent::Output {
+            id: id.into(),
+            incarnation: 7,
+            data: data.to_vec(),
+            seq,
+            previous_seq: Some(previous_seq),
+            screen: format!("screen {seq}"),
+            screen_ansi: format!("ansi {seq}").into_bytes(),
+            screen_seq: seq,
+        },
+    };
+    let mut queue = AppEventQueue::default();
+    queue.push_back(output("pane-a", 1, 0, b"a1")).unwrap();
+    queue.push_back(output("pane-b", 2, 0, b"b2")).unwrap();
+    queue.push_back(output("pane-a", 3, 1, b"a3")).unwrap();
+
+    assert!(
+        matches!(
+            queue.pop_front(),
+            Some(UserEvent::ProjectOwnerEvent { event: OwnerEvent::Output { ref id, .. }, .. })
+                if id == "pane-b"
+        ),
+        "B is not held behind A's backlog"
+    );
+    let Some(UserEvent::ProjectOwnerEvent {
+        event:
+            OwnerEvent::Output {
+                id,
+                data,
+                seq,
+                previous_seq,
+                ..
+            },
+        ..
+    }) = queue.pop_front()
+    else {
+        panic!("expected pane A's merged output");
+    };
+    assert_eq!(id, "pane-a");
+    assert_eq!(data, b"a1a3", "no pane A byte is discarded");
+    assert_eq!(
+        (seq, previous_seq),
+        (3, Some(0)),
+        "the merged output keeps A's first predecessor, so no repair runs"
+    );
+    assert!(queue.pop_front().is_none());
+}

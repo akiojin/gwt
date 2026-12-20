@@ -951,23 +951,51 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
 // Harness v5 (#5016 PM ruling A'): both trees render all five agent terminals. The before
 // tree shows canvas windows (undocked here); the after tree's Works surface (#4777) already
 // hosts one xterm per running agent, so it needs no layout change.
+// Harness v6 (#5016 T-RNDR): never resize the PTY behind a mounted xterm. The xterm owns its
+// grid; a forced PTY grid it does not follow makes snapshots carry the PTY's scroll region
+// (DECSTBM), which pins stale rows under a taller xterm. Each tree's real grid is recorded.
+// Harness v7 (#5016 T-RNDR-6): a Works tree waits for its Works terminal; the hidden canvas
+// window it also keeps sent the harness down the before tree's undock path.
 async function showMeasuredTerminal(page: Page, id: string) {
   const works = page.locator(`.works-terminal[data-window-id="${id}"] .xterm-rows`);
-  // The Works surface mounts each terminal once its agent runs.
-  await expect.poll(() => works.count().then(async count => count > 0
-    || await page.locator(`.workspace-window[data-id="${id}"]`).count() > 0
-    || await page.locator('.works-surface').count() === 0), { timeout: 30_000 }).toBe(true);
+  // The Works surface mounts each terminal once its work is ready. Trees with that surface
+  // also keep a hidden canvas window, so only a tree without Works may take the canvas path.
+  await expect.poll(async () => await works.count() > 0
+    || (await page.locator('.works-surface').count() === 0
+      && await page.locator(`.workspace-window[data-id="${id}"]`).count() > 0), { timeout: 90_000 }).toBe(true);
   if (await works.count()) {
     // Works keeps every running terminal mounted and updating in a visibility:hidden
     // cache; only an opened one paints. The probe measures DOM commit and the next
     // animation frame, never paint, so an attached renderer is the measured unit.
-    await sendLiveGwtEvent(page, { kind: 'update_terminal_grid', id, cols: 50, rows: 16 });
     await expect(works).toBeAttached();
     return;
   }
   await sendLiveGwtEvent(page, { kind: 'undock_agent_window', id });
-  await sendLiveGwtEvent(page, { kind: 'update_terminal_grid', id, cols: 50, rows: 16 });
   await expect(page.locator(`.workspace-window[data-id="${id}"] .xterm-rows`)).toBeVisible();
+}
+
+// Harness v8 (#5016 T-RNDR-7, PM ruling 2026-12-20 09:09Z): both trees present the same
+// visibility — one measured terminal on screen, the other four alive but hidden with
+// `visibility: hidden`, the mechanism the Works runtime cache uses. Hidden content makes no
+// paint damage, so Chrome thins frames; an asymmetric layout (five visible canvas windows
+// against five hidden Works terminals) measured that difference instead of rendering cost.
+async function presentOneVisibleTerminal(page: Page, ids: string[]) {
+  const open = page.locator(`.work-row[data-window-id="${ids[0]}"] .work-open`);
+  if (await page.locator('.works-surface').count() > 0) {
+    await open.click();
+    await expect(page.locator(`.works-terminal[data-window-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+  } else {
+    await page.evaluate(hidden => { for (const id of hidden) {
+      const element = document.querySelector(`.workspace-window[data-id="${id}"]`) as HTMLElement | null;
+      if (!element) throw new Error(`Measured window ${id} is missing`);
+      element.style.setProperty('visibility', 'hidden', 'important');
+    } }, ids.slice(1));
+    await expect(page.locator(`.workspace-window[data-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+  }
+  return page.evaluate(windowIds => windowIds.map(id => {
+    const rows = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
+    return { id, visible: !!rows && getComputedStyle(rows).visibility === 'visible' && rows.getClientRects().length > 0 };
+  }), ids);
 }
 
 test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
@@ -1006,6 +1034,8 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   });
   const rows: any[] = [];
   const ids: string[] = [];
+  let terminalGrids: { id: string; cols: number | null; rows: number | null }[] = [];
+  let terminalVisibility: { id: string; visible: boolean }[] = [];
   let probe: any;
   let complete = false;
   let elapsed = 0;
@@ -1035,6 +1065,11 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
       }, { timeout: 90_000 }).toBe(true);
     }
     for (const id of ids) await showMeasuredTerminal(page, id);
+    terminalVisibility = await presentOneVisibleTerminal(page, ids);
+    terminalGrids = await page.evaluate(windowIds => windowIds.map(id => {
+      const metrics = (window as any).__gwtTerminalTestApi?.metrics?.(id);
+      return { id, cols: metrics?.cols ?? null, rows: metrics?.rows ?? null };
+    }), ids);
     const fixedRendererPids = rendererPids((await browserCdp.send('SystemInfo.getProcessInfo')).processInfo);
     clockBrackets.push(await browserClock(page));
     await page.evaluate(windowIds => (window as any).__gwtPullRenderProbe.start(windowIds), ids);
@@ -1156,7 +1191,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         cpu: { start: firstCpu.at, end: lastCpu.at, counter_start: firstCpu.counter, counter_end: lastCpu.counter,
           initial_probe_duration_ms: firstCpuProbeDuration, start_lateness_ms: firstCpu.at - barrierAt } },
       host_cpu_semantics: 'Whole-host busy/total CPU ratio and loadavg are numeric covariates only. Missing and overrun slots remain explicit; common observed coverage is required; host conditions never exclude data or change strict metric acceptance.',
-      window_metadata: probe?.window_metadata ?? [],
+      window_metadata: probe?.window_metadata ?? [], terminal_grids: terminalGrids, terminal_visibility: terminalVisibility,
       metrics: { ...Object.fromEntries(['renderer_rss_bytes', 'renderer_heap_bytes']
         .map(name => [name, numericStats(measuredRows.map(row => (row as any)[name]))])),
         backend_cpu_percent: rateStatistics(measuredRows.map(row => row.backend_cpu_percent), firstCpu, lastCpu, 100),

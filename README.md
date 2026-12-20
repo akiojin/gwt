@@ -449,6 +449,12 @@ Windows private storage is unsupported.
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
 ```
 
+To check whether mobile access is enabled, run this on the same PC. The running GUI returns only the `enabled` flag. It does not confirm connectivity or permission for a particular device.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
+```
+
 To find the device ID on the same PC, list the devices restored by the
 running GUI. Each entry includes the ID, name, project, expiry and revocation
 status. If the store has not been restored, the command returns an error.
@@ -1712,6 +1718,14 @@ Monitor queue do not complete the original request. This guidance covers saved
 tracking and selected native intake. It does not automatically capture every
 request, launch Issues or change delivery gates.
 
+After a temporary recovery, return to the unfinished task. Check the original
+goal against the latest progress on linked Issues. If the next step or status
+has changed, use the `progress` action of `pm.request_tasks.apply` with the
+original `task_id`, current `status` and a concrete `next_action`. For example,
+if service is back but the underlying fix awaits a test, set `status` to
+`waiting`, name the pending test in `wait_reason` and describe what to check
+when it finishes. A progress update leaves any required reassessment pending.
+
 To find a past request, the registered PM can run `search` with
 `scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
 `memory`, wait for the refresh and search again. Search results cover only
@@ -1820,6 +1834,14 @@ digest causes no capture and remains degraded. Capture does not reset an
 unreadable Task store, create a Task or grant instruction or execution authority.
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
+
+For example, “Always reply in Japanese and translate this guide” contains
+two requests. The PM uses `decompose` to track the translation as a
+Task, even if the source is marked `standing`. The language
+preference applies to future replies and follows the standing instruction
+rules. The PM records this distinction in the `reason` for `pm.request_tasks.apply`.
+Use `classify_non_task` only if the source contains no task. Completing the
+translation leaves the language preference in effect.
 
 Incoming prompts in the registered PM are preserved before the latest Q&A receipt
 is replaced, including repeated text and questions. These are unverified input

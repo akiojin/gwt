@@ -3922,7 +3922,7 @@ fn check_pm_restart(
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
 
-    let pending_request = matches!(failure_mode, Some(RestartFailure::Cleaned)).then(|| {
+    let pending_request = failure_mode.as_ref().map(|_| {
         let snapshot = pm_request_task_fixture(&repo, true)
             .read()
             .unwrap()
@@ -4134,24 +4134,22 @@ fn check_pm_restart(
                     ..
                 }
             )));
-            return;
-        }
-        if matches!(mode, RestartFailure::Registered) {
+        } else if matches!(mode, RestartFailure::Registered) {
             assert!(events.iter().any(|event| matches!(&event.event,
                 BackendEvent::IssueMonitorToast { message, .. }
                     if message.contains("Original account unavailable") && message.contains("Resuming the registered conversation")
             )));
-            return;
+        } else {
+            assert!(events.iter().any(|event| matches!(&event.event,
+                BackendEvent::IssueMonitorToast { message, .. }
+                    if message.contains("Original account unavailable") && message.contains("new conversation")
+            )));
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            let pending = &runtime.pending_launch_completions;
+            assert_eq!(pending.len(), 1);
+            assert!(!pending.values().next().unwrap().pm_restart_resume);
         }
-        assert!(events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { message, .. }
-                if message.contains("Original account unavailable") && message.contains("new conversation")
-        )));
-        drain_pm_worktree_preparation(&mut runtime, &recorded_events);
-        let pending = &runtime.pending_launch_completions;
-        assert_eq!(pending.len(), 1);
-        assert!(!pending.values().next().unwrap().pm_restart_resume);
-        let before = pending_request.expect("cleaned restart fixture");
+        let before = pending_request.expect("pending request before failed restart");
         let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)
             .read()
             .unwrap();

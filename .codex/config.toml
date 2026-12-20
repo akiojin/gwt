@@ -1,0 +1,8 @@
+# Project-only supplement. Leave the runtime-managed hooks.json untouched.
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = 'node "$(git rev-parse --show-toplevel)/scripts/codex-deny.mjs"'
+timeout = 5

@@ -9,6 +9,7 @@ pub enum MobileCommand {
         gwt_core::repo_hash::ProjectKey,
     ),
     ListDevices,
+    Status,
     Revoke(uuid::Uuid),
 }
 
@@ -18,8 +19,16 @@ pub(super) fn run(command: MobileCommand, out: &mut String) -> Result<i32, SpecO
             restore_disabled(binding, project).map_err(SpecOpsError::Operation)?;
             out.push_str("Mobile devices restored with access disabled.\n");
         }
+        MobileCommand::Status => {
+            let status: crate::mobile_host::MobileStatus =
+                read_control("status", "mobile status", 256).map_err(SpecOpsError::Operation)?;
+            out.push_str(&serde_json::to_string(&status).map_err(serde_as_api_error)?);
+            out.push('\n');
+        }
         MobileCommand::ListDevices => {
-            let devices = list_devices().map_err(SpecOpsError::Operation)?;
+            let devices: Vec<crate::mobile_host::DeviceSummary> =
+                read_control("list_devices", "mobile device list", 128 * 1024)
+                    .map_err(SpecOpsError::Operation)?;
             out.push_str(&serde_json::to_string(&devices).map_err(serde_as_api_error)?);
             out.push('\n');
         }
@@ -59,26 +68,29 @@ fn revoke(device_id: uuid::Uuid) -> Result<(), String> {
     )
 }
 
-fn list_devices() -> Result<Vec<crate::mobile_host::DeviceSummary>, String> {
+fn read_control<T: serde::de::DeserializeOwned>(
+    operation: &str,
+    label: &str,
+    limit: u64,
+) -> Result<T, String> {
     use std::io::Read;
-    let response = request(serde_json::json!({"operation":"list_devices"}))?;
+    let response = request(serde_json::json!({"operation":operation}))?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(format!(
-            "could not list mobile devices (HTTP {})",
+            "could not get {label} (HTTP {})",
             response.status().as_u16()
         ));
     }
     // Bound reads even for chunked responses. Never echo raw control data on errors.
-    const MAX_BYTES: u64 = 128 * 1024;
     let mut bytes = Vec::new();
     response
-        .take(MAX_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "could not read mobile device list")?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("mobile device list too large".into());
+        .map_err(|_| format!("could not read {label}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("{label} too large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| "invalid mobile device list".into())
+    serde_json::from_slice(&bytes).map_err(|_| format!("invalid {label}"))
 }
 
 fn request(body: serde_json::Value) -> Result<reqwest::blocking::Response, String> {
