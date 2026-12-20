@@ -32,7 +32,9 @@ fn serialize_release_notes_entries<S: serde::Serializer>(
     entries: &[gwt_core::release_notes::ReleaseEntry],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use crate::board_remote::markdown::{render_markdown_html, MarkdownHtmlProfile};
+    // SPEC #5016 AC-019 (T-HTML-3): send a typed node tree; the client maps
+    // it to elements, so no HTML is assembled for the view.
+    use crate::board_remote::markdown_tree::markdown_to_tree;
     let mut rendered = serde_json::to_value(entries).map_err(serde::ser::Error::custom)?;
     for (entry, value) in entries
         .iter()
@@ -48,10 +50,8 @@ fn serialize_release_notes_entries<S: serde::Serializer>(
                 .iter()
                 .map(|item| format!("- {item}\n"))
                 .collect::<String>();
-            value["body_html"] = serde_json::Value::String(render_markdown_html(
-                &markdown,
-                MarkdownHtmlProfile::ReleaseNotes,
-            ));
+            value["body_tree"] = serde_json::to_value(markdown_to_tree(&markdown))
+                .map_err(serde::ser::Error::custom)?;
         }
     }
     rendered.serialize(serializer)
@@ -5109,7 +5109,7 @@ mod tests {
     }
 
     #[test]
-    fn release_notes_wire_uses_shared_markdown_preserving_literal_html() {
+    fn release_notes_wire_sends_a_typed_markdown_tree_preserving_literal_html() {
         let event = BackendEvent::ReleaseNotesPayload {
             id: "notes".into(),
             focus_version: None,
@@ -5126,13 +5126,16 @@ mod tests {
         let value = serde_json::to_value(event).unwrap();
         let section = &value["entries"][0]["sections"][0];
         assert_eq!(section["heading"], "Fixed");
-        let html = section["body_html"]
-            .as_str()
-            .expect("derived Markdown HTML");
-        assert!(html.contains("<strong>Ready</strong>"));
-        assert!(html.contains("<code>code</code>"));
-        assert!(html.contains("&lt;script&gt;literal&lt;/script&gt;"));
-        assert!(!html.contains("<script>"));
+        // SPEC #5016 AC-019 (T-HTML-3): a typed node tree, never HTML.
+        assert!(section.get("body_html").is_none(), "{section}");
+        let item = &section["body_tree"][0]["items"][0]["children"][0]["children"];
+        assert_eq!(section["body_tree"][0]["type"], "list");
+        assert_eq!(item[0]["type"], "strong");
+        assert_eq!(item[0]["children"][0]["text"], "Ready");
+        assert_eq!(item[2]["type"], "code");
+        assert_eq!(item[2]["text"], "code");
+        assert_eq!(item[3]["text"], " <script>literal</script>");
+        assert!(!value.to_string().contains("_html"), "{value}");
     }
 
     #[test]

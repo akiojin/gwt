@@ -2,16 +2,21 @@
 //
 // Renders the bundled CHANGELOG payload returned by the backend as a
 // floating window: left sidebar lists every released version, right pane
-// renders the selected version's notes through the shared content renderer.
-// Section body_html is Markdown rendered and sanitized by the backend; old
-// payloads without it retain a plain text list.
+// renders the selected version's notes. Each section carries `body_tree`, the
+// host's typed Markdown node tree, which React maps to elements (SPEC #5016
+// AC-019); payloads without it retain a plain text list.
 //
 // Wired into app.js: `#app-version` click and the `#update-modal` "View
 // release notes" link both send `open_release_notes` over WebSocket. The
 // backend replies with `release_notes_payload` (or `release_notes_error`)
 // and `app.js` forwards it here.
 
-import { focusWithoutScroll, mountIsland, createIslandContainer, removeIslandContainer } from "./react/islands.js";
+import {
+  focusWithoutScroll,
+  mountIsland,
+  createIslandContainer,
+  removeIslandContainer,
+} from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 let releaseNotesRequestSequence = 0;
@@ -19,7 +24,8 @@ let releaseNotesRequestSequence = 0;
 export function createReleaseNotesWindow({
   document,
   send = () => {},
-  generateId = () => `release-notes-${Date.now()}-${++releaseNotesRequestSequence}`,
+  generateId = () =>
+    `release-notes-${Date.now()}-${++releaseNotesRequestSequence}`,
   // SPEC #2780 v2 Amendment (FR-014, Codex review on PR #2917): the update
   // CTA modal must be in `downloading` state before `apply_update_to_version`
   // fires, otherwise UpdateProgress / UpdateReady events arriving from the
@@ -33,13 +39,16 @@ export function createReleaseNotesWindow({
     throw new Error("createReleaseNotesWindow requires a document");
   }
 
-  const model = createUiStateStore({
-    entries: [],
-    selectedVersion: null,
-    currentVersion: null,
-    error: null,
-    visible: false,
-  }, { scheduleFrame });
+  const model = createUiStateStore(
+    {
+      entries: [],
+      selectedVersion: null,
+      currentVersion: null,
+      error: null,
+      visible: false,
+    },
+    { scheduleFrame },
+  );
   const state = {
     root: null,
     island: null,
@@ -76,28 +85,36 @@ export function createReleaseNotesWindow({
     return {
       snapshot,
       title: state.mode === "about" ? "About GWT" : "Release notes",
-      select, close, apply,
+      select,
+      close,
+      apply,
     };
   }
 
   // Keep the shell synchronous, but coalesce incoming payloads until the frame.
-  model.subscribe(snapshot => snapshot.visible, visible => {
-    if (!visible || state.root) return;
-    state.container = createIslandContainer(document.body);
-    state.island = mountIsland("release-notes", state.container, props(null));
-    state.root = state.container.firstElementChild;
-    state.keydownHandler = event => {
-      if (event.key === "Escape") {
-        event.preventDefault?.();
-        close();
-      }
-    };
-    document.addEventListener("keydown", state.keydownHandler);
-    focusWithoutScroll(state.root);
-  });
-  model.subscribeFrame(snapshot => snapshot, snapshot => {
-    if (snapshot.visible) state.island.update(props(snapshot));
-  });
+  model.subscribe(
+    (snapshot) => snapshot.visible,
+    (visible) => {
+      if (!visible || state.root) return;
+      state.container = createIslandContainer(document.body);
+      state.island = mountIsland("release-notes", state.container, props(null));
+      state.root = state.container.firstElementChild;
+      state.keydownHandler = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault?.();
+          close();
+        }
+      };
+      document.addEventListener("keydown", state.keydownHandler);
+      focusWithoutScroll(state.root);
+    },
+  );
+  model.subscribeFrame(
+    (snapshot) => snapshot,
+    (snapshot) => {
+      if (snapshot.visible) state.island.update(props(snapshot));
+    },
+  );
 
   function select(version) {
     if (!version) {
@@ -110,7 +127,7 @@ export function createReleaseNotesWindow({
       : snapshot.entries[0]
         ? snapshot.entries[0].version
         : null;
-    model.update(current => ({ ...current, selectedVersion }));
+    model.update((current) => ({ ...current, selectedVersion }));
   }
 
   function open(focusVersion = null) {
@@ -129,18 +146,20 @@ export function createReleaseNotesWindow({
     const id = generateId();
     state.lastRequestId = id;
     state.requestPending = true;
-    state.requestQueued = send({
-      kind: "open_release_notes",
-      id,
-      focus_version: focusVersion || null,
-    }) === "queued";
+    state.requestQueued =
+      send({
+        kind: "open_release_notes",
+        id,
+        focus_version: focusVersion || null,
+      }) === "queued";
   }
 
   function reconnect(replayedRequestId = null) {
     if (!state.requestPending) return;
     if (state.requestQueued) {
       // Only the actual replay can promote a queued read to a sent owner.
-      if (replayedRequestId === state.lastRequestId) state.requestQueued = false;
+      if (replayedRequestId === state.lastRequestId)
+        state.requestQueued = false;
       return;
     }
     requestReleaseNotes(state.pendingFocusVersion, true);
@@ -150,8 +169,12 @@ export function createReleaseNotesWindow({
     if (!payload || !Array.isArray(payload.entries)) {
       return;
     }
-    if (payload.id && state.lastRequestId
-      && (!state.requestPending || payload.id !== state.lastRequestId)) return;
+    if (
+      payload.id &&
+      state.lastRequestId &&
+      (!state.requestPending || payload.id !== state.lastRequestId)
+    )
+      return;
     state.requestPending = false;
     state.requestQueued = false;
     // SPEC #2780 v2 Amendment (FR-013): payload now carries the running
@@ -166,11 +189,18 @@ export function createReleaseNotesWindow({
       (payload.entries[0] && payload.entries[0].version) ||
       null;
     model.update(() => ({
-      entries: payload.entries.map(entry => ({ ...entry,
-        sections: (entry.sections || []).map(section => ({ ...section,
-          content: typeof section.body_html === "string" && section.body_html.trim()
-            ? { type: "markdown", body: section.body || "", body_html: section.body_html }
-            : null })) })),
+      entries: payload.entries.map((entry) => ({
+        ...entry,
+        sections: (entry.sections || []).map((section) => ({
+          ...section,
+          // SPEC #5016 AC-019: the host sends a typed Markdown tree; HTML
+          // from an older host is never rendered.
+          content:
+            Array.isArray(section.body_tree) && section.body_tree.length
+              ? { type: "markdown_tree", nodes: section.body_tree }
+              : null,
+        })),
+      })),
       currentVersion,
       selectedVersion: requested,
       error: null,
@@ -180,11 +210,15 @@ export function createReleaseNotesWindow({
   }
 
   function handleError(message, id = null) {
-    if (id && state.lastRequestId
-      && (!state.requestPending || id !== state.lastRequestId)) return;
+    if (
+      id &&
+      state.lastRequestId &&
+      (!state.requestPending || id !== state.lastRequestId)
+    )
+      return;
     state.requestPending = false;
     state.requestQueued = false;
-    model.update(current => ({
+    model.update((current) => ({
       ...current,
       entries: [],
       selectedVersion: null,
@@ -196,7 +230,7 @@ export function createReleaseNotesWindow({
   function close() {
     state.requestPending = false;
     state.requestQueued = false;
-    model.update(current => ({ ...current, visible: false }));
+    model.update((current) => ({ ...current, visible: false }));
     state.island?.unmount();
     if (state.container) removeIslandContainer(state.container);
     if (state.keydownHandler) {
