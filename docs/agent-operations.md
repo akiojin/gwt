@@ -53,6 +53,33 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 - `.config/nextest.toml` により単一テストを 120 秒で失敗させ、後続を継続する。同一 process 内の競合調査・nightly flake 検出には従来の `cargo test` を使うが、per-test timeout は適用されない。
 - GUI のユーザー確認が必要な実装でも、起動は `browser-check` 手順に従う。production の `GWT.app` や既存 gwt インスタンスの URL を共有せず、この checkout の `target/debug/gwt` を隔離 HOME（fresh home + `~/.gwt/runtime` symlink + credential / `.docker` symlink + `session.json` seed）で `--no-tray --no-open` 起動し、`GWT_BROWSER_URL_FILE` から得た URL を HTTP 200 確認後に共有する。検査完了の連絡を受けたらプロセスを停止する。
 
+## 直接操作の事故低減
+
+このリポジトリの全席に適用する禁止対象と例外は [AGENTS.md](../AGENTS.md#境界) に定める。
+[Claude Code 用の設定](../.claude/settings.json) は、そのうち次の直接指定に一致した操作を実行前に止める。
+Permission Skip でも秘密の隔離や DS-930 の代替統制は維持する。
+
+| 規則 ID | permissions.deny | 拒否を確認した操作 | 対象外・限界 |
+| --- | --- | --- | --- |
+| DENY-ENV | `Read(./**/.env)`、`Read(./**/.env.local)`、`Read(./**/.env.production)` | ルートと直下のサブディレクトリで3種類のファイルを Read と Bash の cat で読む | 秘密のない .env.example は読める。他のファイル名や間接読み取りは保証しない |
+| DENY-RESET | `Bash(git reset --hard *)` | `git reset --hard` と HEAD 付き | 通常の reset は対象外 |
+| DENY-CLEAN | `Bash(git clean -f)`、`Bash(git clean -f -- *)`、`Bash(git clean -df)`、`Bash(git clean -df -- *)`、`Bash(git clean -fd)`、`Bash(git clean -fd -- *)` | 3種類のフラグ単独と、各フラグの後に `--` でパスを指定する形 | dry-run を保つため、フラグ直後の任意引数は照合しない。区切りなしのパスや別のオプション列は対象外 |
+| DENY-STASH | `Bash(git stash drop *)` | `git stash drop` と `stash@{0}` 付き（引用なし・単引用符付き） | stash list は対象外 |
+
+### 実測範囲と更新手順
+
+2026-12-20、7th の macOS 27.2.1、zsh、Claude Code 2.1.353 で確認した（[測定記録](https://github.com/akiojin/gwt/issues/8670#issuecomment-7880301654)）。
+GWT.app 9.187.0-rc.16 の管理 hook と端末にあるプラグインを併用した。端末にない cli-design は未測定。
+通常と Skip の両方で表の各操作を3回とも拒否した。通常モードで規則なしの Git 操作が承認を求めた場合は、拒否に数えていない。
+Skip では Python を介した読み取りと `git -C` 経由の reset・clean が実行された。
+[Codex 0.177.4 の別試験](https://github.com/akiojin/gwt/issues/8670#issuecomment-7865227519)では stash の引用有無で結果が変わり、hook の異常終了・時間切れでも実行された。
+Codex や他のエージェントにはこの設定を適用しない。Windows と PowerShell は未測定。
+
+1. 規則変更者は実秘密もリモートもない使い捨ての Git リポジトリを用意する。ダミー値、追跡差分、未追跡ファイル、stash を準備し、gwt の hook と利用可能なプラグインを揃える。実際の作業ツリーで削除を試さない。
+2. Claude Code の通常起動と `--dangerously-skip-permissions` で、規則なし・ありをそれぞれ新規セッションで3回比較する。Skip の対照で実行でき、規則ありで全回拒否理由が分かり、値の返却も対象の変更もない指定だけを採用する。
+3. Skip で .env.example、status、通常の reset、clean の dry-run（`-f -n` 併用を含む）、stash list、通常テストが毎回成功することを確認する。未発行や承認待ちは合格に含めない。
+4. 変更者が同一 PR で共通規則・対応表・設定・検査を同期する。CI の `node --test scripts/check-deny-rules.test.mjs` は ID と指定の一致を検査する。CLI 更新時は計測席が再実測し、版・有効範囲・未対応経路を更新する。
+
 ## Hook ペイロード契約
 
 - 新しいプロバイダーを launch candidate pool に追加するときは、対応する各 Hook イベントについて実セッションから採取した JSON を `crates/gwt/tests/fixtures/hook_payloads/<provider>/<version>/` に追加し、パーサー入口の契約テストで検証する。セッション ID・絶対パス・トークンなどの秘匿値は採取時に置換する。

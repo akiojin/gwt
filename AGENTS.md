@@ -44,6 +44,10 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 禁止:
 
+- DENY-ENV 秘密を含む `.env` 系の読み取り（秘密のない `.env.example` は可）。
+- DENY-RESET `git reset --hard`（通常の reset は可）。
+- DENY-CLEAN 削除を伴う `git clean`（dry-run は可）。
+- DENY-STASH `git stash drop`（stash list は可）。[直接指定の抑止範囲](docs/agent-operations.md#直接操作の事故低減)を参照。
 - 新規ブランチの作成・削除・切り替えを、ユーザーの明示的な指示なく行わない。`git checkout -b`、`git switch -c`、`git branch -D`、`git worktree add/remove` は禁止。Worktree は起動ブランチで作業を完結する設計であり、必要な Git 環境作成は Start Work / Launch materialization が行う。
 - `git rebase -i` は LLM での失敗率が高いため禁止する。
 - エージェント（PM を含む）が独断で `!` や `BREAKING CHANGE:` を書いてメジャーバージョンを狙わない。
