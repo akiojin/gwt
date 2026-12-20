@@ -5953,6 +5953,45 @@ mod tests {
             }
             assert!(host.device_summaries().unwrap().is_empty());
             host.disable();
+
+            let mut approved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            approved.enable();
+            let key = ring::agreement::EphemeralPrivateKey::generate(
+                &ring::agreement::ECDH_P256,
+                &ring::rand::SystemRandom::new(),
+            )
+            .unwrap()
+            .compute_public_key()
+            .unwrap();
+            let pairing = approved
+                .request_pairing("Phone", key.as_ref(), project, 100)
+                .unwrap();
+            let phone = approved.approve(&pairing.id, 100).unwrap();
+            approved.save(&devices).unwrap();
+            let (command, reply, response) = dispatch(&restore);
+            command.apply(&mut host, reply);
+            assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
+            received.recv().unwrap();
+
+            let revoke_phone = serde_json::json!({"operation":"revoke","device_id":phone.id()});
+            let lock = dir.join("registry.lock");
+            // An in-memory revocation alone must never produce a successful HTTP reply.
+            for (mode, expected, persisted) in [
+                (0o644, StatusCode::SERVICE_UNAVAILABLE, false),
+                (0o600, StatusCode::NO_CONTENT, true),
+            ] {
+                fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+                let (command, reply, response) = dispatch(&revoke_phone);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), expected);
+                received.recv().unwrap();
+                let live = host.authorization().read().unwrap();
+                assert!(live.devices()[0].is_revoked());
+                assert!(!live.is_enabled());
+                let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+                assert_eq!(saved.devices()[0].is_revoked(), persisted);
+            }
+            host.disable();
         }
         let (command, reply, response) = dispatch(&list);
         command.apply(&mut host, reply);
