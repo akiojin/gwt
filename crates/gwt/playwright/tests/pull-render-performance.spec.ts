@@ -954,12 +954,15 @@ async function launchWorkload(page: Page, branch: string, index: number): Promis
 // Harness v6 (#5016 T-RNDR): never resize the PTY behind a mounted xterm. The xterm owns its
 // grid; a forced PTY grid it does not follow makes snapshots carry the PTY's scroll region
 // (DECSTBM), which pins stale rows under a taller xterm. Each tree's real grid is recorded.
+// Harness v7 (#5016 T-RNDR-6): a Works tree waits for its Works terminal; the hidden canvas
+// window it also keeps sent the harness down the before tree's undock path.
 async function showMeasuredTerminal(page: Page, id: string) {
   const works = page.locator(`.works-terminal[data-window-id="${id}"] .xterm-rows`);
-  // The Works surface mounts each terminal once its agent runs.
-  await expect.poll(() => works.count().then(async count => count > 0
-    || await page.locator(`.workspace-window[data-id="${id}"]`).count() > 0
-    || await page.locator('.works-surface').count() === 0), { timeout: 30_000 }).toBe(true);
+  // The Works surface mounts each terminal once its work is ready. Trees with that surface
+  // also keep a hidden canvas window, so only a tree without Works may take the canvas path.
+  await expect.poll(async () => await works.count() > 0
+    || (await page.locator('.works-surface').count() === 0
+      && await page.locator(`.workspace-window[data-id="${id}"]`).count() > 0), { timeout: 90_000 }).toBe(true);
   if (await works.count()) {
     // Works keeps every running terminal mounted and updating in a visibility:hidden
     // cache; only an opened one paints. The probe measures DOM commit and the next
