@@ -31,13 +31,13 @@
 
 ## バンドルを再生成して検査する
 
-リポジトリのルートから実行します。生成した `crates/gwt/web/react/islands.js` は Rust バイナリに埋め込まれるので、ソースと同じコミットに含めます。
+Node.js 22、npm、Bun を用意し、リポジトリのルートから実行します。描画契約のテストは専用のスクリプトが一時ディレクトリに acorn などをインストールします。生成した `crates/gwt/web/react/islands.js` は Rust バイナリに埋め込まれるので、ソースと同じコミットに含めます。
 
 ```sh
 npm ci --prefix crates/gwt/web-react --ignore-scripts
 node crates/gwt/web-react/build.mjs
 node --test crates/gwt/web-react/__tests__/use-store-selector.test.mjs
-node scripts/check-pull-render.mjs
+bash scripts/run-node-tests-with-linkedom.sh crates/gwt/web/__tests__/pull-render-contract.test.mjs
 node scripts/check-frontend-deps.mjs
 bash scripts/check-frontend-build.sh
 ```
