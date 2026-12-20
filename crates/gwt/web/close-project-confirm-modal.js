@@ -1,4 +1,3 @@
-import { createFocusTrap } from './focus-trap.js';
 import { createDetachedIslandContainer, mountIsland } from './react/islands.js';
 import { createUiStateStore } from './ui-state-store.js';
 import { createProjectOperationId } from './project-execution-policy-model.js';
@@ -95,7 +94,7 @@ export function createCloseProjectController({ document: doc, send, onClosed = (
     if (send(intent) !== 'sent') model.update(current => ({ ...current, unknown: true }));
   }
   mountIsland('close-project-modal', modal, { store: model, onCancel: cancel, onConfirm: confirm,
-    onReconcile: reconcile, onRetry: retry, createTrap: createFocusTrap });
+    onReconcile: reconcile, onRetry: retry });
   model.subscribe(state => state.error, error => { if (error) onError(error.message); });
   model.subscribe(state => state.closed, value => { if (value) { onClosed(value.projectKey); } });
   function request(key, { projectWide = false } = {}) {

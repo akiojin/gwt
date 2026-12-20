@@ -33,8 +33,8 @@ function describeRecovery(recovery) {
 }
 
 // The shell publishes immutable snapshots, coalescing only progress frames.
-export function MigrationModal({ model: m, modalEl, dialogEl, createTrap, onMigrate, onClose }) {
-  useModalDialog(modalEl, dialogEl, m, createTrap);
+export function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose }) {
+  useModalDialog(modalEl, dialogEl, m);
   if (!m?.open) return null;
   if (m.stage === "running") return <>
     <h2>Migrating repository</h2>

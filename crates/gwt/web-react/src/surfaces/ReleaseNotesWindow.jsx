@@ -63,8 +63,8 @@ function UpdateAction({ version, currentVersion, apply, confirm }) {
   );
 }
 
-function DowngradeConfirm({ version, cancel, apply, createFocusTrap }) {
-  const ref = useFocusTrap(true, createFocusTrap);
+function DowngradeConfirm({ version, cancel, apply }) {
+  const ref = useFocusTrap(true);
   return (
     <div ref={ref} className="release-notes-downgrade-confirm" role="dialog"
       aria-modal="true" aria-label={`Confirm downgrade to v${version}`}>
@@ -114,7 +114,7 @@ function Entry({ snapshot, apply, confirm }) {
   );
 }
 
-export function ReleaseNotesWindow({ snapshot, title, select, close, apply, createFocusTrap }) {
+export function ReleaseNotesWindow({ snapshot, title, select, close, apply }) {
   const [pending, setPending] = useState(null);
   // Confirmation must be visible before another action can be dispatched.
   const confirm = version => flushSync(() => setPending(version));
@@ -149,7 +149,7 @@ export function ReleaseNotesWindow({ snapshot, title, select, close, apply, crea
         </main>
       </div>
       {pending && <DowngradeConfirm version={pending} cancel={() => confirm(null)}
-        apply={apply} createFocusTrap={createFocusTrap} />}
+        apply={apply} />}
     </div>
   );
 }

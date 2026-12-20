@@ -4,13 +4,13 @@ import { useFallbackFocus } from "../hosts/useFallbackFocus.js";
 
 const selectState = state => state;
 
-export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onRetry, createTrap }) {
+export function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onRetry }) {
   const { preview, intent, unknown, absent, retrySameIntent } = useStoreSelector(store, selectState);
   const showPreview = Boolean(preview?.choice_required);
   const showReconcile = !showPreview && Boolean(intent && unknown);
   const open = showPreview || showReconcile;
   const { fallback, optionalRef } = useFallbackFocus();
-  const dialog = useFocusTrap(showPreview ? "preview" : showReconcile ? "reconcile" : null, createTrap);
+  const dialog = useFocusTrap(showPreview ? "preview" : showReconcile ? "reconcile" : null);
   return <div id="close-project-modal" className={`modal-backdrop${open ? " open" : ""}`}
     aria-hidden={open ? undefined : "true"} onClick={event => { if (event.target === event.currentTarget && showPreview) onCancel(); }}>
     {open && <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="close-project-title" tabIndex={-1} ref={dialog}>

@@ -93,8 +93,8 @@ function Confirm({ selectedEntries, model, mergeTargetText, riskLabels, onCancel
   </>;
 }
 
-export function BranchCleanupModal({ modalEl, dialogEl, model, createTrap, ...props }) {
-  useModalDialog(modalEl, dialogEl, model, createTrap);
+export function BranchCleanupModal({ modalEl, dialogEl, model, ...props }) {
+  useModalDialog(modalEl, dialogEl, model);
   if (!model?.open) return null;
   if (model.stage === "running") return <Running model={model} {...props} />;
   if (model.stage === "result") return <Results model={model} {...props} />;

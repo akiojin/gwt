@@ -215,8 +215,7 @@ const cloneIslands = new WeakMap();
 
 export function renderProjectCloneModal(props) {
   const { dialogEl } = props;
-  const next = { ...props, createTrap: createFocusTrap };
   const island = cloneIslands.get(dialogEl);
-  if (island) island.update(next);
-  else cloneIslands.set(dialogEl, mountIsland("project-clone-modal", dialogEl, next));
+  if (island) island.update(props);
+  else cloneIslands.set(dialogEl, mountIsland("project-clone-modal", dialogEl, props));
 }

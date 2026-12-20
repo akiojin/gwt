@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { useModalDialog } from "./useModalDialog.js";
 
 export function useResumePickerDialog({
-  modalEl, dialogEl, createTrap, open, focusedSessionId, pendingSessionId, agents,
+  modalEl, dialogEl, open, focusedSessionId, pendingSessionId, agents,
 }) {
   const cancel = useRef(null);
   useLayoutEffect(() => {
@@ -11,7 +11,7 @@ export function useResumePickerDialog({
     dialogEl.setAttribute("aria-labelledby", "workspace-resume-picker-title");
     dialogEl.removeAttribute("aria-label");
   }, [dialogEl]);
-  useModalDialog(modalEl, dialogEl, { open }, createTrap);
+  useModalDialog(modalEl, dialogEl, { open });
   useLayoutEffect(() => {
     if (focusedSessionId && (pendingSessionId || !agents.some(agent => agent.session_id === focusedSessionId))) {
       cancel.current?.focus({ preventScroll: true });
