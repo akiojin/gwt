@@ -45,16 +45,27 @@ impl AppEventQueue {
             }
         }
         if priority == AppEventPriority::Background {
-            let tail = self.background.len().saturating_sub(1);
+            // Index of the last background event that may order this pane's
+            // bytes; only other panes' outputs may sit after a mergeable slot.
+            let barrier = self
+                .background
+                .iter()
+                .rposition(|queued| !is_other_pane_owner_output(&event, queued));
             if let Some((index, order)) =
                 self.background
                     .iter_mut()
                     .enumerate()
                     .find_map(|(index, pending)| {
                         // Don't move earlier bytes past a queued status,
-                        // connection change, or other background event.
-                        coalesce_owner_output(&mut event, pending, !prepend && index == tail)
-                            .map(|order| (index, order))
+                        // connection change, or other background event. Other
+                        // panes' outputs are independent streams, so the merged
+                        // slot may move behind them.
+                        coalesce_owner_output(
+                            &mut event,
+                            pending,
+                            !prepend && barrier == Some(index),
+                        )
+                        .map(|order| (index, order))
                     })
             {
                 if order.is_lt() || (prepend && order.is_eq()) {
@@ -219,6 +230,56 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
         UserEvent::ProjectOwnerEvent { event, .. } => matches!(event, OwnerEvent::Output { .. }),
         _ => false,
     }
+}
+
+/// Whether two owner Output events belong to the same pane output stream.
+fn same_owner_output_stream(left: &UserEvent, right: &UserEvent) -> bool {
+    use gwt::project_runtime::events::OwnerEvent;
+    match (left, right) {
+        (
+            UserEvent::ProjectCompletion { context, event },
+            UserEvent::ProjectCompletion {
+                context: other_context,
+                event: other,
+            },
+        ) => context == other_context && same_owner_output_stream(event, other),
+        (
+            UserEvent::ProjectOwnerEvent {
+                context,
+                connection_id,
+                identity,
+                event:
+                    OwnerEvent::Output {
+                        id, incarnation, ..
+                    },
+            },
+            UserEvent::ProjectOwnerEvent {
+                context: other_context,
+                connection_id: other_connection,
+                identity: other_identity,
+                event:
+                    OwnerEvent::Output {
+                        id: other_id,
+                        incarnation: other_incarnation,
+                        ..
+                    },
+            },
+        ) => {
+            context == other_context
+                && connection_id == other_connection
+                && identity == other_identity
+                && id == other_id
+                && incarnation == other_incarnation
+        }
+        _ => false,
+    }
+}
+
+/// A queued event that cannot reorder `incoming`'s bytes: another pane's output.
+fn is_other_pane_owner_output(incoming: &UserEvent, queued: &UserEvent) -> bool {
+    is_owner_output_event(incoming)
+        && is_owner_output_event(queued)
+        && !same_owner_output_stream(incoming, queued)
 }
 
 fn coalesce_owner_output(
