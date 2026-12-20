@@ -827,6 +827,12 @@ the previous status or acting on open work.
   mutation and the Tasks UI are not connected by these operations.
   Do not infer a continuing-policy classification from `standing` or
   `superseded_by:null` alone; use the existing instruction rules separately.
+  For a pending source, record why the request has a defined outcome or applies
+  to future work in the apply request's `reason`. Use `decompose` for a
+  concrete deliverable even if the record is marked `standing`. If the same
+  turn also sets a continuing policy, track the deliverable and handle the
+  policy separately. Use `classify_non_task` only when no task remains to
+  extract. Task classification cannot activate or supersede a policy.
   Tracking changes grant no Issue, Monitor, CI or approval authority and never
   launch or requeue an Issue by themselves.
 - For a historical request found through the existing instruction-memory
