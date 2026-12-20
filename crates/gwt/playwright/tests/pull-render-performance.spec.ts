@@ -974,6 +974,30 @@ async function showMeasuredTerminal(page: Page, id: string) {
   await expect(page.locator(`.workspace-window[data-id="${id}"] .xterm-rows`)).toBeVisible();
 }
 
+// Harness v8 (#5016 T-RNDR-7, PM ruling 2026-12-20 09:09Z): both trees present the same
+// visibility — one measured terminal on screen, the other four alive but hidden with
+// `visibility: hidden`, the mechanism the Works runtime cache uses. Hidden content makes no
+// paint damage, so Chrome thins frames; an asymmetric layout (five visible canvas windows
+// against five hidden Works terminals) measured that difference instead of rendering cost.
+async function presentOneVisibleTerminal(page: Page, ids: string[]) {
+  const open = page.locator(`.work-row[data-window-id="${ids[0]}"] .work-open`);
+  if (await page.locator('.works-surface').count() > 0) {
+    await open.click();
+    await expect(page.locator(`.works-terminal[data-window-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+  } else {
+    await page.evaluate(hidden => { for (const id of hidden) {
+      const element = document.querySelector(`.workspace-window[data-id="${id}"]`) as HTMLElement | null;
+      if (!element) throw new Error(`Measured window ${id} is missing`);
+      element.style.setProperty('visibility', 'hidden', 'important');
+    } }, ids.slice(1));
+    await expect(page.locator(`.workspace-window[data-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+  }
+  return page.evaluate(windowIds => windowIds.map(id => {
+    const rows = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
+    return { id, visible: !!rows && getComputedStyle(rows).visibility === 'visible' && rows.getClientRects().length > 0 };
+  }), ids);
+}
+
 test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   test.skip(!process.env.GWT_PULL_RENDER_MANIFEST, 'opt in through measure-pull-render.mjs');
   const manifest = JSON.parse(readFileSync(process.env.GWT_PULL_RENDER_MANIFEST!, 'utf8'));
@@ -1011,6 +1035,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   const rows: any[] = [];
   const ids: string[] = [];
   let terminalGrids: { id: string; cols: number | null; rows: number | null }[] = [];
+  let terminalVisibility: { id: string; visible: boolean }[] = [];
   let probe: any;
   let complete = false;
   let elapsed = 0;
@@ -1040,6 +1065,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
       }, { timeout: 90_000 }).toBe(true);
     }
     for (const id of ids) await showMeasuredTerminal(page, id);
+    terminalVisibility = await presentOneVisibleTerminal(page, ids);
     terminalGrids = await page.evaluate(windowIds => windowIds.map(id => {
       const metrics = (window as any).__gwtTerminalTestApi?.metrics?.(id);
       return { id, cols: metrics?.cols ?? null, rows: metrics?.rows ?? null };
@@ -1165,7 +1191,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         cpu: { start: firstCpu.at, end: lastCpu.at, counter_start: firstCpu.counter, counter_end: lastCpu.counter,
           initial_probe_duration_ms: firstCpuProbeDuration, start_lateness_ms: firstCpu.at - barrierAt } },
       host_cpu_semantics: 'Whole-host busy/total CPU ratio and loadavg are numeric covariates only. Missing and overrun slots remain explicit; common observed coverage is required; host conditions never exclude data or change strict metric acceptance.',
-      window_metadata: probe?.window_metadata ?? [], terminal_grids: terminalGrids,
+      window_metadata: probe?.window_metadata ?? [], terminal_grids: terminalGrids, terminal_visibility: terminalVisibility,
       metrics: { ...Object.fromEntries(['renderer_rss_bytes', 'renderer_heap_bytes']
         .map(name => [name, numericStats(measuredRows.map(row => (row as any)[name]))])),
         backend_cpu_percent: rateStatistics(measuredRows.map(row => row.backend_cpu_percent), firstCpu, lastCpu, 100),
