@@ -2926,9 +2926,10 @@ terminal packet を含む各更新を同期で消費します。描画用の `su
 まとめ、最新 snapshot を描画します。animation frame が停止しても 100 ms timer で
 進み、購読解除や dispose 時は予約を取り消します。Usage のステータス表示・popover・
 設定・Workspace 表示がこの経路を使用します。
-共通の `ui-content.js` は content の型から plaintext または backend で sanitize 済みの
-Markdown 描画を選びます。モデルへの取り込み時に `{ type: 'markdown', body, body_html }`
-をレコードの `content` に設定します。各面は確定した content を `renderUiContent` に渡し、
+共通の `ui-content.js` は content の型から plaintext または backend が送る型付きの
+Markdown 節点木の描画を選びます。モデルへの取り込み時に host の `body_tree` を
+`{ type: 'markdown_tree', nodes, body }` としてレコードの `content` に設定します。
+描画側は節点を要素に写し、HTML 文字列を解析しません。各面は確定した content を `renderUiContent` に渡し、
 Markdown の選択や描画関数の注入を行いません。移行対象と受け入れ条件は
 [SPEC-5016](https://github.com/akiojin/gwt/issues/5016) を参照してください。
 

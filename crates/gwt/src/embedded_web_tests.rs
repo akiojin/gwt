@@ -2745,7 +2745,7 @@ fn embedded_web_board_messages_put_user_on_right_and_agent_on_left() {
 #[test]
 fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
     // SPEC-2963: the body is authored in Markdown and rendered from the
-    // server-sanitized `body_html`; only the plaintext fallback keeps
+    // host's typed Markdown tree (SPEC #5016 AC-019); only the plaintext fallback keeps
     // pre-wrap to preserve author-provided newlines.
     let html = frontend_bundle_source();
     let plaintext_block = {

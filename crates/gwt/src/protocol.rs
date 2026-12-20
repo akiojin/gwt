@@ -28,6 +28,26 @@ pub struct PmReportsVersion {
     pub revision: u64,
 }
 
+fn serialize_board_entries<S: serde::Serializer>(
+    entries: &[BoardEntry],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    // SPEC #5016 AC-019 (T-HTML-3): Board bodies travel as a typed node tree;
+    // host-built HTML never reaches the wire.
+    use crate::board_remote::markdown_tree::memoized_tree_value;
+    let mut rendered = serde_json::to_value(entries).map_err(serde::ser::Error::custom)?;
+    for (entry, value) in entries
+        .iter()
+        .zip(rendered.as_array_mut().into_iter().flatten())
+    {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("body_html");
+            object.insert("body_tree".to_string(), memoized_tree_value(&entry.body));
+        }
+    }
+    serde::Serialize::serialize(&rendered, serializer)
+}
+
 fn serialize_release_notes_entries<S: serde::Serializer>(
     entries: &[gwt_core::release_notes::ReleaseEntry],
     serializer: S,
@@ -3319,12 +3339,14 @@ pub enum BackendEvent {
     },
     BoardEntries {
         id: String,
+        #[serde(serialize_with = "serialize_board_entries")]
         entries: Vec<BoardEntry>,
         #[serde(default)]
         has_more_before: bool,
     },
     BoardHistoryPage {
         id: String,
+        #[serde(serialize_with = "serialize_board_entries")]
         entries: Vec<BoardEntry>,
         has_more_before: bool,
     },
@@ -7462,6 +7484,44 @@ mod tests {
             Value::String("coordination".to_string()),
             "expected board snapshot payload to keep related topics on the wire",
         );
+    }
+
+    #[test]
+    fn board_entries_wire_sends_a_typed_markdown_tree_without_host_html() {
+        // SPEC #5016 AC-019 (T-HTML-3): Board bodies travel as a typed tree.
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "codex",
+            BoardEntryKind::Status,
+            "**Done** <script>x</script> [bad](javascript:alert(1))",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        entry.body_html = Some("<p>stale host html</p>".to_string());
+        for event in [
+            BackendEvent::BoardEntries {
+                id: "board-1".to_string(),
+                entries: vec![entry.clone()],
+                has_more_before: false,
+            },
+            BackendEvent::BoardHistoryPage {
+                id: "board-1".to_string(),
+                entries: vec![entry.clone()],
+                has_more_before: false,
+            },
+        ] {
+            let value = serde_json::to_value(&event).expect("serialize board entries");
+            let text = value.to_string();
+            assert!(!text.contains("_html"), "{text}");
+            let tree = &value["entries"][0]["body_tree"];
+            assert_eq!(tree[0]["type"], "paragraph", "{text}");
+            assert_eq!(tree[0]["children"][0]["type"], "strong", "{text}");
+            assert!(text.contains("<script>x</script>"), "{text}");
+            assert!(!text.contains("\"type\":\"link\""), "{text}");
+            assert_eq!(value["entries"][0]["body"], entry.body, "{text}");
+        }
     }
 
     #[test]

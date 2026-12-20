@@ -22,13 +22,15 @@ test('views render model-typed content without selecting Markdown or injecting a
   assert.doesNotMatch(app, /createKnowledgeMarkdownBody|markdownContent|renderUiContent/);
 });
 
-test('the model type selects the shared renderer and preserves sanitized markdown and plaintext fallback', () => {
+test('the model type selects the shared renderer and never injects host HTML', () => {
   const { document } = parseHTML('<html><body></body></html>');
-  const content = markdownContent({body:'**Answer**',body_html:'<p><strong>Answer</strong></p>'});
+  // SPEC #5016 AC-019: a stale body_html is ignored; markdown without a tree is text.
+  const content = { ...markdownContent({body:'**Answer**'}), body_html: '<p><strong>Answer</strong></p>' };
   const knowledge = renderUiContent(document, content, 'knowledge-section-body');
   const board = renderUiContent(document, content, 'board-body');
   assert.equal(knowledge.innerHTML, board.innerHTML);
-  assert.equal(knowledge.querySelector('strong').textContent, 'Answer');
+  assert.equal(knowledge.querySelector('strong'), null);
+  assert.equal(knowledge.textContent, '**Answer**');
   assert.ok(knowledge.classList.contains('knowledge-markdown-body'));
   const fallback = renderUiContent(document, markdownContent({body:'<script>literal</script>'}));
   assert.equal(fallback.querySelector('script'), null);
@@ -96,8 +98,15 @@ test('markdown_tree content without nodes falls back to the plaintext body', () 
   assert.equal(node.textContent, '<b>raw</b>');
 });
 
-test('Knowledge sections carry the host tree, never host HTML', () => {
-  const source = readFileSync(new URL('../knowledge-kanban-surface.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /body_html/);
-  assert.match(source, /type: "markdown_tree", nodes: /);
+test('Knowledge and Board carry the host tree, never host HTML', () => {
+  for (const file of ['knowledge-kanban-surface.js', 'board-logs-surface.js', 'ui-content.js']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /body_html/, file);
+  }
+  for (const file of ['knowledge-kanban-surface.js', 'board-logs-surface.js']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.match(source, /type: "markdown_tree", nodes: /, file);
+  }
+  const renderer = readFileSync(new URL('../../web-react/src/hosts/renderUiContent.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(renderer, /innerHTML|body_html/);
 });

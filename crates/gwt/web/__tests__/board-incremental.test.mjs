@@ -187,9 +187,10 @@ test("Board incremental entries preserve history, update IDs, and ignore repeate
     ["1", "1"], ["2", "edited"], ["3", "3"],
   ]);
   assert.deepEqual(state.entries.map(row => row.content), [
-    { type: "markdown", body: "1", body_html: "" },
-    { type: "markdown", body: "edited", body_html: "" },
-    { type: "markdown", body: "3", body_html: "" },
+    // SPEC #5016 AC-019: Board bodies carry the host's typed Markdown tree.
+    { type: "markdown_tree", nodes: [], body: "1" },
+    { type: "markdown_tree", nodes: [], body: "edited" },
+    { type: "markdown_tree", nodes: [], body: "3" },
   ], "both history and current entries commit their content type before rendering");
   assert.ok(state.entries.every(row => Object.isFrozen(row.content)));
   assert.equal(state.oldestEntryId, "1");

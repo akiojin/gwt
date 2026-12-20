@@ -1,7 +1,7 @@
 //! Typed Markdown node tree for the web UI (SPEC #5016 AC-019, T-HTML-3).
 //!
-//! The host parses Markdown with the same pulldown-cmark options as
-//! [`super::markdown::render_markdown_html`] and sends only an allow-listed
+//! The host parses Markdown with pulldown-cmark (tables, strikethrough and
+//! task lists enabled) and sends only an allow-listed
 //! node tree. The frontend maps each node to a React element, so no HTML
 //! string is ever assembled for a view and no client sanitizer is needed.
 //! Raw HTML is kept as literal text and link targets are limited to
@@ -418,6 +418,46 @@ fn block_frame(kind: BlockContainer) -> Frame {
     }
 }
 
+/// Bounded memo of serialized trees keyed by the Markdown source. Board
+/// snapshots resend the same bodies on every emit, so each body is parsed
+/// once (the tree depends only on the text).
+#[derive(Default)]
+pub(crate) struct MarkdownTreeMemo {
+    trees: std::collections::HashMap<String, serde_json::Value>,
+}
+
+impl MarkdownTreeMemo {
+    const CAPACITY: usize = gwt_core::coordination::HOT_PROJECTION_ENTRY_LIMIT * 4;
+
+    pub(crate) fn tree_for(
+        &mut self,
+        markdown: &str,
+        render: impl FnOnce(&str) -> serde_json::Value,
+    ) -> serde_json::Value {
+        if let Some(tree) = self.trees.get(markdown) {
+            return tree.clone();
+        }
+        let tree = render(markdown);
+        if self.trees.len() >= Self::CAPACITY {
+            self.trees.clear();
+        }
+        self.trees.insert(markdown.to_string(), tree.clone());
+        tree
+    }
+}
+
+/// The serialized tree for `markdown`, memoized across emits.
+pub fn memoized_tree_value(markdown: &str) -> serde_json::Value {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<MarkdownTreeMemo>> =
+        std::sync::OnceLock::new();
+    MEMO.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .tree_for(markdown, |markdown| {
+            serde_json::to_value(markdown_to_tree(markdown)).unwrap_or_default()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +596,19 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(breaks, ["text", "soft_break", "text", "hard_break", "text"]);
         assert!(!serde_json::to_string(&tree).unwrap().contains("_html"));
+    }
+
+    #[test]
+    fn tree_memo_reuses_unchanged_bodies_and_renders_changed_ones() {
+        let mut memo = MarkdownTreeMemo::default();
+        let render = |markdown: &str| serde_json::to_value(markdown_to_tree(markdown)).unwrap();
+        let first = memo.tree_for("**old**", render);
+        assert_eq!(
+            memo.tree_for("**old**", |_| panic!("unchanged body parsed again")),
+            first
+        );
+        let next = memo.tree_for("**new**", render);
+        assert_eq!(next[0]["children"][0]["type"], "strong");
+        assert_eq!(next[0]["children"][0]["children"][0]["text"], "new");
     }
 }

@@ -3,7 +3,7 @@ id: knowledge-bridge-window
 title: ナレッジブリッジウィンドウ — SPEC/Issue Kanban View 刷新
 area: gui
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on:
   - github-issue-pr-browsing
@@ -172,11 +172,11 @@ Kanban / D&D 系（新）：
 - **FR-025**: プレーン Issue（gwt-spec ラベル無し）は D&D 不可で、カード上に lock indicator を表示する。
 - **FR-026**: 楽観的 UI 中のカードには「pending」状態を示すスピナーまたは半透明化を適用する。
 - **FR-027**: 競合検出時、最新の cache を再取得して全カードを再描画する。
-- **FR-028**: `KnowledgeDetailSection` は raw Markdown `body` に加えて、backend-generated sanitized HTML `body_html` を返す（2026-05-13 Update）。
-- **FR-029**: Markdown HTML は Rust 側で生成し、frontend は sanitized HTML のみを描画する。frontend は raw `body` を `innerHTML` に代入してはならない（2026-05-13 Update）。
+- **FR-028**: `KnowledgeDetailSection` は raw Markdown `body` に加えて、backend が許可リスト型の Markdown 節点木 `body_tree` を返す。HTML 文字列は返さない（2026-05-13 Update、v3 r2 で `body_html` から変更）。
+- **FR-029**: Markdown の解析は Rust 側で行い、frontend は節点木を要素に写すだけにする。frontend は HTML 文字列を解析せず、`innerHTML` を使ってはならない（2026-05-13 Update、v3 r2 で変更）。
 - **FR-030**: Markdown renderer は見出し、段落、箇条書き、番号リスト、task list、blockquote、inline code、fenced code、table、link を扱う（2026-05-13 Update）。
-- **FR-031**: Sanitizer は script/style 実行、inline event handler、`javascript:` など危険な URL scheme を除去する（2026-05-13 Update）。
-- **FR-032**: `body_html` が無い場合、frontend は raw `body` を textContent で表示する（2026-05-13 Update）。
+- **FR-031**: 節点木は script/style 実行や inline event handler を表現できない。生 HTML は文字列のまま残し、link の URL scheme は http・https・mailto に限る（2026-05-13 Update、v3 r2 で変更）。
+- **FR-032**: `body_tree` が無いか空の場合、frontend は raw `body` を textContent で表示する（2026-05-13 Update、v3 r2 で変更）。
 - **FR-033**: Knowledge Bridge state must track a low-frequency auto-refresh timer per window and request `refresh=true` so external GitHub/SPEC changes are fetched even when the cache TTL has not expired（2026-05-13 Addendum）。
 - **FR-034**: Auto-refresh must be skipped while the window is already loading, refreshing, searching, or has an in-flight search to avoid fighting active user operations（2026-05-13 Addendum）。
 - **FR-035**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：`knowledge_bridge_phase_updated` success handling must update both `entries` and `baseEntries` for the returned `fresh_entry`（2026-05-13 Addendum）。
@@ -235,6 +235,7 @@ Kanban / D&D 系（新）：
 
 ## 変更履歴
 
+- v3 r2（2026-12-21、#5016 AC-019 / T-HTML-3）：Knowledge の section 本文を host が組んだ HTML（`body_html`）から許可リスト型の Markdown 節点木（`body_tree`）に替えた（PM 裁定 2026-12-20 案 D）。対象：FR-028・FR-029・FR-031・FR-032。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-038。文面は変えていない。
 - v2 r1（2026-12-07、#8149）：ドラッグによる段階の変更を取り下げ、SPEC の閲覧を読み取り専用にした。US-8 を取り下げ、FR-017・FR-018・FR-024・FR-035・AC-012・NF-004 を欠番にし、FR-040・AC-028 を追加。
 - v1（2026-12-04、#8148）：Issue #2017 から転記。本体（Kanban 刷新）に 2026-05-13 の2つの追補と 2026-06-16 Addendum を含む。FR-001〜FR-012 等の既存維持範囲は本文が現行 artifact に残っていないことを転記注記に記録し、FR-036／FR-037／AC-025〜AC-027 の #3273 FR-008 への supersession を差異注記として記録した。
