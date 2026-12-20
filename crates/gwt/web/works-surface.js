@@ -84,7 +84,7 @@ function drawSpark(document, svg, input, maximum, minutes = 30, label = "Tokens 
 const summaryCells = [["running", "Running"], ["block", "Blocked"], ["idle", "Idle"], ["error", "Agent errors"]];
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
-  summaryModel, workProjectionModel, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, getTelemetry = () => null }) {
+  summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, getTelemetry = () => null }) {
   const element = document.createElement("section");
   element.className = "works-surface"; element.setAttribute("aria-label", "Works");
   element.innerHTML = `<div class="works-overview"><header class="works-heading"><h2>Works</h2><div class="works-counts" role="group" aria-label="Agent status">
@@ -185,10 +185,30 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (!work) return false;
     showFull(work); syncPreview(); onLayout(); onFocus(work.data.id); return true;
   }
+  function boardWork(work) {
+    if (!onOpenBoard || !work?.ready || work.retained || !work.assignment.session_id) return null;
+    const projection = workProjectionModel?.read()?.projection;
+    if (projection?.local_agent_activity?.project_key !== work.projectKey) return null;
+    const ownsSession = item => item.id && item.agents?.some(agent =>
+      agent.session_id === work.assignment.session_id && (!agent.window_id || agent.window_id === work.data.id));
+    const matches = (projection?.active_works || []).flatMap(item => {
+      const children = (item.works || []).filter(ownsSession);
+      return children.length ? children : ownsSession(item) ? [item] : [];
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function openBoard(work) {
+    const current = boardWork(work);
+    if (!current) return;
+    const ids = new Set();
+    const links = workProjectionModel.read().projection.board_predecessors;
+    for (let id = current.id; typeof id === "string" && id && !ids.has(id); id = links?.[id]) ids.add(id);
+    onOpenBoard({ ids: [...ids], title: current.title || nameFor(work) });
+  }
   function createEntry(work) {
     const row = document.createElement("article"); row.className = "work-row"; row.setAttribute("role", "listitem"); row.tabIndex = 0;
     row.dataset.windowId = work.data.id;
-    row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"><div class="work-name-host"></div><span class="work-purpose"></span><span class="work-identity"></span><button type="button" class="work-open">Open terminal</button></div>
+    row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"><div class="work-name-host"></div><span class="work-purpose"></span><span class="work-identity"></span><button type="button" class="work-open">Open terminal</button><button type="button" class="work-board" hidden>Board</button></div>
       <div class="work-tail"></div><div class="work-side"><svg class="work-spark"></svg><small>Tokens/min · Last 30 minutes</small><span class="work-state"></span><span class="work-elapsed"></span><span class="work-model"></span><span class="work-warnings"></span></div>
       <div class="work-stats"><span>Input <b data-stat="input"></b> · Cache <b data-stat="cache"></b> · Output <b data-stat="output"></b></span><span>Context remaining <b data-stat="context"></b></span><span>Branch <b data-stat="branch"></b> · Ahead of develop <b data-stat="ahead"></b></span><span>Verification <b data-stat="verification"></b></span><span>Last action <b data-stat="last"></b></span></div></div>`;
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
@@ -203,6 +223,9 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       if (event.target !== row || !["Enter", " "].includes(event.key)) return;
       event.preventDefault(); openWork(targetFor(entries.get(work.data.id).work));
     });
+    row.querySelector(".work-board").addEventListener("click", () => {
+      openBoard(exactWork(targetFor(work)));
+    });
     row.querySelector(".work-open").addEventListener("click", () => openWork(targetFor(entries.get(work.data.id).work)));
     list.append(row);
     return { row, terminal, cache, work, cleanup: null, previewMounted: false };
@@ -213,6 +236,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.setAttribute("aria-disabled", String(!work.ready));
     row.querySelector(".work-open").disabled = !work.ready;
     row.querySelector(".work-open").textContent = work.ready ? "Open terminal" : "Syncing terminal…";
+    row.querySelector(".work-board").hidden = !boardWork(work);
     row.dataset.state = work.state;
     row.setAttribute("aria-label", `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`);
     setName(row.querySelector(".work-name-host"), work);
@@ -441,6 +465,9 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
     systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
     summaryModel?.subscribeFrame(state => state, () => { if (!disposed) renderSummary(); }),
+    workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
+      for (const { row, work } of entries.values()) row.querySelector(".work-board").hidden = !boardWork(work);
+    }),
     workProjectionModel?.subscribeFrame(state => state?.projection?.attentionSummary?.summary ?? "", summary => {
       element.querySelector('[data-count="block"]').parentElement.title = summary;
     }),

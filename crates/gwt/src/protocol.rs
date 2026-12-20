@@ -2404,6 +2404,9 @@ pub struct LocalAgentActivityAgentView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkProjectionView {
+    /// Verified Work successor links, independent of the bounded Board references.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub board_predecessors: std::collections::BTreeMap<String, String>,
     pub id: String,
     pub title: String,
     pub status_category: String,
@@ -6417,6 +6420,7 @@ mod tests {
     fn active_work_projection_uses_distinct_wire_event_from_canvas_workspace_state() {
         let event = BackendEvent::ActiveWorkProjection {
             projection: Box::new(super::ActiveWorkProjectionView {
+                board_predecessors: Default::default(),
                 id: "work-1".to_string(),
                 title: "Implement Start Work".to_string(),
                 status_category: "active".to_string(),
