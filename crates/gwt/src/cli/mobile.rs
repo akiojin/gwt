@@ -1,4 +1,14 @@
 //! PC-only mobile controls use the running GUI's private tray lock.
+pub(super) fn restore_disabled(
+    binding: crate::mobile_connection::HostBinding,
+    project: gwt_core::repo_hash::ProjectKey,
+) -> Result<(), String> {
+    send(
+        serde_json::json!({"operation":"restore_disabled","binding":binding,"project":project.as_str()}),
+        "mobile device restoration",
+    )
+}
+
 pub(super) fn disable() -> Result<(), String> {
     send(
         serde_json::json!({"operation":"disable"}),

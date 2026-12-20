@@ -156,6 +156,10 @@ pub enum CliCommand {
     Build(BuildCommand),
     Register(RegisterCommand),
     MobileDisable,
+    MobileRestoreDisabled(
+        crate::mobile_connection::HostBinding,
+        gwt_core::repo_hash::ProjectKey,
+    ),
     MobileListDevices,
     MobileRevoke(uuid::Uuid),
     Update(UpdateCommand),
@@ -701,6 +705,11 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::MobileRestoreDisabled(binding, project) => {
+            mobile::restore_disabled(binding, project).map_err(SpecOpsError::Operation)?;
+            out.push_str("Mobile devices restored with access disabled.\n");
+            0
+        }
         CliCommand::MobileListDevices => {
             let devices = mobile::list_devices().map_err(SpecOpsError::Operation)?;
             out.push_str(&serde_json::to_string(&devices).map_err(serde_as_api_error)?);

@@ -1010,6 +1010,25 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 evidence_revision: required_string(params, "evidence_revision")?,
             })
         }
+        "mobile.restore_disabled" => {
+            reject_unknown_params(params, &["binding", "project"], &envelope.operation)?;
+            let binding = serde_json::from_value(
+                lookup(params, "binding")
+                    .ok_or(CliParseError::MissingFlag("binding"))?
+                    .clone(),
+            )
+            .map_err(|_| CliParseError::InvalidValue {
+                flag: "binding",
+                reason: "expected a Host UUID and HTTPS coordinator origin",
+            })?;
+            let project =
+                gwt_core::repo_hash::ProjectKey::parse(&required_string(params, "project")?)
+                    .map_err(|_| CliParseError::InvalidValue {
+                        flag: "project",
+                        reason: "expected a project key",
+                    })?;
+            CliCommand::MobileRestoreDisabled(binding, project)
+        }
         "mobile.list_devices" => {
             reject_unknown_params(params, &[], &envelope.operation)?;
             CliCommand::MobileListDevices
@@ -4167,6 +4186,15 @@ mod tests {
         );
         let mut control =
             |operation, params| crate::cli::run_collect(&mut env, ok(operation, params));
+        let restore = json!({"binding":{"host_id":id,"coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"});
+        let mut bad = restore.clone();
+        bad["path"] = json!("elsewhere");
+        let _ = err("mobile.restore_disabled", bad);
+        let _ = err(
+            "mobile.restore_disabled",
+            json!({"binding":restore["binding"], "project":"other"}),
+        );
+        let expected_restore = restore.clone();
         let _ = err("mobile.disable", json!({"url": "http://127.0.0.1/"}));
         assert!(control("mobile.disable", json!({})).is_err());
         assert!(control("mobile.revoke", json!({"device_id":id})).is_err());
@@ -4185,6 +4213,11 @@ mod tests {
         let unexpected = unexpected.to_string();
         let server = std::thread::spawn(move || {
             for (status, expected, response) in [
+                (
+                    204,
+                    json!({"operation":"restore_disabled","binding":expected_restore["binding"],"project":expected_restore["project"]}),
+                    "",
+                ),
                 (202, json!({"operation":"disable"}), ""),
                 (204, json!({"operation":"disable"}), ""),
                 (503, json!({"operation":"revoke","device_id":id}), ""),
@@ -4221,6 +4254,7 @@ mod tests {
                 .unwrap();
             }
         });
+        assert_eq!(control("mobile.restore_disabled", restore).unwrap().0, 0);
         let error = control("mobile.disable", json!({}))
             .unwrap_err()
             .to_string();
