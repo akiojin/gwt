@@ -27,6 +27,9 @@ const git = (args, repository) => execFileSync('git', args,
   { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
 
 const rendererHost = 'crates/gwt/web-react/src/hosts/renderUiContent.js';
+// Scopes deleted from the after tree by a known commit. They stay in the list so the
+// before tree keeps its measurement; any other missing scope still fails the audit.
+const retiredScopes = { [`${appFile}:syncPmChat`]: '8c69dd61c5ccbad3949344430faa6939faa04392' };
 
 export function readSourceTree(revision, repository = repositoryRoot) {
   const sha = git(['rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`], repository).trim();
@@ -43,9 +46,14 @@ function walk(node, visit, parent = null) {
   for (const child of children(node)) walk(child, visit, node);
 }
 
-function findNode(node, predicate, label) {
+function findFirst(node, predicate) {
   let found;
   walk(node, candidate => { if (!found && predicate(candidate)) found = candidate; });
+  return found;
+}
+
+function findNode(node, predicate, label) {
+  const found = findFirst(node, predicate);
   if (!found) throw new Error(`Missing audit scope: ${label}`);
   return found;
 }
@@ -82,12 +90,19 @@ export function measureModules(modules, renderer) {
     if (source === undefined) throw new Error(`Missing audit module: ${file}`);
     return [file, parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true })];
   }));
-  const named = (file, name) => findNode(asts.get(file), node => node.type === 'FunctionDeclaration' && node.id.name === name, `${file}:${name}`);
+  const declares = name => node => node.type === 'FunctionDeclaration' && node.id.name === name;
+  const named = (file, name) => findNode(asts.get(file), declares(name), `${file}:${name}`);
+  const appScope = name => {
+    const retired_by = retiredScopes[`${appFile}:${name}`];
+    if (!retired_by || findFirst(asts.get(appFile), declares(name))) return domScope(appFile, name, named(appFile, name));
+    return { file: appFile, scope: name, line: null, absent: true, retired_by,
+      construction_sites: [], dom_operation_sites: [], xterm_entry_sites: [] };
+  };
   const dom_scopes = [
     domScope(pmFile, 'createPmChat', named(pmFile, 'createPmChat')),
     domScope(rendererFile, 'renderUiContent (shared renderer inventory)', named(rendererFile, 'renderUiContent')),
     ...['syncPmChat', 'createTerminalRuntime', 'reparentTerminalRuntime', 'writeOutput', 'replaceTerminalSnapshot']
-      .map(name => domScope(appFile, name, named(appFile, name))),
+      .map(appScope),
   ];
   const mount = named(appFile, 'mountWindowBody');
   const reset = mount.body.body.find(node => node.type === 'ExpressionStatement'
@@ -151,7 +166,7 @@ export function measureStructure({ after = 'HEAD' } = {}) {
       working_tree_dirty: git(['status', '--porcelain', '--untracked-files=normal'], repositoryRoot).trim().length > 0 },
     method: { files: 'crates/gwt/web/[^/]+.js (top-level only)', lexical_patterns: patterns,
       lexical_counting: 'Equivalent to grep -rhoE <pattern> web/*.js | wc -l; includes comments and strings.',
-      dom_scopes: 'Named function syntax, including nested callbacks; terminal mount branch and common reset are separate. Shared renderer inventory does not imply receiver reachability.',
+      dom_scopes: 'Named function syntax, including nested callbacks; terminal mount branch and common reset are separate. A scope deleted by a recorded commit is reported with absent: true and retired_by; any other missing scope fails the audit. Shared renderer inventory does not imply receiver reachability.',
       construction_sites: 'createElement/createTextNode/insertAdjacentHTML calls and innerHTML/outerHTML assignments; one location per syntactic site, not runtime node instances.',
       dom_operation_sites: 'DOM property writes and method spellings recognized by the existing guard; inventories may include non-DOM objects with the same spelling.',
       guard: 'scripts/check-pull-render.mjs:scanModule', guard_sha256: hash('./check-pull-render.mjs'),
