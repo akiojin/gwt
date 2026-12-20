@@ -2236,3 +2236,26 @@ fn attachment_missing_contract_and_stale_runtime_refuse_before_upload_take() {
     };
     assert!(tasks.lock().unwrap().is_empty());
 }
+
+#[test]
+fn board_lineage_only_follows_verified_successor_edges() {
+    use gwt_core::workspace_projection::{
+        successor_work_id, WorkEvent, WorkEventKind, WorkItemsProjection,
+    };
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let mut items = WorkItemsProjection::empty(now);
+    let first = successor_work_id("initial");
+    let current = successor_work_id(&first);
+    for (id, parent) in [(&first, "initial"), (&current, first.as_str())] {
+        let mut event = WorkEvent::new(WorkEventKind::Start, id.clone(), now);
+        event.related_work_item_id = Some(parent.to_owned());
+        items.apply_event(event);
+    }
+    let mut unrelated = WorkEvent::new(WorkEventKind::Start, "unrelated", now);
+    unrelated.related_work_item_id = Some("initial".to_string());
+    items.apply_event(unrelated);
+    let links = super::super::workspace_views::board_predecessors(&items.work_items);
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[&current], first);
+    assert_eq!(links[&first], "initial");
+}

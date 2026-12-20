@@ -169,7 +169,7 @@
 .works-surface button.work-name { color: var(--color-link); text-align: start; }
 .work-purpose { max-width: 100%; overflow-x: auto; white-space: nowrap; }
 .work-identity { overflow-wrap: anywhere; }
-.works-surface .work-open { margin-top: var(--space-1); color: var(--color-link); font-size: var(--type-xs); }
+.works-surface :is(.work-open, .work-board) { margin-top: var(--space-1); color: var(--color-link); font-size: var(--type-xs); }
 .work-tail {
   position: relative;
   min-width: 0;
@@ -421,7 +421,7 @@
      (24px) kept their desktop text-button size. The full header's name link
      gets the same target and already sits in
      the 44px control row from T-005h, so the header stays three rows. */
-  .works-surface :is(.work-open, button.work-name) { min-width: 44px; min-height: 44px; }
+  .works-surface :is(.work-open, .work-board, button.work-name) { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 480px) {
   .agents-surface { padding: var(--space-3); }
