@@ -192,7 +192,9 @@ pub enum TaskError {
     Conflict { current_revision: u64 },
     #[error("operation_conflict: reconcile the original operation id")]
     OperationConflict,
-    #[error("stale_review: read the current conditions and review generation")]
+    #[error(
+        "stale_review: read the current conditions and review generation and supply fresh evidence"
+    )]
     StaleReview,
     #[error("reassessment_required: record a fresh PM assessment first")]
     ReassessmentRequired,
@@ -724,6 +726,25 @@ impl Snapshot {
                 for reference in evidence {
                     require_text(reference)?;
                 }
+                // Reassessment advances the review, but cannot make old evidence fresh.
+                if *review_generation > 1 {
+                    let prior: BTreeSet<_> = self
+                        .receipts
+                        .iter()
+                        .flat_map(|receipt| &receipt.tasks)
+                        .filter(|past| past.draft.id == *task_id)
+                        .filter_map(|past| past.completion.as_ref())
+                        .filter(|completion| completion.review_generation < *review_generation)
+                        .flat_map(|completion| &completion.evidence)
+                        .map(|reference| reference.trim())
+                        .collect();
+                    if evidence
+                        .iter()
+                        .all(|reference| prior.contains(reference.trim()))
+                    {
+                        return Err(TaskError::StaleReview);
+                    }
+                }
                 if self.tasks.values().any(|child| {
                     child.parent_id.as_deref() == Some(task_id)
                         && child.status != TaskStatus::Completed
@@ -1038,7 +1059,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         seed(&store);
-        apply(&store, "complete-child", 2, complete("child", 1, 1)).unwrap();
+        let original = apply(&store, "complete-child", 2, complete("child", 1, 1)).unwrap();
         let reopen = Request {
             operation_id: "user-uncheck".into(),
             expected_revision: 3,
@@ -1064,7 +1085,26 @@ mod tests {
             Err(TaskError::Unauthorized)
         ));
         apply(&store, "reassess", 4, json!({"kind":"reassess","task_id":"child","condition_revision":1,"review_generation":2,"next_action":"Verify the original outcome again"})).unwrap();
-        apply(&store, "fresh-review", 5, complete("child", 1, 2)).unwrap();
+        let pending = store.read().unwrap().unwrap();
+        assert_eq!(
+            pending.tasks["child"].next_action.as_deref(),
+            Some("Verify the original outcome again")
+        );
+        assert_eq!(pending.receipts[2], original);
+        assert_eq!(pending.receipts[3], receipt);
+        assert_eq!(
+            apply(&store, "complete-child", 2, complete("child", 1, 1)).unwrap(),
+            original
+        );
+        let mut review = complete("child", 1, 2);
+        review["evidence"] = json!(["verified:original-outcome", " verified:original-outcome "]);
+        assert!(matches!(
+            apply(&store, "fresh-review", 5, review.clone()),
+            Err(TaskError::StaleReview)
+        ));
+        assert_eq!(store.read().unwrap().unwrap(), pending);
+        review["evidence"][1] = json!("verified:after-reassessment");
+        apply(&store, "fresh-review", 5, review).unwrap();
         let state = store.read().unwrap().unwrap();
         assert_eq!(state.receipts[2].actor.kind, ActorKind::Pm);
         assert_eq!(state.receipts[3], receipt);
