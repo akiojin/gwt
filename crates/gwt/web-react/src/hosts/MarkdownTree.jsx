@@ -9,10 +9,14 @@ function reactElement(tag, attrs, ...children) {
   return createElement(tag, attrs, ...children);
 }
 
-export function MarkdownTree({ nodes, className = "" }) {
+export function MarkdownTree({ nodes, className = "", fallback }) {
+  const children = renderMarkdownTree(nodes, reactElement);
+  if (!children.length && fallback !== undefined) {
+    return <div className={`${className} knowledge-markdown-body is-plaintext`}>{fallback}</div>;
+  }
   return createElement(
     "div",
     { className: `knowledge-markdown-body${className ? ` ${className}` : ""}` },
-    ...renderMarkdownTree(nodes, reactElement),
+    ...children,
   );
 }

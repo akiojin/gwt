@@ -22,6 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 // board-logs-surface.js; source-pattern asserts scan both files so the
 // dispatcher case arms (app.js) and the moved renderers stay covered.
 const appSource = [
+  readFileSync(new URL("../../web-react/src/surfaces/BoardTimeline.jsx", import.meta.url), "utf8"),
   readFileSync(resolve(here, "../app.js"), "utf8"),
   readFileSync(resolve(here, "../board-logs-surface.js"), "utf8"),
 ].join("\n");
@@ -87,11 +88,10 @@ test("Board surface wires all active Work ids into currentWorkspaceIds (SPEC-235
 });
 
 test("Board message body renders the typed Markdown tree with a plaintext fallback (SPEC-2963)", () => {
-  // Both cards use the typed content renderer. Its DOM behavior is covered by
-  // ui-content.test.mjs; this contract preserves the shared wiring and styles.
+  // The timeline E2E observes both typed content and the plaintext fallback.
   assert.match(
     appSource,
-    /renderUiContent\(document, entry\.content,\s*"board-message-body"\)/,
+    /<MarkdownTree className="board-message-body" nodes=\{content\.nodes\} fallback=/,
   );
   assert.match(
     appSource,
@@ -112,7 +112,7 @@ test("Board composer offers a title input and the card renders it (SPEC-2963)", 
   assert.match(appSource, /titleInput\.maxLength\s*=\s*150/);
   // Title is sent in the post payload and the card renders it.
   assert.match(appSource, /title:\s*title\s*\|\|\s*null/);
-  assert.match(appSource, /createNode\("div",\s*"board-message-title",\s*entry\.title\)/);
+  assert.match(appSource, /className="board-message-title">\{entry\.title\}/);
   // Title styling exists.
   assert.match(indexSource, /\.board-message-title\s*\{/);
 });
@@ -310,6 +310,6 @@ test("Board author names survive closed windows and lead provider context", () =
   assert.equal(boardEntryOriginLabel(named), "From ミオ (Codex) · work/task · closed-s");
   assert.equal(boardEntryAuthorLabel({ author_kind: "agent", author: "Codex" }), "Codex");
   assert.equal(boardEntryAuthorLabel({ author_kind: "user", author: "You" }), "You");
-  assert.match(appSource, /Reply to \$\{boardEntryAuthorLabel\(parent\)\}/);
+  assert.match(appSource, /Reply to \$\{labels\.author\(parent\)\}/);
   assert.match(appSource, /Replying to \$\{boardEntryAuthorLabel\(parent\)\}/);
 });

@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 
 const source = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
   .replace('from "/board-surface.js"', `from "${new URL("../board-surface.js", import.meta.url).href}"`)
-  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "/ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`);
+  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "/react/islands.js"', `from "${new URL("../react/islands.js", import.meta.url).href}"`);
 const { createBoardLogsSurface } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`,
 );
@@ -40,6 +40,9 @@ test("Board destination batches settings while mount and popover read the latest
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { document } = parseHTML('<div id="board"><div class="window-body"></div></div><div id="second"><div class="window-body"></div></div>');
   const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  globalThis.window = document.defaultView;
+  t.after(() => { globalThis.window = previousWindow; });
   globalThis.document = document;
   t.after(() => { globalThis.document = previousDocument; });
   const frames = new Map();

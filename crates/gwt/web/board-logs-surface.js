@@ -40,7 +40,7 @@ import {
   visibleBoardEntries,
 } from "/board-surface.js";
 import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
-import { renderUiContent } from "/ui-content.js";
+import { mountIsland } from "/react/islands.js";
 
 export function createBoardLogsSurface({
   send,
@@ -1121,6 +1121,13 @@ export function createBoardLogsSurface({
         }
       }
 
+      const timelineLabels = {
+        author: boardEntryAuthorLabel, audience: boardEntryAudienceLabels,
+        mentionsSelf: boardEntryMentionsSelf, preview: boardEntryPreview,
+        origin: boardEntryOriginLabel, originAction: boardEntryOriginActionLabel,
+        time: boardTimestampLabel,
+      };
+
       function renderBoard(windowId) {
         const element = windowMap.get(windowId);
         if (!element) {
@@ -1251,153 +1258,7 @@ export function createBoardLogsSurface({
           });
         }
 
-        // Keep the timeline and unchanged cards attached, including focus and
-        // text selection. These caches are pruned with the bounded entry window.
-        if (state.renderedTimeline !== timeline) {
-          state.renderedTimeline = timeline;
-          state.renderedLanes = new Map();
-        }
-        let loadOlder = timeline.querySelector(".board-load-older:not(.board-load-latest)");
-        if (state.hasMoreBefore) {
-          if (!loadOlder) {
-            loadOlder = createNode("button", "board-load-older");
-            loadOlder.type = "button";
-            loadOlder.addEventListener("click", () => requestOlderBoardEntries(windowId));
-            timeline.prepend(loadOlder);
-          }
-          loadOlder.textContent = state.loadingOlder ? "Loading earlier entries..." : "Load earlier entries";
-          loadOlder.disabled = state.loadingOlder;
-        } else {
-          loadOlder?.remove();
-        }
-        let latest = timeline.querySelector(".board-load-latest");
-        if (state.hasNewerEntries) {
-          if (!latest) {
-            latest = createNode("button", "board-load-older board-load-latest", "Back to latest entries");
-            latest.type = "button";
-            latest.addEventListener("click", () => {
-              requestBoard(windowId, true);
-              renderBoard(windowId);
-            });
-            timeline.prepend(latest);
-          }
-          latest.disabled = state.loading || state.loadingOlder;
-        } else {
-          latest?.remove();
-        }
-        let empty = timeline.querySelector(".board-empty");
-        if (!state.loading && visibleEntries.length === 0) {
-          if (!empty) {
-            empty = createNode("div", "board-empty workspace-empty-state");
-            timeline.appendChild(empty);
-          }
-          empty.textContent = state.audienceFilter === "for_you"
-                ? "No posts addressed to you."
-                : state.audienceFilter === "workspace" || state.audienceFilter === "selected_work"
-                  ? "No posts in this Work."
-                : "No coordination entries yet.";
-        } else {
-          empty?.remove();
-        }
-        let focusTarget = null;
         const entriesById = new Map(state.entries.map((entry) => [entry.id, entry]));
-        const originAgents = boardOriginActiveAgents();
-        // SPEC-2959: build a single message card. Reused for every lane so the
-        // bubble layout, reply quote, for-you highlight, and origin actions stay
-        // identical to the previous flat timeline (FR-017).
-        const buildBoardMessageCard = (entry) => {
-          const authorKind = String(entry.author_kind || "").toLowerCase();
-          let card;
-          if (authorKind === "user") {
-            card = createNode("article", "board-message user");
-          } else if (authorKind === "system") {
-            card = createNode("article", "board-message system");
-          } else {
-            card = createNode("article", "board-message agent");
-          }
-          if (entry.agent_color) {
-            card.dataset.agentColor = entry.agent_color;
-          }
-          if (entry.id) {
-            card.setAttribute("data-board-entry-id", entry.id);
-          }
-          if (state.focusEntryId && entry.id === state.focusEntryId) {
-            card.classList.add("focus-target");
-            card.tabIndex = -1;
-            focusTarget = card;
-          }
-          if (boardEntryMentionsSelf(entry)) {
-            card.classList.add("for-you");
-            card.setAttribute("aria-label", "Board post addressed to you");
-          }
-
-          const meta = createNode("div", "board-message-meta");
-          if (entry.agent_color) {
-            meta.appendChild(createNode("span", "agent-dot"));
-          }
-          meta.appendChild(
-            document.createTextNode(
-              `${boardEntryAuthorLabel(entry)} · ${boardTimestampLabel(
-                entry.updated_at || entry.created_at,
-              )}`,
-            ),
-          );
-          for (const label of boardEntryAudienceLabels(entry)) {
-            const badge = createNode("span", "board-audience-badge", label);
-            if (label === "For you") {
-              badge.classList.add("for-you");
-            }
-            meta.appendChild(badge);
-          }
-          const originLabel = boardEntryOriginLabel(entry);
-          if (originLabel) {
-            meta.appendChild(createNode("span", "board-origin-badge", originLabel));
-          }
-          card.appendChild(meta);
-          if (entry.parent_id) {
-            const parent = entriesById.get(entry.parent_id);
-            const quote = createNode(
-              "button",
-              "board-reply-quote",
-              parent
-                ? `Reply to ${boardEntryAuthorLabel(parent)}: ${boardEntryPreview(parent)}`
-                : "Reply to earlier Board entry",
-            );
-            quote.type = "button";
-            quote.addEventListener("click", () => focusBoardEntry(entry.parent_id));
-            card.appendChild(quote);
-          }
-          if (entry.title) {
-            card.appendChild(createNode("div", "board-message-title", entry.title));
-          }
-          // SPEC-2963: the body is authored in Markdown. SPEC #5016 AC-019:
-          // render the host's typed tree (plaintext when absent), using the
-          // content type committed by the model.
-          card.appendChild(renderUiContent(document, entry.content, "board-message-body"));
-          const messageActions = createNode("div", "board-message-actions");
-          const replyButton = createNode("button", "board-reply-button", "Reply");
-          replyButton.type = "button";
-          replyButton.addEventListener("click", () => {
-            state.replyParentId = entry.id;
-            renderBoard(windowId);
-            const input = body.querySelector(".board-textarea");
-            input?.focus();
-          });
-          messageActions.appendChild(replyButton);
-          const originActionLabel = boardEntryOriginActionLabel(
-            entry,
-            originAgents,
-          );
-          if (originActionLabel) {
-            const originButton = createNode("button", "board-origin-button", originActionLabel);
-            originButton.type = "button";
-            originButton.addEventListener("click", () => openBoardOriginAgent(windowId, entry));
-            messageActions.appendChild(originButton);
-          }
-          card.appendChild(messageActions);
-          return card;
-        };
-
         // SPEC-2959: group the visible entries into Work lanes and render each
         // lane with a collapsible header. Active/recent lanes are expanded;
         // Done/Archived lanes default to collapsed (FR-009/012/013/014).
@@ -1407,13 +1268,6 @@ export function createBoardLogsSurface({
           workspaces: boardLaneWorkspaces(state),
           entriesSorted: true,
         });
-        const laneKeys = new Set(lanes.map((lane) => lane.key));
-        for (const [key, rendered] of state.renderedLanes) {
-          if (!laneKeys.has(key)) {
-            rendered.element.remove();
-            state.renderedLanes.delete(key);
-          }
-        }
         const retainedLaneKeys = new Set(groupBoardLanes(state.entries, {
           workspaces: boardLaneWorkspaces(state), entriesSorted: true,
         }).map((lane) => lane.key));
@@ -1423,7 +1277,6 @@ export function createBoardLogsSurface({
             delete state.laneSeen[key];
           }
         }
-        let previousLane = null;
         for (const lane of lanes) {
           const explicit = state.collapsedLanes[lane.key];
           const collapsed = explicit === true || explicit === false ? explicit : lane.isDone;
@@ -1437,80 +1290,43 @@ export function createBoardLogsSurface({
             state.laneSeen[lane.key] = new Set(lane.entries.map((entry) => entry.id));
           }
 
-          let rendered = state.renderedLanes.get(lane.key);
-          if (!rendered) {
-            const element = createNode("section", "board-lane");
-            element.dataset.laneKey = lane.key;
-            const header = createNode("button", "board-lane-header");
-            header.type = "button";
-            header.addEventListener("click", () => {
-              state.collapsedLanes[lane.key] = header.getAttribute("aria-expanded") === "true";
-              renderBoard(windowId);
-            });
-            const laneBody = createNode("div", "board-lane-body");
-            element.append(header, laneBody);
-            rendered = { element, header, body: laneBody, cards: new Map() };
-            state.renderedLanes.set(lane.key, rendered);
-          }
-          const laneEl = rendered.element;
-          laneEl.classList.toggle("general", lane.isGeneral);
-          laneEl.classList.toggle("done", lane.isDone);
-          laneEl.classList.toggle("collapsed", collapsed);
-          const header = rendered.header;
-          const headerKey = JSON.stringify([collapsed, lane.label, lane.entries.length, unread]);
-          if (rendered.headerKey !== headerKey) {
-            header.replaceChildren();
-            header.setAttribute("aria-expanded", collapsed ? "false" : "true");
-            header.appendChild(
-              createNode("span", "board-lane-caret", collapsed ? "▸" : "▾"),
-            );
-            header.appendChild(createNode("span", "board-lane-label", lane.label));
-            header.appendChild(
-              createNode("span", "board-lane-count", String(lane.entries.length)),
-            );
-            if (unread > 0) {
-              const badge = createNode("span", "board-lane-unread", String(unread));
-              badge.setAttribute("aria-label", `${unread} unread in ${lane.label}`);
-              header.appendChild(badge);
-            }
-            rendered.headerKey = headerKey;
-          }
-          const laneBody = rendered.body;
-          laneBody.hidden = collapsed;
-          const entryIds = new Set(lane.entries.map((entry) => entry.id));
-          for (const [id, cached] of rendered.cards) {
-            if (!entryIds.has(id) || collapsed) {
-              cached.card.remove();
-              rendered.cards.delete(id);
-            }
-          }
-          if (!collapsed) {
-            let previousCard = null;
-            for (const entry of lane.entries) {
-              const parent = entriesById.get(entry.parent_id);
-              const originAction = boardEntryOriginActionLabel(entry, originAgents);
-              let cached = rendered.cards.get(entry.id);
-              if (!cached || cached.entry !== entry || cached.parent !== parent || cached.originAction !== originAction) {
-                const card = buildBoardMessageCard(entry);
-                cached?.card.replaceWith(card);
-                cached = { card, entry, parent, originAction };
-                rendered.cards.set(entry.id, cached);
-              }
-              const card = cached.card;
-              const focused = state.focusEntryId === entry.id;
-              card.classList.toggle("focus-target", focused);
-              if (focused) { card.tabIndex = -1; focusTarget = card; }
-              else card.removeAttribute("tabindex");
-              const next = previousCard ? previousCard.nextSibling : laneBody.firstChild;
-              if (next !== card) laneBody.insertBefore(card, next);
-              previousCard = card;
-            }
-          }
-          const nextLane = previousLane ? previousLane.nextElementSibling : timeline.querySelector(".board-lane");
-          if (nextLane !== laneEl) timeline.insertBefore(laneEl, nextLane);
-          previousLane = laneEl;
+          lane.collapsed = collapsed;
+          lane.unread = unread;
         }
 
+        if (state.renderedTimeline !== timeline) {
+          state.timelineIsland?.unmount();
+          state.timelineIsland = null;
+          state.renderedTimeline = timeline;
+          state.timelineActions = {
+            jumpToPost: focusBoardEntry,
+            origin: entry => openBoardOriginAgent(windowId, entry),
+            older: () => requestOlderBoardEntries(windowId),
+            latest() {
+              requestBoard(windowId, true);
+              renderBoard(windowId);
+            },
+            reply(id) {
+              state.replyParentId = id;
+              renderBoard(windowId);
+              body.querySelector(".board-textarea")?.focus();
+            },
+            collapse(key, collapsed) {
+              state.collapsedLanes[key] = collapsed;
+              renderBoard(windowId);
+            },
+          };
+        }
+        const props = {
+          lanes, entriesById, agents: boardOriginActiveAgents(), focusId: state.focusEntryId,
+          loading: state.loading, loadingOlder: state.loadingOlder, filter: state.audienceFilter,
+          hasMoreBefore: state.hasMoreBefore, hasNewerEntries: state.hasNewerEntries,
+          actions: state.timelineActions, labels: timelineLabels,
+        };
+        if (state.timelineIsland) state.timelineIsland.update(props);
+        else state.timelineIsland = mountIsland("board-timeline", timeline, props);
+
+        const focusTarget = state.pendingFocusScroll && timeline.querySelector(".focus-target");
         if (scroller) {
           if (focusTarget && state.pendingFocusScroll) {
             focusTarget.scrollIntoView({ block: "center" });
