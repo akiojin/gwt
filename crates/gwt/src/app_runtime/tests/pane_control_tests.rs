@@ -5688,25 +5688,25 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
         successor = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bound authenticated successor activation; pending receipt completion proves readiness.
             tokio::time::timeout(Duration::from_secs(10), async {
+                // The reader updates the shared screen before the owner counts
+                // the bytes. Wait for publication before taking a fresh probe.
+                #[cfg(unix)]
+                loop {
+                    if matches!(
+                        events.recv().await.unwrap(),
+                        OwnerEvent::Output { id, incarnation, screen, .. }
+                            if id == successor.id && incarnation == successor.incarnation
+                                && screen.contains("running 1 test")
+                    ) {
+                        break;
+                    }
+                }
                 loop {
                     let current = owner
                         .probe(&successor.id, successor.incarnation)
                         .await
                         .unwrap();
-                    // Issue #8005: the successor's own startup banner arrives
-                    // asynchronously. Take the invariance baseline only after
-                    // it is received, or a late banner reads as stale output.
-                    #[cfg(unix)]
-                    let started = current
-                        .pane
-                        .lock()
-                        .unwrap()
-                        .screen()
-                        .contents()
-                        .contains("running 1 test");
-                    #[cfg(not(unix))]
-                    let started = true;
-                    if current.pending_fresh_execution.is_none() && started {
+                    if current.pending_fresh_execution.is_none() {
                         return current;
                     }
                     tokio::task::yield_now().await;
