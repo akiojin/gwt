@@ -5,6 +5,7 @@
 // `failed` (Stage / Reason / Log + Open log / Retry / Close). The CTA itself
 // has four observable statuses: `available` | `applying` | `ready` | `error`.
 
+import { mountIsland } from "./react/islands.js";
 import { createFocusTrap } from "./focus-trap.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
@@ -147,7 +148,7 @@ export function createUpdateCtaController({
     pendingVersion = null;
     pendingReadyReason = null;
     availabilityModel.update(() => null);
-    document.getElementById(shellId)?.remove();
+    removeShell();
     status = "idle";
     setVersionState(null, null);
     announceUpdateDismissed();
@@ -269,72 +270,35 @@ export function createUpdateCtaController({
     }
   }
 
-  function ensureCta(shell) {
-    let cta = document.getElementById("update-cta");
-    if (cta && cta.tagName !== "BUTTON") {
-      cta.remove();
-      cta = null;
-    }
-    if (!cta) {
-      cta = document.createElement("button");
-      cta.id = "update-cta";
-      cta.type = "button";
-      cta.className = "update-cta";
-      cta.dataset.updateCtaAction = "true";
-      cta.setAttribute("aria-live", "polite");
-      shell.appendChild(cta);
-    } else if (cta.parentElement !== shell) {
-      shell.appendChild(cta);
-    }
-    cta.onclick = handleClick;
-    return cta;
+  let ctaIsland = null;
+  let ctaShell = null;
+
+  function removeShell() {
+    clearTimeout(autoApplyTimer);
+    ctaIsland?.unmount();
+    ctaIsland = null;
+    ctaShell?.remove();
+    ctaShell = null;
   }
 
-  function ensureDismiss(shell) {
-    let dismiss = document.querySelector("[data-update-cta-dismiss]");
-    if (!dismiss) {
-      dismiss = document.createElement("button");
-      dismiss.type = "button";
-      dismiss.className = "update-cta__dismiss";
-      dismiss.dataset.updateCtaDismiss = "true";
-      dismiss.textContent = "×";
-      dismiss.title = "Dismiss update notification";
-      dismiss.setAttribute("aria-label", "Dismiss update notification");
-      dismiss.onclick = dismissCta;
-      shell.appendChild(dismiss);
-    } else if (dismiss.parentElement !== shell) {
-      shell.appendChild(dismiss);
+  function paintCta(props) {
+    const shell = ensureShell();
+    if (shell !== ctaShell) {
+      ctaIsland?.unmount();
+      // Older builds placed the CTA outside the notice shell.
+      document.getElementById("update-cta")?.remove();
+      ctaShell = shell;
+      ctaIsland = mountIsland("update-cta", shell, props);
+    } else {
+      ctaIsland.update(props);
     }
-    return dismiss;
+    return shell.querySelector("#update-cta");
   }
 
-  function removeDismiss() {
-    const dismiss = document.querySelector("[data-update-cta-dismiss]");
-    if (dismiss) {
-      dismiss.remove();
-    }
-  }
-
-  function renderCta(nextStatus, text) {
+  function renderCta(nextStatus, text, title = text) {
     clearTimeout(autoApplyTimer);
     status = nextStatus;
-    const shell = ensureShell();
-    shell.querySelector("[data-update-cta-cancel]")?.remove();
-    const cta = ensureCta(shell);
-    cta.dataset.status = nextStatus;
-    const stateClass =
-      nextStatus === "available" ? "update-cta" : `update-cta is-${nextStatus}`;
-    cta.className = stateClass;
-    cta.title = text;
-    cta.setAttribute("aria-label", text);
-    cta.disabled = nextStatus === "applying";
-    cta.textContent = text;
-    if (nextStatus === "applying") {
-      removeDismiss();
-    } else {
-      ensureDismiss(shell);
-    }
-    return cta;
+    return paintCta({ status, text, title, onApply: handleClick, onDismiss: dismissCta });
   }
 
   function showAvailable(version) {
@@ -413,13 +377,13 @@ export function createUpdateCtaController({
     const subject =
       drain.reason === "manual" ? "Manual update drain" : `Update v${version} pending`;
     const text = `${subject} — draining ${blocking} agents (${minutes} min)`;
-    const cta = renderCta("draining", text);
     // Issue #4376 AC-5: the CTA itself tells what the wait is for and how to
     // end it, so a manual Update click that landed on running agents is
     // never a silent hang.
-    cta.title = `${text}. ${waitingForText()} New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.`;
+    const title = `${text}. ${waitingForText()} New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.`;
     // issue_monitor_status ticks every scan; only the transition into the
     // draining state is worth a sidebar peek.
+    const cta = renderCta("draining", text, title);
     if (entering) announceUpdateAvailable();
     return cta;
   }
@@ -482,7 +446,7 @@ export function createUpdateCtaController({
       drainBlockers = [];
       dismissedDrainVersion = null;
       closeModal();
-      document.getElementById(shellId)?.remove();
+      removeShell();
       setVersionState(event.current, null);
       announceUpdateDismissed();
       return;
@@ -583,34 +547,19 @@ export function createUpdateCtaController({
   function showScheduledUpdate(version, grace) {
     clearTimeout(autoApplyTimer);
     status = "scheduled";
-    const shell = ensureShell();
-    removeDismiss();
-    document.getElementById("update-cta")?.remove();
-    shell.querySelector("[data-update-cta-cancel]")?.remove();
-    const notice = el("div", {
-      id: "update-cta",
-      className: "update-cta is-scheduled",
-      data: { status: "scheduled" },
-    });
-    const cancel = el("button", {
-      type: "button",
-      className: "update-cta update-cta__cancel",
-      data: { updateCtaCancel: "true" },
-      text: "Cancel automatic update",
-      onClick: () => {
-        if (status !== "scheduled" || !cancel.isConnected || cancel.disabled) return;
-        if (send({ kind: "cancel_update_auto_apply" }) === "unavailable") return;
-        cancel.disabled = true;
-        clearTimeout(autoApplyTimer);
-        notice.textContent = "Cancelling automatic update…";
-      },
-    });
-    shell.append(notice, cancel);
-
     const deadline = now() + grace * 1000;
+    let cancelling = false;
+    function onCancel(event) {
+      if (status !== "scheduled" || !event.currentTarget.isConnected || cancelling) return;
+      if (send({ kind: "cancel_update_auto_apply" }) === "unavailable") return;
+      cancelling = true;
+      clearTimeout(autoApplyTimer);
+      paintCta({ status, text: "Cancelling automatic update…", cancelling, onCancel });
+    }
     function renderRemaining() {
       const remaining = Math.max(0, deadline - now());
-      notice.textContent = `Update v${version} applies in ${Math.ceil(remaining / 1000)} s`;
+      const text = `Update v${version} applies in ${Math.ceil(remaining / 1000)} s`;
+      paintCta({ status, text, cancelling, onCancel });
       if (remaining > 0) autoApplyTimer = setTimeout(renderRemaining, remaining % 1000 || 1000);
     }
     renderRemaining();
@@ -624,10 +573,7 @@ export function createUpdateCtaController({
   function dismissCta(event) {
     event?.stopPropagation();
     closeModal();
-    const shell = document.getElementById(shellId);
-    if (shell) {
-      shell.remove();
-    }
+    removeShell();
     dismissedDrainVersion = status === "draining" ? pendingVersion : null;
     status = "dismissed";
     announceUpdateDismissed();
@@ -1153,8 +1099,7 @@ export function createUpdateCtaController({
   function onStopWaiting() {
     send({ kind: "cancel_update_auto_apply" });
     closeModal();
-    const cta = document.getElementById("update-cta");
-    if (cta) cta.textContent = "Stopping the wait…";
+    if (ctaShell) renderCta(status, "Stopping the wait…");
   }
 
   function onRetryFailed() {

@@ -18,6 +18,9 @@ import {
   updateApplyResultNotice,
 } from "../update-cta.js";
 
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
+
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -514,6 +517,7 @@ function createFixture({ confirmResult = true, now, scheduleFrame = callback => 
   const { document } = parseHTML(
     '<!doctype html><html><body><div id="operator-notice-stack"></div></body></html>',
   );
+  globalThis.window = document.defaultView;
   const sent = [];
   const confirmCalls = [];
   const versionUpdates = [];
@@ -1579,4 +1583,30 @@ test("issue #7248: app.js records every apply failure outside the CTA status gat
   assert.match(appSource, /updateApplyResultModel\.update\(\(\) => event\.previous_failure \?\? null\)/);
   const settings = appSource.match(/case "update_settings":[\s\S]*?break;/)?.[0];
   assert.match(settings, /updateApplyResultModel\.update\(\(\) => event\.status\?\.last_apply_result \?\? null\)/);
+});
+
+test("React update CTA keeps the action through ready and applying transitions", async () => {
+  const { mountIsland } = await import("../react/islands.js");
+  const { document, window } = parseHTML("<html><body><div></div></body></html>");
+  globalThis.window = window;
+  const shell = document.querySelector("div");
+  const calls = [];
+  const actions = { onApply: () => calls.push("apply"), onDismiss: () => calls.push("dismiss") };
+  const island = mountIsland("update-cta", shell, { ...actions, status: "available", text: "Update available" });
+  try {
+    const button = shell.querySelector("#update-cta");
+    assert.ok(button);
+    island.update({ ...actions, status: "ready", text: "Restart now" });
+    assert.equal(shell.querySelector("#update-cta"), button);
+    assert.equal(button.getAttribute("aria-label"), "Restart now");
+    button.dispatchEvent(new window.Event("click", { bubbles: true }));
+    assert.deepEqual(calls, ["apply"]);
+    island.update({ ...actions, status: "applying", text: "Applying update..." });
+    assert.equal(shell.querySelector("#update-cta"), button);
+    assert.equal(button.disabled, true);
+    assert.equal(shell.querySelector("[data-update-cta-dismiss]"), null);
+  } finally {
+    island.unmount();
+  }
+  assert.equal(shell.childElementCount, 0);
 });
