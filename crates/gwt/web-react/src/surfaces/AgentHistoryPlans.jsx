@@ -1,3 +1,5 @@
+import { memo } from "react";
+import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
@@ -63,7 +65,7 @@ export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevis
   return { status: "", rows };
 }
 
-export function AgentHistoryPlans({ store }) {
+function HistoryPlans({ store }) {
   const model = useStoreSelector(store, selectModel) || {};
   const history = historyRows(model.members);
   const plan = plannedAssignments(model);
@@ -129,5 +131,37 @@ export function AgentHistoryPlans({ store }) {
         )}
       </section>
     </section>
+  );
+}
+
+const MemoHistoryPlans = memo(HistoryPlans);
+
+function ReviewRow({ target, glyph, implementers, disabled, onOpen }) {
+  const name = target.agent_name || "Reviewer";
+  const purpose = target.issue_number ? `Review · Issue #${target.issue_number}` : "Review";
+  return (
+    <article className="roster-row roster-review" role="listitem" data-review-session-id={target.session_id}
+      data-window-id={target.window_id} data-runtime-incarnation={target.runtime_incarnation}>
+      <span className="roster-avatar" aria-hidden="true">{glyph}</span>
+      <div className="roster-who">
+        <h3>{name}</h3>
+        <button type="button" className="roster-purpose" title={purpose} aria-label={`Open ${name} review terminal`}
+          disabled={disabled} onClick={() => onOpen(target)}>{purpose}</button>
+        <small className="roster-implementers">{implementers.length ? `Implemented by ${implementers.join(", ")}` : "Implementer unknown"}</small>
+      </div>
+      <span className="roster-state">{target.issue_number ? `Reviewing #${target.issue_number}` : "Reviewing"}</span>
+    </article>
+  );
+}
+
+export function AgentHistoryPlans({ store, reviewHost, reviews, disabled, onOpenReview }) {
+  return (
+    <>
+      <MemoHistoryPlans store={store} />
+      {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (
+        <ReviewRow key={JSON.stringify([target.hostId, target.projectKey, target.window_id, target.session_id, target.runtime_incarnation])}
+          target={target} glyph={glyph} implementers={implementers} disabled={disabled} onOpen={onOpenReview} />
+      )), reviewHost)}
+    </>
   );
 }

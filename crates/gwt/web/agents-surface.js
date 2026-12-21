@@ -135,7 +135,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   // A reserved review already has a member row and occupies only one slot.
   const liveReviews = () => (activityModel.read().agents || []).filter(assignment => !assignment.is_pm && assignment.review_dispatch
     && !rosterModel.read().members.some(member => member.assignment?.session_id && member.assignment.session_id === assignment.session_id));
-  const reviewTargets = new WeakMap();
+  const reviewHost = element.querySelector(".roster-reviews");
   function exactTarget(target, agents) {
     const { count, snapshot } = activityModel.read();
     return !disposed && finite(count) && target && target.hostId === snapshot?.host_id && target.projectKey === snapshot?.project_key
@@ -161,37 +161,9 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     row?.querySelector("button")?.focus(); row?.scrollIntoView?.({ block: "nearest" });
     return !!row;
   }
-  function renderReviews() {
-    const host = element.querySelector(".roster-reviews"), reviews = liveReviews();
-    const { snapshot } = activityModel.read();
-    const focused = exactTarget(reviewTargets.get(document.activeElement), reviews);
-    let focusTarget = null;
-    host.replaceChildren(...reviews.map(review => {
-      const row = document.createElement("article"); row.className = "roster-row roster-review"; row.setAttribute("role", "listitem");
-      row.dataset.reviewSessionId = review.session_id;
-      row.dataset.windowId = review.window_id; row.dataset.runtimeIncarnation = String(review.runtime_incarnation);
-      const who = document.createElement("div"), name = document.createElement("h3"), purpose = document.createElement("button"), state = document.createElement("span");
-      who.className = "roster-who"; purpose.className = "roster-purpose"; state.className = "roster-state";
-      name.textContent = review.agent_name || "Reviewer";
-      purpose.textContent = review.issue_number ? `Review · Issue #${review.issue_number}` : "Review"; purpose.title = purpose.textContent;
-      purpose.type = "button"; purpose.setAttribute("aria-label", `Open ${name.textContent} review terminal`);
-      purpose.disabled = !finite(activityModel.read().count);
-      const target = { ...review, hostId: snapshot?.host_id, projectKey: snapshot?.project_key };
-      reviewTargets.set(purpose, target);
-      purpose.addEventListener("click", () => { const current = exactReview(target); if (current) onOpenWork(current); });
-      if (focused === review) focusTarget = purpose;
-      state.textContent = `Reviewing${review.issue_number ? ` #${review.issue_number}` : ""}`;
-      const implementers = document.createElement("small");
-      implementers.className = "roster-implementers";
-      const names = rosterModel.read().members.filter(member => review.issue_number && member.history?.some(item =>
-        item.role === "implementation" && item.issue_number === review.issue_number)).map(member => member.name);
-      implementers.textContent = names.length ? `Implemented by ${names.join(", ")}` : "Implementer unknown";
-      who.append(name, purpose, implementers); row.append(avatar({ name: name.textContent }), who, state);
-      return row;
-    }));
-    focusTarget?.focus({ preventScroll: true });
-    host.hidden = reviews.length === 0;
-    return reviews.length;
+  function openReview(target) {
+    const current = exactReview(target);
+    if (current) onOpenWork(current);
   }
   function workTitle(assignment) {
     const app = windowCatalogModel.read().catalog.appState, activity = activityModel.read();
@@ -908,8 +880,20 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const bar = element.querySelector(".roster-capacity-bar"); bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", String(scale)); bar.setAttribute("aria-valuenow", String(memberCount));
     element.querySelector(".roster-capacity-fill").style.width = `${memberCount / scale * 100}%`;
     const limit = element.querySelector(".roster-capacity-limit"); limit.hidden = !finite(roster.recommended_capacity); limit.style.left = `${(roster.recommended_capacity || 0) / scale * 100}%`;
-    const reviewCount = renderReviews();
-    element.querySelector(".roster-capacity-note").textContent = `Registered ${number(rosterReady(roster) ? members.length : null)} · Busy ${number(activity.count === null ? null : members.filter(member => liveWork(member)).length + reviewCount)} / Team ${memberCount} · Recommended capacity ${number(roster.recommended_capacity)}${finite(roster.recommended_capacity) && memberCount > roster.recommended_capacity ? " · Above recommended capacity" : ""}`;
+    const reviews = liveReviews();
+    reviewHost.hidden = reviews.length === 0;
+    // Commit before selectReview looks up the button and syncPreview clones it.
+    historyPlans.update({
+      store: historyPlansStore, reviewHost, onOpenReview: openReview,
+      disabled: !finite(activity.count),
+      reviews: reviews.map(review => ({
+        target: { ...review, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key },
+        glyph: agentAvatar({ name: review.agent_name || "Reviewer" }).glyph,
+        implementers: members.filter(member => review.issue_number && member.history?.some(item =>
+          item.role === "implementation" && item.issue_number === review.issue_number)).map(member => member.name),
+      })),
+    });
+    element.querySelector(".roster-capacity-note").textContent = `Registered ${number(rosterReady(roster) ? members.length : null)} · Busy ${number(activity.count === null ? null : members.filter(member => liveWork(member)).length + reviews.length)} / Team ${memberCount} · Recommended capacity ${number(roster.recommended_capacity)}${finite(roster.recommended_capacity) && memberCount > roster.recommended_capacity ? " · Above recommended capacity" : ""}`;
     const error = element.querySelector(".roster-error"); error.textContent = roster.error || ""; error.hidden = !roster.error;
     const fixed = element.querySelector(".roster-fixed-pm"), workers = element.querySelector(".roster-workers");
     const memberIds = new Set(members.map(member => member.member_id));
