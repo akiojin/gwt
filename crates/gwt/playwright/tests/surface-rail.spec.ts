@@ -1170,7 +1170,7 @@ test.describe("Surface rail", () => {
     await expect.poll(loadLogs, { message: "the gap re-requests this Logs slice" }).toBe(before + 1);
     await emit({ kind: "log_entries", id: windowId, entries: [
       { id: "lgap-1", severity: "warn", source: "gwt::test", message: "Dropped in transit", timestamp: "2026-12-20T00:00:01Z", fields: {} },
-      { id: "lgap-2", severity: "info", source: "gwt::test", message: "Recovered tail", timestamp: "2026-12-20T00:00:02Z", fields: {} },
+      { id: "lgap-2", severity: "info", source: "gwt::test", message: "Recovered tail", timestamp: "2026-12-20T00:00:02Z", fields: { kind: "git" } },
     ] });
     await expect(logs.locator(".logs-entry")).toHaveCount(2);
     await expect(logs).toContainText("Dropped in transit");
@@ -1179,6 +1179,19 @@ test.describe("Surface rail", () => {
     await expect(logs.locator(".logs-scope-select")).toHaveValue("global");
     expect(await boardLoads(), "the gap leaves the Board slice alone").toBe(boardBefore);
     await page.screenshot({ path: info.outputPath("logs-stream-gap.png") });
+    const processFilter = logs.locator(".logs-process-kind-select");
+    await processFilter.selectOption("git");
+    await expect(logs.locator(".logs-entry")).toHaveText(/Recovered tail/);
+    const search = logs.locator(".logs-search-input");
+    await search.fill("dropped");
+    await expect(logs.locator(".logs-status")).toHaveText("0 visible / 2 total");
+    await expect(search).toBeFocused();
+    await processFilter.selectOption("");
+    await expect(logs.locator(".logs-entry")).toHaveText(/Dropped in transit/);
+    await logs.getByRole("button", { name: "Refresh logs" }).click();
+    await expect.poll(loadLogs).toBe(before + 2);
+    await expect(logs.locator(".logs-status")).toHaveText("Loading logs...");
+    await expect(search).toHaveValue("dropped");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -1248,6 +1261,10 @@ test.describe("Surface rail", () => {
         await logs.locator(".logs-severity-select").selectOption("debug");
         await page.screenshot({ path: info.outputPath(`logs-controls-${width}.png`) });
       }
+      await logs.locator(".logs-unread-button").tap();
+      expect(errors, "jump to the unread alert").toEqual([]);
+      await expect(logs.locator(".logs-detail-message")).toHaveText("Slot released");
+      await expect(logs.locator(".logs-unread-button")).toBeHidden();
       expect(errors, "zero console/page errors").toEqual([]);
     });
   });
