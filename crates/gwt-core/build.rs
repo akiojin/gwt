@@ -25,7 +25,8 @@ fn main() {
     }
 }
 
-/// Validate that every SKILL.md has syntactically correct YAML frontmatter.
+/// Validate that every SKILL.md has syntactically correct YAML frontmatter
+/// with the `name` and `description` that Claude and Codex need to load it.
 ///
 /// gwt does not interpret skill content at runtime — files are treated as
 /// opaque blobs. This validation catches authoring errors at compile time
@@ -33,7 +34,7 @@ fn main() {
 fn validate_skill_frontmatter(workspace_root: &std::path::Path, skills_dir: &std::path::Path) {
     for skill_md in tracked_skill_markdowns(workspace_root, skills_dir) {
         let content = fs::read_to_string(&skill_md).unwrap_or_default();
-        if let Err(e) = validate::validate_frontmatter(&content) {
+        if let Err(e) = validate::validate_skill_frontmatter(&content) {
             panic!("YAML frontmatter error in {}: {}", skill_md.display(), e);
         }
     }
