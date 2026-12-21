@@ -344,9 +344,13 @@ test.describe('pull-render runner contract', () => {
     const plateau = (run: unknown, fraction?: number) => {
       const result = spawnSync(process.execPath, ['--input-type=module', '-e',
         `const module = await import(process.argv[1]);
-         const [run, fraction] = JSON.parse(process.argv[2]);
-         console.log(JSON.stringify(module.soakPlateau(run, fraction)));`,
-        pathToFileURL(RUNNER).href, JSON.stringify([run, fraction])], { encoding: 'utf8', timeout: 10_000 });
+         let input = ''; process.stdin.on('data', value => input += value);
+         process.stdin.on('end', () => {
+           const [run, fraction] = JSON.parse(input);
+           console.log(JSON.stringify(module.soakPlateau(run, fraction)));
+         });`,
+        // Hours of samples exceed Linux's 128 KiB per-argument limit, so the run travels on stdin.
+        pathToFileURL(RUNNER).href], { input: JSON.stringify([run, fraction]), encoding: 'utf8', timeout: 10_000 });
       expect(result.status, result.stderr).toBe(0);
       return JSON.parse(result.stdout);
     };
