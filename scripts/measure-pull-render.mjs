@@ -3,7 +3,7 @@
 // node scripts/measure-pull-render.mjs --mode before --out /tmp/before.json --contains-5335 yes
 // node scripts/measure-pull-render.mjs --mode after --baseline /tmp/before.json --out /tmp/after.json --contains-5335 yes
 // --mode smoke --seconds 10 checks the harness only; it can never pass AC-17.
-// --mode soak [--seconds 600..28800] records memory for AC-15 (soak_plateau); never AC-17.
+// --mode soak [--seconds 600..28800] records memory for AC-15 (soak_plateau) with forced terminal resyncs; never AC-17.
 import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
@@ -16,6 +16,16 @@ import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// SPEC #5016 AC-15 (PM ruling 2026-12-21): a soak forces a terminal resync
+// every 5 minutes of the warm-up hour, then every 30 minutes from the second
+// hour on. One resync lifts renderer RSS to a bounded high-water mark, so the
+// second-hour baseline must already hold it, and the repeats inside the
+// compared hours show that resyncs do not accumulate.
+export const SOAK_RESYNC_SECONDS = Object.freeze([
+  ...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
+  ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)]);
+// Terminal snapshots must reach the page within this many seconds of a resync.
+export const SOAK_RESYNC_EVIDENCE_SECONDS = 60;
 export function parseOptions(args) {
   const { values } = parseArgs({ args, options: {
     mode: { type: 'string', default: 'before' }, seconds: { type: 'string' },
@@ -34,12 +44,15 @@ export function parseOptions(args) {
   if (!['yes', 'no', 'unknown'].includes(values['contains-5335'])) throw new Error('contains-5335 must be yes or no');
   return { mode: values.mode, seconds, agents: 5, theme: values.theme, out: values.out,
     baseline: values.baseline, contains_5335: values['contains-5335'],
-    validate_only: values['validate-only'], ac17_pass: false };
+    validate_only: values['validate-only'], ac17_pass: false,
+    forced_resync_seconds: values.mode === 'soak' ? SOAK_RESYNC_SECONDS.filter(at => at < seconds) : [] };
 }
 
 // SPEC #5016 AC-15: memory plateaus when the last hour's mean renderer heap
 // and RSS stay within `fraction` of the second hour's. The first hour is
-// warm-up (terminal scrollback fills to its cap), not a leak.
+// warm-up (terminal scrollback fills to its cap), not a leak. Every
+// scheduled resync must have closed a live socket; the RSS peak is recorded
+// beside the verdict and never judged.
 export function soakPlateau(run, requested) {
   const fraction = Number.isFinite(requested) && requested > 0 ? requested : 0.05;
   const rows = run?.raw?.seconds ?? [];
@@ -56,6 +69,28 @@ export function soakPlateau(run, requested) {
     return null;
   };
   const metrics = {}, failures = [];
+  // A resync counts only when it closed the Project socket (the Hub socket
+  // carries no terminal) and the raw wire counter shows terminal snapshots
+  // resent within SOAK_RESYNC_EVIDENCE_SECONDS; the runner's own report is
+  // not trusted for the resend.
+  const planned = SOAK_RESYNC_SECONDS.filter(at => at < run.seconds);
+  const snapshotBytesAt = index => {
+    for (let k = Math.min(index, rows.length - 1); k >= 0; k--) {
+      const bytes = rows[k]?.status === 'missing' ? undefined : rows[k]?.ws_wire?.received?.terminal_snapshot?.bytes;
+      if (Number.isFinite(bytes)) return bytes;
+    }
+    return 0;
+  };
+  const forced_resync_evidence = [];
+  for (const entry of Array.isArray(run.forced_resyncs) ? run.forced_resyncs : []) {
+    if (!planned.includes(entry?.second) || forced_resync_evidence.some(seen => seen.second === entry.second)) continue;
+    forced_resync_evidence.push({ second: entry.second,
+      project_sockets: Number.isInteger(entry.project_sockets) ? entry.project_sockets : 0,
+      hub_sockets: Number.isInteger(entry.hub_sockets) ? entry.hub_sockets : 0,
+      snapshot_bytes: snapshotBytesAt(entry.second + SOAK_RESYNC_EVIDENCE_SECONDS) - snapshotBytesAt(entry.second - 1) });
+  }
+  const forced = forced_resync_evidence.filter(entry => entry.project_sockets > 0 && entry.snapshot_bytes > 0).length;
+  if (forced !== planned.length) failures.push(`forced resyncs incomplete: ${forced} of ${planned.length}`);
   for (const name of ['renderer_heap_bytes', 'renderer_rss_bytes']) {
     const second = mean(3600, 7200, name, 'second hour', failures);
     const last = mean(rows.length - 3600, rows.length, name, 'last hour', failures);
@@ -63,7 +98,8 @@ export function soakPlateau(run, requested) {
     metrics[name] = { second_hour_mean: second, last_hour_mean: last, growth: last - second };
     if (last - second > second * fraction) failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
   }
-  return { pass: failures.length === 0, fraction, metrics, failures };
+  const rss = rows.filter(row => row?.status !== 'missing').map(row => row?.renderer_rss_bytes).filter(Number.isFinite);
+  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, rss_peak_bytes: rss.length ? rss.reduce((peak, value) => Math.max(peak, value)) : null };
 }
 
 function statistics(values) {
