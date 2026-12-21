@@ -1529,13 +1529,13 @@ fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
             && html.contains("element.dataset.agentColor = windowData.agent_color"),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("card.dataset.agentColor = entry.agent_color"),
+        timeline.contains("data-agent-color={entry.agent_color || undefined}"),
         "expected embedded bundle to bind board cards from entry.agent_color",
     );
     assert!(
-        html.contains("if (entry.agent_color)")
-            && html.contains("createNode(\"span\", \"agent-dot\")"),
+        timeline.contains(r#"entry.agent_color && <span className="agent-dot" />"#),
         "expected embedded bundle to render board entry agent dots when agent_color is present",
     );
     assert!(
@@ -2538,6 +2538,7 @@ fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
 
 #[test]
 fn embedded_web_board_surface_uses_chat_first_layout() {
+    let timeline = root_js_module_source("/react/islands.js");
     let html = frontend_bundle_source();
 
     assert!(
@@ -2547,9 +2548,9 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
         "expected Board scaffold to be a chat timeline with a bottom-fixed composer",
     );
     assert!(
-        html.contains("board-message user")
-            && html.contains("board-message agent")
-            && html.contains("board-message system"),
+        timeline.contains("board-message user")
+            && timeline.contains("board-message agent")
+            && timeline.contains("board-message system"),
         "expected Board entries to render through user/agent/system chat message classes",
     );
     assert!(
@@ -2560,14 +2561,15 @@ fn embedded_web_board_surface_uses_chat_first_layout() {
 
 #[test]
 fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
+    let timeline = root_js_module_source("/react/islands.js");
     let html = frontend_bundle_source();
 
     assert!(
         html.contains("board-for-you-filter")
-            && html.contains("board-audience-badge")
-            && html.contains("board-reply-button")
+            && timeline.contains("board-audience-badge")
+            && timeline.contains("board-reply-button")
             && html.contains("board-reply-banner")
-            && html.contains("board-reply-quote")
+            && timeline.contains("board-reply-quote")
             && html.contains("showBoardMentionNotification")
             && html.contains("Jump to original"),
         "expected Board UI to expose mention audience, reply, quote, and notification affordances",
@@ -2761,12 +2763,13 @@ fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
         plaintext_block.contains("white-space: pre-wrap"),
         "Board plaintext fallback must preserve newlines, got: {plaintext_block}",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("renderUiContent(document, entry.content, \"board-message-body\")"),
+        timeline.contains(r#"<MarkdownTree className="board-message-body" nodes={content.nodes}"#),
         "Board body must render via the shared Markdown renderer",
     );
     assert!(
-        html.contains("createNode(\"div\", \"board-message-title\", entry.title)"),
+        timeline.contains(r#"className="board-message-title">{entry.title}"#),
         "Board card must render the optional post title",
     );
     assert!(
