@@ -1,4 +1,4 @@
-import { WorkName, WorksOverview } from "../surfaces/WorksOverview.jsx";
+import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
 import { BoardToolbar } from "../surfaces/BoardToolbar.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { BoardComposer } from "../surfaces/BoardComposer.jsx";
@@ -62,7 +62,7 @@ const islands = Object.freeze({
   "workspace-state-notice": WorkspaceStateNotice,
   "logs-window": LogsWindow,
   "works-overview": WorksOverview,
-  "work-name": WorkName,
+  "work-terminal-header": WorkTerminalHeader,
   "board-toolbar": BoardToolbar,
   "board-composer": BoardComposer,
   "board-timeline": BoardTimeline,
