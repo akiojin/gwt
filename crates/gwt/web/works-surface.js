@@ -48,38 +48,48 @@ function currentWorks(catalog, activity, roster, projectKey, entries) {
   return works.sort((a, b) => Number(!!b.assignment.is_pm) - Number(!!a.assignment.is_pm) || order(a) - order(b));
 }
 
-const sparkStates = new WeakMap();
-function drawSpark(document, svg, input, maximum, minutes = 30, label = "Tokens per minute") {
+function sparkData(previous, input, maximum, minutes = 30, label = "Tokens per minute") {
   const values = Array.from({ length: minutes }, (_, index) => finite(input?.[index]) ? Math.max(0, input[index]) : null);
   const known = values.filter(finite);
   const max = Math.max(1, maximum || 0, ...known);
-  const previous = sparkStates.get(svg);
-  if (previous?.maximum === max && previous.values.every((value, index) => value === values[index])) return;
+  if (previous?.max === max && previous.values.every((value, index) => value === values[index])) return previous;
+  const marks = [];
+  let points = [];
+  const finishLine = () => {
+    if (!points.length) return;
+    marks.push({ points: points.join(" "), end: marks.at(-1).index });
+    points = [];
+  };
+  values.forEach((value, index) => {
+    if (value === null) { finishLine(); return; }
+    const x = (index * 300 / (minutes - 1)).toFixed(1), y = (53 - value * 49 / max).toFixed(1);
+    points.push(`${x},${y}`);
+    marks.push({ index, x, y });
+  });
+  finishLine();
+  return { values, max, marks, knownCount: known.length,
+    label: `${label}, last ${minutes} minutes: ${known.length} measured minutes, ${minutes - known.length} unavailable` };
+}
+
+function drawFleet(document, svg, data) {
   svg.replaceChildren();
   svg.setAttribute("viewBox", "0 0 300 56");
   svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `${label}, last ${minutes} minutes: ${known.length} measured minutes, ${minutes - known.length} unavailable`);
-  svg.dataset.knownCount = String(known.length);
-  let points = [];
-  const append = () => {
-    if (!points.length) return;
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-    line.setAttribute("points", points.join(" "));
-    line.setAttribute("class", "works-spark-line");
-    svg.append(line); points = [];
-  };
-  values.forEach((value, index) => {
-    if (value === null) { append(); return; }
-    const x = (index * 300 / (minutes - 1)).toFixed(1), y = (53 - value * 49 / max).toFixed(1);
-    points.push(`${x},${y}`);
-    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    dot.setAttribute("cx", x);
-    dot.setAttribute("cy", y); dot.setAttribute("r", "1.5");
-    svg.append(dot);
-  });
-  append();
-  sparkStates.set(svg, { values, maximum: max });
+  svg.setAttribute("aria-label", data.label);
+  svg.dataset.knownCount = String(data.knownCount);
+  for (const mark of data.marks) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", mark.points ? "polyline" : "circle");
+    if (mark.points) {
+      node.setAttribute("points", mark.points);
+      node.setAttribute("class", "works-spark-line");
+    } else {
+      node.setAttribute("cx", mark.x);
+      node.setAttribute("cy", mark.y);
+      node.setAttribute("r", "1.5");
+    }
+    svg.append(node);
+  }
 }
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
@@ -90,13 +100,23 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
     <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
-    <div class="works-list" role="list" aria-label="Current agent works"></div><p class="works-empty">No local agents are active.</p></div>
-    <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"><button type="button" data-action="back">← Back to Works</button>
-      <span class="works-full-name"></span><span class="works-full-meta"></span><span class="works-full-usage"></span>
-      <button type="button" data-action="previous" aria-label="Previous work">↑</button><button type="button" data-action="next" aria-label="Next work">↓</button></header><div class="works-terminal-host"></div></section>`;
+    <div class="works-list" role="list" aria-label="Current agent works"></div><div class="works-empty-host"></div></div>
+    <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
-  const heading = mountIsland("works-heading", element.querySelector(".works-heading"), { summaryModel });
+  const emptyHost = overview.querySelector(".works-empty-host");
+  const heading = overview.querySelector(".works-heading");
+  let fleetSpark;
+  const overviewIsland = mountIsland("works-overview", heading, { summaryModel });
+  const navigation = { onBack: () => back(), onStep: stepWork };
+  const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
+  let headerProps = navigation, previewHeading = null;
+  function setPreviewHeading(heading) {
+    if (previewHeading === heading) return;
+    previewHeading = heading;
+    fullHeader.update({ ...headerProps, previewHost: heading });
+  }
   const entries = new Map();
+  let rows = [], previewList = null;
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
   const previewLines = () => systemSettingsModel?.read().worksPreviewLines ?? 3;
@@ -105,41 +125,25 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   const purposeFor = work => work.assignment.current_task || work.data.dynamic_title || work.data.purpose_title || (work.assignment.is_pm ? "Project Manager" : work.data.title) || "—";
   const providerFor = work => work.member?.provider || work.data.agent_id || work.data.preset || "—";
   const telemetryFor = work => getTelemetry()?.by_window?.[work.data.id] || {};
-  function setName(host, work) {
+  function nameProps(work) {
     const memberId = work.member?.member_id || "";
     const pm = !work.retained && work.ready && work.data.is_pm && work.assignment.is_pm;
     const review = !memberId && !work.retained && !work.assignment.is_pm && work.assignment.review_dispatch;
     const linked = memberId || review || pm;
     const identity = pm || review ? JSON.stringify([pm ? "pm" : "review", work.projectKey, work.hostId,
       work.assignment.window_id, work.assignment.session_id, work.assignment.runtime_incarnation]) : "";
-    let name = host.firstElementChild;
-    if (!name || name.dataset.memberId !== memberId || name.dataset.identity !== identity) {
-      host.replaceChildren();
-      name = document.createElement(linked ? "button" : "span");
-      name.dataset.memberId = memberId;
-      name.dataset.identity = identity;
-      name.className = memberId || review ? "work-member work-name" : "work-name";
-      if (linked) {
-        name.type = "button";
-        const target = targetFor(work);
-        name.addEventListener("click", event => {
-          event.stopPropagation();
-          if (memberId) return onSelectMember(memberId);
-          const current = exactWork(target);
-          if (!finite(activityModel.read().count) || !current || current.retained || current.projectKey !== target.projectKey) return;
-          if (pm && current.assignment.is_pm && current.data.is_pm) onSelectPm(target);
-          if (review && current.assignment.review_dispatch && !current.assignment.is_pm) onSelectReview(target);
-        });
-      }
-      host.append(name);
-    }
-    name.textContent = nameFor(work);
-    if (linked) name.setAttribute("aria-label", `View ${nameFor(work)} in Agents`);
-    let badge = host.querySelector(".window-role-badge");
-    if (work.assignment.is_pm && !badge) {
-      badge = document.createElement("span"); badge.className = "window-role-badge"; badge.textContent = "PM";
-      host.append(badge);
-    } else if (!work.assignment.is_pm) badge?.remove();
+    const target = targetFor(work);
+    return {
+      name: nameFor(work), memberId, identity, pm: work.assignment.is_pm,
+      memberLink: Boolean(memberId || review),
+      onSelect: linked ? () => {
+        if (memberId) return onSelectMember(memberId);
+        const current = exactWork(target);
+        if (!finite(activityModel.read().count) || !current || current.retained || current.projectKey !== target.projectKey) return;
+        if (pm && current.assignment.is_pm && current.data.is_pm) onSelectPm(target);
+        if (review && current.assignment.review_dispatch && !current.assignment.is_pm) onSelectReview(target);
+      } : null,
+    };
   }
   const targetFor = work => ({ ...work.assignment, projectKey: work.projectKey, hostId: work.hostId });
   function park(entry, rehost = false) {
@@ -169,11 +173,18 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     for (const other of entries.values()) if (other !== entry) park(other);
     const host = full.querySelector(".works-terminal-host");
     if (entry.terminal.parentElement !== host) host.append(entry.terminal);
-    setName(full.querySelector(".works-full-name"), work);
     const t = telemetryFor(work);
     const available = work.ready && work.data.session_id && ["running", "waiting", "idle"].includes(work.state);
-    full.querySelector(".works-full-meta").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${purposeFor(work)} · ${labelFor(work.state)} · ${seconds(t.elapsed_seconds)} · ${providerFor(work)} / ${work.member?.model || t.model || "—"} · ${available ? "Interactive" : "Input unavailable"}`;
-    full.querySelector(".works-full-usage").textContent = `${number(t.input_tokens)} input / ${number(t.cache_tokens)} cache / ${number(t.output_tokens)} output · Context ${finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—"}`;
+    headerProps = {
+      ...navigation,
+      nameProps: nameProps(work),
+      issue: work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—",
+      purpose: purposeFor(work), state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
+      provider: providerFor(work), model: work.member?.model || t.model || "—", available,
+      input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
+      context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
+    };
+    fullHeader.update({ ...headerProps, previewHost: previewHeading });
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
@@ -207,9 +218,9 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function createEntry(work) {
     const row = document.createElement("article"); row.className = "work-row"; row.setAttribute("role", "listitem"); row.tabIndex = 0;
     row.dataset.windowId = work.data.id;
-    row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"><div class="work-name-host"></div><span class="work-purpose"></span><span class="work-identity"></span><button type="button" class="work-open">Open terminal</button><button type="button" class="work-board" hidden>Board</button></div>
-      <div class="work-tail"></div><div class="work-side"><svg class="work-spark"></svg><small>Tokens/min · Last 30 minutes</small><span class="work-state"></span><span class="work-elapsed"></span><span class="work-model"></span><span class="work-warnings"></span></div>
-      <div class="work-stats"><span>Input <b data-stat="input"></b> · Cache <b data-stat="cache"></b> · Output <b data-stat="output"></b></span><span>Context remaining <b data-stat="context"></b></span><span>Branch <b data-stat="branch"></b> · Ahead of develop <b data-stat="ahead"></b></span><span>Verification <b data-stat="verification"></b></span><span>Last action <b data-stat="last"></b></span></div></div>`;
+    row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"></div>
+      <div class="work-tail"></div><div class="work-side"></div>
+      <div class="work-stats"></div></div>`;
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
     const terminal = document.createElement("div"); terminal.className = "works-terminal terminal-root";
     cache.dataset.windowId = work.data.id;
@@ -222,49 +233,40 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       if (event.target !== row || !["Enter", " "].includes(event.key)) return;
       event.preventDefault(); openWork(targetFor(entries.get(work.data.id).work));
     });
-    row.querySelector(".work-board").addEventListener("click", () => {
-      openBoard(exactWork(targetFor(work)));
-    });
-    row.querySelector(".work-open").addEventListener("click", () => openWork(targetFor(entries.get(work.data.id).work)));
     list.append(row);
-    return { row, terminal, cache, work, cleanup: null, previewMounted: false };
+    return { row, whoHost: row.querySelector(".work-who"), sideHost: row.querySelector(".work-side"), statsHost: row.querySelector(".work-stats"), terminal, cache, work, cleanup: null, previewMounted: false };
   }
   function updateEntry(entry, work, max) {
     entry.work = work;
     const row = entry.row, t = telemetryFor(work);
     row.setAttribute("aria-disabled", String(!work.ready));
-    row.querySelector(".work-open").disabled = !work.ready;
-    row.querySelector(".work-open").textContent = work.ready ? "Open terminal" : "Syncing terminal…";
-    row.querySelector(".work-board").hidden = !boardWork(work);
     row.dataset.state = work.state;
-    row.setAttribute("aria-label", `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`);
-    setName(row.querySelector(".work-name-host"), work);
-    row.querySelector(".work-purpose").textContent = purposeFor(work);
-    row.querySelector(".work-purpose").title = windowDisplayTitle(work.data);
-    row.querySelector(".work-identity").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`;
+    const label = `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`;
+    row.setAttribute("aria-label", label);
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
-    for (const [key, label, value] of [["next", "Next", report?.next_trigger], ["action", "User action", report && (report.user_action ?? "None")]]) {
-      let field = row.querySelector(`[data-stat="${key}"]`);
-      if (!work.assignment.is_pm) {
-        field?.parentElement.remove();
-        continue;
-      }
-      if (!field) {
-        const item = document.createElement("span");
-        field = document.createElement("b");
-        field.dataset.stat = key;
-        item.append(label + " ", field);
-        row.querySelector(".work-stats").append(item);
-      }
-      field.textContent = value ?? "—";
-    }
-    row.querySelector(".work-state").textContent = labelFor(work.state);
-    row.querySelector(".work-elapsed").textContent = seconds(t.elapsed_seconds);
-    row.querySelector(".work-model").textContent = work.member?.model || t.model || "—";
-    row.querySelector(".work-warnings").textContent = `Warnings ${number(t.warning_count)}`;
-    for (const [key, value] of Object.entries({ input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens), context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—", branch: t.branch || "—", ahead: number(t.ahead_of_develop), verification: t.verification || "—", last: t.last_action || "—" })) row.querySelector(`[data-stat="${key}"]`).textContent = value;
-    drawSpark(document, row.querySelector("svg"), t.tokens_per_minute, max);
+    entry.spark = sparkData(entry.spark, t.tokens_per_minute, max);
+    return {
+      label, spark: entry.spark, status: work.state, previewKey: outputKey(work, previewLines()),
+      id: work.data.id, whoHost: entry.whoHost, sideHost: entry.sideHost, statsHost: entry.statsHost,
+      nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
+      identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
+      ready: work.ready, hasBoard: Boolean(boardWork(work)),
+      onOpen: () => openWork(targetFor(work)),
+      onBoard: () => openBoard(exactWork(targetFor(work))),
+      state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
+      model: work.member?.model || t.model || "—", warnings: number(t.warning_count),
+      input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
+      context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
+      branch: t.branch || "—", ahead: number(t.ahead_of_develop),
+      verification: t.verification || "—", last: t.last_action || "—",
+      pm: work.assignment.is_pm, next: report?.next_trigger ?? "—",
+      action: report ? report.user_action ?? "None" : "—",
+    };
+  }
+  function outputKey(work, lines) {
+    return JSON.stringify([work.projectKey ?? "", work.hostId ?? "", work.assignment.window_id,
+      work.assignment.session_id, work.assignment.runtime_incarnation, lines ?? null]);
   }
   function syncPreview() {
     if (!previewElement) return;
@@ -272,8 +274,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     const previous = previewEntries; previewEntries = [];
     const contents = document.createDocumentFragment();
     const retainOutput = (work, container, options) => {
-      const key = JSON.stringify([work.projectKey ?? "", work.hostId ?? "", work.assignment.window_id,
-        work.assignment.session_id, work.assignment.runtime_incarnation, selected ? "full" : "list", options?.tailLines ?? null]);
+      const key = outputKey(work, options?.tailLines);
       // An unavailable terminal returns a no-op mount; retry it when its
       // actual output container becomes available, even for the same identity.
       const entry = previous.find(entry => entry.key === key && entry.container.firstElementChild)
@@ -283,25 +284,39 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     };
     const note = document.createElement("p"); note.className = "surface-readonly-note"; note.textContent = "Read-only preview · Select this pane to interact"; contents.append(note);
     if (selected) {
+      setPreviewList(null);
       const work = displayedWork(selected);
       if (work) {
-        const heading = full.querySelector(".works-full-header").cloneNode(true);
-        for (const button of heading.querySelectorAll("button")) { button.disabled = true; button.tabIndex = -1; }
+        if (!previewHeading) {
+          const heading = document.createElement("header");
+          heading.className = "works-full-header";
+          setPreviewHeading(heading);
+        }
         const output = document.createElement("div"); output.className = "works-preview-output";
-        contents.append(heading, retainOutput(work, output));
-      }
+        contents.append(previewHeading, retainOutput(work, output));
+      } else setPreviewHeading(null);
     } else {
-      const clone = overview.cloneNode(true);
-      for (const cache of clone.querySelectorAll(".work-runtime-cache")) cache.remove();
-      for (const button of clone.querySelectorAll("button")) { button.disabled = true; button.tabIndex = -1; }
-      for (const row of clone.querySelectorAll(".work-row")) {
-        row.tabIndex = -1; const tail = row.querySelector(".work-tail"); tail.replaceChildren();
+      setPreviewHeading(null);
+      if (!previewList) {
+        const shell = overview.cloneNode(false);
+        const title = heading.cloneNode(false);
+        shell.append(title);
+        setPreviewList({ overview: shell, heading: title });
+      }
+      const shell = previewList.overview, previewRows = shell.querySelector(".works-list");
+      // Keep the legacy metric snapshots before the React-owned list.
+      for (const selector of [".works-today", ".works-fleet"]) {
+        const snapshot = overview.querySelector(selector).cloneNode(true);
+        const previousMetric = shell.querySelector(selector);
+        if (previousMetric) previousMetric.replaceWith(snapshot);
+        else shell.insertBefore(snapshot, previewRows);
+      }
+      for (const row of previewRows.children) {
         const previousWork = entries.get(row.dataset.windowId)?.work;
         const work = previousWork && displayedWork(targetFor(previousWork));
-        if (!work) continue;
-        tail.replaceWith(retainOutput(work, tail, { tailLines: previewLines() }));
+        if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: previewLines() });
       }
-      contents.append(clone);
+      contents.append(shell);
     }
     previewElement.replaceChildren(contents);
     for (const entry of previous) if (!previewEntries.includes(entry)) entry.cleanup?.();
@@ -310,6 +325,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function setPreviewHost(host) {
     if (previewElement?.parentElement === host) return;
     for (const entry of previewEntries) entry.cleanup?.(); previewEntries = [];
+    setPreviewHeading(null);
+    setPreviewList(null);
     previewElement?.remove(); previewElement = null;
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
@@ -382,6 +399,14 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
+  function setPreviewList(host) {
+    if (previewList === host) return;
+    previewList = host;
+    updateOverview(renderedActivity);
+  }
+  function updateOverview(activity) {
+    overviewIsland.update({ summaryModel, rows, emptyHost, previewList, unavailable: activity.count === null });
+  }
   function render(rehost) {
     if (disposed) return;
     const header = selected && isPresented() ? full.querySelector(".works-full-header") : null;
@@ -398,12 +423,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     }
     const telemetry = getTelemetry() || {}, today = telemetry.today || {};
     const maximum = Math.max(1, ...works.flatMap(work => telemetryFor(work).tokens_per_minute || []).filter(finite));
-    works.forEach((work, index) => {
+    rows = works.map((work, index) => {
       if (!entries.has(work.data.id)) { entries.set(work.data.id, createEntry(work)); changed = true; }
       const entry = entries.get(work.data.id);
-      updateEntry(entry, work, maximum);
       if (list.children[index] !== entry.row) list.insertBefore(entry.row, list.children[index] || null);
+      return updateEntry(entry, work, maximum);
     });
+    updateOverview(activity);
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
     element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
@@ -413,10 +439,12 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       note.textContent = status?.detail || "No data: session measurements are not available yet.";
     }
     element.querySelector('[data-metric="fleet-now"]').textContent = number(telemetry.fleet_tokens_per_minute?.at(-1));
-    drawSpark(document, element.querySelector(".works-fleet svg"), telemetry.fleet_tokens_per_minute, undefined,
+    const nextFleet = sparkData(fleetSpark, telemetry.fleet_tokens_per_minute, undefined,
       FLEET_RATE_POINTS, `Fleet tokens per minute, ${FLEET_RATE_WINDOW_MINUTES}-minute average`);
-    element.querySelector(".works-empty").textContent = activity.count === null ? "Local agent activity is unavailable." : "No local agents are active.";
-    element.querySelector(".works-empty").hidden = works.length > 0;
+    if (nextFleet !== fleetSpark) {
+      drawFleet(document, element.querySelector(".works-fleet svg"), nextFleet);
+      fleetSpark = nextFleet;
+    }
     element.dataset.catalogVersion = String(catalog.version);
     if (selected) {
       const entry = entries.get(selected.window_id);
@@ -440,14 +468,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     // A model update can wrap the header while hidden ResizeObservers pause.
     if (changed || rehost || (header && header.textContent !== previousHeader)) onLayout();
   }
-  element.querySelector('[data-action="back"]').addEventListener("click", () => back());
-  for (const [action, delta] of [["previous", -1], ["next", 1]]) element.querySelector(`[data-action="${action}"]`).addEventListener("click", () => {
+  function stepWork(delta) {
     if (!exactWork(selected)) return;
     const works = currentWorks(windowCatalogModel.read().catalog, activityModel.read(), rosterModel.read(), projectKey, entries).filter(work => work.ready);
     const index = works.findIndex(work => work.assignment.window_id === selected?.window_id && work.assignment.session_id === selected?.session_id && work.assignment.runtime_incarnation === selected?.runtime_incarnation);
     if (index < 0 || !works.length) return;
     openWork(works[(index + delta + works.length) % works.length].assignment);
-  });
+  }
   render(false);
   const unsubscribers = [
     windowCatalogModel.subscribe(state => state.catalog, reconcileNativeAuthority),
@@ -457,11 +484,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
     systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
-      for (const { row, work } of entries.values()) row.querySelector(".work-board").hidden = !boardWork(work);
-    }),
-    // SPEC #5016 AC-HS1: the BLOCK reasons are the derived summary's stuck value.
-    summaryModel?.subscribeFrame(state => state?.stuck ?? "", summary => {
-      element.querySelector('[data-count="block"]').parentElement.title = summary;
+      rows = rows.map(row => ({ ...row, hasBoard: Boolean(boardWork(entries.get(row.id).work)) }));
+      updateOverview(renderedActivity);
     }),
   ];
   return { element, prepareWorkspaceReconciliation,
@@ -469,6 +493,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); heading.unmount(); setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); setPreviewHost(null); overviewIsland.unmount(); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }

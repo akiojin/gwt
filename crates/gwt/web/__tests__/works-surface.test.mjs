@@ -31,7 +31,8 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   const runtimes = new Map(), mounts = [], layouts = [], previews = new Set(), previewMounts = [], selected = [], focused = [];
   const systemSettingsModel = createUiStateStore({ worksPreviewLines: 3 }, options);
   const summaryModel = createUiStateStore({ running: 0, block: 0, idle: 0, error: 0 }, options);
-  const surface = createWorksSurface({ projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
+  const workProjectionModel = createUiStateStore({ projection: { active_works: [] } }, options);
+  const surface = createWorksSurface({ workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
     windowDisplayTitle: w => `${w.agent_name || w.title || "Agent"}${w.dynamic_title ? ` — ${w.dynamic_title}` : ""}`,
     mountTerminal(id, root, options) { let input = runtimes.get(id); if (!input) { input = document.createElement("textarea"); input.className = "xterm"; runtimes.set(id, input); } root.appendChild(input); mounts.push({ id, root, readOnly: options?.readOnly }); },
     onRevokeTerminal(id, root) { revocations.push({ id, root }); },
@@ -40,7 +41,7 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   });
   document.querySelector("main").append(surface.element); surface.sync();
   const flush = () => { for (const frame of [...frames]) { frames.delete(frame); frame(); } };
-  return { activity, revocations, surface, document, window, windowCatalogModel, activityModel, rosterModel, summaryModel, frames, flush, runtimes, mounts, layouts, previews, previewMounts, systemSettingsModel, selected, focused };
+  return { workProjectionModel, activity, revocations, surface, document, window, windowCatalogModel, activityModel, rosterModel, summaryModel, frames, flush, runtimes, mounts, layouts, previews, previewMounts, systemSettingsModel, selected, focused };
 }
 
 
@@ -186,6 +187,12 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(surface.element.querySelector(".works-empty").textContent, "Local agent activity is unavailable.");
   assert.equal(surface.element.querySelector('[data-count="running"]').textContent, "5", "an unavailable census does not hide the server summary");
   surface.dispose();
+  assert.equal(surface.element.querySelectorAll(".works-empty").length, 0, "dispose releases the empty state");
+  for (const row of rows) {
+    assert.equal(row.querySelector(".work-who").childElementCount, 0, "removed rows release their identity and controls");
+    assert.equal(row.querySelector(".work-side").textContent, "", "removed rows release their React status labels");
+    assert.equal(row.querySelector(".work-stats").childElementCount, 0, "removed rows release their React statistics");
+  }
   assert.equal(surface.element.querySelector(".works-heading").childElementCount, 0, "dispose unmounts the Works heading");
 });
 
@@ -244,6 +251,7 @@ test("Works review names return the exact live review to Agents without inventin
   f.flush();
   assert.ok(!f.surface.element.querySelector(".works-full button.work-name"));
   f.surface.dispose();
+  assert.equal(f.surface.element.querySelector(".works-full-header").childElementCount, 0, "dispose releases the entire terminal header");
 });
 
 test("Works keeps stable member order after PM when census arrival order changes", async () => {
@@ -578,16 +586,30 @@ test("Works reuses unchanged sparklines but redraws changed buckets and shared s
     { clears: 0, nodes: 0, mounts: 0, layouts: 0, pending: 0 }, "same data must not rebuild the SVG trees");
   const row = id => f.surface.element.querySelector(`[data-window-id="${id}"] svg`);
   const beforeOne = row("one").innerHTML, beforePm = row("pm").innerHTML;
+  const host = f.document.createElement("aside");
+  f.surface.setPreviewHost(host);
+  const preview = host.querySelector('[data-window-id="one"] svg');
+  const previewPoint = preview.querySelector("circle");
+  const side = row("one").parentElement;
+  const point = row("one").querySelector("circle");
+  const fleet = f.surface.element.querySelector(".works-fleet svg").innerHTML;
   telemetry.by_window.one.tokens_per_minute[0] = 2;
   f.surface.sync(false);
   assert.notEqual(row("one").innerHTML, beforeOne, "changed measurements redraw");
   assert.notEqual(row("pm").innerHTML, beforePm, "an unchanged row follows the shared scale");
-  assert.equal(clears, 2, "the fleet graph is independent of the row scale");
+  assert.equal(f.surface.element.querySelector(".works-fleet svg").innerHTML, fleet, "the fleet graph is independent of the row scale");
+  assert.ok(row("one").querySelector("circle") === point, "update the measured minute in place");
+  assert.equal(clears, 0);
+  assert.ok(preview.querySelector("circle") === previewPoint);
+  assert.equal(preview.innerHTML, row("one").innerHTML);
   telemetry.by_window.one.tokens_per_minute[0] = null;
   f.surface.sync(false);
   assert.equal(row("one").dataset.knownCount, "29", "missing buckets remain visible as gaps");
   assert.equal(row("one").querySelectorAll("circle").length, 29);
+  assert.equal(preview.dataset.knownCount, "29");
   f.surface.dispose();
+  assert.equal(side.querySelector("svg"), null);
+  assert.equal(host.childElementCount, 0);
 });
 
 test("Works does not reclaim a terminal while its surface is hidden", async () => {
@@ -609,7 +631,25 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(host.querySelectorAll(".work-row").length, 2);
   const output = host.querySelector('[data-window-id="one"] .terminal-text-preview, [data-window-id="one"] pre');
   const mounts = f.previewMounts.length;
+  const board = '[data-window-id="one"] .work-board';
+  assert.equal(host.querySelector(board).hidden, true);
+  f.workProjectionModel.update(() => ({ projection: { active_works: [{ id: "work", agents: [live[0]] }] } }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(board).hidden, false);
+  assert.equal(host.querySelector(board).hidden, false);
+  for (const button of host.querySelectorAll(".work-row button")) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("tabindex"), "-1");
+  }
+  const previewOverview = host.querySelector(".works-overview");
+  const listHeading = host.querySelector(".works-heading");
+  f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
+  f.flush();
+  assert.equal(listHeading.textContent, f.surface.element.querySelector(".works-heading").textContent);
+  assert.equal(listHeading.querySelector('[data-count="block"]').parentElement.title, "Waiting for review");
   for (let index = 0; index < 3; index++) f.surface.sync();
+  assert.ok(host.querySelector(".works-overview") === previewOverview, "sync retains the preview overview");
+  assert.ok(host.querySelector(".works-heading") === listHeading);
   assert.ok(host.querySelector('[data-window-id="one"] pre') === output,
     "same-identity activation must retain the already displayed preview");
   f.windowCatalogModel.update(() => ({ catalog: catalog(windows.map(window =>
@@ -619,12 +659,22 @@ test("Works read-only split preview follows selection and releases its output su
     "metadata updates must preserve the subscribed output node");
   assert.equal(f.previewMounts.length, mounts, "retained output must keep its existing subscription");
   f.surface.openWork("one");
+  assert.equal(previewOverview.querySelector(".works-list"), null, "switching releases the React list");
+  assert.equal(listHeading.childElementCount, 0, "switching to the terminal releases the list heading");
   assert.match(host.textContent, /Read-only preview/);
   assert.equal(host.querySelector("textarea"), null);
+  const heading = host.querySelector(".works-full-header");
+  assert.equal(heading.textContent, f.surface.element.querySelector(".works-full-header").textContent);
+  for (const button of heading.querySelectorAll("button")) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("tabindex"), "-1");
+  }
   const fullOutput = host.querySelector(".works-preview-output pre");
   f.surface.sync();
   assert.ok(host.querySelector(".works-preview-output pre") === fullOutput);
+  assert.ok(host.querySelector(".works-full-header") === heading);
   f.surface.setPreviewHost(null); assert.equal(host.childNodes.length, 0);
+  assert.equal(heading.childElementCount, 0, "detaching the preview releases the React header");
   f.surface.dispose(); assert.equal(f.previews.size, 0);
   let ready = false;
   const cold = await fixture(null, catalog(windows), () => ready);
@@ -633,7 +683,9 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(coldHost.querySelectorAll("pre").length, 0);
   ready = true; cold.surface.sync();
   assert.match(coldHost.textContent, /one output/, "an unavailable first mount must recover for the same identity");
+  const coldHeading = coldHost.querySelector(".works-heading");
   cold.surface.dispose(); assert.equal(cold.previews.size, 0);
+  assert.equal(coldHeading.childElementCount, 0);
 });
 
 test("Works and Agents CSS uses Operator tokens, responsive wrapping and an in-surface full view", () => {
