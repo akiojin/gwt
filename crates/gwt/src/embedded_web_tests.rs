@@ -2900,7 +2900,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("logs-root"),
+        root_js_module_source("/react/islands.js").contains("logs-root"),
         "expected Logs root scaffold in embedded html",
     );
     assert!(
@@ -2912,7 +2912,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
         "expected Logs surface to accept both snapshot and live append events",
     );
     assert!(
-        html.contains("logs-unread-button"),
+        root_js_module_source("/react/islands.js").contains("logs-unread-button"),
         "expected Logs surface to expose an unread warning/error badge control",
     );
 }
@@ -3552,8 +3552,8 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     let split_adopters = [
         "knowledge-split workspace-split",
         "profile-layout workspace-split",
-        "logs-layout workspace-split",
     ];
+    assert!(root_js_module_source("/react/islands.js").contains("logs-layout workspace-split"));
     for needle in split_adopters {
         assert!(
                 js.contains(needle),

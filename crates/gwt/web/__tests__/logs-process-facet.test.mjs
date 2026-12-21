@@ -1,10 +1,6 @@
 // SPEC-2019 Amendment 2026-05-20 — Process kind facet behavior tests.
 //
-// app.js owns the Logs window controller (no separate module to import),
-// so this test asserts the source-level invariants needed for the facet:
-// the `logStateMap` entry carries `processKind`, the filter helper exists
-// and AND-combines with severity + keyword, the render path syncs the
-// chip element value, and the chip exposes the canonical KIND set.
+// Selector options and two-way binding are exercised in logs-scope-facet.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -25,7 +21,6 @@ const appSource = [
 ].join("\n");
 const indexSource = readFileSync(resolve(here, "../index.html"), "utf8");
 
-const KINDS = ["gh", "git", "docker", "agent", "runner"];
 
 async function importBoardLogsSurface() {
   const source = boardLogsSurfaceSource.replace(
@@ -95,54 +90,7 @@ test("filteredLogEntries AND-combines processKind with severity + query", () => 
   );
 });
 
-test("renderLogs syncs the chip element and bails when missing", () => {
-  // Without these the chip would never reflect external state changes
-  // (e.g., persisted `processKind`) and rendering would race the DOM.
-  assert.match(
-    appSource,
-    /\.logs-process-kind-select/,
-    "renderLogs must look up the chip element",
-  );
-  assert.match(
-    appSource,
-    /processKindSelect\.value\s*=\s*state\.processKind/,
-    "renderLogs must sync the select value from state",
-  );
-});
-
-test("Process kind chip wires a change handler that updates state and re-renders", () => {
-  assert.match(
-    appSource,
-    /\.logs-process-kind-select['"]?\s*\)[\s\S]*?addEventListener\("change",[\s\S]*?state\.processKind\s*=\s*event\.target\.value/,
-    "Process kind select change must update state.processKind",
-  );
-});
-
-test("Logs window scaffold exposes the canonical KIND options", () => {
-  // The scaffold lives as a template literal inside app.js; index.html
-  // does not host the Logs window markup directly. Asserting against
-  // the template keeps the chip honest if anyone refactors the markup.
-  assert.match(
-    appSource,
-    /<select class="logs-process-kind-select">/,
-    "logs filter bar must include the process kind select",
-  );
-  assert.match(appSource, /<option value="">All<\/option>/);
-  for (const kind of KINDS) {
-    const re = new RegExp(`<option value="${kind}">${kind}</option>`);
-    assert.match(
-      appSource,
-      re,
-      `process kind select must offer the canonical ${kind} option`,
-    );
-  }
-});
-
 test("index.html does not duplicate the Logs window scaffold", () => {
-  // Defensive: index.html should not own Logs window markup because the
-  // scaffold lives in app.js (see the Logs render branch). If anyone moves
-  // it here we want CI to flag the duplication so the chip wiring stays
-  // single-sourced.
   assert.doesNotMatch(
     indexSource,
     /logs-process-kind-select/,

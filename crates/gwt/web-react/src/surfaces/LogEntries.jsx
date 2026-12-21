@@ -38,7 +38,7 @@ function LogDetail({ entry, timestampLabel }) {
   );
 }
 
-export function LogEntries({ entries, selectedEntry, loading, normalizeSeverity, timestampLabel, onSelect }) {
+function LogEntries({ entries, selectedEntry, loading, normalizeSeverity, timestampLabel, onSelect }) {
   return (
     <>
       <div className="logs-timeline">
@@ -55,5 +55,70 @@ export function LogEntries({ entries, selectedEntry, loading, normalizeSeverity,
         <LogDetail entry={selectedEntry} timestampLabel={timestampLabel} />
       </div>
     </>
+  );
+}
+
+export function LogsWindow({
+  entries, total, loading, error, unreadAlerts, scope, severity, processKind, query,
+  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onFocusWindow, ...entryProps
+}) {
+  return (
+    <div className="logs-root" onMouseDown={onFocusWindow}>
+      <div className="workspace-toolbar is-stacked">
+        <div className="workspace-toolbar-main">
+          <div className="knowledge-heading">Structured logs</div>
+          <div className={error ? "logs-status error" : loading ? "logs-status info" : "logs-status"}>
+            {error || (loading ? "Loading logs..." : `${entries.length} visible / ${total} total`)}
+          </div>
+        </div>
+        <div className="workspace-toolbar-actions">
+          <button className="text-button logs-unread-button" type="button"
+            hidden={unreadAlerts === 0} onClick={onUnread}>
+            {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
+          </button>
+          <button className="icon-button" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
+        </div>
+      </div>
+      <div className="logs-filter-bar">
+        <label className="logs-filter-field">
+          <span>Scope</span>
+          <select className="logs-scope-select" value={scope}
+            onChange={event => onScope(event.target.value)}>
+            <option value="project">Project</option>
+            <option value="global">Global</option>
+          </select>
+        </label>
+        <label className="logs-filter-field">
+          <span>Severity</span>
+          <select className="logs-severity-select" value={severity}
+            onChange={event => onSeverity(event.target.value)}>
+            <option value="debug">Debug+</option>
+            <option value="info">Info+</option>
+            <option value="warn">Warn+</option>
+            <option value="error">Error</option>
+          </select>
+        </label>
+        <label className="logs-filter-field">
+          <span>Process</span>
+          <select className="logs-process-kind-select" value={processKind}
+            onChange={event => onProcessKind(event.target.value)}>
+            <option value="">All</option>
+            <option value="gh">gh</option>
+            <option value="git">git</option>
+            <option value="docker">docker</option>
+            <option value="agent">agent</option>
+            <option value="runner">runner</option>
+          </select>
+        </label>
+        <label className="logs-filter-field">
+          <span>Search</span>
+          <input className="logs-search-input" type="search" value={query}
+            onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
+        </label>
+      </div>
+      <div className="logs-layout workspace-split">
+        <LogEntries entries={entries} loading={loading} {...entryProps} />
+      </div>
+    </div>
   );
 }

@@ -796,34 +796,11 @@ export function createBoardLogsSurface({
       }
 
       function renderLogs(windowId) {
-        const element = windowMap.get(windowId);
-        if (!element) {
-          return;
-        }
-        const body = element.querySelector(".window-body");
-        if (!body) {
-          return;
-        }
-        const state = ensureLogState(windowId);
-        const status = body.querySelector(".logs-status");
-        const unreadButton = body.querySelector(".logs-unread-button");
-        const scopeSelect = body.querySelector(".logs-scope-select");
-        const severitySelect = body.querySelector(".logs-severity-select");
-        const processKindSelect = body.querySelector(".logs-process-kind-select");
-        const searchInput = body.querySelector(".logs-search-input");
-        const layout = body.querySelector(".logs-layout");
-        if (
-          !status ||
-          !unreadButton ||
-          !scopeSelect ||
-          !severitySelect ||
-          !processKindSelect ||
-          !searchInput ||
-          !layout
-        ) {
-          return;
-        }
+        const state = logStateMap.get(windowId);
+        state?.logsIsland?.update(logWindowProps(state));
+      }
 
+      function logWindowProps(state) {
         const filteredEntries = filteredLogEntries(state);
         const selectedEntry =
           state.entries.find((entry) => entry.id === state.selectedEntryId) ||
@@ -835,38 +812,21 @@ export function createBoardLogsSurface({
           state.selectedEntryId = null;
         }
 
-        status.textContent = state.error
-          ? state.error
-          : state.loading
-            ? "Loading logs..."
-            : `${filteredEntries.length} visible / ${state.entries.length} total`;
-        status.className = "logs-status";
-        if (state.error) {
-          status.classList.add("error");
-        } else if (state.loading) {
-          status.classList.add("info");
-        }
-
-        unreadButton.hidden = state.unreadAlerts === 0;
-        unreadButton.textContent =
-          state.unreadAlerts === 1
-            ? "1 unread alert"
-            : `${state.unreadAlerts} unread alerts`;
-        scopeSelect.value = state.scope;
-        severitySelect.value = state.severity;
-        processKindSelect.value = state.processKind || "";
-        searchInput.value = state.query;
-
-        const props = {
+        return {
+          ...state.controls,
+          total: state.entries.length,
+          error: state.error,
+          unreadAlerts: state.unreadAlerts,
+          scope: state.scope,
+          severity: state.severity,
+          processKind: state.processKind,
+          query: state.query,
           entries: filteredEntries,
           selectedEntry,
           loading: state.loading,
           normalizeSeverity: normalizeLogSeverity,
           timestampLabel: boardTimestampLabel,
-          onSelect: state.selectEntry,
         };
-        if (state.entriesIsland) state.entriesIsland.update(props);
-        else state.entriesIsland = mountIsland("log-entries", layout, props);
       }
 
       // SPEC-2959: the known Work lanes available to the Board, derived from
@@ -1410,119 +1370,60 @@ export function createBoardLogsSurface({
           return;
       }
 
-      function mountLogsWindow(windowData, body) {
-          const state = ensureLogState(windowData.id);
-          state.entriesIsland?.unmount();
-          state.entriesIsland = null;
-          state.selectEntry = (entry) => {
+      function mountLogsWindow({ id }, body) {
+        const state = ensureLogState(id);
+        state.logsIsland?.unmount();
+        state.logsIsland = null;
+        state.controls = {
+          onFocusWindow() {
+            focusWindowLocally(id);
+            sendWindowFocus(id);
+          },
+          onRefresh(event) {
+            event.stopPropagation();
+            state.error = "";
+            requestLogs(id);
+            renderLogs(id);
+          },
+          onUnread(event) {
+            event.stopPropagation();
+            jumpToUnreadLogs(id);
+          },
+          onScope(scope) {
+            state.scope = scope;
+            state.entries = [];
+            state.selectedEntryId = null;
+            state.unreadAlerts = 0;
+            state.unreadEntryId = null;
+            state.error = "";
+            requestLogs(id);
+            renderLogs(id);
+          },
+          onSeverity(severity) {
+            state.severity = severity;
+            renderLogs(id);
+          },
+          onProcessKind(processKind) {
+            state.processKind = processKind;
+            renderLogs(id);
+          },
+          onQuery(query) {
+            state.query = query;
+            renderLogs(id);
+          },
+          onSelect(entry) {
             state.selectedEntryId = entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
               state.unreadAlerts = 0;
               state.unreadEntryId = null;
             }
-            renderLogs(windowData.id);
-          };
-          body.innerHTML = `
-            <div class="logs-root">
-              <div class="workspace-toolbar is-stacked">
-                <div class="workspace-toolbar-main">
-                  <div class="knowledge-heading">Structured logs</div>
-                  <div class="logs-status"></div>
-                </div>
-                <div class="workspace-toolbar-actions">
-                  <button class="text-button logs-unread-button" type="button" hidden>0 unread alerts</button>
-                  <button class="icon-button" data-action="refresh-logs" aria-label="Refresh logs">↻</button>
-                </div>
-              </div>
-              <div class="logs-filter-bar">
-                <label class="logs-filter-field">
-                  <span>Scope</span>
-                  <select class="logs-scope-select">
-                    <option value="project">Project</option>
-                    <option value="global">Global</option>
-                  </select>
-                </label>
-                <label class="logs-filter-field">
-                  <span>Severity</span>
-                  <select class="logs-severity-select">
-                    <option value="debug">Debug+</option>
-                    <option value="info">Info+</option>
-                    <option value="warn">Warn+</option>
-                    <option value="error">Error</option>
-                  </select>
-                </label>
-                <label class="logs-filter-field">
-                  <span>Process</span>
-                  <select class="logs-process-kind-select">
-                    <option value="">All</option>
-                    <option value="gh">gh</option>
-                    <option value="git">git</option>
-                    <option value="docker">docker</option>
-                    <option value="agent">agent</option>
-                    <option value="runner">runner</option>
-                  </select>
-                </label>
-                <label class="logs-filter-field">
-                  <span>Search</span>
-                  <input class="logs-search-input" type="search" placeholder="Filter message, source, or fields" />
-                </label>
-              </div>
-              <div class="logs-layout workspace-split"></div>
-            </div>
-          `;
-          body.addEventListener("mousedown", () => {
-            focusWindowLocally(windowData.id);
-            sendWindowFocus(windowData.id);
-          });
-          body
-            .querySelector("[data-action='refresh-logs']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              state.error = "";
-              requestLogs(windowData.id);
-              renderLogs(windowData.id);
-            });
-          body
-            .querySelector(".logs-unread-button")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              jumpToUnread(windowData.id);
-            });
-          body
-            .querySelector(".logs-scope-select")
-            .addEventListener("change", (event) => {
-              state.scope = event.target.value;
-              state.entries = [];
-              state.selectedEntryId = null;
-              state.unreadAlerts = 0;
-              state.unreadEntryId = null;
-              state.error = "";
-              requestLogs(windowData.id);
-              renderLogs(windowData.id);
-            });
-          body
-            .querySelector(".logs-severity-select")
-            .addEventListener("change", (event) => {
-              state.severity = event.target.value;
-              renderLogs(windowData.id);
-            });
-          body
-            .querySelector(".logs-process-kind-select")
-            .addEventListener("change", (event) => {
-              state.processKind = event.target.value;
-              renderLogs(windowData.id);
-            });
-          body
-            .querySelector(".logs-search-input")
-            .addEventListener("input", (event) => {
-              state.query = event.target.value;
-              renderLogs(windowData.id);
-            });
-          if (state.entries.length === 0 && !state.loading && !state.error) {
-            requestLogs(windowData.id);
-          }
-          renderLogs(windowData.id);
-          return;
+            renderLogs(id);
+          },
+        };
+        if (state.entries.length === 0 && !state.loading && !state.error) {
+          requestLogs(id);
+        }
+        state.logsIsland = mountIsland("logs-window", body, logWindowProps(state));
       }
 
       // The shared model owns each response before request settlement, merging

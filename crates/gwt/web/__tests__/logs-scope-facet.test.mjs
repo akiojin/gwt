@@ -104,6 +104,27 @@ function createFixture(createBoardLogsSurface, options = {}) {
   };
 }
 
+test("Logs process selector reflects the model and changes the visible entries", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { surface, body, window } = createFixture(createBoardLogsSurface);
+  const state = surface.ensureLogState("logs-1");
+  state.processKind = "git";
+  state.entries = ["git", "gh"].map(kind => ({
+    id: kind, project_scope: "project-alpha", message: kind, severity: "info", fields: { kind },
+  }));
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const selector = body.querySelector(".logs-process-kind-select");
+  assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
+    ["", "All"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+  ]);
+  assert.equal(selector.value, "git");
+  assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
+  selector.value = "gh";
+  selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(state.processKind, "gh");
+  assert.equal(body.querySelector(".logs-entry-message").textContent, "gh");
+});
+
 test("Logs scope selector exposes Project and Global and sends its state in load requests", async () => {
   const { createBoardLogsSurface } = await importBoardLogsSurface();
   const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
