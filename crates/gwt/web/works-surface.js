@@ -116,7 +116,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     fullHeader.update({ ...headerProps, previewHost: heading });
   }
   const entries = new Map();
-  let rows = [], previewList = null;
+  let rows = [], previewContent = { previewHost: null, previewList: null, previewKey: null };
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
   const previewLines = () => systemSettingsModel?.read().worksPreviewLines ?? 3;
@@ -272,7 +272,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (!previewElement) return;
     previewElement.style.setProperty("--works-preview-lines", String(previewLines()));
     const previous = previewEntries; previewEntries = [];
-    const contents = document.createDocumentFragment();
     const retainOutput = (work, container, options) => {
       const key = outputKey(work, options?.tailLines);
       // An unavailable terminal returns a no-op mount; retry it when its
@@ -282,28 +281,21 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       previewEntries.push(entry);
       return entry.container;
     };
-    const note = document.createElement("p"); note.className = "surface-readonly-note"; note.textContent = "Read-only preview · Select this pane to interact"; contents.append(note);
     if (selected) {
-      setPreviewList(null);
       const work = displayedWork(selected);
-      if (work) {
-        if (!previewHeading) {
-          const heading = document.createElement("header");
-          heading.className = "works-full-header";
-          setPreviewHeading(heading);
-        }
-        const output = document.createElement("div"); output.className = "works-preview-output";
-        contents.append(previewHeading, retainOutput(work, output));
-      } else setPreviewHeading(null);
+      setPreviewContent(null, work ? outputKey(work) : null);
+      setPreviewHeading(previewElement.querySelector(".works-full-header"));
+      if (work) retainOutput(work, previewElement.querySelector(".works-preview-output"));
     } else {
       setPreviewHeading(null);
-      if (!previewList) {
+      if (!previewContent.previewList) {
         const shell = overview.cloneNode(false);
         const title = heading.cloneNode(false);
         shell.append(title);
-        setPreviewList({ overview: shell, heading: title });
+        setPreviewContent({ overview: shell, heading: title }, null);
+        previewElement.append(shell);
       }
-      const shell = previewList.overview, previewRows = shell.querySelector(".works-list");
+      const shell = previewContent.previewList.overview, previewRows = shell.querySelector(".works-list");
       // Keep the legacy metric snapshots before the React-owned list.
       for (const selector of [".works-today", ".works-fleet"]) {
         const snapshot = overview.querySelector(selector).cloneNode(true);
@@ -316,9 +308,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
         const work = previousWork && displayedWork(targetFor(previousWork));
         if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: previewLines() });
       }
-      contents.append(shell);
     }
-    previewElement.replaceChildren(contents);
     for (const entry of previous) if (!previewEntries.includes(entry)) entry.cleanup?.();
     previewElement.dataset.catalogVersion = element.dataset.catalogVersion;
   }
@@ -326,8 +316,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (previewElement?.parentElement === host) return;
     for (const entry of previewEntries) entry.cleanup?.(); previewEntries = [];
     setPreviewHeading(null);
-    setPreviewList(null);
     previewElement?.remove(); previewElement = null;
+    setPreviewContent(null, null);
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
     previewElement.setAttribute("aria-label", "Works read-only preview"); host.append(previewElement); syncPreview();
@@ -399,13 +389,15 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
-  function setPreviewList(host) {
-    if (previewList === host) return;
-    previewList = host;
+  function setPreviewContent(previewList, previewKey) {
+    if (previewContent.previewHost === previewElement && previewContent.previewList === previewList
+        && previewContent.previewKey === previewKey) return;
+    previewContent.previewList?.overview.remove();
+    previewContent = { previewHost: previewElement, previewList, previewKey };
     updateOverview(renderedActivity);
   }
   function updateOverview(activity) {
-    overviewIsland.update({ summaryModel, rows, emptyHost, previewList, unavailable: activity.count === null });
+    overviewIsland.update({ summaryModel, rows, emptyHost, ...previewContent, unavailable: activity.count === null });
   }
   function render(rehost) {
     if (disposed) return;

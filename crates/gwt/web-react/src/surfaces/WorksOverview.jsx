@@ -148,7 +148,7 @@ function PreviewRow({ row }) {
   );
 }
 
-export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable, previewList }) {
+export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable, previewList, previewHost, previewKey }) {
   const empty = (
     <p className="works-empty" hidden={rows.length > 0}>
       {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
@@ -160,6 +160,18 @@ export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable,
         ? <LiveHeading store={summaryModel} previewHost={previewList?.heading} />
         : <OverviewHeading previewHost={previewList?.heading} />}
       {emptyHost && createPortal(empty, emptyHost)}
+      {previewHost && createPortal(
+        <>
+          <p className="surface-readonly-note">Read-only preview · Select this pane to interact</p>
+          {previewKey && (
+            <>
+              <header className="works-full-header" />
+              <div key={previewKey} className="works-preview-output" />
+            </>
+          )}
+        </>,
+        previewHost
+      )}
       {previewList && createPortal(
         <>
           <div className="works-list" role="list" aria-label="Current agent works">
