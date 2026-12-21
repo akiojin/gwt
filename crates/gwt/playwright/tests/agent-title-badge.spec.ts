@@ -139,7 +139,8 @@ test.describe("Agent title role and worktree badges", () => {
           renders += records.length;
           if (title.textContent === expected) completed();
         });
-        observer.observe(title, { childList: true });
+        // React can update the existing text node instead of replacing it.
+        observer.observe(title, { childList: true, characterData: true, subtree: true });
         if (suspended) window.requestAnimationFrame = () => 0;
         const started = performance.now();
         let deadline: ReturnType<typeof setTimeout> | undefined;
