@@ -582,6 +582,11 @@ fn prepare_outbound_with_payload(
         // keeps only its latest status, which a flood can no longer drop.
         crate::BackendEvent::TerminalStatus { id, .. }
         | crate::BackendEvent::WindowState { window_id: id, .. } => (Some(id.clone()), None, None),
+        // SPEC #5016 AC-14: a maintenance result ends the request; each agent
+        // keeps only its latest progress or result.
+        crate::BackendEvent::SupportedAgentMaintenance { agent_id, .. } => {
+            (Some(agent_id.clone()), None, None)
+        }
         crate::BackendEvent::AttachmentProgress { operation_id, .. } => {
             (Some(operation_id.clone()), None, None)
         }
@@ -834,7 +839,7 @@ impl ClientQueue {
             QueueClass::SnapshotLatest => {
                 Self::heal_torn_pane(&mut state, message);
                 Self::record_snapshot_position(&mut state, message);
-                Self::requeue_window_status(&mut state, message);
+                Self::requeue_latest_state(&mut state, message);
                 if let Some(entry) = state.entries.iter_mut().find(|entry| {
                     entry.kind == message.kind && entry.coalesce_key == message.coalesce_key
                 }) {
@@ -931,9 +936,13 @@ impl ClientQueue {
     /// SPEC #5016 AC-14: workspace snapshots also carry runtime status, and
     /// the frontend applies statuses and snapshots in arrival order. A newer
     /// window status therefore re-enters behind everything queued before it
-    /// instead of jumping ahead into its predecessor's position.
-    fn requeue_window_status(state: &mut ClientQueueState, message: &PreparedOutbound) {
-        if matches!(message.kind, "terminal_status" | "window_state") {
+    /// instead of jumping ahead into its predecessor's position. A maintenance
+    /// update likewise stays behind a catalog that would clear it as pending.
+    fn requeue_latest_state(state: &mut ClientQueueState, message: &PreparedOutbound) {
+        if matches!(
+            message.kind,
+            "terminal_status" | "window_state" | "supported_agent_maintenance"
+        ) {
             state.entries.retain(|entry| {
                 entry.kind != message.kind || entry.coalesce_key != message.coalesce_key
             });
@@ -5232,6 +5241,43 @@ mod tests {
         for kind in ["branch_cleanup_progress", "issue_monitor_toast"] {
             assert_eq!(queue_class_for_kind(kind), QueueClass::Lossy, "{kind}");
         }
+    }
+
+    // SPEC #5016 AC-14: a maintenance result ends the operator's request and
+    // the following catalog clears pending entries, so a dropped result would
+    // leave the agent with no outcome at all. Each agent keeps its latest.
+    #[test]
+    fn client_queue_keeps_each_agents_latest_maintenance_result_through_a_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        for (agent, pending) in [("codex", true), ("claude", true), ("codex", false)] {
+            queue.enqueue(&prepare_outbound(
+                &BackendEvent::SupportedAgentMaintenance {
+                    agent_id: agent.into(),
+                    pending,
+                    success: (!pending).then_some(true),
+                    message: format!("{agent}-{pending}"),
+                    before_version: None,
+                    after_version: None,
+                },
+            ));
+        }
+        let (payloads, _) = drain_all(&queue);
+        let mut delivered: Vec<String> = payloads
+            .iter()
+            .filter_map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                (value.get("kind")?.as_str()? == "supported_agent_maintenance").then_some(())?;
+                value.get("message")?.as_str().map(str::to_owned)
+            })
+            .collect();
+        delivered.sort();
+        assert_eq!(delivered, ["claude-true", "codex-false"]);
     }
 
     // SPEC #5016 AC-14: a newer status must not jump ahead of a workspace
