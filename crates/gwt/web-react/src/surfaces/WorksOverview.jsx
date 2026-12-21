@@ -11,7 +11,7 @@ function Counts({ summary }) {
   return (
     <div className="works-counts" role="group" aria-label="Agent status">
       {summaryCells.map(([key, label]) => (
-        <span className="work-count-card" key={key}>
+        <span className="work-count-card" key={key} title={key === "block" ? summary?.stuck : undefined}>
           <span className="work-count-label">{label}</span>{" "}
           <b data-count={key}>{summary ? String(summary[key]) : "—"}</b>
         </span>
@@ -106,11 +106,17 @@ function WorkStats({ row }) {
 }
 
 // Keep terminal and preview hosts outside React while the list migrates.
-export function WorksOverview({ summaryModel, rows = [] }) {
+export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable }) {
   return (
     <>
       <h2>Works</h2>
       {summaryModel ? <LiveCounts store={summaryModel} /> : <Counts />}
+      {emptyHost && createPortal(
+        <p className="works-empty" hidden={rows.length > 0}>
+          {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
+        </p>,
+        emptyHost,
+      )}
       {rows.map(row => (
         <React.Fragment key={row.id}>
           {createPortal(<WorkIdentity row={row} />, row.whoHost)}
