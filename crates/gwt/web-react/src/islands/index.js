@@ -1,3 +1,4 @@
+import { BoardComposer } from "../surfaces/BoardComposer.jsx";
 import { BoardTimeline } from "../surfaces/BoardTimeline.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
@@ -56,6 +57,7 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
+  "board-composer": BoardComposer,
   "board-timeline": BoardTimeline,
   "pm-chat": PmChat,
   "theme-toggle": ThemeToggle,

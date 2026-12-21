@@ -1351,116 +1351,46 @@ export function createBoardLogsSurface({
           }
         }
 
-        const composerKey = JSON.stringify([
-          state.replyParentId, entriesById.get(state.replyParentId),
-          state.submitting, boardComposerTarget(state), boardLaneWorkspaces(state),
-        ]);
-        if (state.composerKey === composerKey && composer.firstChild) {
-          const titleInput = composer.querySelector(".board-title-input");
-          const bodyInput = composer.querySelector(".board-textarea");
-          if (titleInput.value !== (state.composerTitle || "")) titleInput.value = state.composerTitle || "";
-          if (bodyInput.value !== state.composerBody) bodyInput.value = state.composerBody;
-          return;
+        if (state.renderedComposer !== composer) {
+          state.composerIsland?.unmount();
+          state.composerIsland = null;
+          state.renderedComposer = composer;
         }
-        state.composerKey = composerKey;
-        composer.innerHTML = "";
-        if (state.replyParentId) {
-          const parent = findBoardEntry(state, state.replyParentId);
-          const banner = createNode("div", "board-reply-banner");
-          banner.appendChild(
-            createNode(
-              "span",
-              "board-reply-banner-text",
-              parent
-                ? `Replying to ${boardEntryAuthorLabel(parent)} - ${boardEntryPreview(parent)}`
-                : "Replying to earlier Board entry",
-            ),
-          );
-          const jump = createNode("button", "text-button", "Jump to original");
-          jump.type = "button";
-          jump.addEventListener("click", () => focusBoardEntry(state.replyParentId));
-          const cancel = createNode("button", "icon-button", "×");
-          cancel.type = "button";
-          cancel.setAttribute("aria-label", "Cancel reply");
-          cancel.addEventListener("click", () => {
+        const parent = state.replyParentId && findBoardEntry(state, state.replyParentId);
+
+        const composerProps = {
+          reply: parent
+            ? `Replying to ${boardEntryAuthorLabel(parent)} - ${boardEntryPreview(parent)}`
+            : state.replyParentId ? "Replying to earlier Board entry" : null,
+          onJump: () => focusBoardEntry(state.replyParentId),
+          onCancel: () => {
             state.replyParentId = null;
             renderBoard(windowId);
-          });
-          banner.appendChild(jump);
-          banner.appendChild(cancel);
-          composer.appendChild(banner);
+          },
+          works: boardLaneWorkspaces(state),
+          generalKey: GENERAL_LANE_KEY,
+          target: boardComposerTarget(state),
+          submitting: state.submitting,
+          onTarget: value => {
+            composerProps.target = value;
+            state.composerTarget = value;
+            renderComposer();
+          },
+          onTitle: value => { state.composerTitle = value; renderComposer(); },
+          onBody: value => { state.composerBody = value; renderComposer(); },
+          onSubmit: () => submitBoardEntry(windowId),
+        };
+        // Keep controlled input edits local to the composer, without rerendering the timeline.
+        function renderComposer() {
+          const next = {
+            ...composerProps,
+            title: state.composerTitle || "",
+            body: state.composerBody,
+          };
+          if (state.composerIsland) state.composerIsland.update(next);
+          else state.composerIsland = mountIsland("board-composer", composer, next);
         }
-
-        // SPEC-2959 FR-018/019: composer "To:" selector — default active Work,
-        // with other Works and General (broadcast) selectable.
-        const toField = createNode("label", "board-composer-to");
-        toField.appendChild(createNode("span", "mock-label", "To"));
-        const toSelect = document.createElement("select");
-        toSelect.className = "board-composer-to-select settings-select";
-        const generalOption = document.createElement("option");
-        generalOption.value = GENERAL_LANE_KEY;
-        generalOption.textContent = "General (broadcast)";
-        toSelect.appendChild(generalOption);
-        for (const ws of boardLaneWorkspaces(state)) {
-          const option = document.createElement("option");
-          option.value = ws.id;
-          option.textContent = ws.titleSummary || ws.title || ws.branch || ws.id;
-          toSelect.appendChild(option);
-        }
-        toSelect.value = boardComposerTarget(state);
-        toSelect.addEventListener("change", (event) => {
-          state.composerTarget = event.target.value;
-        });
-        toField.appendChild(toSelect);
-        composer.appendChild(toField);
-
-        // SPEC-2963: optional post title/subject (Teams subject / Slack header
-        // block / board card heading). Slack caps the header at 150 chars.
-        const titleField = createNode("label", "board-composer-field board-composer-title-field");
-        titleField.appendChild(createNode("span", "mock-label", "Title (optional)"));
-        const titleInput = document.createElement("input");
-        titleInput.type = "text";
-        titleInput.className = "board-title-input";
-        titleInput.maxLength = 150;
-        titleInput.value = state.composerTitle || "";
-        titleInput.placeholder = "Short subject for this post";
-        titleInput.addEventListener("input", () => {
-          state.composerTitle = titleInput.value;
-        });
-        titleField.appendChild(titleInput);
-        composer.appendChild(titleField);
-
-        const bodyField = createNode("label", "board-composer-field");
-        bodyField.appendChild(createNode("span", "mock-label", "Share a Board update"));
-        const bodyInput = document.createElement("textarea");
-        bodyInput.className = "board-textarea board-scroll-surface";
-        bodyInput.value = state.composerBody;
-        bodyInput.placeholder = "Share the current state, next action, or blocker";
-        bodyInput.addEventListener("input", () => {
-          state.composerBody = bodyInput.value;
-        });
-        bodyInput.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" && event.shiftKey && !event.isComposing) {
-            event.preventDefault();
-            if (!state.submitting) {
-              submitBoardEntry(windowId);
-            }
-          }
-        });
-        bodyField.appendChild(bodyInput);
-        composer.appendChild(bodyField);
-
-        const actions = createNode("div", "board-composer-actions");
-        const submit = createNode(
-          "button",
-          "wizard-button primary",
-          state.submitting ? "Saving..." : "Post",
-        );
-        submit.type = "button";
-        submit.disabled = state.submitting;
-        submit.addEventListener("click", () => submitBoardEntry(windowId));
-        actions.appendChild(submit);
-        composer.appendChild(actions);
+        renderComposer();
       }
       // SPEC-3064 Phase 3 (E6c): Board window mount moved verbatim from
       // app.js mountWindowBody (surface === "board" branch).

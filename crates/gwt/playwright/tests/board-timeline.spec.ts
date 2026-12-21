@@ -12,8 +12,10 @@ test("Board preserves posts across incremental updates and supports replies and 
     <html data-theme="${theme}"><head><link rel="stylesheet" href="/styles/tokens.css"><link rel="stylesheet" href="/styles/app.css"></head>
     <body><div id="board"><div class="window-body" style="height:90vh"></div></div><script type="module">
       import { createBoardLogsSurface } from '/board-logs-surface.js';
+      window.posts = [];
       const surface = createBoardLogsSurface({
         send(message) {
+          if (message.kind === "post_board_entry") window.posts.push(message);
           if (message.kind === "load_board_history") {
             queueMicrotask(() => surface.applyBoardLogsReceiveEvent({
               kind: "board_history_page", id: "b", entries: [], has_more_before: false
@@ -60,6 +62,16 @@ test("Board preserves posts across incremental updates and supports replies and 
   await first.locator(".board-reply-button").click();
   await expect(page.locator(".board-textarea")).toBeFocused();
   await expect(page.locator(".board-reply-banner")).toContainText("Agent");
+  const body = page.locator(".board-textarea");
+  const title = page.locator(".board-title-input");
+  await expect(title).toHaveAttribute("maxlength", "150");
+  await title.fill(" Subject ");
+  await body.fill(" Draft ");
+  await page.getByRole("button", { name: "Cancel reply" }).click();
+  await expect(page.locator(".board-reply-banner")).toHaveCount(0);
+  await first.locator(".board-reply-button").click();
+  await expect(body).toHaveValue(" Draft ");
+  await expect(title).toHaveValue(" Subject ");
   await page.getByRole("button", { name: "Load earlier entries" }).click();
   await expect(page.locator(".board-load-older")).toHaveCount(0);
   await expect(first).toBeVisible();
@@ -70,5 +82,14 @@ test("Board preserves posts across incremental updates and supports replies and 
   await expect(first).toBeHidden();
   await lane.click();
   await expect(first).toBeVisible();
+  await body.dispatchEvent("keydown", { key: "Enter", shiftKey: true, isComposing: true });
+  expect(await page.evaluate(() => (window as any).posts)).toEqual([]);
+  await body.press("Shift+Enter");
+  await expect(page.getByRole("button", { name: "Saving..." })).toBeDisabled();
+  await body.press("Shift+Enter");
+  expect(await page.evaluate(() => (window as any).posts)).toEqual([
+    expect.objectContaining({ body: "Draft", title: "Subject", parent_id: "a",
+      broadcast: true, target_workspace: null }),
+  ]);
   expect(errors).toEqual([]);
 });

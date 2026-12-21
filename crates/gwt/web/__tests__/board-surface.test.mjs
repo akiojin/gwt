@@ -22,6 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 // board-logs-surface.js; source-pattern asserts scan both files so the
 // dispatcher case arms (app.js) and the moved renderers stay covered.
 const appSource = [
+  readFileSync(new URL("../../web-react/src/surfaces/BoardComposer.jsx", import.meta.url), "utf8"),
   readFileSync(new URL("../../web-react/src/surfaces/BoardTimeline.jsx", import.meta.url), "utf8"),
   readFileSync(resolve(here, "../app.js"), "utf8"),
   readFileSync(resolve(here, "../board-logs-surface.js"), "utf8"),
@@ -106,10 +107,11 @@ test("Board message body renders the typed Markdown tree with a plaintext fallba
 });
 
 test("Board composer offers a title input and the card renders it (SPEC-2963)", () => {
+  assert.match(appSource, /mountIsland\("board-composer", composer,/);
   // Composer title input wired to state.composerTitle, capped at 150 chars.
   assert.match(appSource, /board-title-input/);
   assert.match(appSource, /state\.composerTitle/);
-  assert.match(appSource, /titleInput\.maxLength\s*=\s*150/);
+  assert.match(appSource, /maxLength=\{150\}/);
   // Title is sent in the post payload and the card renders it.
   assert.match(appSource, /title:\s*title\s*\|\|\s*null/);
   assert.match(appSource, /className="board-message-title">\{entry\.title\}/);
