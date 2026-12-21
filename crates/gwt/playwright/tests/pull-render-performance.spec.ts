@@ -324,6 +324,56 @@ test.describe('pull-render runner contract', () => {
     expect(JSON.parse(full.stdout)).toMatchObject({ seconds: 1800, agents: 5, ac17_pass: false });
   });
 
+  // SPEC #5016 AC-15: an 8-hour soak only records memory; it never replaces
+  // the 1800-second A/B comparison.
+  test('soak runs accept 600 to 28800 seconds and never claim AC-17', async () => {
+    const invoke = (...args: string[]) => spawnSync(process.execPath, [RUNNER, '--validate-only', ...args],
+      { encoding: 'utf8', timeout: 10_000 });
+    const full = invoke('--mode', 'soak');
+    expect(full.status, full.stderr).toBe(0);
+    expect(JSON.parse(full.stdout)).toMatchObject({ mode: 'soak', seconds: 28800, agents: 5, ac17_pass: false });
+    expect(invoke('--mode', 'soak', '--seconds', '600').status).toBe(0);
+    for (const seconds of ['599', '28801']) {
+      const refused = invoke('--mode', 'soak', '--seconds', seconds);
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain('28800');
+    }
+  });
+
+  test('soak plateau compares the second hour with the last hour', async () => {
+    const plateau = (run: unknown, fraction?: number) => {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `const module = await import(process.argv[1]);
+         let input = ''; process.stdin.on('data', value => input += value);
+         process.stdin.on('end', () => {
+           const [run, fraction] = JSON.parse(input);
+           console.log(JSON.stringify(module.soakPlateau(run, fraction)));
+         });`,
+        // Hours of samples exceed Linux's 128 KiB per-argument limit, so the run travels on stdin.
+        pathToFileURL(RUNNER).href], { input: JSON.stringify([run, fraction]), encoding: 'utf8', timeout: 10_000 });
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const run = (seconds: number, heap: (k: number) => number, rss: (k: number) => number = () => 400e6) => ({
+      mode: 'soak', seconds, raw: { seconds: Array.from({ length: seconds }, (_, k) => k % 97 === 0
+        ? { status: 'missing' }
+        : { status: 'observed', renderer_heap_bytes: heap(k), renderer_rss_bytes: rss(k) }) } });
+    const hours = 3 * 3600;
+    // Warm-up growth in the first hour is not a leak.
+    const flat = plateau(run(hours, k => (k < 3600 ? 10e6 + k * 1000 : 20e6)));
+    expect(flat.pass).toBe(true);
+    expect(flat.metrics.renderer_heap_bytes).toMatchObject({ second_hour_mean: 20e6, last_hour_mean: 20e6 });
+    const leak = plateau(run(hours, k => 20e6 + k * 1000));
+    expect(leak.pass).toBe(false);
+    expect(leak.failures).toEqual(['renderer_heap_bytes grew beyond 5% of the second hour']);
+    const rssLeak = plateau(run(hours, () => 20e6, k => 400e6 + k * 20000));
+    expect(rssLeak.failures).toEqual(['renderer_rss_bytes grew beyond 5% of the second hour']);
+    expect(plateau(run(hours, k => 20e6 + k * 1000), 0.5).pass).toBe(true);
+    const short = plateau(run(600, () => 20e6));
+    expect(short.pass).toBe(false);
+    expect(short.failures).toEqual(['soak shorter than 3 hours cannot show a plateau']);
+  });
+
   test('comparison refuses incomplete, mismatched or regressed evidence', async () => {
     const compare = (name: string, runs: unknown[]) => {
       const result = spawnSync(process.execPath, ['--input-type=module', '-e',
@@ -491,6 +541,10 @@ function installMeasurementProbe() {
   (window as any).__gwtPlaywrightTestBridge = true;
   const NativeWebSocket = window.WebSocket;
   let active = false;
+  // SPEC #5016 AC-15: a soak measures memory only; marker latency tracking
+  // (bounded to 1800 sequences and 9000 raw rows) stays off so it neither
+  // fails the long run nor adds its own retention to the measured heap.
+  let trackLatency = true;
   let ids: string[] = [];
   const tails = ['', '', '', '', ''];
   const received = [0, 0, 0, 0, 0];
@@ -558,7 +612,7 @@ function installMeasurementProbe() {
             };
             return;
           }
-          if (!active) return;
+          if (!active || !trackLatency) return;
           if (payload.kind !== 'terminal_output' && payload.kind !== 'terminal_snapshot') return;
           const index = ids.indexOf(payload.id);
           if (index < 0) return;
@@ -594,8 +648,9 @@ function installMeasurementProbe() {
     },
   });
   (window as any).__gwtPullRenderProbe = {
-    start(windowIds: string[]) {
+    start(windowIds: string[], options: { latency?: boolean } = {}) {
       ids = windowIds;
+      trackLatency = options.latency !== false;
       const rowsFor = (id: string) => document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
       for (const id of ids) if (!rowsFor(id)) {
         throw new Error('Measurement requires the actual xterm DOM renderer');
@@ -633,7 +688,7 @@ function installMeasurementProbe() {
           });
         });
       });
-      observer.observe(document.querySelector('#canvas-stage') ?? document.body,
+      if (trackLatency) observer.observe(document.querySelector('#canvas-stage') ?? document.body,
         { subtree: true, childList: true, characterData: true });
       longObserver = new PerformanceObserver(list => { for (const entry of list.getEntries()) {
         longCount++; longDuration += entry.duration;
@@ -1072,7 +1127,8 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
     }), ids);
     const fixedRendererPids = rendererPids((await browserCdp.send('SystemInfo.getProcessInfo')).processInfo);
     clockBrackets.push(await browserClock(page));
-    await page.evaluate(windowIds => (window as any).__gwtPullRenderProbe.start(windowIds), ids);
+    const soak = manifest.mode === 'soak';
+    await page.evaluate(([windowIds, latency]) => (window as any).__gwtPullRenderProbe.start(windowIds, { latency }), [ids, !soak] as const);
     const start = Date.now() + 1000;
     barrierAt = performance.now() + (start - Date.now());
     writeFileSync(manifest.barrier, JSON.stringify({ start, seconds: manifest.seconds }));
@@ -1169,10 +1225,11 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         received_sequence: probe?.received[index] ?? 0,
         dom_sequence: probe?.dom[index] ?? 0, render_sequence: probe?.rendered[index] ?? 0 };
     });
-    const visualPass = complete && invalidReasons.length === 0 && errorCount === 0 && probe?.lost === 0 && probe?.dropped === 0
+    const latencyPass = manifest.mode === 'soak' || (probe?.lost === 0 && probe?.dropped === 0
       && probe?.domStats?.count === manifest.seconds * 5 && probe?.frameStats?.count === manifest.seconds * 5
-      && rows.length === manifest.seconds && workload.every(record => record.sequence === manifest.seconds
-        && record.dom_sequence === manifest.seconds && record.render_sequence === manifest.seconds);
+      && workload.every(record => record.dom_sequence === manifest.seconds && record.render_sequence === manifest.seconds));
+    const visualPass = complete && invalidReasons.length === 0 && errorCount === 0 && latencyPass
+      && rows.length === manifest.seconds && workload.every(record => record.sequence === manifest.seconds);
     const counts = { observed: 0, overrun: 0, missing: 0 };
     for (const row of rows) counts[row.status as keyof typeof counts]++;
     const sampleStatus = { ...counts, missing_fraction: counts.missing / manifest.seconds, overrun_fraction: counts.overrun / manifest.seconds };
@@ -1207,8 +1264,10 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
     await browserCdp.detach(); await pageCdp.detach();
   }
   expect(errorCount).toBe(0);
-  expect(probe.lost).toBe(0); expect(probe.dropped).toBe(0);
-  expect(probe.dom).toEqual(Array(5).fill(manifest.seconds));
-  expect(probe.rendered).toEqual(Array(5).fill(manifest.seconds));
+  if (manifest.mode !== 'soak') {
+    expect(probe.lost).toBe(0); expect(probe.dropped).toBe(0);
+    expect(probe.dom).toEqual(Array(5).fill(manifest.seconds));
+    expect(probe.rendered).toEqual(Array(5).fill(manifest.seconds));
+  }
   expect(rows).toHaveLength(manifest.seconds);
 });
