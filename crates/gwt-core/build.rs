@@ -1,5 +1,9 @@
 use std::{env, fs, path::PathBuf};
 
+// Share the frontmatter rules with gwt-skills instead of keeping a copy here.
+#[path = "../gwt-skills/src/validate.rs"]
+mod validate;
+
 fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let workspace_root = PathBuf::from(&manifest_dir).join("..").join("..");
@@ -27,10 +31,8 @@ fn main() {
 fn validate_skill_frontmatter(workspace_root: &std::path::Path, skills_dir: &std::path::Path) {
     for skill_md in tracked_skill_markdowns(workspace_root, skills_dir) {
         let content = fs::read_to_string(&skill_md).unwrap_or_default();
-        if let Some(frontmatter) = extract_frontmatter(&content) {
-            if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(frontmatter) {
-                panic!("YAML frontmatter error in {}: {}", skill_md.display(), e);
-            }
+        if let Err(e) = validate::validate_frontmatter(&content) {
+            panic!("YAML frontmatter error in {}: {}", skill_md.display(), e);
         }
     }
 }
@@ -84,16 +86,4 @@ fn scanned_skill_markdowns(skills_dir: &std::path::Path) -> Vec<PathBuf> {
             skill_md.exists().then_some(skill_md)
         })
         .collect()
-}
-
-/// Extract the YAML frontmatter block (between `---` delimiters) from a
-/// markdown file.
-fn extract_frontmatter(content: &str) -> Option<&str> {
-    let content = content.trim_start();
-    if !content.starts_with("---") {
-        return None;
-    }
-    let after_first = &content[3..];
-    let end = after_first.find("\n---")?;
-    Some(&after_first[..end])
 }

@@ -1,7 +1,7 @@
 //! YAML frontmatter validation for SKILL.md files.
 //!
-//! This module provides the same validation logic used by `build.rs` at
-//! compile time, exposed as a testable public API.
+//! `crates/gwt-core/build.rs` includes this file to validate SKILL.md
+//! frontmatter at compile time; the same functions are the testable public API.
 
 /// Extract the YAML frontmatter block (between `---` delimiters) from a
 /// markdown file. Returns `None` if no frontmatter is found.
