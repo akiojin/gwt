@@ -46,14 +46,20 @@ export function soakPlateau(run, requested) {
   if (!Number.isInteger(run?.seconds) || run.seconds < 3 * 3600 || rows.length !== run.seconds) {
     return { pass: false, fraction, metrics: {}, failures: ['soak shorter than 3 hours cannot show a plateau'] };
   }
-  const mean = (from, to, name) => {
-    const values = rows.slice(from, to).filter(row => row.status !== 'missing').map(row => row[name]);
-    if (!values.length || !values.every(Number.isFinite)) throw new Error(`Soak ${name} samples invalid`);
-    return values.reduce((sum, value) => sum + value, 0) / values.length;
+  // An unusable window fails the judgement; it never throws, so an 8-hour run
+  // always ends with a verdict.
+  const mean = (from, to, name, label, failures) => {
+    const values = rows.slice(from, to).filter(row => row?.status !== 'missing').map(row => row?.[name]);
+    if (!values.length) failures.push(`${name} has no observed sample in the ${label}`);
+    else if (!values.every(Number.isFinite)) failures.push(`${name} has a non-finite sample in the ${label}`);
+    else return values.reduce((sum, value) => sum + value, 0) / values.length;
+    return null;
   };
   const metrics = {}, failures = [];
   for (const name of ['renderer_heap_bytes', 'renderer_rss_bytes']) {
-    const second = mean(3600, 7200, name), last = mean(rows.length - 3600, rows.length, name);
+    const second = mean(3600, 7200, name, 'second hour', failures);
+    const last = mean(rows.length - 3600, rows.length, name, 'last hour', failures);
+    if (second === null || last === null) continue;
     metrics[name] = { second_hour_mean: second, last_hour_mean: last, growth: last - second };
     if (last - second > second * fraction) failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
   }

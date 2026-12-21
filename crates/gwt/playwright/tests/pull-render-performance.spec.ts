@@ -369,6 +369,16 @@ test.describe('pull-render runner contract', () => {
     const rssLeak = plateau(run(hours, () => 20e6, k => 400e6 + k * 20000));
     expect(rssLeak.failures).toEqual(['renderer_rss_bytes grew beyond 5% of the second hour']);
     expect(plateau(run(hours, k => 20e6 + k * 1000), 0.5).pass).toBe(true);
+    // A window with no observed sample fails the judgement instead of throwing.
+    const emptySecondHour = run(hours, () => 20e6);
+    for (let k = 3600; k < 7200; k++) emptySecondHour.raw.seconds[k] = { status: 'missing' };
+    const empty = plateau(emptySecondHour);
+    expect(empty.pass).toBe(false);
+    expect(empty.failures).toEqual(['renderer_heap_bytes has no observed sample in the second hour',
+      'renderer_rss_bytes has no observed sample in the second hour']);
+    const broken = plateau(run(hours, k => (k === hours - 1 ? Number.NaN : 20e6)));
+    expect(broken.pass).toBe(false);
+    expect(broken.failures).toEqual(['renderer_heap_bytes has a non-finite sample in the last hour']);
     const short = plateau(run(600, () => 20e6));
     expect(short.pass).toBe(false);
     expect(short.failures).toEqual(['soak shorter than 3 hours cannot show a plateau']);
