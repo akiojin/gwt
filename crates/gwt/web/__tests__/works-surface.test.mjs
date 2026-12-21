@@ -628,10 +628,18 @@ test("Works read-only split preview follows selection and releases its output su
   f.surface.openWork("one");
   assert.match(host.textContent, /Read-only preview/);
   assert.equal(host.querySelector("textarea"), null);
+  const heading = host.querySelector(".works-full-header");
+  assert.equal(heading.textContent, f.surface.element.querySelector(".works-full-header").textContent);
+  for (const button of heading.querySelectorAll("button")) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("tabindex"), "-1");
+  }
   const fullOutput = host.querySelector(".works-preview-output pre");
   f.surface.sync();
   assert.ok(host.querySelector(".works-preview-output pre") === fullOutput);
+  assert.ok(host.querySelector(".works-full-header") === heading);
   f.surface.setPreviewHost(null); assert.equal(host.childNodes.length, 0);
+  assert.equal(heading.childElementCount, 0, "detaching the preview releases the React header");
   f.surface.dispose(); assert.equal(f.previews.size, 0);
   let ready = false;
   const cold = await fixture(null, catalog(windows), () => ready);
