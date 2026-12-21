@@ -1543,6 +1543,77 @@ mod tests {
         );
     }
 
+    /// #8840 / AC-920: the guidance belongs in steps 1 and 5, even when
+    /// another reference in the packaged skill mentions the same concepts.
+    #[test]
+    fn gwt_execute_documents_scoped_preliminary_research() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let modes = |host: &str| {
+            read_asset_contract(
+                root.join(host)
+                    .join("skills/gwt-execute/references/modes.md"),
+            )
+            .unwrap()
+        };
+        let claude = modes(".claude");
+        assert_eq!(claude, modes(".codex"), "gwt-execute modes.md must match");
+        let branch = claude
+            .split_once("## Behavior-preserving branch\n")
+            .expect("shared branch")
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let mut missing = Vec::new();
+        let mut check_step = |step: u8, required: &[&str]| {
+            let start = format!("\n{step}. ");
+            let end = format!("\n{}. ", step + 1);
+            let prose = branch
+                .split_once(&start)
+                .and_then(|(_, rest)| rest.split_once(&end))
+                .unwrap_or_else(|| panic!("missing boundaries for step {step}"))
+                .0
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            for phrase in required {
+                if !prose.contains(phrase) {
+                    missing.push(format!("step {step}: {phrase}"));
+                }
+            }
+        };
+        check_step(
+            1,
+            &[
+                "prior research and project semantic search",
+                "even with no promise",
+                "evidence for the target revision",
+                "no further search or tracing is needed",
+                "for one operation, consider tracing only the unresolved segment",
+                "search misses do not prove absence",
+                "mark unsupported claims as unverified",
+                "process, filesystem, and network boundaries",
+                "safe, authorized, low-cost reads",
+                "defer writes and outbound requests",
+                "distinguish predictions from observations",
+            ],
+        );
+        check_step(
+            5,
+            &[
+                "reuse the evidence from step 1",
+                "output, errors, and side effects of every changed existing path",
+                "including when the answer was \"no promise\"",
+            ],
+        );
+        assert!(
+            missing.is_empty(),
+            "modes.md missing:\n{}",
+            missing.join("\n")
+        );
+    }
+
     #[test]
     fn gwt_execute_documents_issue_bound_build_lifecycle() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
