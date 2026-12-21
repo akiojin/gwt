@@ -90,9 +90,10 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
     <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
-    <div class="works-list" role="list" aria-label="Current agent works"></div><p class="works-empty">No local agents are active.</p></div>
+    <div class="works-list" role="list" aria-label="Current agent works"></div><div class="works-empty-host"></div></div>
     <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
+  const emptyHost = overview.querySelector(".works-empty-host");
   const overviewIsland = mountIsland("works-overview", element.querySelector(".works-heading"), { summaryModel });
   const navigation = { onBack: () => back(), onStep: stepWork };
   const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
@@ -358,6 +359,9 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
+  function updateOverview(activity) {
+    overviewIsland.update({ summaryModel, rows, emptyHost, unavailable: activity.count === null });
+  }
   function render(rehost) {
     if (disposed) return;
     const header = selected && isPresented() ? full.querySelector(".works-full-header") : null;
@@ -380,7 +384,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       if (list.children[index] !== entry.row) list.insertBefore(entry.row, list.children[index] || null);
       return updateEntry(entry, work, maximum);
     });
-    overviewIsland.update({ summaryModel, rows });
+    updateOverview(activity);
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
     element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
@@ -392,8 +396,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     element.querySelector('[data-metric="fleet-now"]').textContent = number(telemetry.fleet_tokens_per_minute?.at(-1));
     drawSpark(document, element.querySelector(".works-fleet svg"), telemetry.fleet_tokens_per_minute, undefined,
       FLEET_RATE_POINTS, `Fleet tokens per minute, ${FLEET_RATE_WINDOW_MINUTES}-minute average`);
-    element.querySelector(".works-empty").textContent = activity.count === null ? "Local agent activity is unavailable." : "No local agents are active.";
-    element.querySelector(".works-empty").hidden = works.length > 0;
     element.dataset.catalogVersion = String(catalog.version);
     if (selected) {
       const entry = entries.get(selected.window_id);
@@ -434,11 +436,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
       rows = rows.map(row => ({ ...row, hasBoard: Boolean(boardWork(entries.get(row.id).work)) }));
-      overviewIsland.update({ summaryModel, rows });
-    }),
-    // SPEC #5016 AC-HS1: the BLOCK reasons are the derived summary's stuck value.
-    summaryModel?.subscribeFrame(state => state?.stuck ?? "", summary => {
-      element.querySelector('[data-count="block"]').parentElement.title = summary;
+      updateOverview(renderedActivity);
     }),
   ];
   return { element, prepareWorkspaceReconciliation,

@@ -186,6 +186,7 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(surface.element.querySelector(".works-empty").textContent, "Local agent activity is unavailable.");
   assert.equal(surface.element.querySelector('[data-count="running"]').textContent, "5", "an unavailable census does not hide the server summary");
   surface.dispose();
+  assert.equal(surface.element.querySelectorAll(".works-empty").length, 0, "dispose releases the empty state");
   for (const row of rows) {
     assert.equal(row.querySelector(".work-who").childElementCount, 0, "removed rows release their identity and controls");
     assert.equal(row.querySelector(".work-side").textContent, "", "removed rows release their React status labels");
