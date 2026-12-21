@@ -12,9 +12,10 @@ All three modes share this branch. It is not a separate skill.
 
 1. At the start, answer one question and record the answer:
    "What behavior does this change promise not to change?"
-   Decide from that answer, not from the commit type, subject, or diff size. With no promise, skip this branch. In
-   mixed work, use it only for the promised parts. No PM pre-classification is
-   needed.
+   Decide from that answer, not from the commit type, subject, or diff size.
+   With no promise, skip steps 2 and 3 only. In mixed work, apply steps 2 and 3
+   only to the promised parts. Step 5 is required for every answer in every
+   mode. No PM pre-classification is needed.
 2. Record the promise where acceptance already lives. Cite the existing SPEC
    criterion ID if one covers it; otherwise add one line to the owner Issue's
    acceptance criteria. In standalone mode without an owner Issue, add one line
@@ -64,7 +65,8 @@ Use this for section-managed SPEC Issues.
 4. Select the next incomplete task in dependency order.
 5. Execute strict TDD for changed behavior: write the RED test first, confirm
    it fails for the expected reason, implement the minimum GREEN change, then
-   refactor. Handle promised behavior through the behavior-preserving branch.
+   refactor. Handle promised behavior through the behavior-preserving branch,
+   and always run its step 5 review.
 6. Update the owner Issue tasks section through `issue.spec.edit` as tasks are
    completed.
 
@@ -81,7 +83,8 @@ Use this for plain Issues.
 4. If the intended behavior needs design ownership first, route to
    `gwt-discussion` or `gwt-register-issue`; otherwise continue in direct mode.
 5. Execute strict TDD with the same Red-Green-Refactor loop. Handle
-   promised behavior through the behavior-preserving branch.
+   promised behavior through the behavior-preserving branch, and always run
+   its step 5 review.
 6. After verification and PR handoff, post the durable closure comment with
    root cause, changed files, verification evidence, PR link, and remaining
    work if any.
@@ -94,6 +97,7 @@ owner Issue.
 1. Capture the task description, acceptance criteria, and target files.
 2. Identify the narrowest test location from the existing codebase.
 3. Execute strict TDD with the same Red-Green-Refactor loop. Handle
-   promised behavior through the behavior-preserving branch.
+   promised behavior through the behavior-preserving branch, and always run
+   its step 5 review.
 4. Do not create Issues or SPECs unless the work proves to need durable design
    ownership.

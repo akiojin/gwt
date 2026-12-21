@@ -1518,9 +1518,23 @@ mod tests {
             "keep RED → GREEN",
             "A pass on the pre-change version is not a RED",
             "Once the diff is settled",
+            // FR-223: the settled-diff review runs for every answer, so a
+            // "no promise" answer skips only the preservation steps.
+            "With no promise, skip steps 2 and 3 only",
+            "Step 5 is required for every answer in every mode",
+            "including when the answer was \"no promise\"",
         ] {
             assert!(prose.contains(required), "gwt-execute missing: {required}");
         }
+        assert_eq!(
+            prose.matches("and always run its step 5 review").count(),
+            3,
+            "each mode must run the settled-diff review even without a promise"
+        );
+        assert!(
+            !prose.contains("skip this branch"),
+            "a \"no promise\" answer must not skip the settled-diff review"
+        );
         let agents = std::fs::read_to_string(workspace_root.join("AGENTS.md")).unwrap();
         assert!(
             agents.contains("変えないと約束した振る舞いの部分は RED を求めず")
