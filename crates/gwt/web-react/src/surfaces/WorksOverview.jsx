@@ -76,16 +76,17 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, issue, purpose,
   );
 }
 
-function WorkIdentity({ row }) {
+function WorkIdentity({ row, readOnly }) {
+  const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
   return (
     <>
-      <div className="work-name-host"><WorkName {...row.nameProps} /></div>
+      <div className="work-name-host"><WorkName {...row.nameProps} buttonProps={buttonProps} /></div>
       <span className="work-purpose" title={row.title}>{row.purpose}</span>
       <span className="work-identity">{row.identity}</span>
-      <button type="button" className="work-open" disabled={!row.ready} onClick={row.onOpen}>
+      <button type="button" className="work-open" disabled={!row.ready} {...buttonProps} onClick={row.onOpen}>
         {row.ready ? "Open terminal" : "Syncing terminal…"}
       </button>
-      <button type="button" className="work-board" hidden={!row.hasBoard} onClick={row.onBoard}>Board</button>
+      <button type="button" className="work-board" hidden={!row.hasBoard} {...buttonProps} onClick={row.onBoard}>Board</button>
     </>
   );
 }
@@ -120,19 +121,35 @@ function WorkStats({ row }) {
   );
 }
 
-// Keep terminal and preview hosts outside React while the list migrates.
-export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable, previewHost }) {
+function PreviewRow({ row }) {
+  return (
+    <article className="work-row" role="listitem" tabIndex={-1} data-window-id={row.id}
+      data-state={row.status} aria-disabled={!row.ready} aria-label={row.label}>
+      <div className="work-stripe" aria-hidden="true" />
+      <div className="work-body">
+        <div className="work-who"><WorkIdentity row={row} readOnly /></div>
+        <div className="work-tail" />
+        <div className="work-side"><svg className="work-spark" ref={row.renderSpark} /><WorkStatus row={row} /></div>
+        <div className="work-stats"><WorkStats row={row} /></div>
+      </div>
+    </article>
+  );
+}
+
+export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable, previewList }) {
+  const empty = (
+    <p className="works-empty" hidden={rows.length > 0}>
+      {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
+    </p>
+  );
   return (
     <>
       {summaryModel
-        ? <LiveHeading store={summaryModel} previewHost={previewHost} />
-        : <OverviewHeading previewHost={previewHost} />}
-      {emptyHost && createPortal(
-        <p className="works-empty" hidden={rows.length > 0}>
-          {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
-        </p>,
-        emptyHost,
-      )}
+        ? <LiveHeading store={summaryModel} previewHost={previewList?.heading} />
+        : <OverviewHeading previewHost={previewList?.heading} />}
+      {emptyHost && createPortal(empty, emptyHost)}
+      {previewList && createPortal(empty, previewList.empty)}
+      {previewList && createPortal(rows.map(row => <PreviewRow key={row.previewKey} row={row} />), previewList.list)}
       {rows.map(row => (
         <React.Fragment key={row.id}>
           {createPortal(<WorkIdentity row={row} />, row.whoHost)}
