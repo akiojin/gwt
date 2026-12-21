@@ -53,6 +53,10 @@ pub struct IntakeSource {
 }
 
 impl IntakeSource {
+    fn human_turn(&self) -> (&str, &str) {
+        (&self.authority.session_id, &self.authority.turn_id)
+    }
+
     fn matches_captured_prompt(&self) -> bool {
         self.authority.prompt_sha256 == crate::pm_authorization::digest(self.original.as_bytes())
     }
@@ -271,6 +275,7 @@ impl TaskStore {
         }
         // Each imported source owns exactly one root. Children share its source.
         let mut imported_roots = BTreeSet::new();
+        let mut captured_turns = BTreeSet::new();
         let mut checked_tasks = BTreeSet::new();
         let mut operation_ids = BTreeSet::new();
         if snapshot.schema_version != 1
@@ -295,6 +300,7 @@ impl TaskStore {
             || snapshot.sources.iter().any(|(id, source)| {
                 id != &source.id
                     || source.project_key != self.project_key
+                    || !captured_turns.insert(source.human_turn())
                     || !source.matches_captured_prompt()
             })
             || snapshot.unverified_history.iter().any(|(id, source)| {
@@ -644,10 +650,11 @@ impl Snapshot {
                         return Err(TaskError::Invalid("captured source is immutable".into()));
                     }
                 } else {
-                    if self.sources.values().any(|existing| {
-                        existing.authority.session_id == source.authority.session_id
-                            && existing.authority.turn_id == source.authority.turn_id
-                    }) {
+                    if self
+                        .sources
+                        .values()
+                        .any(|existing| existing.human_turn() == source.human_turn())
+                    {
                         return Err(TaskError::Invalid(
                             "human turn already captured under another source id".into(),
                         ));
@@ -1068,6 +1075,37 @@ mod tests {
         );
         assert_eq!(loaded.tasks["child"].parent_id.as_deref(), Some("parent"));
         assert_eq!(loaded.receipts.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_human_turn_cannot_be_decomposed_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        apply(&store, "first", 0, source()).unwrap();
+        let mut second = source();
+        second["source"]["id"] = json!("turn-2");
+        second["source"]["authority"]["session_id"] = json!("another-session");
+        apply(&store, "second", 1, second).unwrap();
+        let mut snapshot = store.read().unwrap().unwrap();
+        assert_eq!(snapshot.pending.len(), 2);
+
+        // A turn ID is unique only within its session.
+        snapshot
+            .sources
+            .get_mut("turn-2")
+            .unwrap()
+            .authority
+            .session_id = "human-session".into();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        std::fs::write(&store.path, &bytes).unwrap();
+        let restarted = self::store(&dir);
+        let action = json!({"kind":"decompose","source_id":"turn-2","root":draft("duplicate"),"children":[]});
+        assert!(matches!(
+            apply(&restarted, "decompose", 2, action),
+            Err(TaskError::Unreadable(_))
+        ));
+        assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+        assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
     }
 
     #[test]
