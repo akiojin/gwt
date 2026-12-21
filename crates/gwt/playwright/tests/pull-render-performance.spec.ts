@@ -332,7 +332,16 @@ test.describe('pull-render runner contract', () => {
     const full = invoke('--mode', 'soak');
     expect(full.status, full.stderr).toBe(0);
     expect(JSON.parse(full.stdout)).toMatchObject({ mode: 'soak', seconds: 28800, agents: 5, ac17_pass: false });
-    expect(invoke('--mode', 'soak', '--seconds', '600').status).toBe(0);
+    // The warm-up hour forces terminal resyncs so the second-hour baseline
+    // already holds their memory high-water mark; resyncs then repeat every
+    // 30 minutes inside the compared hours (AC-15 measures leaks, not one step).
+    expect(JSON.parse(full.stdout).forced_resync_seconds).toEqual([
+      ...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
+      ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)]);
+    const short = invoke('--mode', 'soak', '--seconds', '600');
+    expect(short.status).toBe(0);
+    expect(JSON.parse(short.stdout).forced_resync_seconds).toEqual([300]);
+    expect(JSON.parse(invoke('--mode', 'smoke').stdout).forced_resync_seconds).toEqual([]);
     for (const seconds of ['599', '28801']) {
       const refused = invoke('--mode', 'soak', '--seconds', seconds);
       expect(refused.status).toBe(1);
@@ -354,11 +363,25 @@ test.describe('pull-render runner contract', () => {
       expect(result.status, result.stderr).toBe(0);
       return JSON.parse(result.stdout);
     };
+    const schedule = (seconds: number) => [...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
+      ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)].filter(at => at < seconds);
     const run = (seconds: number, heap: (k: number) => number, rss: (k: number) => number = () => 400e6) => ({
-      mode: 'soak', seconds, raw: { seconds: Array.from({ length: seconds }, (_, k) => k % 97 === 0
+      mode: 'soak', seconds, forced_resync_seconds: schedule(seconds),
+      forced_resyncs: schedule(seconds).map(second => ({ second, sockets: 1 })),
+      raw: { seconds: Array.from({ length: seconds }, (_, k) => k % 97 === 0
         ? { status: 'missing' }
         : { status: 'observed', renderer_heap_bytes: heap(k), renderer_rss_bytes: rss(k) }) } });
     const hours = 3 * 3600;
+    // A plateau only counts when every scheduled resync closed a live socket.
+    const unforced = run(hours, () => 20e6);
+    // 9000 s never ran and 7200 s found no open socket: 13 of 15 happened.
+    unforced.forced_resyncs = schedule(hours).slice(0, 14).map((second, k) => ({ second, sockets: k === 13 ? 0 : 1 }));
+    const skipped = plateau(unforced);
+    expect(skipped.pass).toBe(false);
+    expect(skipped.failures).toEqual(['forced resyncs incomplete: 13 of 15']);
+    const absent = run(hours, () => 20e6) as any;
+    delete absent.forced_resyncs;
+    expect(plateau(absent).failures).toEqual(['forced resyncs incomplete: 0 of 15']);
     // Warm-up growth in the first hour is not a leak.
     const flat = plateau(run(hours, k => (k < 3600 ? 10e6 + k * 1000 : 20e6)));
     expect(flat.pass).toBe(true);
@@ -368,6 +391,9 @@ test.describe('pull-render runner contract', () => {
     expect(leak.failures).toEqual(['renderer_heap_bytes grew beyond 5% of the second hour']);
     const rssLeak = plateau(run(hours, () => 20e6, k => 400e6 + k * 20000));
     expect(rssLeak.failures).toEqual(['renderer_rss_bytes grew beyond 5% of the second hour']);
+    // The absolute RSS peak is recorded beside the verdict, never judged.
+    expect(rssLeak.rss_peak_bytes).toBe(400e6 + (hours - 1) * 20000);
+    expect(flat.rss_peak_bytes).toBe(400e6);
     expect(plateau(run(hours, k => 20e6 + k * 1000), 0.5).pass).toBe(true);
     // A window with no observed sample fails the judgement instead of throwing.
     const emptySecondHour = run(hours, () => 20e6);
@@ -593,6 +619,8 @@ function installMeasurementProbe() {
   window.WebSocket = new Proxy(NativeWebSocket, {
     construct(Target, args) {
       const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
+      // SPEC #5016 AC-15: the soak closes these to force a terminal resync.
+      ((window as any).__gwtPullRenderSockets ??= []).push(socket);
       socket.addEventListener('message', event => {
         if (typeof event.data !== 'string') return;
         const at = performance.now();
@@ -1106,6 +1134,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
   let elapsed = 0;
   let browserPid: number | undefined;
   const invalidReasons: string[] = [];
+  const forcedResyncs: { second: number; sockets: number }[] = [];
   let firstWs = { counter: NaN, at: NaN, wire: wire.read() }, lastWs = firstWs;
   let firstCpu = { counter: NaN, at: NaN }, lastCpu = firstCpu;
   let firstCpuProbeDuration = NaN;
@@ -1173,6 +1202,14 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
       await waitUntil(deadline);
       if (performance.now() >= deadline + 1000) { rows.push({ status: 'missing', deadline }); continue; }
       if (index === manifest.seconds - 1) await finalWsTask;
+      if ((manifest.forced_resync_seconds ?? []).includes(index)) {
+        const sockets = await page.evaluate(() => {
+          let closed = 0;
+          for (const socket of (window as any).__gwtPullRenderSockets ?? []) if (socket.readyState === WebSocket.OPEN) { socket.close(); closed++; }
+          return closed;
+        });
+        forcedResyncs.push({ second: index, sockets });
+      }
       const sampleWs = index === manifest.seconds - 1 ? frozenWs! : captureWs();
       lastWs = sampleWs;
       const cpuProbeStarted = performance.now();
@@ -1266,6 +1303,7 @@ test('real AgentBootstrap measurement', async ({ page, browser }, info) => {
         dom_latency_ms: probe?.domStats ?? null, render_frame_latency_ms: probe?.frameStats ?? null },
       long_tasks: probe?.long_tasks ?? null, errors: errorCount,
       lost_markers: probe?.lost ?? 1, dropped_pending: probe?.dropped ?? 1, snapshot_updates: probe?.snapshot_updates ?? 0,
+      forced_resync_seconds: manifest.forced_resync_seconds ?? [], forced_resyncs: forcedResyncs,
       raw: { seconds: rows, latency: probe?.raw ?? [], long_tasks: probe?.long_raw ?? [] },
       coalesced_updates: probe?.coalesced ?? 0, invalid_reasons: [...new Set(invalidReasons)], evidence_valid: false, cleanup_success: false,
       latency_semantics: 'native WS output or explicit snapshot marker -> actual xterm DOM commit of pending updates (including coalesced updates) -> next rAF callback; tuple source records recovery, never inferred gaps; performance.now clock; no compositor/presentation claim',
