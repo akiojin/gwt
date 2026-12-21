@@ -208,7 +208,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     const row = document.createElement("article"); row.className = "work-row"; row.setAttribute("role", "listitem"); row.tabIndex = 0;
     row.dataset.windowId = work.data.id;
     row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"><div class="work-name-host"></div><span class="work-purpose"></span><span class="work-identity"></span><button type="button" class="work-open">Open terminal</button><button type="button" class="work-board" hidden>Board</button></div>
-      <div class="work-tail"></div><div class="work-side"><svg class="work-spark"></svg><small>Tokens/min · Last 30 minutes</small><span class="work-state"></span><span class="work-elapsed"></span><span class="work-model"></span><span class="work-warnings"></span></div>
+      <div class="work-tail"></div><div class="work-side"><svg class="work-spark"></svg></div>
       <div class="work-stats"></div></div>`;
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
     const terminal = document.createElement("div"); terminal.className = "works-terminal terminal-root";
@@ -227,7 +227,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     });
     row.querySelector(".work-open").addEventListener("click", () => openWork(targetFor(entries.get(work.data.id).work)));
     list.append(row);
-    return { row, statsHost: row.querySelector(".work-stats"), terminal, cache, work, cleanup: null, previewMounted: false };
+    return { row, sideHost: row.querySelector(".work-side"), statsHost: row.querySelector(".work-stats"), terminal, cache, work, cleanup: null, previewMounted: false };
   }
   function updateEntry(entry, work, max) {
     entry.work = work;
@@ -244,13 +244,11 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.querySelector(".work-identity").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`;
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
-    row.querySelector(".work-state").textContent = labelFor(work.state);
-    row.querySelector(".work-elapsed").textContent = seconds(t.elapsed_seconds);
-    row.querySelector(".work-model").textContent = work.member?.model || t.model || "—";
-    row.querySelector(".work-warnings").textContent = `Warnings ${number(t.warning_count)}`;
     drawSpark(document, row.querySelector("svg"), t.tokens_per_minute, max);
     return {
-      id: work.data.id, host: entry.statsHost,
+      id: work.data.id, sideHost: entry.sideHost, statsHost: entry.statsHost,
+      state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
+      model: work.member?.model || t.model || "—", warnings: number(t.warning_count),
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
       context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
       branch: t.branch || "—", ahead: number(t.ahead_of_develop),
@@ -391,13 +389,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     }
     const telemetry = getTelemetry() || {}, today = telemetry.today || {};
     const maximum = Math.max(1, ...works.flatMap(work => telemetryFor(work).tokens_per_minute || []).filter(finite));
-    const stats = works.map((work, index) => {
+    const rows = works.map((work, index) => {
       if (!entries.has(work.data.id)) { entries.set(work.data.id, createEntry(work)); changed = true; }
       const entry = entries.get(work.data.id);
       if (list.children[index] !== entry.row) list.insertBefore(entry.row, list.children[index] || null);
       return updateEntry(entry, work, maximum);
     });
-    overviewIsland.update({ summaryModel, stats });
+    overviewIsland.update({ summaryModel, rows });
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
     element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {

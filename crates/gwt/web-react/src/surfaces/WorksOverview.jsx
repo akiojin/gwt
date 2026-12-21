@@ -25,6 +25,18 @@ function LiveCounts({ store }) {
   return <Counts summary={summary} />;
 }
 
+function WorkStatus({ row }) {
+  return (
+    <>
+      <small>Tokens/min · Last 30 minutes</small>
+      <span className="work-state">{row.state}</span>
+      <span className="work-elapsed">{row.elapsed}</span>
+      <span className="work-model">{row.model}</span>
+      <span className="work-warnings">Warnings {row.warnings}</span>
+    </>
+  );
+}
+
 function WorkStats({ row }) {
   return (
     <>
@@ -44,12 +56,17 @@ function WorkStats({ row }) {
 }
 
 // Keep terminal and preview hosts outside React while the list migrates.
-export function WorksOverview({ summaryModel, stats = [] }) {
+export function WorksOverview({ summaryModel, rows = [] }) {
   return (
     <>
       <h2>Works</h2>
       {summaryModel ? <LiveCounts store={summaryModel} /> : <Counts />}
-      {stats.map(row => createPortal(<WorkStats row={row} />, row.host, row.id))}
+      {rows.map(row => (
+        <React.Fragment key={row.id}>
+          {createPortal(<WorkStatus row={row} />, row.sideHost)}
+          {createPortal(<WorkStats row={row} />, row.statsHost)}
+        </React.Fragment>
+      ))}
     </>
   );
 }
