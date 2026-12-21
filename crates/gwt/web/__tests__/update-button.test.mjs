@@ -18,6 +18,9 @@ import {
   updateApplyResultNotice,
 } from "../update-cta.js";
 
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
+
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 const indexHtml = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -29,6 +32,9 @@ const backendUpdateSources = ["../../src/main.rs", "../../src/app_runtime/settin
 function createManualCheckFixture() {
   const fixture = createFixture();
   const { document } = parseHTML(indexHtml);
+  assert.equal(document.getElementById("update-check").childElementCount, 0);
+  assert.equal(document.getElementById("update-check-detail").childElementCount, 0);
+  globalThis.window = document.defaultView;
   fixture.document = document;
   fixture.options.document = document;
   fixture.controller = createUpdateCtaController(fixture.options);
@@ -93,11 +99,12 @@ test("manual update check displays errors and the rate-limit retry deadline", ()
 
 test("manual update check offers mismatch retry through the existing modal and manual installation", () => {
   const fixture = createManualCheckFixture();
-  fixture.controller.handleUpdateCheckResult({
+  const available = {
     checking: false,
     result: { state: "available", current: "9.149.5", latest: "9.150.0", release_url: "https://github.com/akiojin/gwt/releases/tag/v9.150.0", asset_url: "https://github.com/akiojin/gwt/releases/download/v9.150.0/gwt.dmg" },
     previous_failure: { outcome: "failure", to_version: "9.150.0", observed_version: "9.149.0" },
-  });
+  };
+  fixture.controller.handleUpdateCheckResult(available);
   assert.match(fixture.document.getElementById("update-check-status").textContent, /Update available: v9.150.0/);
   assert.equal(fixture.document.getElementById("update-check-failure").textContent, "Previous update failed: expected v9.150.0, observed v9.149.0 after restart.");
   const detail = fixture.document.getElementById("update-check-detail");
@@ -111,6 +118,12 @@ test("manual update check offers mismatch retry through the existing modal and m
   const retry = fixture.document.getElementById("update-check-retry");
   assert.equal(retry.hidden, false);
   assert.equal(detail.contains(retry), true);
+  fixture.controller.handleUpdateCheckResult({ checking: true });
+  assert.equal(detail.hidden, false);
+  assert.equal(retry.disabled, true);
+  assert.equal(install.href, "https://github.com/akiojin/gwt/releases/tag/v9.150.0");
+  fixture.controller.handleUpdateCheckResult(available);
+  assert.equal(retry.disabled, false);
   retry.click();
   assert.equal(fixture.document.getElementById("update-modal").dataset.state, "downloading");
   assert.deepEqual(fixture.sent, [{ kind: "apply_update_start" }]);
@@ -514,6 +527,7 @@ function createFixture({ confirmResult = true, now, scheduleFrame = callback => 
   const { document } = parseHTML(
     '<!doctype html><html><body><div id="operator-notice-stack"></div></body></html>',
   );
+  globalThis.window = document.defaultView;
   const sent = [];
   const confirmCalls = [];
   const versionUpdates = [];
@@ -1579,4 +1593,30 @@ test("issue #7248: app.js records every apply failure outside the CTA status gat
   assert.match(appSource, /updateApplyResultModel\.update\(\(\) => event\.previous_failure \?\? null\)/);
   const settings = appSource.match(/case "update_settings":[\s\S]*?break;/)?.[0];
   assert.match(settings, /updateApplyResultModel\.update\(\(\) => event\.status\?\.last_apply_result \?\? null\)/);
+});
+
+test("React update CTA keeps the action through ready and applying transitions", async () => {
+  const { mountIsland } = await import("../react/islands.js");
+  const { document, window } = parseHTML("<html><body><div></div></body></html>");
+  globalThis.window = window;
+  const shell = document.querySelector("div");
+  const calls = [];
+  const actions = { onApply: () => calls.push("apply"), onDismiss: () => calls.push("dismiss") };
+  const island = mountIsland("update-cta", shell, { ...actions, status: "available", text: "Update available" });
+  try {
+    const button = shell.querySelector("#update-cta");
+    assert.ok(button);
+    island.update({ ...actions, status: "ready", text: "Restart now" });
+    assert.equal(shell.querySelector("#update-cta"), button);
+    assert.equal(button.getAttribute("aria-label"), "Restart now");
+    button.dispatchEvent(new window.Event("click", { bubbles: true }));
+    assert.deepEqual(calls, ["apply"]);
+    island.update({ ...actions, status: "applying", text: "Applying update..." });
+    assert.equal(shell.querySelector("#update-cta"), button);
+    assert.equal(button.disabled, true);
+    assert.equal(shell.querySelector("[data-update-cta-dismiss]"), null);
+  } finally {
+    island.unmount();
+  }
+  assert.equal(shell.childElementCount, 0);
 });

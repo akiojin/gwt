@@ -27,8 +27,8 @@ async function importBoardLogsSurface() {
     'from "/board-surface.js"',
     `from "${pathToFileURL(resolve(here, "../board-surface.js")).href}"`,
   ).replace('from "/ui-state-store.js"',
-    `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/ui-content.js"',
-    `from "${pathToFileURL(resolve(here, "../ui-content.js")).href}"`);
+    `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
+    `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
   return import(
     `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
   );
@@ -103,6 +103,27 @@ function createFixture(createBoardLogsSurface, options = {}) {
     },
   };
 }
+
+test("Logs process selector reflects the model and changes the visible entries", async () => {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { surface, body, window } = createFixture(createBoardLogsSurface);
+  const state = surface.ensureLogState("logs-1");
+  state.processKind = "git";
+  state.entries = ["git", "gh"].map(kind => ({
+    id: kind, project_scope: "project-alpha", message: kind, severity: "info", fields: { kind },
+  }));
+  surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
+  const selector = body.querySelector(".logs-process-kind-select");
+  assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
+    ["", "All"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+  ]);
+  assert.equal(selector.value, "git");
+  assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
+  selector.value = "gh";
+  selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(state.processKind, "gh");
+  assert.equal(body.querySelector(".logs-entry-message").textContent, "gh");
+});
 
 test("Logs scope selector exposes Project and Global and sends its state in load requests", async () => {
   const { createBoardLogsSurface } = await importBoardLogsSurface();
@@ -392,10 +413,14 @@ test("a burst of live log entries renders the timeline once per frame", async ()
   assert.equal(body.querySelectorAll(".logs-entry").length, 0);
   frames.shift()();
   assert.equal(body.querySelectorAll(".logs-entry").length, 50);
+  const previousFirst = body.querySelector(".logs-entry");
   surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
     id: 51, project_scope: "project-alpha", severity: "info", source: "gwt", message: "event 51",
   } });
   assert.equal(frames.length, 1, "a later entry schedules the next frame");
+  frames.shift()();
+  assert.ok(body.querySelectorAll(".logs-entry")[1] === previousFirst,
+    "prepending a log preserves the existing row for the same entry");
 });
 
 // Issue #5016 AC-14: the transport drops live Logs appends under queue

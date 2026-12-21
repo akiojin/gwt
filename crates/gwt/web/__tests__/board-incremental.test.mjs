@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 
 const source = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
   .replace('from "/board-surface.js"', `from "${new URL("../board-surface.js", import.meta.url).href}"`)
-  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "/ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`);
+  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "/react/islands.js"', `from "${new URL("../react/islands.js", import.meta.url).href}"`);
 const { createBoardLogsSurface } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`,
 );
@@ -40,6 +40,9 @@ test("Board destination batches settings while mount and popover read the latest
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { document } = parseHTML('<div id="board"><div class="window-body"></div></div><div id="second"><div class="window-body"></div></div>');
   const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  globalThis.window = document.defaultView;
+  t.after(() => { globalThis.window = previousWindow; });
   globalThis.document = document;
   t.after(() => { globalThis.document = previousDocument; });
   const frames = new Map();
@@ -63,12 +66,10 @@ test("Board destination batches settings while mount and popover read the latest
   t.after(() => Object.defineProperty(selectPrototype, "value", selectValue));
   const sent = [];
   const windows = [];
-  let destinationRenders = 0;
   let projectRoot = "/project-a";
   const surface = createBoardLogsSurface({
     send: event => sent.push(event),
     createNode: (tag, className, text) => {
-      if (className === "board-destination-text") destinationRenders++;
       const node = document.createElement(tag);
       node.className = className;
       if (text != null) node.textContent = text;
@@ -95,12 +96,14 @@ test("Board destination batches settings while mount and popover read the latest
   surface.mountBoardWindow({ id: "second", preset: "board" }, document.querySelector("#second .window-body"));
   windows.push({ id: "board", preset: "board" }, { id: "second", preset: "board" });
   const before = [...document.querySelectorAll(".board-destination-text")];
-  destinationRenders = 0;
+  const updates = windows.map(({ id }) =>
+    t.mock.method(surface.ensureBoardState(id).toolbarIsland, "update"));
+  const destinationRenders = () => updates.map(update => update.mock.callCount());
   for (let index = 0; index < 50; index++) {
     surface.applyProjectBoardConfigEventToBoard({ project_root: projectRoot, provider: "slack",
       channel: `#burst-${index}`, resolved_provider: "slack", resolved_channel: `#burst-${index}` });
   }
-  assert.equal(destinationRenders, 0, "receipt must not render before the frame");
+  assert.deepEqual(destinationRenders(), [0, 0], "receipt must not render before the frame");
   assert.deepEqual([...document.querySelectorAll(".board-destination-text")], before);
   assert.equal(frames.size, 1, "all updates share one scheduled frame");
   document.querySelector("[data-action='board-destination']").click();
@@ -109,7 +112,7 @@ test("Board destination batches settings while mount and popover read the latest
   t.mock.timers.tick(0);
   document.querySelector(".board-destination-popover-close").click();
   flush();
-  assert.equal(destinationRenders, 2, "each Board renders once from the latest configuration");
+  assert.deepEqual(destinationRenders(), [1, 1], "each Board renders once from the latest configuration");
   assert.equal(frames.size, 0);
   for (const chip of document.querySelectorAll(".board-destination-text")) {
     assert.equal(chip.textContent, "Slack #burst-49");

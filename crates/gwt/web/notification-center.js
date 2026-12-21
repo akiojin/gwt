@@ -22,7 +22,7 @@
 // aggregation, unread state and retention; the shared toast stack renders rows.
 // Only explicit dismiss, clear-all and the retained-count cap retire a row.
 
-import { createToastRegion, mountIsland } from "./react/islands.js";
+import { createDetachedIslandContainer, focusWithoutScroll, mountIsland, revealNotification } from "./react/islands.js";
 import { createFocusTrap } from "./focus-trap.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
@@ -174,7 +174,6 @@ export function createNotificationCenter({
     throw new Error("createNotificationCenter requires a document");
   }
 
-  let stack;
   const renderedRows = new Map();
   const bindRow = (id, node) => {
     if (node) renderedRows.set(id, node);
@@ -182,9 +181,6 @@ export function createNotificationCenter({
   };
 
   let drawer = null;
-  let backdrop = null;
-  let emptyState = null;
-  const categoryCountNodes = new Map();
   const history = createNotificationHistory({ maxRetained, now });
   let focusReturn = null;
   let releaseFocusTrap = null;
@@ -205,23 +201,6 @@ export function createNotificationCenter({
     }
   }
 
-  function syncEmptyState() {
-    if (emptyState) {
-      emptyState.hidden = history.read().rows.length > 0;
-    }
-  }
-
-  function syncDrawerState() {
-    if (!drawer || !backdrop) {
-      return;
-    }
-    const isOpen = history.read().open;
-    drawer.dataset.open = isOpen ? "true" : "false";
-    drawer.hidden = !isOpen;
-    backdrop.dataset.open = isOpen ? "true" : "false";
-    backdrop.hidden = !isOpen;
-  }
-
   function notifyOpen() {
     for (const listener of openListeners) {
       try {
@@ -236,74 +215,22 @@ export function createNotificationCenter({
     if (!parent || drawer) {
       return drawer;
     }
-    backdrop = document.createElement("div");
-    backdrop.className = "op-drawer-backdrop notification-center-backdrop";
-    backdrop.id = "notification-center-backdrop";
-    backdrop.addEventListener("click", close);
-
-    drawer = document.createElement("aside");
-    drawer.className = "op-drawer notification-center-drawer";
-    drawer.id = "notification-center";
-    drawer.setAttribute("role", "dialog");
-    drawer.setAttribute("aria-modal", "true");
-    drawer.setAttribute("aria-labelledby", "notification-center-title");
-    drawer.setAttribute("tabindex", "-1");
-
-    const header = document.createElement("header");
-    header.className = "op-drawer__header";
-    const title = document.createElement("h2");
-    title.className = "op-drawer__title";
-    title.id = "notification-center-title";
-    title.textContent = "Notifications";
-    header.appendChild(title);
-    const actions = document.createElement("div");
-    actions.className = "notification-center__actions";
-    const clearButton = document.createElement("button");
-    clearButton.type = "button";
-    clearButton.className = "notification-center__clear";
-    clearButton.textContent = "Clear all";
-    clearButton.addEventListener("click", clearAll);
-    actions.appendChild(clearButton);
-    const closeButton = document.createElement("button");
-    closeButton.type = "button";
-    closeButton.className = "op-drawer__close";
-    closeButton.setAttribute("aria-label", "Close notifications");
-    closeButton.textContent = "×";
-    closeButton.addEventListener("click", close);
-    actions.appendChild(closeButton);
-    header.appendChild(actions);
-    drawer.appendChild(header);
-
-    const body = document.createElement("div");
-    body.className = "op-drawer__body notification-center__body";
-    // The number of notices in each category (item 211). A notice that
-    // repeated is one row, so it counts once here and shows ×N on its row.
-    const categories = document.createElement("p");
-    categories.className = "notification-center__categories";
-    categories.setAttribute("aria-label", "Notices by category");
-    for (const category of NOTIFICATION_CATEGORIES) {
-      const count = document.createElement("span");
-      count.className = "notification-center__category notification-center__category-count";
-      count.dataset.category = category;
-      categoryCountNodes.set(category, count);
-      categories.appendChild(count);
-    }
-    body.appendChild(categories);
-    emptyState = document.createElement("p");
-    emptyState.className = "notification-center__empty";
-    emptyState.textContent = "No notifications yet";
-    body.appendChild(emptyState);
-    const region = createToastRegion(body, {
-      className: "notification-center", ariaRole: "log", ariaLive: "polite", ariaLabel: "Notification history",
+    const props = {
+      parent, drawerRef: node => { drawer = node; }, close, clearAll,
+      categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL,
+      bindRow, activate: history.activate, dismiss: history.dismiss,
+    };
+    let island;
+    let previousRows = history.read().rows;
+    history.subscribe(state => state, ({ rows, categoryCounts, open }) => {
+      const view = { ...props, rows, categoryCounts, open };
+      if (island) island.update(view);
+      else island = mountIsland("notification-center", createDetachedIslandContainer(document), view);
+      if (rows !== previousRows) {
+        previousRows = rows;
+        notifyUnread();
+      }
     });
-    stack = mountIsland("toast-stack", region, stackProps(history.read().rows));
-    drawer.appendChild(body);
-
-    parent.appendChild(backdrop);
-    parent.appendChild(drawer);
-    syncDrawerState();
-    syncEmptyState();
-    renderCategoryCounts(history.read().categoryCounts);
     return drawer;
   }
 
@@ -317,26 +244,6 @@ export function createNotificationCenter({
     return drawer ? renderedRows.get(history.record(notice)) ?? null : null;
   }
 
-  function stackProps(rows) {
-    return {
-      rows, bindRow, className: "notification-center",
-      categoryLabels: CATEGORY_LABEL, activate: history.activate, dismiss: history.dismiss,
-    };
-  }
-
-  function renderRows(rows) {
-    if (!drawer) return;
-    stack.update(stackProps(rows));
-    syncEmptyState();
-    notifyUnread();
-  }
-  history.subscribe(state => state.rows, renderRows);
-
-  function renderCategoryCounts(counts) {
-    for (const [category, node] of categoryCountNodes) node.textContent = `${CATEGORY_LABEL[category]} ${counts[category]}`;
-  }
-  history.subscribe(state => state.categoryCounts, renderCategoryCounts);
-
   function recordSurfaceNotice(notice) {
     return drawer ? renderedRows.get(history.recordSurfaceNotice(notice)) ?? null : null;
   }
@@ -349,13 +256,8 @@ export function createNotificationCenter({
     if (!history.read().open) {
       history.setOpen(true);
       focusReturn = document.activeElement;
-      syncDrawerState();
       if (drawer) {
-        try {
-          drawer.focus({ preventScroll: true });
-        } catch {
-          drawer.focus?.();
-        }
+        focusWithoutScroll(drawer);
         if (typeof releaseFocusTrap === "function") {
           releaseFocusTrap();
         }
@@ -367,13 +269,7 @@ export function createNotificationCenter({
     const row = history.keyedRow(key, projectRoot);
     const entry = row && renderedRows.get(row.id);
     if (!entry) return false;
-    entry.setAttribute("tabindex", "-1");
-    entry.scrollIntoView?.({ block: "nearest" });
-    try {
-      entry.focus({ preventScroll: true });
-    } catch {
-      entry.focus?.();
-    }
+    revealNotification(entry);
     return true;
   }
 
@@ -382,18 +278,11 @@ export function createNotificationCenter({
       return;
     }
     history.setOpen(false);
-    syncDrawerState();
     if (typeof releaseFocusTrap === "function") {
       releaseFocusTrap();
       releaseFocusTrap = null;
     }
-    if (focusReturn && typeof focusReturn.focus === "function") {
-      try {
-        focusReturn.focus({ preventScroll: true });
-      } catch {
-        focusReturn.focus();
-      }
-    }
+    focusWithoutScroll(focusReturn);
     focusReturn = null;
     notifyOpen();
   }

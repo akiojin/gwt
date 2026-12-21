@@ -198,18 +198,6 @@ root_js_modules! {
     "pm-settings-panel.js" => "createPmSettingsPanel",
     "control-explanations.js" => "bindControlExplanations",
     "pm-chat.js" => "createPmChat",
-    // SPEC #7007 — task-centered Home island host for the PM chat surface.
-    // pm-chat.js imports this at module top level, so the asset MUST be
-    // registered or the ES module load 404s and the splash hangs.
-    "task-home.js" => "createTaskHome",
-    // SPEC #7007 — task-centered Decide island host for the PM chat surface.
-    // pm-chat.js imports this at module top level, so the asset MUST be
-    // registered or the ES module load 404s and the splash hangs.
-    "task-decisions.js" => "createTaskDecisions",
-    // SPEC #7007 — task-centered Progress island host for the PM chat surface.
-    // pm-chat.js imports this at module top level, so the asset MUST be
-    // registered or the ES module load 404s and the splash hangs.
-    "task-progress.js" => "createTaskProgress",
     // Issue #7648 (SPEC #7007 T-030) — Execution environments island host.
     // app.js and provider-usage-surface.js import this at module top level,
     // so the asset MUST be registered or the ES module load 404s and the

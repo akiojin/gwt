@@ -1,0 +1,55 @@
+import React from "react";
+import { createPortal } from "react-dom";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+
+const summaryCells = [["running", "Running"], ["block", "Blocked"], ["idle", "Idle"], ["error", "Agent errors"]];
+const selectSummary = state => state;
+
+// #5016 AC-HS1: share the server summary with the tab and strip, even
+// when the local agent list is unavailable.
+function Counts({ summary }) {
+  return (
+    <div className="works-counts" role="group" aria-label="Agent status">
+      {summaryCells.map(([key, label]) => (
+        <span className="work-count-card" key={key}>
+          <span className="work-count-label">{label}</span>{" "}
+          <b data-count={key}>{summary ? String(summary[key]) : "—"}</b>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function LiveCounts({ store }) {
+  const summary = useStoreSelector(store, selectSummary, { frame: true });
+  return <Counts summary={summary} />;
+}
+
+function WorkStats({ row }) {
+  return (
+    <>
+      <span>Input <b data-stat="input">{row.input}</b> · Cache <b data-stat="cache">{row.cache}</b> · Output <b data-stat="output">{row.output}</b></span>
+      <span>Context remaining <b data-stat="context">{row.context}</b></span>
+      <span>Branch <b data-stat="branch">{row.branch}</b> · Ahead of develop <b data-stat="ahead">{row.ahead}</b></span>
+      <span>Verification <b data-stat="verification">{row.verification}</b></span>
+      <span>Last action <b data-stat="last">{row.last}</b></span>
+      {row.pm && (
+        <>
+          <span>Next <b data-stat="next">{row.next}</b></span>
+          <span>User action <b data-stat="action">{row.action}</b></span>
+        </>
+      )}
+    </>
+  );
+}
+
+// Keep terminal and preview hosts outside React while the list migrates.
+export function WorksOverview({ summaryModel, stats = [] }) {
+  return (
+    <>
+      <h2>Works</h2>
+      {summaryModel ? <LiveCounts store={summaryModel} /> : <Counts />}
+      {stats.map(row => createPortal(<WorkStats row={row} />, row.host, row.id))}
+    </>
+  );
+}

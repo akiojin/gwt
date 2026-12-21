@@ -18,3 +18,9 @@ export function focusWithoutScroll(element) {
     element?.focus?.();
   }
 }
+
+export function revealNotification(entry) {
+  entry.setAttribute("tabindex", "-1");
+  entry.scrollIntoView?.({ block: "nearest" });
+  focusWithoutScroll(entry);
+}

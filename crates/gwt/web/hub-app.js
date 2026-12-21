@@ -238,12 +238,12 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Issue #7648 AC-7: the execution environments screen. Its definitions,
   // the usage snapshot and the tool catalog reach this page as they reach a
   // project page; nothing here is project-scoped, so it has no priority list.
-  const { applyProviderUsageUi, renderAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
+  const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
   const supportedAgentsModel = createUiStateStore({ agents: null });
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, usageModel, supportedAgentsModel, renderAccountUsage, send,
+    document: doc, usageModel, supportedAgentsModel, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),

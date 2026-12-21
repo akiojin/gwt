@@ -2693,7 +2693,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // usage card, and Settings usage link live in
       // /provider-usage-surface.js. app.js keeps the receive() and Settings
       // call sites and wires them through this factory.
-      const { applyProviderUsageUi, renderAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
+      const { applyProviderUsageUi, getAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
         renderWorkspaceWindows: () => workspaceOverviewSurface.renderWindows(),
         // Issue #3862 — name popover session rows by their window title.
         sessionLabel: (sessionId) => {
@@ -5037,7 +5037,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     renderedIssueWindowHeaderKeys.delete(windowId);
                     disposeProfileWindow(windowId);
                     branchListStateMap.delete(windowId);
+                    boardStateMap.get(windowId)?.toolbarIsland?.unmount();
+                    boardStateMap.get(windowId)?.timelineIsland?.unmount();
+                    boardStateMap.get(windowId)?.composerIsland?.unmount();
                     boardStateMap.delete(windowId);
+                    logStateMap.get(windowId)?.logsIsland?.unmount();
                     logStateMap.delete(windowId);
                     disposeIndexSearchWindow(windowId);
                     clearKnowledgeBridgeState(windowId);
@@ -6257,7 +6261,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
         toolActions,
-        document, usageModel, supportedAgentsModel, renderAccountUsage, send,
+        document, usageModel, supportedAgentsModel, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
         openLoginTerminal: (element, onData) => {

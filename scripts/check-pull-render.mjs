@@ -190,7 +190,9 @@ export function scanModule(source, file, { modules, rootName, importDepth = 0 } 
         const local = binding.fn;
         const handler = binding.handler || importedHandler(binding);
         const model = callee.object?.type === "Identifier" && resolve(node, callee.object.name).model;
-        if (domCalls.has(method) || /\.(style|classList)\./.test(spelling)) add("dom-call", node, path, context);
+        // A synchronous React mount reached from a receiver also writes the DOM.
+        const mountsReact = binding.imported === "mountIsland" && /(^|\/)react\/islands\.js$/.test(binding.module);
+        if (mountsReact || domCalls.has(method) || /\.(style|classList)\./.test(spelling)) add("dom-call", node, path, context);
         else if (local) follow(local, path + ">" + names.get(local), context);
         else if (handler && importDepth < 2) {
           const key = handler.file + ":" + handler.name;

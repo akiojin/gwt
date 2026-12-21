@@ -1,10 +1,22 @@
+import { WorksOverview } from "../surfaces/WorksOverview.jsx";
+import { BoardToolbar } from "../surfaces/BoardToolbar.jsx";
+import { LogsWindow } from "../surfaces/LogEntries.jsx";
+import { BoardComposer } from "../surfaces/BoardComposer.jsx";
+import { BoardTimeline } from "../surfaces/BoardTimeline.jsx";
+import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { UpdateModal } from "../surfaces/UpdateModal.jsx";
+export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
+import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
+import { UpdateCta } from "../surfaces/UpdateCta.jsx";
+import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
+import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
-export { focusWithoutScroll } from "../hosts/focus.js";
+export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
@@ -17,12 +29,11 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
-import { TaskHome } from "../surfaces/TaskHome.jsx";
+import { PmChat } from "../surfaces/PmChat.jsx";
+export { createPmChatHost } from "../hosts/pm-chat.js";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
-import { TaskDecisions } from "../surfaces/TaskDecisions.jsx";
-import { TaskProgress } from "../surfaces/TaskProgress.jsx";
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
@@ -34,22 +45,30 @@ import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
-import { PmRegistrationRepair } from "../surfaces/PmRegistrationRepair.jsx";
 
 const islands = Object.freeze({
+  "update-modal": UpdateModal,
+  "manual-update-check": ManualUpdateCheck,
+  "update-cta": UpdateCta,
+  "provider-usage": ProviderUsage,
+  "usage-settings": UsageSettings,
+  "notification-center": NotificationCenter,
   "toast-stack": ToastStack,
-  "pm-registration-repair": PmRegistrationRepair,
+  "pm-settings": PmSettingsPanel,
   "custom-agent-env-editor": CustomAgentEnvEditor,
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
-  "task-home": TaskHome,
+  "logs-window": LogsWindow,
+  "works-overview": WorksOverview,
+  "board-toolbar": BoardToolbar,
+  "board-composer": BoardComposer,
+  "board-timeline": BoardTimeline,
+  "pm-chat": PmChat,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
-  "task-decisions": TaskDecisions,
-  "task-progress": TaskProgress,
   "home-tasks": HomeTasks,
   "tool-navigation": ToolNavigation,
   "execution-environments": ExecutionEnvironments,
