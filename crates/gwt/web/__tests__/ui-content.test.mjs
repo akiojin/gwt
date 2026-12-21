@@ -5,11 +5,16 @@ import { readFileSync } from 'node:fs';
 import { markdownContent, renderUiContent } from '../ui-content.js';
 
 test('views render model-typed content without selecting Markdown or injecting a renderer', () => {
-  for (const [file, bindings] of [['pm-chat.js', 2], ['board-logs-surface.js', 1], ['knowledge-kanban-surface.js', 3]]) {
+  for (const [file, bindings] of [['board-logs-surface.js', 1], ['knowledge-kanban-surface.js', 3]]) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /markdownContent|createKnowledgeMarkdownBody/, file);
     assert.equal([...source.matchAll(/renderUiContent\(document, \w+\.content\b/g)].length, bindings,
       `${file}: every body must use its model content type`);
+  }
+  for (const [view, model] of [['PmChat', 'message'], ['PmReports', 'report']]) {
+    const source = readFileSync(new URL('../../web-react/src/surfaces/' + view + '.jsx', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /markdownContent|createKnowledgeMarkdownBody|dangerouslySetInnerHTML/);
+    assert.ok(source.includes('<PmContent content={' + model + '.content}'), view);
   }
   const notes = readFileSync(new URL('../../web-react/src/surfaces/ReleaseNotesWindow.jsx', import.meta.url), 'utf8');
   // SPEC #5016 AC-019: Release notes render the host's typed Markdown tree as

@@ -4249,7 +4249,8 @@ fn embedded_web_pm_windows_mount_only_the_terminal() {
 fn embedded_web_pm_tasks_uses_the_shared_model_and_operator_tokens() {
     let pm_chat = root_js_module_source("/pm-chat.js");
     assert!(pm_chat.contains("requestTasks"));
-    assert!(pm_chat.contains("pm-chat__tasks"));
+    assert!(pm_chat.contains("mountIsland('pm-chat'"));
+    assert!(root_js_module_source("/react/islands.js").contains("pm-chat__tasks"));
     assert!(pm_chat.contains("showTasks"));
     let styles = styles_components_css();
     let tasks = styles.split(".pm-chat__tasks").nth(1).expect("Task styles");

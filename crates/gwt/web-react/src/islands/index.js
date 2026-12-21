@@ -24,12 +24,11 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
-import { TaskHome } from "../surfaces/TaskHome.jsx";
+import { PmChat } from "../surfaces/PmChat.jsx";
+export { createPmChatHost } from "../hosts/pm-chat.js";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
-import { TaskDecisions } from "../surfaces/TaskDecisions.jsx";
-import { TaskProgress } from "../surfaces/TaskProgress.jsx";
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
@@ -56,12 +55,10 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "release-notes": ReleaseNotesWindow,
   "workspace-state-notice": WorkspaceStateNotice,
-  "task-home": TaskHome,
+  "pm-chat": PmChat,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
-  "task-decisions": TaskDecisions,
-  "task-progress": TaskProgress,
   "home-tasks": HomeTasks,
   "tool-navigation": ToolNavigation,
   "execution-environments": ExecutionEnvironments,

@@ -2,7 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseHTML } from 'linkedom';
-import { createPmChat, createPmWindowModel } from '../pm-chat.js';
+// React detects input-event support once at import time. Supply a browser
+// document so focus events do not select the legacy IE attachEvent path.
+const previousWindow = globalThis.window;
+const previousDocument = globalThis.document;
+const browser = parseHTML("<html><body></body></html>");
+browser.document.oninput = null;
+globalThis.window = browser.window;
+globalThis.document = browser.document;
+test.after(() => {
+  globalThis.window = previousWindow;
+  globalThis.document = previousDocument;
+});
+const { createPmChat, createPmWindowModel } = await import('../pm-chat.js');
 
 const report = (id = 'one') => ({ id, kind: 'progress', created_at: '2026-10-11T00:00:00Z',
   body: '# Update\n\n**Ready** and `code`\n\n- checked\n\n```sh\ncargo test\n```' });
@@ -151,7 +163,7 @@ test('completed Task Reopen exposes a labelled reason and retains drafts on conf
   assert.equal(sent.length, 0);
   const reason = root.querySelector('[aria-label="Reason for this theme change"]');
   reason.value = 'The original outcome is not met';
-  reason.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+  reason.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
   root.querySelector('.pm-chat__draft').value = 'Keep my conversation draft';
   reopen.click();
   reopen.click();
@@ -220,7 +232,7 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   cancel.click();
   assert.equal(sent.length, 0, 'empty reason cannot submit');
   reason.value = 'Withdraw this request';
-  reason.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+  reason.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
   root.querySelector('.pm-chat__draft').value = 'Keep my chat draft';
   cancel.click();
   cancel.click();
@@ -238,7 +250,7 @@ test('Task detail cancellation keeps its reason and chat draft while stale and e
   update([], null, { request_tasks: { state: 'error', message: 'A new read failed' } });
   assert.equal(cancel.getAttribute('aria-disabled'), 'true', 'a new error still fences stale details');
   model.bindPmWindowState('pm', 'replacement');
-  assert.equal(reason.value, '');
+  assert.equal(root.querySelector('.pm-chat__task-cancel-reason').value, '');
   const css = await readFile(new URL('../styles/components.css', import.meta.url), 'utf8');
   assert.match(css, /\.pm-chat__task-cancel\s*\{[^}]*var\(--space-/);
 });
@@ -646,7 +658,7 @@ test('current card stays above history and distinguishes PM explanation from aut
   view.receiveHumanAttention(2);
   assert.equal(root.querySelector('.pm-chat__body').firstElementChild, card);
   assert.match(card.querySelector('[aria-label="PM notes"]').textContent, /Waiting.*v9.117.2/s);
-  assert.equal(card.querySelector('[aria-label="PM notes"] time').getAttribute('datetime'), current.status.items[0].started_at);
+  assert.equal(card.querySelector('[aria-label="PM notes"] time').getAttribute('dateTime'), current.status.items[0].started_at);
   assert.match(card.textContent, /User action: None/);
   assert.match(card.textContent, /PM has not updated for 15 minutes/);
   const facts = card.querySelector('[aria-label="Live facts"]');
@@ -705,7 +717,7 @@ test('Reports renders durable Markdown as text, metadata and copy, with no input
   assert.ok(body.classList.contains('is-plaintext'));
   assert.equal(body.textContent, report().body);
   assert.equal(root.querySelector('.pm-chat__transcript h1, article strong, pre code'), null);
-  assert.equal(root.querySelector('article time').getAttribute('datetime'), report().created_at);
+  assert.equal(root.querySelector('article time').getAttribute('dateTime'), report().created_at);
   assert.match(root.textContent, /progress/);
   // Reports remain read-only; Chat and the selected Task cancellation accept input.
   const editable = 'input, textarea, form, [contenteditable], button[type="submit"]';
@@ -839,7 +851,7 @@ test('structured disclosure follows report identity across polling and filters w
   const select = root.querySelector('select');
   const choose = kind => {
     select.querySelector(`option[value="${kind}"]`).selected = true;
-    select.dispatchEvent(new root.ownerDocument.defaultView.Event('change'));
+    select.dispatchEvent(new root.ownerDocument.defaultView.Event('change', { bubbles: true }));
   };
   choose('blocker');
   choose('all');
@@ -867,7 +879,7 @@ test('report kind filter retains its selection on polling and hides with the exe
   ], 'decisions are not a Reports kind');
   const choose = kind => {
     select.querySelector(`option[value="${kind}"]`).selected = true;
-    select.dispatchEvent(new root.ownerDocument.defaultView.Event('change'));
+    select.dispatchEvent(new root.ownerDocument.defaultView.Event('change', { bubbles: true }));
   };
   choose('qa');
   assert.equal(root.querySelectorAll('.pm-chat__transcript article').length, 1);
@@ -985,8 +997,8 @@ test('Execution log toggle retains Reports; stale sessions and native transcript
 });
 
 test('Reports reuses the content renderer and Operator tokens without an overlay shell', async () => {
-  const renderer = await readFile(new URL('../pm-chat.js', import.meta.url), 'utf8');
-  assert.match(renderer, /renderUiContent\(document, report\.content/);
+  const renderer = await readFile(new URL('../../web-react/src/surfaces/PmReports.jsx', import.meta.url), 'utf8');
+  assert.match(renderer, /<PmContent content=\{report\.content\}/);
   assert.doesNotMatch(renderer, /Claude|Codex|OpenCode|agent_id|⏺|⎿|\\x1b/i);
   const css = await readFile(new URL('../styles/components.css', import.meta.url), 'utf8');
   const section = css.slice(css.indexOf('/* PM conversation */'));
@@ -1581,13 +1593,13 @@ test('Chat collapses earlier PM messages of one turn behind an N messages disclo
     : node.dataset.messageId);
   assert.deepEqual(order(), ['u1', 'group:a1,a2', 'a3', 'u2', 'a4'], 'only the latest PM message of a turn stays open');
   const group = log.querySelector('details.pm-chat__collapsed');
-  assert.equal(group.open, false);
+  assert.equal(group.hasAttribute('open'), false);
   assert.equal(group.querySelector('summary').textContent, '2 earlier messages');
-  group.open = true;
+  group.setAttribute('open', '');
   model.applyPmWindowReceiveEvent(conversation([...turn.slice(0, 4), { id: 'a5', role: 'assistant', text: 'Merged.' }, ...turn.slice(4)]));
   assert.deepEqual(order(), ['u1', 'group:a1,a2,a3', 'a5', 'u2', 'a4']);
   const regrown = log.querySelector('details.pm-chat__collapsed');
-  assert.equal(regrown.open, true, 'an expanded group stays expanded across snapshots');
+  assert.equal(regrown.hasAttribute('open'), true, 'an expanded group stays expanded across snapshots');
   assert.equal(regrown.querySelector('summary').textContent, '3 earlier messages');
   model.applyPmWindowReceiveEvent(conversation([turn[0], turn[1], turn[4], { id: 'a6', role: 'assistant', text: 'Done.' }, { id: 'a7', role: 'assistant', text: 'Bye.' }]));
   assert.deepEqual(order(), ['u1', 'a1', 'u2', 'group:a6', 'a7']);
@@ -1633,10 +1645,10 @@ test('Chat composer sends text to the PM pane and keeps it until delivery is con
     return event;
   };
   draft.value = '   ';
-  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
   assert.equal(button.disabled, true, 'whitespace is not a message');
   draft.value = 'Ship #3431?\nThen report.';
-  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
   assert.equal(button.disabled, false);
   assert.equal(key({ shiftKey: true }).defaultPrevented, false, 'Shift+Enter inserts a new line');
   assert.equal(key({ isComposing: true }).defaultPrevented, false, 'Enter during IME composition is not a send');
@@ -1645,7 +1657,7 @@ test('Chat composer sends text to the PM pane and keeps it until delivery is con
   assert.deepEqual(sent, [{ kind: 'pane_send_input', session_id: 'session', text: 'Ship #3431?\nThen report.\r', request_id: sent[0].request_id }]);
   assert.equal(draft.value, 'Ship #3431?\nThen report.', 'the draft is kept while delivery is pending');
   assert.equal(button.disabled, true);
-  assert.equal(draft.readOnly, true, 'the pending draft cannot be edited and then lost on success');
+  assert.equal(draft.hasAttribute('readOnly'), true, 'the pending draft cannot be edited and then lost on success');
   assert.match(status.textContent, /Sending/);
   key();
   assert.equal(sent.length, 1, 'a pending message is not sent twice');
@@ -1655,8 +1667,8 @@ test('Chat composer sends text to the PM pane and keeps it until delivery is con
   assert.equal(draft.value, 'Ship #3431?\nThen report.', 'a refused message stays in the draft');
   assert.equal(status.textContent, 'Not sent: no live runtime for remote pane. Your message is kept.');
   assert.equal(button.disabled, false);
-  assert.equal(draft.readOnly, false);
-  form.dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  assert.equal(draft.hasAttribute('readOnly'), false);
+  form.dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { bubbles: true, cancelable: true }));
   assert.equal(sent.length, 2);
   model.applyPmWindowReceiveEvent({ kind: 'pane_send_result', ok: true, window_id: 'pm', error: null, request_id: sent[1].request_id });
   assert.equal(draft.value, '', 'a delivered message clears the draft');
@@ -1664,7 +1676,7 @@ test('Chat composer sends text to the PM pane and keeps it until delivery is con
   model.applyPmWindowReceiveEvent({ kind: 'pane_send_result', ok: false, window_id: 'pm', error: 'late' });
   assert.equal(status.textContent, '', 'an unsolicited result does not change the composer');
   draft.value = 'Next';
-  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
   key();
   model.expirePmChatSend('pm');
   assert.match(status.textContent, /not confirmed/i);
@@ -1687,8 +1699,8 @@ test('Chat ignores unrelated and expired send results while preserving the curre
   const draft = root.querySelector('.pm-chat__draft');
   const submit = () => {
     draft.value = 'Keep this message';
-    draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
-    root.querySelector('.pm-chat__composer').dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+    draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
+    root.querySelector('.pm-chat__composer').dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { bubbles: true, cancelable: true }));
     return sent.at(-1);
   };
   const first = submit();
@@ -1737,8 +1749,8 @@ test('Send moves the conversation to the bottom and follows the reply; other arr
   assert.equal(log.scrollTop, 100, 'an arrival without a send does not move a reader in history');
   const draft = root.querySelector('.pm-chat__draft');
   draft.value = 'Show me the bottom';
-  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
-  root.querySelector('.pm-chat__composer').dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  draft.dispatchEvent(new root.ownerDocument.defaultView.Event('input', { bubbles: true }));
+  root.querySelector('.pm-chat__composer').dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { bubbles: true, cancelable: true }));
   assert.equal(log.scrollTop, height() - 100, 'Send moves the conversation to the bottom');
   const sent = [...history, message('c', 'assistant'), message('d', 'user')];
   model.applyPmWindowReceiveEvent(conversation(sent));
@@ -1906,12 +1918,12 @@ test('A free-form reply answers the decision it targets and updates the waiting 
   assert.equal(chip.hidden, false);
   assert.match(chip.textContent, /Replying to: Which recovery message should the agent use\?/);
   const submit = () => root.querySelector('.pm-chat__composer')
-    .dispatchEvent(new root.ownerDocument.defaultView.Event('submit'));
+    .dispatchEvent(new root.ownerDocument.defaultView.Event('submit', { bubbles: true }));
   submit();
   assert.deepEqual(sent[0], { kind: 'answer_decision', id: 'pm', request_id: sent[0].request_id,
     decision_id: 'decision-1', answer: 'My own unfinished answer' });
   assert.equal(draft.value, 'My own unfinished answer', 'the reply stays in the draft until confirmed');
-  assert.equal(draft.readOnly, true, 'the travelling answer is frozen');
+  assert.equal(draft.hasAttribute('readOnly'), true, 'the travelling answer is frozen');
   assert.equal(waiting.at(-1).waiting, 2, 'an unconfirmed reply does not settle the decision');
   settle(true, [untypedItem()]);
   assert.equal(chatDecision(root), null, 'the answered decision left the conversation');
@@ -1919,7 +1931,7 @@ test('A free-form reply answers the decision it targets and updates the waiting 
   assert.deepEqual(waiting.at(-1).ids, ['untyped']);
   assert.equal(chip.hidden, true, 'the reply target clears with the answer');
   assert.equal(draft.value, '');
-  assert.equal(draft.readOnly, false);
+  assert.equal(draft.hasAttribute('readOnly'), false);
   [...chatDecision(root, 'untyped').querySelectorAll('button')]
     .find(button => button.textContent === 'Other: write a reply').click();
   assert.match(chip.textContent, /Replying to: Approve the release note wording\?/);
