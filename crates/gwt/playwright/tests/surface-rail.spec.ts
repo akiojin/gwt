@@ -1112,6 +1112,31 @@ test.describe("Surface rail", () => {
     await page.locator("#op-rail [data-surface='board']").click();
     const board = page.locator(".board-root:visible");
     await expect(board.locator(".board-composer-to-select")).toBeVisible({ timeout: 10_000 });
+    const status = board.locator(".board-status");
+    const draft = board.locator(".board-textarea");
+    const receive = () => page.evaluate(() => (window as any).__surfaceRailSocket().emit({
+      kind: "board_entries", id: "board-window", entries: [], has_more_before: false,
+    }));
+    await receive();
+    await expect(status).toHaveText("0 entries");
+    await draft.fill("Unsent draft");
+    await board.locator(".board-all-filter").click();
+    await expect(board.locator(".board-all-filter")).toHaveAttribute("aria-pressed", "true");
+    await expect(status).toHaveText("Loading coordination...");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({
+      kind: "board_error", id: "board-window", message: "Read failed",
+    }));
+    await expect(board.locator(".board-status.error")).toHaveText("Read failed");
+    await board.getByRole("button", { name: "Refresh board" }).click();
+    await expect(status).toHaveText("Loading coordination...");
+    await receive();
+    await expect(status).toHaveText("0 entries");
+    const forYou = board.locator(".board-for-you-filter");
+    await forYou.click();
+    await expect(forYou).toHaveAttribute("aria-pressed", "true");
+    await forYou.click();
+    await expect(board.locator(".board-workspace-filter")).toHaveAttribute("aria-pressed", "true");
+    await expect(draft).toHaveValue("Unsent draft");
     const controls = ".board-root:visible :is(.workspace-toolbar-actions button, .board-composer-bar :is(button, input, select, textarea)):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();

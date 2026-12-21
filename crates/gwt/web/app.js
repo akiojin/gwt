@@ -5037,6 +5037,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     renderedIssueWindowHeaderKeys.delete(windowId);
                     disposeProfileWindow(windowId);
                     branchListStateMap.delete(windowId);
+                    boardStateMap.get(windowId)?.toolbarIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
                     boardStateMap.delete(windowId);

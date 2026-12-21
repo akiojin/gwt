@@ -1017,37 +1017,10 @@ export function createBoardLogsSurface({
           return;
         }
         const state = ensureBoardState(windowId);
-        const status = body.querySelector(".board-status");
+        const toolbar = body.querySelector(".workspace-toolbar");
         const timeline = body.querySelector(".board-timeline");
         const composer = body.querySelector(".board-composer-pane");
-        const allFilter = body.querySelector("[data-action='toggle-board-all']");
-        const forYouFilter = body.querySelector("[data-action='toggle-board-for-you']");
-        const workspaceFilter = body.querySelector("[data-action='toggle-board-workspace']");
-        if (!status || !timeline || !composer) {
-          return;
-        }
-        // SPEC-2963 FR-030: reflect this project's resolved Board destination.
-        const destinationChip = body.querySelector("[data-action='board-destination']");
-        if (destinationChip) {
-          const config = boardConfigModel.read()[activeProjectTab()?.project_root || ""];
-          destinationChip.replaceChildren(
-            createNode("span", "board-destination-dot"),
-            createNode(
-              "span",
-              "board-destination-text",
-              boardDestinationText(config),
-            ),
-            createNode("span", "board-destination-gear", "⚙"),
-          );
-          destinationChip.title = boardDestinationTitle(config);
-          destinationChip.dataset.provider = config?.resolvedProvider || "";
-          destinationChip.dataset.signedIn =
-            config && config.resolvedProvider !== "local"
-              ? config.signedIn
-                ? "true"
-                : "false"
-              : "";
-        }
+        if (!toolbar || !timeline || !composer) return;
         if (pendingBoardEntryFocusId && !state.focusEntryId) {
           state.focusEntryId = pendingBoardEntryFocusId;
           state.pendingFocusScroll = true;
@@ -1056,48 +1029,44 @@ export function createBoardLogsSurface({
 
         const visibleEntries = visibleBoardEntries(state);
         const count = state.audienceFilter === "selected_work" ? visibleEntries.length : state.entries.length;
-        const entryCountLabel = `${count} entr${count === 1 ? "y" : "ies"}`;
-        status.textContent = state.error
-          ? state.error
-          : state.loading
-            ? state.submitting
-              ? "Saving entry..."
-              : "Loading coordination..."
-            : state.loadingOlder
-              ? `Loading earlier entries... - ${entryCountLabel}`
-              : state.newEntriesAvailable
-                ? `${entryCountLabel} - New updates`
-                : entryCountLabel;
-        status.className = "board-status";
-        if (state.error) {
-          status.classList.add("error");
-        } else if (state.loading) {
-          status.classList.add("info");
+        const config = boardConfigModel.read()[activeProjectTab()?.project_root || ""];
+        function refresh() {
+          state.error = "";
+          requestBoard(windowId);
+          renderBoard(windowId);
         }
-        if (allFilter) {
-          allFilter.setAttribute(
-            "aria-pressed",
-            state.audienceFilter === "all" ? "true" : "false",
-          );
-          allFilter.classList.toggle("active", state.audienceFilter === "all");
-        }
-        if (forYouFilter) {
-          forYouFilter.setAttribute(
-            "aria-pressed",
-            state.audienceFilter === "for_you" ? "true" : "false",
-          );
-          forYouFilter.classList.toggle("active", state.audienceFilter === "for_you");
-          forYouFilter.textContent =
-            state.forYouUnread > 0 ? `For you (${state.forYouUnread})` : "For you";
-        }
-        if (workspaceFilter) {
-          const selected = state.audienceFilter === "selected_work";
-          const workspaceActive = selected || state.audienceFilter === "workspace";
-          workspaceFilter.textContent = selected ? "This work" : "Work";
-          workspaceFilter.title = selected ? state.boardWork.title : "Active works";
-          workspaceFilter.setAttribute("aria-pressed", workspaceActive ? "true" : "false");
-          workspaceFilter.classList.toggle("active", workspaceActive);
-        }
+        const toolbarProps = {
+          status: {
+            count, error: state.error, loading: state.loading, submitting: state.submitting,
+            loadingOlder: state.loadingOlder, newEntriesAvailable: state.newEntriesAvailable,
+          },
+          destination: {
+            text: boardDestinationText(config),
+            title: boardDestinationTitle(config),
+            provider: config?.resolvedProvider || "",
+            signedIn: config && config.resolvedProvider !== "local" ? String(!!config.signedIn) : "",
+          },
+          filter: state.audienceFilter,
+          workTitle: state.boardWork?.title,
+          unread: state.forYouUnread,
+          onDestination: openBoardDestinationPopover,
+          onRefresh: refresh,
+          onForYou() {
+            state.audienceFilter = state.audienceFilter === "for_you" ? "workspace" : "for_you";
+            if (state.audienceFilter === "for_you") state.forYouUnread = 0;
+            renderBoard(windowId);
+          },
+          onAll() {
+            state.audienceFilter = state.audienceFilter === "all" ? "workspace" : "all";
+            refresh();
+          },
+          onWork() {
+            state.audienceFilter = state.audienceFilter === "workspace" ? "all" : "workspace";
+            refresh();
+          },
+        };
+        if (state.toolbarIsland) state.toolbarIsland.update(toolbarProps);
+        else state.toolbarIsland = mountIsland("board-toolbar", toolbar, toolbarProps);
 
         // The actual scroll viewport is `.board-timeline-scroll`, the
         // parent wrapper that has `overflow: auto`. Reading scrollTop /
@@ -1271,24 +1240,13 @@ export function createBoardLogsSurface({
         }
         renderComposer();
       }
-      // SPEC-3064 Phase 3 (E6c): Board window mount moved verbatim from
-      // app.js mountWindowBody (surface === "board" branch).
       function mountBoardWindow(windowData, body) {
+          const state = ensureBoardState(windowData.id);
+          state.toolbarIsland?.unmount();
+          state.toolbarIsland = null;
           body.innerHTML = `
             <div class="board-root">
-              <div class="workspace-toolbar is-stacked">
-                <div class="workspace-toolbar-main">
-                  <div class="knowledge-heading">Board chat</div>
-                  <div class="board-status"></div>
-                </div>
-                <div class="workspace-toolbar-actions">
-                  <button class="board-destination-chip" data-action="board-destination" type="button" aria-label="Board destination settings"></button>
-                  <button class="text-button board-all-filter" data-action="toggle-board-all" type="button" aria-pressed="false">All</button>
-                  <button class="text-button board-for-you-filter" data-action="toggle-board-for-you" type="button" aria-pressed="false">For you</button>
-                  <button class="text-button board-workspace-filter" data-action="toggle-board-workspace" type="button" aria-pressed="false">Work</button>
-                  <button class="icon-button" data-action="refresh-board" aria-label="Refresh board">↻</button>
-                </div>
-              </div>
+              <div class="workspace-toolbar is-stacked"></div>
               <div class="board-chat-shell">
                 <div class="board-timeline-scroll board-scroll-surface workspace-scroll">
                   <div class="board-timeline"></div>
@@ -1303,65 +1261,10 @@ export function createBoardLogsSurface({
             focusWindowLocally(windowData.id);
             sendWindowFocus(windowData.id);
           });
-          body
-            .querySelector("[data-action='refresh-board']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              const state = ensureBoardState(windowData.id);
-              state.error = "";
-              requestBoard(windowData.id);
-              renderBoard(windowData.id);
-            });
-          body
-            .querySelector("[data-action='toggle-board-for-you']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              const state = ensureBoardState(windowData.id);
-              state.audienceFilter =
-                state.audienceFilter === "for_you" ? "workspace" : "for_you";
-              if (state.audienceFilter === "for_you") {
-                state.forYouUnread = 0;
-              }
-              renderBoard(windowData.id);
-            });
-          body
-            .querySelector("[data-action='toggle-board-all']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              const state = ensureBoardState(windowData.id);
-              state.audienceFilter = state.audienceFilter === "all" ? "workspace" : "all";
-              state.error = "";
-              requestBoard(windowData.id);
-              renderBoard(windowData.id);
-            });
-          // SPEC-2359 FR-101: toggle the Workspace audience filter. The
-          // entry visibility itself is driven by `state.audienceFilter ===
-          // "workspace"` plus `state.currentWorkspaceId` via
-          // `visibleBoardEntries`; the projection wires up the workspace
-          // id separately so unassigned agents see only broadcast.
-          body
-            .querySelector("[data-action='toggle-board-workspace']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              const state = ensureBoardState(windowData.id);
-              state.audienceFilter =
-                state.audienceFilter === "workspace" ? "all" : "workspace";
-              state.error = "";
-              requestBoard(windowData.id);
-              renderBoard(windowData.id);
-            });
-          // SPEC-2963 FR-030: per-project Board destination chip → config popover.
-          body
-            .querySelector("[data-action='board-destination']")
-            .addEventListener("click", (event) => {
-              event.stopPropagation();
-              openBoardDestinationPopover(event.currentTarget);
-            });
           const projectRoot = activeProjectTab()?.project_root || "";
           if (projectRoot && !Object.hasOwn(boardConfigModel.read(), projectRoot)) {
             send({ kind: "get_project_board_config", project_root: projectRoot });
           }
-          const state = ensureBoardState(windowData.id);
           if (state.entries.length === 0 && !state.loading && !state.error) {
             requestBoard(windowData.id);
           }
