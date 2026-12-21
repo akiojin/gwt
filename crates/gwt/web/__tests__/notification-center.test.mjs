@@ -2,9 +2,8 @@
 //
 // The center is a pure sink: it records every notice it is handed (FR-011),
 // keeps a session-scoped in-memory history (FR-013), and owns nothing about
-// firing / dedup / gating (FR-016). The list itself is the shared toast-host
-// stack mounted inside the drawer, so cap / newest-on-top / dropped / dismiss
-// / clear-all / level rim come from the primitive.
+// firing / dedup / gating (FR-016).
+// Its history model owns retention and ordering. React renders the shared list.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -12,6 +11,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
 
 import { createNotificationCenter } from "../notification-center.js";
 import * as notificationCenter from "../notification-center.js";
@@ -45,6 +47,7 @@ function setup(opts = {}) {
   const { document } = parseHTML(
     "<!doctype html><html><head></head><body></body></html>",
   );
+  globalThis.window = document.defaultView;
   const center = createNotificationCenter({ document, ...opts });
   center.mount(document.body);
   return { document, center };
@@ -232,13 +235,13 @@ test("identical notices aggregate into one row with an occurrence count, latest 
   assert.equal(center.unreadCount(), 2, "unread counts aggregated rows, not occurrences");
   assert.ok(items(document)[0] === first, "the latest occurrence moves the row to the top");
   assert.equal(first.querySelector(".notification-center__count")?.textContent, "×98");
-  assert.equal(first.querySelector(".notification-center__time").dateTime, new Date(clock).toISOString(),
+  assert.equal(first.querySelector(".notification-center__time").getAttribute("dateTime"), new Date(clock).toISOString(),
     "the row shows the latest occurrence time");
   assert.equal(first.querySelectorAll(".notification-center__time").length, 1);
   assert.match(first.textContent, /steering requested \(1\): resolve the review before closing/, "original text is kept");
   const snapshot = center.read();
   assert.equal(snapshot.rows[0].count, 98);
-  assert.equal(snapshot.rows[0].latestAt, first.querySelector(".notification-center__time").dateTime);
+  assert.equal(snapshot.rows[0].latestAt, first.querySelector(".notification-center__time").getAttribute("dateTime"));
   center.element().remove();
   center.record(notice);
   assert.equal(center.count(), 2, "detaching the view does not retire model entries");

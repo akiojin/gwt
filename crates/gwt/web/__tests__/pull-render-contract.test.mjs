@@ -1551,5 +1551,5 @@ test("checkout satisfies the React migration contract", () => {
   const state = assertMigrationContract();
   assert.equal(state.renderingModules.includes("crates/gwt/web/workspace-state-notice.js"), false,
     "the migrated notice only builds a model and mounts its island");
-  assert.ok(state.renderingModules.includes("crates/gwt/web/toast-host.js"));
+  assert.equal(state.renderingModules.includes("crates/gwt/web/toast-host.js"), false);
 });
