@@ -35,13 +35,15 @@ test("Board preserves posts across incremental updates and supports replies and 
       window.postEntry = entry => surface.applyBoardLogsReceiveEvent({
         kind: "board_entries", id: "b", entries: [entry], has_more_before: true
       });
-      window.postEntry({ id: "a", author: "Agent", author_kind: "agent", title: "Build",
+      window.postEntry({ id: "a", author: "Agent", author_kind: "agent", agent_color: "cyan", title: "Build",
         created_at: "2026-12-01T12:00:00Z", body: "Ready", body_tree: [
           { type: "paragraph", children: [{ type: "strong", children: [{ type: "text", text: "Ready" }] }] }
         ] });
     </script></body></html>` }));
   await page.goto(`${ORIGIN_URL}board-fixture`);
   const first = page.locator('[data-board-entry-id="a"]');
+  await expect(first).toHaveAttribute("data-agent-color", "cyan");
+  await expect(first.locator(".agent-dot")).toBeVisible();
   await expect(first.locator("strong")).toHaveText("Ready");
   await first.locator(".board-reply-button").focus();
   await first.evaluate(card => {
@@ -50,6 +52,7 @@ test("Board preserves posts across incremental updates and supports replies and 
       created_at: "2026-12-01T12:01:00Z", body: "<b>Thanks</b>" });
   });
   await expect(page.locator(".board-message.user .is-plaintext")).toHaveText("<b>Thanks</b>");
+  await expect(page.locator(".board-message.user .agent-dot")).toHaveCount(0);
   await expect(first.locator(".board-reply-button")).toBeFocused();
   expect(await page.evaluate(() => getSelection()?.toString())).toBe("Ready");
   await page.locator(".board-reply-quote").click();

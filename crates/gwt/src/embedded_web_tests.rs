@@ -1529,13 +1529,13 @@ fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
             && html.contains("element.dataset.agentColor = windowData.agent_color"),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
     );
+    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
     assert!(
-        html.contains("card.dataset.agentColor = entry.agent_color"),
+        timeline.contains("data-agent-color={entry.agent_color || undefined}"),
         "expected embedded bundle to bind board cards from entry.agent_color",
     );
     assert!(
-        html.contains("if (entry.agent_color)")
-            && html.contains("createNode(\"span\", \"agent-dot\")"),
+        timeline.contains(r#"entry.agent_color && <span className="agent-dot" />"#),
         "expected embedded bundle to render board entry agent dots when agent_color is present",
     );
     assert!(
