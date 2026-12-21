@@ -17,7 +17,6 @@
   "crates/gwt/web/notification-center.js",
   "crates/gwt/web/operator-shell.js",
   "crates/gwt/web/pm-chat.js",
-  "crates/gwt/web/pm-settings-panel.js",
   "crates/gwt/web/profile-window-surface.js",
   "crates/gwt/web/project-clone-modal.js",
   "crates/gwt/web/project-execution-policy-model.js",

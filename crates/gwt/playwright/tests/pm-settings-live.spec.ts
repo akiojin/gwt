@@ -148,7 +148,9 @@ test.describe("Project Manager Settings", () => {
           const renders = [0, 0];
           const observers = lines.map((line, index) => {
             const observer = new MutationObserver(records => { renders[index] += records.length; });
-            observer.observe(line, { childList: true });
+            // React updates the existing text node, while replacing textContent
+            // replaces a child. Count both paths against the same one-write limit.
+            observer.observe(line, { childList: true, characterData: true, subtree: true });
             return observer;
           });
           try {
