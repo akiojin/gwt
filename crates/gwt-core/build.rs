@@ -1,6 +1,8 @@
 use std::{env, fs, path::PathBuf};
 
 // Share the frontmatter rules with gwt-skills instead of keeping a copy here.
+// The build uses only part of the shared module.
+#[allow(dead_code)]
 #[path = "../gwt-skills/src/validate.rs"]
 mod validate;
 
