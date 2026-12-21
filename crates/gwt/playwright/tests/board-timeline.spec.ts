@@ -6,13 +6,21 @@ test("Board preserves posts across incremental updates and supports replies and 
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.setViewportSize({ width: 1100, height: 1050 });
   await installEmbeddedRoutes(page);
   await page.route(`${ORIGIN_URL}board-fixture`, route => route.fulfill({ contentType: "text/html", body: `<!doctype html>
     <html data-theme="${theme}"><head><link rel="stylesheet" href="/styles/tokens.css"><link rel="stylesheet" href="/styles/app.css"></head>
     <body><div id="board"><div class="window-body" style="height:90vh"></div></div><script type="module">
       import { createBoardLogsSurface } from '/board-logs-surface.js';
       const surface = createBoardLogsSurface({
-        send() {}, focusOrSpawnPreset() {}, sendWindowFocus() {}, focusWindowLocally() {},
+        send(message) {
+          if (message.kind === "load_board_history") {
+            queueMicrotask(() => surface.applyBoardLogsReceiveEvent({
+              kind: "board_history_page", id: "b", entries: [], has_more_before: false
+            }));
+          }
+        },
+        focusOrSpawnPreset() {}, sendWindowFocus() {}, focusWindowLocally() {},
         activeWorkspace: () => ({ windows: [{ id: "b", preset: "board" }] }),
         activeProjectTab: () => null, getActiveWorkProjection: () => null,
         windowMap: new Map([["b", document.querySelector("#board")]]),
@@ -49,6 +57,9 @@ test("Board preserves posts across incremental updates and supports replies and 
   await first.locator(".board-reply-button").click();
   await expect(page.locator(".board-textarea")).toBeFocused();
   await expect(page.locator(".board-reply-banner")).toContainText("Agent");
+  await page.getByRole("button", { name: "Load earlier entries" }).click();
+  await expect(page.locator(".board-load-older")).toHaveCount(0);
+  await expect(first).toBeVisible();
   await page.screenshot({ path: info.outputPath("board.png") });
   const lane = page.locator(".board-lane-header");
   await lane.click();
