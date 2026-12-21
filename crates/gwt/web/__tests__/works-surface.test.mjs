@@ -31,7 +31,8 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   const runtimes = new Map(), mounts = [], layouts = [], previews = new Set(), previewMounts = [], selected = [], focused = [];
   const systemSettingsModel = createUiStateStore({ worksPreviewLines: 3 }, options);
   const summaryModel = createUiStateStore({ running: 0, block: 0, idle: 0, error: 0 }, options);
-  const surface = createWorksSurface({ projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
+  const workProjectionModel = createUiStateStore({ projection: { active_works: [] } }, options);
+  const surface = createWorksSurface({ workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
     windowDisplayTitle: w => `${w.agent_name || w.title || "Agent"}${w.dynamic_title ? ` — ${w.dynamic_title}` : ""}`,
     mountTerminal(id, root, options) { let input = runtimes.get(id); if (!input) { input = document.createElement("textarea"); input.className = "xterm"; runtimes.set(id, input); } root.appendChild(input); mounts.push({ id, root, readOnly: options?.readOnly }); },
     onRevokeTerminal(id, root) { revocations.push({ id, root }); },
@@ -40,7 +41,7 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   });
   document.querySelector("main").append(surface.element); surface.sync();
   const flush = () => { for (const frame of [...frames]) { frames.delete(frame); frame(); } };
-  return { activity, revocations, surface, document, window, windowCatalogModel, activityModel, rosterModel, summaryModel, frames, flush, runtimes, mounts, layouts, previews, previewMounts, systemSettingsModel, selected, focused };
+  return { workProjectionModel, activity, revocations, surface, document, window, windowCatalogModel, activityModel, rosterModel, summaryModel, frames, flush, runtimes, mounts, layouts, previews, previewMounts, systemSettingsModel, selected, focused };
 }
 
 
@@ -616,6 +617,16 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(host.querySelectorAll(".work-row").length, 2);
   const output = host.querySelector('[data-window-id="one"] .terminal-text-preview, [data-window-id="one"] pre');
   const mounts = f.previewMounts.length;
+  const board = '[data-window-id="one"] .work-board';
+  assert.equal(host.querySelector(board).hidden, true);
+  f.workProjectionModel.update(() => ({ projection: { active_works: [{ id: "work", agents: [live[0]] }] } }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(board).hidden, false);
+  assert.equal(host.querySelector(board).hidden, false);
+  for (const button of host.querySelectorAll(".work-row button")) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("tabindex"), "-1");
+  }
   const listHeading = host.querySelector(".works-heading");
   f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
   f.flush();

@@ -105,7 +105,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     fullHeader.update({ ...headerProps, previewHost: heading });
   }
   const entries = new Map();
-  let rows = [], previewListHeading = null;
+  let rows = [], previewList = null;
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
   const previewLines = () => systemSettingsModel?.read().worksPreviewLines ?? 3;
@@ -230,11 +230,14 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     const row = entry.row, t = telemetryFor(work);
     row.setAttribute("aria-disabled", String(!work.ready));
     row.dataset.state = work.state;
-    row.setAttribute("aria-label", `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`);
+    const label = `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`;
+    row.setAttribute("aria-label", label);
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
-    drawSpark(document, row.querySelector("svg"), t.tokens_per_minute, max);
+    const renderSpark = svg => { if (svg) drawSpark(document, svg, t.tokens_per_minute, max); };
+    renderSpark(row.querySelector("svg"));
     return {
+      label, renderSpark, status: work.state, previewKey: outputKey(work, previewLines()),
       id: work.data.id, whoHost: entry.whoHost, sideHost: entry.sideHost, statsHost: entry.statsHost,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
@@ -251,14 +254,17 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       action: report ? report.user_action ?? "None" : "—",
     };
   }
+  function outputKey(work, lines) {
+    return JSON.stringify([work.projectKey ?? "", work.hostId ?? "", work.assignment.window_id,
+      work.assignment.session_id, work.assignment.runtime_incarnation, lines ?? null]);
+  }
   function syncPreview() {
     if (!previewElement) return;
     previewElement.style.setProperty("--works-preview-lines", String(previewLines()));
     const previous = previewEntries; previewEntries = [];
     const contents = document.createDocumentFragment();
     const retainOutput = (work, container, options) => {
-      const key = JSON.stringify([work.projectKey ?? "", work.hostId ?? "", work.assignment.window_id,
-        work.assignment.session_id, work.assignment.runtime_incarnation, selected ? "full" : "list", options?.tailLines ?? null]);
+      const key = outputKey(work, options?.tailLines);
       // An unavailable terminal returns a no-op mount; retry it when its
       // actual output container becomes available, even for the same identity.
       const entry = previous.find(entry => entry.key === key && entry.container.firstElementChild)
@@ -268,7 +274,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     };
     const note = document.createElement("p"); note.className = "surface-readonly-note"; note.textContent = "Read-only preview · Select this pane to interact"; contents.append(note);
     if (selected) {
-      setPreviewListHeading(null);
+      setPreviewList(null);
       const work = displayedWork(selected);
       if (work) {
         if (!previewHeading) {
@@ -281,19 +287,17 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       } else setPreviewHeading(null);
     } else {
       setPreviewHeading(null);
-      if (!previewListHeading) setPreviewListHeading(heading.cloneNode(false));
+      if (!previewList) setPreviewList({
+        heading: heading.cloneNode(false), list: list.cloneNode(false), empty: emptyHost.cloneNode(false),
+      });
       const clone = overview.cloneNode(false);
-      for (const child of overview.children) {
-        clone.append(child === heading ? previewListHeading : child.cloneNode(true));
-      }
-      for (const cache of clone.querySelectorAll(".work-runtime-cache")) cache.remove();
-      for (const button of clone.querySelectorAll("button")) { button.disabled = true; button.tabIndex = -1; }
-      for (const row of clone.querySelectorAll(".work-row")) {
-        row.tabIndex = -1; const tail = row.querySelector(".work-tail"); tail.replaceChildren();
+      // Only the legacy Today and Fleet metrics still need a snapshot.
+      clone.append(previewList.heading, overview.querySelector(".works-today").cloneNode(true),
+        overview.querySelector(".works-fleet").cloneNode(true), previewList.list, previewList.empty);
+      for (const row of previewList.list.children) {
         const previousWork = entries.get(row.dataset.windowId)?.work;
         const work = previousWork && displayedWork(targetFor(previousWork));
-        if (!work) continue;
-        tail.replaceWith(retainOutput(work, tail, { tailLines: previewLines() }));
+        if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: previewLines() });
       }
       contents.append(clone);
     }
@@ -305,7 +309,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (previewElement?.parentElement === host) return;
     for (const entry of previewEntries) entry.cleanup?.(); previewEntries = [];
     setPreviewHeading(null);
-    setPreviewListHeading(null);
+    setPreviewList(null);
     previewElement?.remove(); previewElement = null;
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
@@ -378,13 +382,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
-  function setPreviewListHeading(host) {
-    if (previewListHeading === host) return;
-    previewListHeading = host;
+  function setPreviewList(host) {
+    if (previewList === host) return;
+    previewList = host;
     updateOverview(renderedActivity);
   }
   function updateOverview(activity) {
-    overviewIsland.update({ summaryModel, rows, emptyHost, previewHost: previewListHeading, unavailable: activity.count === null });
+    overviewIsland.update({ summaryModel, rows, emptyHost, previewList, unavailable: activity.count === null });
   }
   function render(rehost) {
     if (disposed) return;
