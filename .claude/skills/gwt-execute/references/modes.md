@@ -16,6 +16,44 @@ All three modes share this branch. It is not a separate skill.
    With no promise, skip steps 2 and 3 only. In mixed work, apply steps 2 and 3
    only to the promised parts. Step 5 is required for every answer in every
    mode. No PM pre-classification is needed.
+
+   When the answer needs support (for example, on handoff or in unfamiliar
+   code), consider prior research and project semantic search via `gwt-search`,
+   even with no promise. Neither running a search nor logging whether you
+   searched is required by this step. Use code, docs and issues to identify
+   the purpose, entry points, sources of generated files and ways to verify
+   behavior.
+   Check key facts against the source. With sufficient evidence for the target
+   revision, no further search or tracing is needed.
+
+   - Search misses do not prove absence. Read authoritative files directly
+     when the index excludes them, is stale or unavailable, a query fails,
+     or relevant results rank poorly. Ranking cannot establish call order
+     or permission to edit. Check editing restrictions and compare the README
+     and spec with the implementation.
+   - If a gap still affects acceptance, choose the operation that best
+     distinguishes success from failure. Break ties by how hard a mistake
+     would be to undo, regardless of diff size. For one operation, consider
+     tracing only the unresolved segment from entry through decisions to
+     observable output or side effects. Tracing is optional.
+   - At process, filesystem, and network boundaries, use safe, authorized,
+     low-cost reads to inspect actual output when available. Defer writes
+     and outbound requests to verification. Do not edit during research.
+     Never automatically rewrite the spec to match the implementation.
+   - Afterwards, handle clear in-scope discrepancies through normal changes
+     and verification when intent and authority are clear. If authoritative
+     sources disagree on acceptance, defer only the affected decision to the
+     owner issue. Check existing issues for out-of-scope problems. If none
+     covers the problem, file a new issue only if tracking is needed and
+     authorized.
+
+   Keep a few lines in the existing answer, handoff or standalone task record:
+   revision, key paths and functions, relevant run/test instructions, editing
+   restrictions and discrepancies. Do not copy search results or create a new
+   ledger or notes file. Distinguish predictions from observations and unread
+   code from behavior not observed before the change. Mark unsupported claims
+   as unverified here and in step 5. Reading alone cannot prove preservation.
+
 2. Record the promise where acceptance already lives. Cite the existing SPEC
    criterion ID if one covers it; otherwise add one line to the owner Issue's
    acceptance criteria. In standalone mode without an owner Issue, add one line
@@ -34,7 +72,8 @@ All three modes share this branch. It is not a separate skill.
 4. For intentionally changed behavior, keep RED → GREEN. A test that already
    failed before the change is not evidence of preservation. A pass on the
    pre-change version is not a RED.
-5. Once the diff is settled and before final verification, compare the output,
+5. Once the diff is settled and before final verification, reuse the evidence
+   from step 1. Regardless of what was traced, compare the output,
    errors, and side effects of every changed existing path with the start
    answer once, including when the answer was "no promise". If production code
    changes afterwards, redo only the changed part. Paths that are only newly
