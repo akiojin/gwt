@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 
 import { mountHubApp } from "../hub-app.js";
+import { HOME_HISTORY_LIMIT, conversationHistory } from "../home-conversation.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const alpha = { id: "tab-a", project_key: "0123456789abcdef", title: "Alpha", kind: "git" };
@@ -624,4 +625,60 @@ test("#8715 Home distinguishes loading, partial failure and a confirmed empty qu
   assert.equal(topics().length, 1);
   load([alpha], [project(alpha, [])]);
   assert.equal(label(), "No decisions waiting");
+});
+
+// Issue #5016 AC-15 (canonical AC-016 / FR-008): Home keeps the PM
+// conversation pages it has seen, so a long-running session must evict.
+
+const page = (from, count) => Array.from({ length: count }, (_, index) => ({
+  id: `m${from + index}`, role: index % 2 ? "assistant" : "user", text: `message ${from + index}`,
+}));
+
+test("Home history evicts the oldest messages past its limit and can load them again", () => {
+  const latestSize = 50;
+  let project = { conversation: { conversation_id: "c1", messages: page(0, latestSize), has_older: false } };
+  project = { ...project, ...conversationHistory(undefined, project.conversation) };
+  // Each refresh advances the latest page by ten messages and overlaps the previous one.
+  for (let from = 10; from + latestSize <= HOME_HISTORY_LIMIT * 3; from += 10) {
+    const conversation = { conversation_id: "c1", messages: page(from, latestSize), has_older: true };
+    project = { conversation, ...conversationHistory(project, conversation) };
+  }
+  const newest = HOME_HISTORY_LIMIT * 3 - 1;
+  assert.equal(project.history.length, HOME_HISTORY_LIMIT);
+  assert.equal(project.history.at(-1).id, `m${newest}`);
+  assert.equal(project.history[0].id, `m${newest - HOME_HISTORY_LIMIT + 1}`);
+  // The evicted messages stay reachable through "load older".
+  assert.equal(project.hasOlder, true);
+});
+
+test("Home history never evicts the latest page, even past the limit", () => {
+  const latest = page(0, HOME_HISTORY_LIMIT + 20);
+  const result = conversationHistory(undefined, { conversation_id: "c1", messages: latest, has_older: false });
+  assert.deepEqual(result.history.map(message => message.id), latest.map(message => message.id));
+});
+
+test("Home history under the limit keeps every loaded page", () => {
+  const latest = page(100, 50);
+  const conversation = { conversation_id: "c1", messages: latest, older_messages: page(0, 100), has_older: false };
+  const result = conversationHistory(undefined, conversation);
+  assert.equal(result.history.length, 150);
+  assert.equal(result.hasOlder, false);
+});
+
+test("Home history at its limit still grows when the user loads older messages", () => {
+  const latest = page(HOME_HISTORY_LIMIT * 2, 50);
+  let project = { conversation: { conversation_id: "c1", messages: latest, has_older: true } };
+  project = { ...project, ...conversationHistory(undefined, project.conversation),
+    history: page(HOME_HISTORY_LIMIT * 2 + 50 - HOME_HISTORY_LIMIT, HOME_HISTORY_LIMIT), hasOlder: true };
+  const oldest = HOME_HISTORY_LIMIT + 50;
+  assert.equal(project.history[0].id, `m${oldest}`);
+  // "Load older" returns the page before the oldest kept message.
+  const conversation = { conversation_id: "c1", messages: latest, older_messages: page(oldest - 50, 50), has_older: true };
+  project = { conversation, ...conversationHistory(project, conversation) };
+  assert.equal(project.history[0].id, `m${oldest - 50}`);
+  assert.equal(project.history.at(-1).id, latest.at(-1).id);
+  // A later live refresh keeps what the user loaded instead of evicting it again.
+  const refresh = { conversation_id: "c1", messages: latest, has_older: true };
+  project = { conversation: refresh, ...project, ...conversationHistory(project, refresh) };
+  assert.equal(project.history[0].id, `m${oldest - 50}`);
 });
