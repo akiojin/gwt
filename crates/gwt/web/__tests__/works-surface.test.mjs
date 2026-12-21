@@ -616,7 +616,13 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(host.querySelectorAll(".work-row").length, 2);
   const output = host.querySelector('[data-window-id="one"] .terminal-text-preview, [data-window-id="one"] pre');
   const mounts = f.previewMounts.length;
+  const listHeading = host.querySelector(".works-heading");
+  f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
+  f.flush();
+  assert.equal(listHeading.textContent, f.surface.element.querySelector(".works-heading").textContent);
+  assert.equal(listHeading.querySelector('[data-count="block"]').parentElement.title, "Waiting for review");
   for (let index = 0; index < 3; index++) f.surface.sync();
+  assert.ok(host.querySelector(".works-heading") === listHeading);
   assert.ok(host.querySelector('[data-window-id="one"] pre') === output,
     "same-identity activation must retain the already displayed preview");
   f.windowCatalogModel.update(() => ({ catalog: catalog(windows.map(window =>
@@ -626,6 +632,7 @@ test("Works read-only split preview follows selection and releases its output su
     "metadata updates must preserve the subscribed output node");
   assert.equal(f.previewMounts.length, mounts, "retained output must keep its existing subscription");
   f.surface.openWork("one");
+  assert.equal(listHeading.childElementCount, 0, "switching to the terminal releases the list heading");
   assert.match(host.textContent, /Read-only preview/);
   assert.equal(host.querySelector("textarea"), null);
   const heading = host.querySelector(".works-full-header");
@@ -648,7 +655,9 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(coldHost.querySelectorAll("pre").length, 0);
   ready = true; cold.surface.sync();
   assert.match(coldHost.textContent, /one output/, "an unavailable first mount must recover for the same identity");
+  const coldHeading = coldHost.querySelector(".works-heading");
   cold.surface.dispose(); assert.equal(cold.previews.size, 0);
+  assert.equal(coldHeading.childElementCount, 0);
 });
 
 test("Works and Agents CSS uses Operator tokens, responsive wrapping and an in-surface full view", () => {

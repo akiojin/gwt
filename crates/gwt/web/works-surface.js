@@ -94,7 +94,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
   const emptyHost = overview.querySelector(".works-empty-host");
-  const overviewIsland = mountIsland("works-overview", element.querySelector(".works-heading"), { summaryModel });
+  const heading = overview.querySelector(".works-heading");
+  const overviewIsland = mountIsland("works-overview", heading, { summaryModel });
   const navigation = { onBack: () => back(), onStep: stepWork };
   const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
   let headerProps = navigation, previewHeading = null;
@@ -104,7 +105,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     fullHeader.update({ ...headerProps, previewHost: heading });
   }
   const entries = new Map();
-  let rows = [];
+  let rows = [], previewListHeading = null;
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
   const previewLines = () => systemSettingsModel?.read().worksPreviewLines ?? 3;
@@ -267,6 +268,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     };
     const note = document.createElement("p"); note.className = "surface-readonly-note"; note.textContent = "Read-only preview · Select this pane to interact"; contents.append(note);
     if (selected) {
+      setPreviewListHeading(null);
       const work = displayedWork(selected);
       if (work) {
         if (!previewHeading) {
@@ -279,7 +281,11 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       } else setPreviewHeading(null);
     } else {
       setPreviewHeading(null);
-      const clone = overview.cloneNode(true);
+      if (!previewListHeading) setPreviewListHeading(heading.cloneNode(false));
+      const clone = overview.cloneNode(false);
+      for (const child of overview.children) {
+        clone.append(child === heading ? previewListHeading : child.cloneNode(true));
+      }
       for (const cache of clone.querySelectorAll(".work-runtime-cache")) cache.remove();
       for (const button of clone.querySelectorAll("button")) { button.disabled = true; button.tabIndex = -1; }
       for (const row of clone.querySelectorAll(".work-row")) {
@@ -299,6 +305,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (previewElement?.parentElement === host) return;
     for (const entry of previewEntries) entry.cleanup?.(); previewEntries = [];
     setPreviewHeading(null);
+    setPreviewListHeading(null);
     previewElement?.remove(); previewElement = null;
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
@@ -371,8 +378,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
+  function setPreviewListHeading(host) {
+    if (previewListHeading === host) return;
+    previewListHeading = host;
+    updateOverview(renderedActivity);
+  }
   function updateOverview(activity) {
-    overviewIsland.update({ summaryModel, rows, emptyHost, unavailable: activity.count === null });
+    overviewIsland.update({ summaryModel, rows, emptyHost, previewHost: previewListHeading, unavailable: activity.count === null });
   }
   function render(rehost) {
     if (disposed) return;
@@ -456,6 +468,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); setPreviewHost(null); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); setPreviewHost(null); overviewIsland.unmount(); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }
