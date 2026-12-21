@@ -1516,6 +1516,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           },
           onTrace: traceUi,
           shouldTrace: uiTraceWiring.isTracing,
+          // SPEC #5016 AC-14: an overflowed or failed Hub backlog is replaced,
+          // not dropped; the reconnect re-reads every Hub slice.
+          onResync: () => {
+            if (hubSocket === connection) connection.close();
+          },
           onReceiveError: (error, eventKind) => renderDegradationBanner.report({
             source: `receive:${eventKind || "unknown"}`, error,
           }),
