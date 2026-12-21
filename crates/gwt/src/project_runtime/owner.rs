@@ -7407,7 +7407,7 @@ impl OwnerState {
                 Ok(())
             };
             let mut stale_monitor_cleanup = None;
-            let mut monitor_failure_committed = false;
+            let mut admission = MonitorAdmissionSettlement::Unsettled;
             if let Err(error) = &result {
                 if !input.physical_spawn_started
                     && input.failure_session.is_none()
@@ -7445,7 +7445,9 @@ impl OwnerState {
                         match cleanup.finish(&input.current) {
                             Ok(committed) => {
                                 cancelled_cleanup = true;
-                                monitor_failure_committed = committed;
+                                if committed {
+                                    admission = MonitorAdmissionSettlement::Deferred;
+                                }
                             }
                             Err(error) => {
                                 tracing::warn!(%error, "stale Monitor admission cleanup remains unconfirmed");
@@ -7461,7 +7463,7 @@ impl OwnerState {
                         )
                         .and_then(|requeued| {
                             if requeued {
-                                return Ok(true);
+                                return Ok(Some(MonitorAdmissionSettlement::Deferred));
                             }
                             fail_unclaimed_monitor_admission(
                                 &root,
@@ -7470,14 +7472,15 @@ impl OwnerState {
                                 &error.detail,
                                 error.retryable,
                             )
+                            .map(|failed| failed.then_some(MonitorAdmissionSettlement::Failed))
                         }) {
-                            Ok(true) => match cleanup_monitor_window_record() {
-                                Ok(()) => monitor_failure_committed = true,
+                            Ok(Some(settlement)) => match cleanup_monitor_window_record() {
+                                Ok(()) => admission = settlement,
                                 Err(error) => {
                                     tracing::warn!(%error, "unclaimed Monitor admission row cleanup remains unconfirmed");
                                 }
                             },
-                            Ok(false) => {}
+                            Ok(None) => {}
                             Err(error) => {
                                 tracing::warn!(%error, "unclaimed Monitor admission settlement remains unconfirmed");
                             }
@@ -7522,7 +7525,7 @@ impl OwnerState {
                         cleanup_monitor_window_record()
                     })();
                     match cleanup {
-                        Ok(()) => monitor_failure_committed = true,
+                        Ok(()) => admission = MonitorAdmissionSettlement::Deferred,
                         Err(cleanup) => {
                             error.detail = format!(
                                 "Review launch cleanup requires reconciliation: {cleanup}. {}",
@@ -7532,8 +7535,9 @@ impl OwnerState {
                     }
                 }
             }
+            let mut monitor_failure_committed = admission.is_committed();
             if let Some(error) = result.as_ref().err().filter(|_| {
-                !monitor_failure_committed
+                admission.reports_failure()
                     && restore
                         .as_ref()
                         .filter(|restore| {
@@ -13998,6 +14002,25 @@ fn is_transient_monitor_capacity_refusal(detail: &str) -> bool {
         || detail.starts_with("Machine Agent census is uncertain;")
 }
 
+// A durable failure closes the operation just like a deferral, but still
+// needs the normal launch diagnostic, even when a later retry is possible.
+#[derive(Clone, Copy)]
+enum MonitorAdmissionSettlement {
+    Unsettled,
+    Deferred,
+    Failed,
+}
+
+impl MonitorAdmissionSettlement {
+    fn is_committed(self) -> bool {
+        !matches!(self, Self::Unsettled)
+    }
+
+    fn reports_failure(self) -> bool {
+        !matches!(self, Self::Deferred)
+    }
+}
+
 fn retry_unclaimed_monitor_capacity(
     root: &Path,
     feedback: Option<&super::launch_payload::LaunchFeedbackContext>,
@@ -14391,6 +14414,19 @@ mod worker_tests {
         let after = crate::load_issue_monitor_prefs(&path).unwrap();
         assert!(after.pending_launch_deliveries.is_empty());
         assert!(after.autonomous_records[0].retry_not_before.is_some());
+    }
+
+    #[test]
+    fn monitor_admission_suppresses_only_deferred_failures() {
+        use MonitorAdmissionSettlement::*;
+
+        assert!(!Unsettled.is_committed());
+        assert!(Unsettled.reports_failure());
+        // Capacity requeue, stale cleanup and review capacity wait.
+        assert!(Deferred.is_committed());
+        assert!(!Deferred.reports_failure());
+        assert!(Failed.is_committed());
+        assert!(Failed.reports_failure());
     }
 
     #[test]
