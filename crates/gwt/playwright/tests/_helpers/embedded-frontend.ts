@@ -26,13 +26,6 @@ export const HUB_PROJECTS_URL = `${ORIGIN_URL}?view=projects`;
 const ROOT_MODULES = new Set([
   "app.js",
   "pm-chat.js",
-  // SPEC #7007 — task-centered Home island host imported by pm-chat.js.
-  "task-home.js",
-  // SPEC #7007 — task-centered Decide island host imported by pm-chat.js.
-  "task-decisions.js",
-  // SPEC #7007 — task-centered Progress island host imported by pm-chat.js.
-  "task-progress.js",
-  // SPEC #7007 — task-centered Log island host imported by pm-chat.js and app.js.
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
