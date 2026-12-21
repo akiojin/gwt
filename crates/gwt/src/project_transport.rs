@@ -578,6 +578,10 @@ fn prepare_outbound_with_payload(
         crate::BackendEvent::TerminalSnapshot { id, .. } => {
             (Some(id.clone()), None, Some(id.clone()))
         }
+        // SPEC #5016 AC-14: a window's process status is state. Each window
+        // keeps only its latest status, which a flood can no longer drop.
+        crate::BackendEvent::TerminalStatus { id, .. }
+        | crate::BackendEvent::WindowState { window_id: id, .. } => (Some(id.clone()), None, None),
         crate::BackendEvent::AttachmentProgress { operation_id, .. } => {
             (Some(operation_id.clone()), None, None)
         }
@@ -830,6 +834,7 @@ impl ClientQueue {
             QueueClass::SnapshotLatest => {
                 Self::heal_torn_pane(&mut state, message);
                 Self::record_snapshot_position(&mut state, message);
+                Self::requeue_window_status(&mut state, message);
                 if let Some(entry) = state.entries.iter_mut().find(|entry| {
                     entry.kind == message.kind && entry.coalesce_key == message.coalesce_key
                 }) {
@@ -920,6 +925,18 @@ impl ClientQueue {
                 state.entries.retain(|entry| entry.kind != PATCH);
             }
             _ => {}
+        }
+    }
+
+    /// SPEC #5016 AC-14: workspace snapshots also carry runtime status, and
+    /// the frontend applies statuses and snapshots in arrival order. A newer
+    /// window status therefore re-enters behind everything queued before it
+    /// instead of jumping ahead into its predecessor's position.
+    fn requeue_window_status(state: &mut ClientQueueState, message: &PreparedOutbound) {
+        if matches!(message.kind, "terminal_status" | "window_state") {
+            state.entries.retain(|entry| {
+                entry.kind != message.kind || entry.coalesce_key != message.coalesce_key
+            });
         }
     }
 
@@ -5212,12 +5229,100 @@ mod tests {
             );
         }
         // Pure progress and notices stay droppable.
-        for kind in [
-            "branch_cleanup_progress",
-            "issue_monitor_toast",
-            "terminal_status",
-        ] {
+        for kind in ["branch_cleanup_progress", "issue_monitor_toast"] {
             assert_eq!(queue_class_for_kind(kind), QueueClass::Lossy, "{kind}");
+        }
+    }
+
+    // SPEC #5016 AC-14: a newer status must not jump ahead of a workspace
+    // snapshot (which also carries runtime status) queued before it.
+    fn payloads_after_status_follow_snapshot() -> bool {
+        let queue = ClientQueue::default();
+        let status = |state| BackendEvent::WindowState {
+            window_id: "pane-a".into(),
+            state,
+        };
+        queue.enqueue(&prepare_outbound(&status(
+            crate::WindowProcessStatus::Starting,
+        )));
+        queue.enqueue_workspace_for_test(Arc::from(r#"{"kind":"workspace_state"}"#));
+        queue.enqueue(&prepare_outbound(&status(
+            crate::WindowProcessStatus::Running,
+        )));
+        let (payloads, _) = drain_all(&queue);
+        let kinds: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).expect("json");
+                format!(
+                    "{}:{}",
+                    value["kind"].as_str().unwrap_or(""),
+                    value["state"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        kinds == ["workspace_state:", "window_state:running"]
+    }
+
+    // SPEC #5016 AC-14: a window's process status is state, not progress. A
+    // terminal flood must not leave a stale status badge until the next
+    // reconnect; each window keeps only its latest status.
+    #[test]
+    fn client_queue_keeps_the_latest_window_status_through_a_lossy_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        for (pane, state) in [
+            ("pane-a", crate::WindowProcessStatus::Running),
+            ("pane-b", crate::WindowProcessStatus::Running),
+            ("pane-a", crate::WindowProcessStatus::Stopped),
+        ] {
+            queue.enqueue(&prepare_outbound(&BackendEvent::TerminalStatus {
+                id: pane.into(),
+                status: state.clone(),
+                detail: None,
+                error_code: None,
+                retryable: None,
+            }));
+            queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
+                window_id: pane.into(),
+                state,
+            }));
+        }
+
+        assert!(!queue.is_dead(), "statuses must not disconnect the client");
+        assert!(
+            payloads_after_status_follow_snapshot(),
+            "a newer status is delivered after a workspace snapshot queued before it"
+        );
+        let (payloads, _) = drain_all(&queue);
+        let statuses = |kind: &str| -> Vec<(String, String)> {
+            payloads
+                .iter()
+                .filter_map(|payload| {
+                    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                    (value.get("kind")?.as_str()? == kind).then_some(())?;
+                    let id = value.get("id").or_else(|| value.get("window_id"))?;
+                    let state = value.get("status").or_else(|| value.get("state"))?;
+                    Some((id.as_str()?.to_owned(), state.as_str()?.to_owned()))
+                })
+                .collect()
+        };
+        for kind in ["terminal_status", "window_state"] {
+            let mut delivered = statuses(kind);
+            delivered.sort();
+            assert_eq!(
+                delivered,
+                vec![
+                    ("pane-a".to_owned(), "stopped".to_owned()),
+                    ("pane-b".to_owned(), "running".to_owned()),
+                ],
+                "{kind}: every window's latest status survives, once"
+            );
         }
     }
 
