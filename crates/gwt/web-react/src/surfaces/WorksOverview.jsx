@@ -160,8 +160,15 @@ export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable,
         ? <LiveHeading store={summaryModel} previewHost={previewList?.heading} />
         : <OverviewHeading previewHost={previewList?.heading} />}
       {emptyHost && createPortal(empty, emptyHost)}
-      {previewList && createPortal(empty, previewList.empty)}
-      {previewList && createPortal(rows.map(row => <PreviewRow key={row.previewKey} row={row} />), previewList.list)}
+      {previewList && createPortal(
+        <>
+          <div className="works-list" role="list" aria-label="Current agent works">
+            {rows.map(row => <PreviewRow key={row.previewKey} row={row} />)}
+          </div>
+          <div className="works-empty-host">{empty}</div>
+        </>,
+        previewList.overview
+      )}
       {rows.map(row => (
         <React.Fragment key={row.id}>
           {createPortal(<WorkIdentity row={row} />, row.whoHost)}

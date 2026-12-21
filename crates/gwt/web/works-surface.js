@@ -297,19 +297,26 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       } else setPreviewHeading(null);
     } else {
       setPreviewHeading(null);
-      if (!previewList) setPreviewList({
-        heading: heading.cloneNode(false), list: list.cloneNode(false), empty: emptyHost.cloneNode(false),
-      });
-      const clone = overview.cloneNode(false);
-      // Only the legacy Today and Fleet metrics still need a snapshot.
-      clone.append(previewList.heading, overview.querySelector(".works-today").cloneNode(true),
-        overview.querySelector(".works-fleet").cloneNode(true), previewList.list, previewList.empty);
-      for (const row of previewList.list.children) {
+      if (!previewList) {
+        const shell = overview.cloneNode(false);
+        const title = heading.cloneNode(false);
+        shell.append(title);
+        setPreviewList({ overview: shell, heading: title });
+      }
+      const shell = previewList.overview, previewRows = shell.querySelector(".works-list");
+      // Keep the legacy metric snapshots before the React-owned list.
+      for (const selector of [".works-today", ".works-fleet"]) {
+        const snapshot = overview.querySelector(selector).cloneNode(true);
+        const previousMetric = shell.querySelector(selector);
+        if (previousMetric) previousMetric.replaceWith(snapshot);
+        else shell.insertBefore(snapshot, previewRows);
+      }
+      for (const row of previewRows.children) {
         const previousWork = entries.get(row.dataset.windowId)?.work;
         const work = previousWork && displayedWork(targetFor(previousWork));
         if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: previewLines() });
       }
-      contents.append(clone);
+      contents.append(shell);
     }
     previewElement.replaceChildren(contents);
     for (const entry of previous) if (!previewEntries.includes(entry)) entry.cleanup?.();

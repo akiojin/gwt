@@ -641,12 +641,14 @@ test("Works read-only split preview follows selection and releases its output su
     assert.equal(button.disabled, true);
     assert.equal(button.getAttribute("tabindex"), "-1");
   }
+  const previewOverview = host.querySelector(".works-overview");
   const listHeading = host.querySelector(".works-heading");
   f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
   f.flush();
   assert.equal(listHeading.textContent, f.surface.element.querySelector(".works-heading").textContent);
   assert.equal(listHeading.querySelector('[data-count="block"]').parentElement.title, "Waiting for review");
   for (let index = 0; index < 3; index++) f.surface.sync();
+  assert.ok(host.querySelector(".works-overview") === previewOverview, "sync retains the preview overview");
   assert.ok(host.querySelector(".works-heading") === listHeading);
   assert.ok(host.querySelector('[data-window-id="one"] pre') === output,
     "same-identity activation must retain the already displayed preview");
@@ -657,6 +659,7 @@ test("Works read-only split preview follows selection and releases its output su
     "metadata updates must preserve the subscribed output node");
   assert.equal(f.previewMounts.length, mounts, "retained output must keep its existing subscription");
   f.surface.openWork("one");
+  assert.equal(previewOverview.querySelector(".works-list"), null, "switching releases the React list");
   assert.equal(listHeading.childElementCount, 0, "switching to the terminal releases the list heading");
   assert.match(host.textContent, /Read-only preview/);
   assert.equal(host.querySelector("textarea"), null);
