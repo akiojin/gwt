@@ -1,3 +1,4 @@
+import { mountIsland } from "./react/islands.js";
 import { FLEET_RATE_POINTS, FLEET_RATE_WINDOW_MINUTES } from "./agent-activity-model.js";
 
 const finite = value => typeof value === "number" && Number.isFinite(value);
@@ -81,14 +82,11 @@ function drawSpark(document, svg, input, maximum, minutes = 30, label = "Tokens 
   sparkStates.set(svg, { values, maximum: max });
 }
 
-const summaryCells = [["running", "Running"], ["block", "Blocked"], ["idle", "Idle"], ["error", "Agent errors"]];
-
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
   summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, getTelemetry = () => null }) {
   const element = document.createElement("section");
   element.className = "works-surface"; element.setAttribute("aria-label", "Works");
-  element.innerHTML = `<div class="works-overview"><header class="works-heading"><h2>Works</h2><div class="works-counts" role="group" aria-label="Agent status">
-    ${summaryCells.map(([key, label]) => `<span class="work-count-card"><span class="work-count-label">${label}</span> <b data-count="${key}">—</b></span>`).join("")}</div></header>
+  element.innerHTML = `<div class="works-overview"><header class="works-heading"></header>
     <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
     <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
@@ -97,6 +95,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       <span class="works-full-name"></span><span class="works-full-meta"></span><span class="works-full-usage"></span>
       <button type="button" data-action="previous" aria-label="Previous work">↑</button><button type="button" data-action="next" aria-label="Next work">↓</button></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
+  const heading = mountIsland("works-heading", element.querySelector(".works-heading"), { summaryModel });
   const entries = new Map();
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
@@ -383,12 +382,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
-  // SPEC #5016 AC-HS1: the heading renders the server aggregate summary that
-  // the tab title and status strip read; the listed rows never recount it.
-  function renderSummary() {
-    const summary = summaryModel?.read();
-    for (const [key] of summaryCells) element.querySelector(`[data-count="${key}"]`).textContent = summary ? String(summary[key]) : "—";
-  }
   function render(rehost) {
     if (disposed) return;
     const header = selected && isPresented() ? full.querySelector(".works-full-header") : null;
@@ -411,7 +404,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       updateEntry(entry, work, maximum);
       if (list.children[index] !== entry.row) list.insertBefore(entry.row, list.children[index] || null);
     });
-    renderSummary();
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
     element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
@@ -464,7 +456,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     activityModel.subscribeFrame(state => state, value => { if (value !== renderedActivity) render(false); }),
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
     systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
-    summaryModel?.subscribeFrame(state => state, () => { if (!disposed) renderSummary(); }),
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
       for (const { row, work } of entries.values()) row.querySelector(".work-board").hidden = !boardWork(work);
     }),
@@ -478,6 +469,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); heading.unmount(); setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }
