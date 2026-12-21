@@ -3,6 +3,7 @@
 // node scripts/measure-pull-render.mjs --mode before --out /tmp/before.json --contains-5335 yes
 // node scripts/measure-pull-render.mjs --mode after --baseline /tmp/before.json --out /tmp/after.json --contains-5335 yes
 // --mode smoke --seconds 10 checks the harness only; it can never pass AC-17.
+// --mode soak [--seconds 600..28800] records memory for AC-15 (soak_plateau); never AC-17.
 import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
@@ -22,15 +23,41 @@ export function parseOptions(args) {
     baseline: { type: 'string' }, 'contains-5335': { type: 'string', default: 'unknown' },
     'validate-only': { type: 'boolean', default: false },
   } });
-  const seconds = Number(values.seconds ?? (values.mode === 'smoke' ? '10' : '1800'));
-  if (!['before', 'after', 'smoke'].includes(values.mode)) throw new Error('mode must be before, after or smoke');
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800
+  const seconds = Number(values.seconds ?? ({ smoke: '10', soak: '28800' }[values.mode] ?? '1800'));
+  if (!['before', 'after', 'smoke', 'soak'].includes(values.mode)) throw new Error('mode must be before, after, smoke or soak');
+  // SPEC #5016 AC-15: a soak only records memory over a long run.
+  if (values.mode === 'soak') {
+    if (!Number.isInteger(seconds) || seconds < 600 || seconds > 28800) throw new Error('Soak runs require 600 to 28800 seconds');
+  } else if (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800
     || (values.mode !== 'smoke' && seconds !== 1800)) throw new Error('Full runs require exactly 1800 seconds; use --mode smoke for shorter runs');
   if (!['dark', 'light'].includes(values.theme)) throw new Error('theme must be dark or light');
   if (!['yes', 'no', 'unknown'].includes(values['contains-5335'])) throw new Error('contains-5335 must be yes or no');
   return { mode: values.mode, seconds, agents: 5, theme: values.theme, out: values.out,
     baseline: values.baseline, contains_5335: values['contains-5335'],
     validate_only: values['validate-only'], ac17_pass: false };
+}
+
+// SPEC #5016 AC-15: memory plateaus when the last hour's mean renderer heap
+// and RSS stay within `fraction` of the second hour's. The first hour is
+// warm-up (terminal scrollback fills to its cap), not a leak.
+export function soakPlateau(run, requested) {
+  const fraction = Number.isFinite(requested) && requested > 0 ? requested : 0.05;
+  const rows = run?.raw?.seconds ?? [];
+  if (!Number.isInteger(run?.seconds) || run.seconds < 3 * 3600 || rows.length !== run.seconds) {
+    return { pass: false, fraction, metrics: {}, failures: ['soak shorter than 3 hours cannot show a plateau'] };
+  }
+  const mean = (from, to, name) => {
+    const values = rows.slice(from, to).filter(row => row.status !== 'missing').map(row => row[name]);
+    if (!values.length || !values.every(Number.isFinite)) throw new Error(`Soak ${name} samples invalid`);
+    return values.reduce((sum, value) => sum + value, 0) / values.length;
+  };
+  const metrics = {}, failures = [];
+  for (const name of ['renderer_heap_bytes', 'renderer_rss_bytes']) {
+    const second = mean(3600, 7200, name), last = mean(rows.length - 3600, rows.length, name);
+    metrics[name] = { second_hour_mean: second, last_hour_mean: last, growth: last - second };
+    if (last - second > second * fraction) failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
+  }
+  return { pass: failures.length === 0, fraction, metrics, failures };
 }
 
 function statistics(values) {
@@ -462,7 +489,7 @@ export function createMeasurementCleanup({ guiChild, getTestChild, agentDir, wor
 async function run(options) {
   if (!options.out) throw new Error('--out is required');
   if (options.mode === 'after' && !options.baseline) throw new Error('--baseline is required for after');
-  if (options.mode !== 'smoke' && options.contains_5335 === 'unknown') throw new Error('Record --contains-5335 yes|no before a full run');
+  if (!['smoke', 'soak'].includes(options.mode) && options.contains_5335 === 'unknown') throw new Error('Record --contains-5335 yes|no before a full run');
   if (process.platform !== 'darwin' && process.platform !== 'linux') throw new Error('OS CPU/RSS collection currently requires macOS or Linux');
   const gwt = path.join(ROOT, 'target/debug/gwt');
   const gwtd = path.join(ROOT, 'target/debug/gwtd');
@@ -627,9 +654,11 @@ async function run(options) {
       report.ws_payload_reduction_bytes = baseline.ws_payload_bytes - report.ws_payload_bytes;
       report.ac17_pass = report.comparison_failures.length === 0;
     }
+    if (options.mode === 'soak') report.soak_plateau = soakPlateau(report);
     await json(out, report);
     if (options.mode === 'after' && !report.ac17_pass) throw new Error('AC-17 comparison failed; see metadata report');
-    console.log(JSON.stringify({ report: out, mode: options.mode, complete: report.complete, ac17_pass: report.ac17_pass }));
+    console.log(JSON.stringify({ report: out, mode: options.mode, complete: report.complete, ac17_pass: report.ac17_pass,
+      ...(report.soak_plateau ? { soak_plateau: report.soak_plateau } : {}) }));
   } finally {
     await cleanup();
     for (const [signal, handler] of signals) process.removeListener(signal, handler);
