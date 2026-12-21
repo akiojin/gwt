@@ -24,6 +24,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const SOAK_RESYNC_SECONDS = Object.freeze([
   ...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
   ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)]);
+// Terminal snapshots must reach the page within this many seconds of a resync.
+export const SOAK_RESYNC_EVIDENCE_SECONDS = 60;
 export function parseOptions(args) {
   const { values } = parseArgs({ args, options: {
     mode: { type: 'string', default: 'before' }, seconds: { type: 'string' },
@@ -67,10 +69,28 @@ export function soakPlateau(run, requested) {
     return null;
   };
   const metrics = {}, failures = [];
+  // A resync counts only when it closed the Project socket (the Hub socket
+  // carries no terminal) and the raw wire counter shows terminal snapshots
+  // resent within SOAK_RESYNC_EVIDENCE_SECONDS; the runner's own report is
+  // not trusted for the resend.
   const planned = SOAK_RESYNC_SECONDS.filter(at => at < run.seconds);
-  const forced = new Set((Array.isArray(run.forced_resyncs) ? run.forced_resyncs : [])
-    .filter(entry => planned.includes(entry?.second) && entry?.sockets > 0).map(entry => entry.second));
-  if (forced.size !== planned.length) failures.push(`forced resyncs incomplete: ${forced.size} of ${planned.length}`);
+  const snapshotBytesAt = index => {
+    for (let k = Math.min(index, rows.length - 1); k >= 0; k--) {
+      const bytes = rows[k]?.status === 'missing' ? undefined : rows[k]?.ws_wire?.received?.terminal_snapshot?.bytes;
+      if (Number.isFinite(bytes)) return bytes;
+    }
+    return 0;
+  };
+  const forced_resync_evidence = [];
+  for (const entry of Array.isArray(run.forced_resyncs) ? run.forced_resyncs : []) {
+    if (!planned.includes(entry?.second) || forced_resync_evidence.some(seen => seen.second === entry.second)) continue;
+    forced_resync_evidence.push({ second: entry.second,
+      project_sockets: Number.isInteger(entry.project_sockets) ? entry.project_sockets : 0,
+      hub_sockets: Number.isInteger(entry.hub_sockets) ? entry.hub_sockets : 0,
+      snapshot_bytes: snapshotBytesAt(entry.second + SOAK_RESYNC_EVIDENCE_SECONDS) - snapshotBytesAt(entry.second - 1) });
+  }
+  const forced = forced_resync_evidence.filter(entry => entry.project_sockets > 0 && entry.snapshot_bytes > 0).length;
+  if (forced !== planned.length) failures.push(`forced resyncs incomplete: ${forced} of ${planned.length}`);
   for (const name of ['renderer_heap_bytes', 'renderer_rss_bytes']) {
     const second = mean(3600, 7200, name, 'second hour', failures);
     const last = mean(rows.length - 3600, rows.length, name, 'last hour', failures);
@@ -79,7 +99,7 @@ export function soakPlateau(run, requested) {
     if (last - second > second * fraction) failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
   }
   const rss = rows.filter(row => row?.status !== 'missing').map(row => row?.renderer_rss_bytes).filter(Number.isFinite);
-  return { pass: failures.length === 0, fraction, metrics, failures, rss_peak_bytes: rss.length ? rss.reduce((peak, value) => Math.max(peak, value)) : null };
+  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, rss_peak_bytes: rss.length ? rss.reduce((peak, value) => Math.max(peak, value)) : null };
 }
 
 function statistics(values) {
