@@ -5283,7 +5283,7 @@ mod tests {
         ] {
             queue.enqueue(&prepare_outbound(&BackendEvent::TerminalStatus {
                 id: pane.into(),
-                status: state.clone(),
+                status: state,
                 detail: None,
                 error_code: None,
                 retryable: None,
