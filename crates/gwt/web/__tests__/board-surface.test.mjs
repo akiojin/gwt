@@ -108,6 +108,7 @@ test("Board message body renders the typed Markdown tree with a plaintext fallba
 
 test("Board composer offers a title input and the card renders it (SPEC-2963)", () => {
   assert.match(appSource, /mountIsland\("board-composer", composer,/);
+  assert.ok(appSource.includes("boardStateMap.get(windowId)?.composerIsland?.unmount()"));
   // Composer title input wired to state.composerTitle, capped at 150 chars.
   assert.match(appSource, /board-title-input/);
   assert.match(appSource, /state\.composerTitle/);
