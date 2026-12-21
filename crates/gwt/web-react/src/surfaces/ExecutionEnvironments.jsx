@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
-import { fillLegacySlot } from "../hosts/legacy-slot.js";
+import { ProviderUsage as ProviderUsageCard } from "./ProviderUsage.jsx";
 import { localTimeLabel } from "./time-labels.js";
 import { AddEnvironment, DeleteEnvironment, EditEnvironment } from "./ExecutionEnvironmentForms.jsx";
 import { ProjectPriorityList } from "./ProjectExecutionEnvironments.jsx";
@@ -306,15 +306,9 @@ function Accounts({
   );
 }
 
-function AccountDetail({ model, account, headingRef, onNavigate, renderAccountUsage, onSetUsageCollection }) {
-  const slotRef = useRef(null);
+function AccountDetail({ model, account, headingRef, onNavigate, getAccountUsage, onSetUsageCollection }) {
   const usage = account?.usage || null;
   const readable = usage && usage.status.kind !== "unknown";
-  // The windows, credits and consumption card is still drawn by the
-  // unmigrated usage renderer; refresh it whenever the rows change.
-  useEffect(() => {
-    if (readable) fillLegacySlot(slotRef.current, element => renderAccountUsage(element, usage.provider, usage.poolAccountId));
-  });
   if (!account) {
     return (
       <div className="exec-env__header">
@@ -334,7 +328,9 @@ function AccountDetail({ model, account, headingRef, onNavigate, renderAccountUs
       <section className="exec-env__detail" aria-label="Usage and limits">
         <h2>Usage and limits</h2>
         {readable ? (
-          <div className="exec-env__usage-slot" ref={slotRef} data-usage-slot={`${usage.provider}:${usage.poolAccountId}`} />
+          <div className="exec-env__usage-slot" data-usage-slot={`${usage.provider}:${usage.poolAccountId}`}>
+            <ProviderUsageCard {...getAccountUsage(usage.provider, usage.poolAccountId)} />
+          </div>
         ) : (
           <UsageLine account={usage} />
         )}
@@ -370,7 +366,7 @@ function AccountDetail({ model, account, headingRef, onNavigate, renderAccountUs
 
 export function ExecutionEnvironments({
   store,
-  renderAccountUsage = () => {},
+  getAccountUsage = () => {},
   onNavigate = () => {},
   onOpenToolManagement = () => {},
   toolActions,
@@ -422,7 +418,7 @@ export function ExecutionEnvironments({
           account={account}
           headingRef={headingRef}
           onNavigate={onNavigate}
-          renderAccountUsage={renderAccountUsage}
+          getAccountUsage={getAccountUsage}
           onSetUsageCollection={onSetUsageCollection}
         />
       ) : view.name === "add" ? (

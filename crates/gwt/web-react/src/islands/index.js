@@ -3,6 +3,7 @@ import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
 import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
 import { UpdateCta } from "../surfaces/UpdateCta.jsx";
+import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
@@ -45,6 +46,8 @@ const islands = Object.freeze({
   "update-modal": UpdateModal,
   "manual-update-check": ManualUpdateCheck,
   "update-cta": UpdateCta,
+  "provider-usage": ProviderUsage,
+  "usage-settings": UsageSettings,
   "notification-center": NotificationCenter,
   "toast-stack": ToastStack,
   "pm-settings": PmSettingsPanel,

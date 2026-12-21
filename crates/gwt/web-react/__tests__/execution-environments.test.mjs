@@ -103,9 +103,9 @@ async function mount(reported, {
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
     store: model,
-    renderAccountUsage: (element, provider, poolAccountId) => {
+    getAccountUsage: (provider, poolAccountId) => {
       calls.rendered.push(`${provider}:${poolAccountId}`);
-      element.textContent = `usage card for ${provider}:${poolAccountId}`;
+      return { account: { provider }, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
     onNavigate: navigate,
     onOpenToolManagement: () => { calls.tools += 1; },
@@ -289,13 +289,13 @@ test("every account row opens its detail and the detail hosts the usage card", a
 
   await click(button("Details for the Codex 1 account"));
   assert.equal(document.querySelector("h1").textContent, "Codex 1 account");
-  assert.equal(document.querySelector("[data-usage-slot]").textContent, "usage card for codex:codex");
+  assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for codex:codex");
   assert.ok(calls.rendered.includes("codex:codex"));
   assert.equal(document.querySelector("input[type=checkbox]"), null, "Codex usage has no opt-in");
 
   await click(button("← Accounts"));
   await click(button("Details for the Claude Code 1 account"));
-  assert.equal(document.querySelector("[data-usage-slot]").textContent, "usage card for claude_code:claude");
+  assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for claude_code:claude");
   await click(button("← Accounts"));
   await click(button("← Execution environments"));
   assert.equal(document.querySelector("h1").textContent, "Execution environments");
