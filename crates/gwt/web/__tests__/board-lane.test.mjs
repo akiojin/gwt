@@ -15,6 +15,7 @@ import { groupBoardLanes, GENERAL_LANE_KEY } from "../board-surface.js";
 // board-logs-surface.js; source-pattern asserts scan both files so the
 // dispatcher case arms (app.js) and the moved renderers stay covered.
 const appSource = [
+  readFileSync(new URL("../../web-react/src/surfaces/BoardComposer.jsx", import.meta.url), "utf8"),
   readFileSync(new URL("../../web-react/src/surfaces/BoardTimeline.jsx", import.meta.url), "utf8"),
   readFileSync(
     resolve(dirname(fileURLToPath(import.meta.url)), "../app.js"),
@@ -149,7 +150,7 @@ test("renderBoard groups entries into lanes via groupBoardLanes (SPEC-2959)", ()
 
 test("composer To: selector offers General and resolves a default target (SPEC-2959)", () => {
   assert.match(appSource, /"board-composer-to-select/);
-  assert.match(appSource, /generalOption\.value\s*=\s*GENERAL_LANE_KEY/);
+  assert.match(appSource, /<option value=\{generalKey\}>General \(broadcast\)/);
   assert.match(appSource, /function boardComposerTarget\(state\)/);
 });
 

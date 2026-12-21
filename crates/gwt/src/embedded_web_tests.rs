@@ -2526,9 +2526,7 @@ fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
     // `.board-scroll-surface` marker is now informational only but is
     // still applied to the composer textarea so any future Board-specific
     // styling can hang off it without reintroducing the whitelist.
-    // SPEC-3064 Phase 3 (E6c): the Board composer renderer moved into the
-    // extracted board & logs surface module.
-    let js = root_js_module_source("/board-logs-surface.js");
+    let js = root_js_module_source("/react/islands.js");
 
     assert!(
         js.contains("board-textarea board-scroll-surface"),
@@ -2568,10 +2566,10 @@ fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
         html.contains("board-for-you-filter")
             && timeline.contains("board-audience-badge")
             && timeline.contains("board-reply-button")
-            && html.contains("board-reply-banner")
+            && timeline.contains("board-reply-banner")
             && timeline.contains("board-reply-quote")
             && html.contains("showBoardMentionNotification")
-            && html.contains("Jump to original"),
+            && timeline.contains("Jump to original"),
         "expected Board UI to expose mention audience, reply, quote, and notification affordances",
     );
 }
@@ -2781,12 +2779,7 @@ fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
 #[test]
 fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
     let html = frontend_bundle_source();
-    let anchor = html
-        .find("Share a Board update")
-        .expect("expected Board composer anchor copy");
-    let composer_start = anchor.saturating_sub(500);
-    let composer_end = html.len().min(anchor + 1_500);
-    let composer_snippet = &html[composer_start..composer_end];
+    let composer_snippet = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
 
     assert!(
         composer_snippet.contains("Share a Board update"),
@@ -2813,19 +2806,14 @@ fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
 
 #[test]
 fn embedded_web_board_composer_shift_enter_submits_without_ime_conflict() {
-    let html = frontend_bundle_source();
-    let keydown_start = html
-        .find("bodyInput.addEventListener(\"keydown\"")
-        .expect("expected Board composer textarea keydown handler");
-    let keydown_block = &html[keydown_start..html.len().min(keydown_start + 700)];
-
+    let composer = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
     assert!(
-        keydown_block.contains("event.key === \"Enter\"")
-            && keydown_block.contains("event.shiftKey")
-            && keydown_block.contains("event.isComposing")
-            && keydown_block.contains("event.preventDefault()")
-            && keydown_block.contains("submitBoardEntry(windowId)"),
-        "expected Shift+Enter to submit while guarding IME composition, got: {keydown_block}",
+        composer.contains("event.key === \"Enter\"")
+            && composer.contains("event.shiftKey")
+            && composer.contains("event.nativeEvent.isComposing")
+            && composer.contains("event.preventDefault()")
+            && composer.contains("onSubmit()"),
+        "expected Shift+Enter to submit while guarding IME composition",
     );
 }
 
