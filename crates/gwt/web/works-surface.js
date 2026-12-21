@@ -97,6 +97,12 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   const overviewIsland = mountIsland("works-overview", element.querySelector(".works-heading"), { summaryModel });
   const navigation = { onBack: () => back(), onStep: stepWork };
   const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
+  let headerProps = navigation, previewHeading = null;
+  function setPreviewHeading(heading) {
+    if (previewHeading === heading) return;
+    previewHeading = heading;
+    fullHeader.update({ ...headerProps, previewHost: heading });
+  }
   const entries = new Map();
   let rows = [];
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
@@ -157,7 +163,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (entry.terminal.parentElement !== host) host.append(entry.terminal);
     const t = telemetryFor(work);
     const available = work.ready && work.data.session_id && ["running", "waiting", "idle"].includes(work.state);
-    fullHeader.update({
+    headerProps = {
       ...navigation,
       nameProps: nameProps(work),
       issue: work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—",
@@ -165,7 +171,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       provider: providerFor(work), model: work.member?.model || t.model || "—", available,
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
       context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
-    });
+    };
+    fullHeader.update({ ...headerProps, previewHost: previewHeading });
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
@@ -262,12 +269,16 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (selected) {
       const work = displayedWork(selected);
       if (work) {
-        const heading = full.querySelector(".works-full-header").cloneNode(true);
-        for (const button of heading.querySelectorAll("button")) { button.disabled = true; button.tabIndex = -1; }
+        if (!previewHeading) {
+          const heading = document.createElement("header");
+          heading.className = "works-full-header";
+          setPreviewHeading(heading);
+        }
         const output = document.createElement("div"); output.className = "works-preview-output";
-        contents.append(heading, retainOutput(work, output));
-      }
+        contents.append(previewHeading, retainOutput(work, output));
+      } else setPreviewHeading(null);
     } else {
+      setPreviewHeading(null);
       const clone = overview.cloneNode(true);
       for (const cache of clone.querySelectorAll(".work-runtime-cache")) cache.remove();
       for (const button of clone.querySelectorAll("button")) { button.disabled = true; button.tabIndex = -1; }
@@ -287,6 +298,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function setPreviewHost(host) {
     if (previewElement?.parentElement === host) return;
     for (const entry of previewEntries) entry.cleanup?.(); previewEntries = [];
+    setPreviewHeading(null);
     previewElement?.remove(); previewElement = null;
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
@@ -444,6 +456,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); fullHeader.unmount(); rows = []; setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); setPreviewHost(null); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }

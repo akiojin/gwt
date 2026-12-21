@@ -25,7 +25,7 @@ function LiveCounts({ store }) {
   return <Counts summary={summary} />;
 }
 
-function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
+function WorkName({ name, memberId, identity, memberLink, pm, onSelect, buttonProps }) {
   if (name == null) return null;
   const props = {
     className: memberLink ? "work-member work-name" : "work-name",
@@ -35,7 +35,7 @@ function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
   return (
     <>
       {onSelect ? (
-        <button key={identity || memberId} {...props} type="button" aria-label={`View ${name} in Agents`}
+        <button key={identity || memberId} {...props} type="button" {...buttonProps} aria-label={`View ${name} in Agents`}
           onClick={event => { event.stopPropagation(); onSelect(); }}>{name}</button>
       ) : <span {...props}>{name}</span>}
       {pm && <span className="window-role-badge">PM</span>}
@@ -43,20 +43,30 @@ function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
   );
 }
 
-export function WorkTerminalHeader({ onBack, onStep, nameProps, issue, purpose, state, elapsed,
-  provider, model, available, input, cache, output, context }) {
+export function WorkTerminalHeader({ previewHost, ...props }) {
   return (
     <>
-      <button type="button" data-action="back" onClick={onBack}>← Back to Works</button>
-      <span className="works-full-name"><WorkName {...nameProps} /></span>
+      <TerminalControls {...props} />
+      {previewHost && createPortal(<TerminalControls {...props} readOnly />, previewHost)}
+    </>
+  );
+}
+
+function TerminalControls({ readOnly, onBack, onStep, nameProps, issue, purpose, state, elapsed,
+  provider, model, available, input, cache, output, context }) {
+  const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
+  return (
+    <>
+      <button {...buttonProps} type="button" data-action="back" onClick={onBack}>← Back to Works</button>
+      <span className="works-full-name"><WorkName {...nameProps} buttonProps={buttonProps} /></span>
       <span className="works-full-meta">
         {nameProps && `${issue} · ${purpose} · ${state} · ${elapsed} · ${provider} / ${model} · ${available ? "Interactive" : "Input unavailable"}`}
       </span>
       <span className="works-full-usage">
         {nameProps && `${input} input / ${cache} cache / ${output} output · Context ${context}`}
       </span>
-      <button type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
-      <button type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
+      <button {...buttonProps} type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
+      <button {...buttonProps} type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
     </>
   );
 }
