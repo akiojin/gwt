@@ -123,24 +123,27 @@ export function createUpdateCtaController({
   let restartRequestSequence = 0;
   let releaseModalFocus = null;
   let modalReturnFocus = null;
-  const checkButton = document.getElementById("update-check-button");
-  const checkStatus = document.getElementById("update-check-status");
-  const checkDetail = document.getElementById("update-check-detail");
-  const checkReason = document.getElementById("update-check-reason");
-  const checkFailure = document.getElementById("update-check-failure");
-  const checkRetry = document.getElementById("update-check-retry");
-  const checkInstall = document.getElementById("update-check-install");
-  let checking = false;
+  const checkHost = document.getElementById("update-check");
+  const detail = document.getElementById("update-check-detail");
+  let checkView = { detail, checking: false, state: "idle", label: "", onCheck, onRetry };
+  const checkIsland = checkHost && mountIsland("manual-update-check", checkHost, checkView);
 
-  checkButton?.addEventListener("click", () => {
-    if (checking) return;
+  function updateCheckView(changes) {
+    checkView = { ...checkView, ...changes };
+    if (detail) detail.hidden = !checkView.reason && !checkView.failure;
+    checkIsland?.update(checkView);
+  }
+
+  function onCheck() {
+    if (checkView.checking) return;
     handleUpdateCheckResult({ checking: true });
     send({ kind: "check_for_updates" });
-  });
-  checkRetry?.addEventListener("click", () => {
-    if (checking || checkRetry.hidden || status === "scheduled") return;
+  }
+
+  function onRetry() {
+    if (checkView.checking || !checkView.canRetry || status === "scheduled") return;
     handleClick();
-  });
+  }
 
   function retractIdleManualOffer() {
     if (status !== "available") return;
@@ -156,73 +159,56 @@ export function createUpdateCtaController({
 
   function handleUpdateCheckResult(payload) {
     if (!payload) return;
-    checking = Boolean(payload.checking);
-    if (checkButton) checkButton.disabled = checking;
-    if (checkRetry) checkRetry.disabled = checking;
+    const checking = Boolean(payload.checking);
     const result = payload.result;
     const offerUpdate = payload.offer_update !== false;
-    let label = "Checking…";
-    if (!checking) {
-      switch (result?.state) {
-        case "available": {
-          label = `Update available: v${result.latest}`;
-          if (!offerUpdate) {
-            label += " — Check again after the current download finishes.";
-          } else if (!result.asset_url) {
-            label += " — No applicable asset for this platform.";
-            retractIdleManualOffer();
-          } else {
-            const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
-              && ["applying", "ready", "draining", "scheduled"].includes(status);
-            if (!sameActiveTarget) handleUpdateState(result);
-          }
-          break;
+    // Keep the previous details visible while a new check is pending.
+    if (checking) {
+      updateCheckView({ checking, label: "Checking…", state: "checking" });
+      return;
+    }
+    let label;
+    switch (result?.state) {
+      case "available": {
+        label = `Update available: v${result.latest}`;
+        if (!offerUpdate) {
+          label += " — Check again after the current download finishes.";
+        } else if (!result.asset_url) {
+          label += " — No applicable asset for this platform.";
+          retractIdleManualOffer();
+        } else {
+          const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
+            && ["applying", "ready", "draining", "scheduled"].includes(status);
+          if (!sameActiveTarget) handleUpdateState(result);
         }
-        case "failed":
-          label = `Check failed: ${result.message}`;
-          if (result.retry_at) label += ` — Retry after ${result.retry_at}`;
-          break;
-        case "up_to_date":
-          label = "Up to date";
-          if (offerUpdate) retractIdleManualOffer();
-          break;
-        default:
-          label = "";
+        break;
       }
+      case "failed":
+        label = `Check failed: ${result.message}`;
+        if (result.retry_at) label += ` — Retry after ${result.retry_at}`;
+        break;
+      case "up_to_date":
+        label = "Up to date";
+        if (offerUpdate) retractIdleManualOffer();
+        break;
+      default:
+        label = "";
     }
-    if (checkStatus) {
-      checkStatus.textContent = label;
-      checkStatus.title = label;
-      checkStatus.dataset.state = checking ? "checking" : result?.state || "idle";
-    }
-    if (checking) return;
     const failure = payload.previous_failure;
     const mismatch = failure?.outcome === "failure"
       && failure.to_version !== failure.observed_version;
     const detailReason = result?.state === "failed" || (result?.state === "available" && (!offerUpdate || !result.asset_url))
       ? label : "";
-    if (checkDetail) checkDetail.hidden = !mismatch && !detailReason;
-    if (checkReason) {
-      checkReason.hidden = !detailReason;
-      checkReason.textContent = detailReason;
-    }
-    if (checkFailure) {
-      checkFailure.hidden = !mismatch;
-      checkFailure.textContent = mismatch
+    updateCheckView({
+      checking, label, state: result?.state || "idle", reason: detailReason,
+      failure: mismatch
         ? `Previous update failed: expected v${failure.to_version}, observed v${failure.observed_version} after restart.`
-        : "";
-    }
-    if (checkRetry) checkRetry.hidden = status === "scheduled" || !offerUpdate || !mismatch || result?.state !== "available" || !result.asset_url;
-    if (checkInstall) {
-      checkInstall.hidden = !mismatch;
-      if (mismatch) {
-        checkInstall.href = result?.state === "available"
-          ? `https://github.com/akiojin/gwt/releases/tag/v${encodeURIComponent(result.latest)}`
-          : "https://github.com/akiojin/gwt/releases/latest";
-      } else {
-        checkInstall.removeAttribute("href");
-      }
-    }
+        : "",
+      canRetry: status !== "scheduled" && offerUpdate && mismatch && result?.state === "available" && Boolean(result.asset_url),
+      installUrl: !mismatch ? undefined : result?.state === "available"
+        ? `https://github.com/akiojin/gwt/releases/tag/v${encodeURIComponent(result.latest)}`
+        : "https://github.com/akiojin/gwt/releases/latest",
+    });
   }
 
   function removeLegacyUpdateSurfaces() {
@@ -515,7 +501,7 @@ export function createUpdateCtaController({
         if (status === "scheduled" && pendingVersion === version) return;
         removeLegacyUpdateSurfaces();
         closeModal();
-        if (checkRetry) checkRetry.hidden = true;
+        if (checkView.canRetry) updateCheckView({ canRetry: false });
         pendingVersion = version;
         const grace = Number.isFinite(payload.grace_secs) ? payload.grace_secs : 60;
         showScheduledUpdate(version, grace);

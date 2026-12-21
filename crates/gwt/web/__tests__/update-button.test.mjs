@@ -32,6 +32,9 @@ const backendUpdateSources = ["../../src/main.rs", "../../src/app_runtime/settin
 function createManualCheckFixture() {
   const fixture = createFixture();
   const { document } = parseHTML(indexHtml);
+  assert.equal(document.getElementById("update-check").childElementCount, 0);
+  assert.equal(document.getElementById("update-check-detail").childElementCount, 0);
+  globalThis.window = document.defaultView;
   fixture.document = document;
   fixture.options.document = document;
   fixture.controller = createUpdateCtaController(fixture.options);
@@ -96,11 +99,12 @@ test("manual update check displays errors and the rate-limit retry deadline", ()
 
 test("manual update check offers mismatch retry through the existing modal and manual installation", () => {
   const fixture = createManualCheckFixture();
-  fixture.controller.handleUpdateCheckResult({
+  const available = {
     checking: false,
     result: { state: "available", current: "9.149.5", latest: "9.150.0", release_url: "https://github.com/akiojin/gwt/releases/tag/v9.150.0", asset_url: "https://github.com/akiojin/gwt/releases/download/v9.150.0/gwt.dmg" },
     previous_failure: { outcome: "failure", to_version: "9.150.0", observed_version: "9.149.0" },
-  });
+  };
+  fixture.controller.handleUpdateCheckResult(available);
   assert.match(fixture.document.getElementById("update-check-status").textContent, /Update available: v9.150.0/);
   assert.equal(fixture.document.getElementById("update-check-failure").textContent, "Previous update failed: expected v9.150.0, observed v9.149.0 after restart.");
   const detail = fixture.document.getElementById("update-check-detail");
@@ -114,6 +118,12 @@ test("manual update check offers mismatch retry through the existing modal and m
   const retry = fixture.document.getElementById("update-check-retry");
   assert.equal(retry.hidden, false);
   assert.equal(detail.contains(retry), true);
+  fixture.controller.handleUpdateCheckResult({ checking: true });
+  assert.equal(detail.hidden, false);
+  assert.equal(retry.disabled, true);
+  assert.equal(install.href, "https://github.com/akiojin/gwt/releases/tag/v9.150.0");
+  fixture.controller.handleUpdateCheckResult(available);
+  assert.equal(retry.disabled, false);
   retry.click();
   assert.equal(fixture.document.getElementById("update-modal").dataset.state, "downloading");
   assert.deepEqual(fixture.sent, [{ kind: "apply_update_start" }]);
