@@ -20,8 +20,9 @@ All three modes share this branch. It is not a separate skill.
    When the answer needs support (for example, on handoff or in unfamiliar
    code), consider prior research and project semantic search via `gwt-search`,
    even with no promise. Neither running a search nor logging whether you
-   searched is required by this step. Use code, docs and issues to locate
-   entry points, sources of generated files and ways to verify behavior.
+   searched is required by this step. Use code, docs and issues to identify
+   the purpose, entry points, sources of generated files and ways to verify
+   behavior.
    Check key facts against the source. With sufficient evidence for the target
    revision, no further search or tracing is needed.
 
@@ -49,9 +50,9 @@ All three modes share this branch. It is not a separate skill.
    Keep a few lines in the existing answer, handoff or standalone task record:
    revision, key paths and functions, relevant run/test instructions, editing
    restrictions and discrepancies. Do not copy search results or create a new
-   ledger. Distinguish predictions from observations and unread code from
-   behavior not observed before the change. Mark unsupported claims as
-   unverified here and in step 5. Reading alone cannot prove preservation.
+   ledger or notes file. Distinguish predictions from observations and unread
+   code from behavior not observed before the change. Mark unsupported claims
+   as unverified here and in step 5. Reading alone cannot prove preservation.
 
 2. Record the promise where acceptance already lives. Cite the existing SPEC
    criterion ID if one covers it; otherwise add one line to the owner Issue's
