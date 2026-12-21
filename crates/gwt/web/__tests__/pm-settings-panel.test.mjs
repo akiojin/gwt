@@ -18,9 +18,21 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
-import { createMemberTuningModel } from "../agent-activity-model.js";
-import { createPmSettingsPanel, projectManagerState } from "../pm-settings-panel.js";
-import { renderMemberTuningControls } from "../settings-surface.js";
+// React detects input-event support once at import time. Supply a browser
+// document so focus events do not select the legacy IE attachEvent path.
+const previousWindow = globalThis.window;
+const previousDocument = globalThis.document;
+const browser = parseHTML("<html><body></body></html>");
+browser.document.oninput = null;
+globalThis.window = browser.window;
+globalThis.document = browser.document;
+test.after(() => {
+  globalThis.window = previousWindow;
+  globalThis.document = previousDocument;
+});
+const { createMemberTuningModel } = await import("../agent-activity-model.js");
+const { createPmSettingsPanel, projectManagerState } = await import("../pm-settings-panel.js");
+const { renderMemberTuningControls } = await import("../settings-surface.js");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -67,7 +79,7 @@ const GROK_RUNNING_STATUS = {
   running_reasoning: "high",
 };
 
-function fixture({ confirmAnswer = true, mounts = 1, executionModel } = {}) {
+function fixture({ confirmAnswer = true, mounts = 1, projectName = () => "Readable project", executionModel } = {}) {
   const { document } = parseHTML(html);
   document.getElementById("pm-settings-panel")?.remove();
   const sent = [];
@@ -80,7 +92,7 @@ function fixture({ confirmAnswer = true, mounts = 1, executionModel } = {}) {
   };
   const tuningController = createMemberTuningModel("project", { onSave: event => sent.push(event), scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); } });
   const panel = createPmSettingsPanel({
-    projectKey: "project", projectName: () => "Readable project", onOpenAgents: () => openedAgents.push(true), onOpenMember: memberId => openedMembers.push(memberId), onReloadProfile: () => reloaded.push(true),
+    projectKey: "project", projectName, onOpenAgents: () => openedAgents.push(true), onOpenMember: memberId => openedMembers.push(memberId), onReloadProfile: () => reloaded.push(true),
     document,
     executionModel, projectTitle: "Alpha",
     scheduleFrame(callback) { frames.add(callback); return () => frames.delete(callback); },
@@ -300,22 +312,26 @@ test("FR-132: late and existing mounts share the latest frame snapshot while act
   applyStatus({ available: false });
   required(views[0], '[data-role="pm-restart"]').click();
   assert.deepEqual(sent, [], "an action rejects unavailable state before its frame renders");
+  const detachedInterval = required(views[0], '[data-role="pm-loop-interval"]');
   panel.unmount(views[0]);
   lateView.remove();
   applyStatus(RUNNING_STATUS); // Synchronous pruning releases the detached view.
   assert.equal(frames.size, 0, "unmount/prune cancels the last pending display frame");
   flush();
-  assert.equal(required(views[0], '[data-role="pm-loop-interval"]').value, "84");
+  assert.equal(detachedInterval.value, "84");
 });
 
 test("a failing PM settings mount does not leave another mount on the old snapshot", () => {
-  const { panel, views } = fixture({ mounts: 2 });
-  const runningLine = required(views[0], '[data-role="pm-running-as"]');
-  Object.defineProperty(runningLine, "textContent", {
-    configurable: true,
-    set() { throw new Error("failed settings renderer"); },
-  });
-
+  // Fail one mount during its view-model projection, before React commits.
+  let failNext = false;
+  const { panel, views } = fixture({ mounts: 2, projectName() {
+    if (failNext) {
+      failNext = false;
+      throw new Error("failed settings renderer");
+    }
+    return "Readable project";
+  } });
+  failNext = true;
   assert.throws(
     () => panel.applyStatus({ ...RUNNING_STATUS, loop_interval_secs: 84 }),
     /failed settings renderer/,
@@ -492,7 +508,7 @@ test("FR-132: missing loop interval remains unknown and disabled", () => {
   const input = views[0].querySelector('[data-role="pm-loop-interval"]');
   assert.ok(input, "loop interval input is required");
   assert.equal(input.type, "number");
-  assert.equal(input.min, "10");
+  assert.equal(input.getAttribute("min"), "10");
   assert.equal(input.value, "");
   assert.equal(input.disabled, true);
 });
@@ -915,7 +931,7 @@ test("#8639: the panel says it is loading until the first PM status arrives", ()
   const restart = required(view, '[data-role="pm-restart"]');
   assert.equal(restart.disabled, false);
   assert.doesNotMatch(restart.dataset.issueExplanation, /status loads/);
-  assert.equal(required(view, '[data-role="pm-repair"]').dataset.issueExplanation, undefined);
+  assert.equal(required(view, '[data-role="pm-repair"]').hasAttribute("data-issue-explanation"), false);
 
   panel.applyStatus({ available: false });
   assert.equal(status.textContent, "Project Manager unavailable for this project.",
