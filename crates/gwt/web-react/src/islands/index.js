@@ -1,3 +1,7 @@
+import { UpdateModal } from "../surfaces/UpdateModal.jsx";
+export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
+import { ManualUpdateCheck } from "../surfaces/ManualUpdateCheck.jsx";
+import { UpdateCta } from "../surfaces/UpdateCta.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
@@ -37,6 +41,9 @@ import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PmRegistrationRepair } from "../surfaces/PmRegistrationRepair.jsx";
 
 const islands = Object.freeze({
+  "update-modal": UpdateModal,
+  "manual-update-check": ManualUpdateCheck,
+  "update-cta": UpdateCta,
   "toast-stack": ToastStack,
   "pm-registration-repair": PmRegistrationRepair,
   "custom-agent-env-editor": CustomAgentEnvEditor,

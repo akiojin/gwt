@@ -310,10 +310,7 @@
         </div>
         <div class="app-foot__info">
           <span class="app-version" id="app-version" role="button" tabindex="0" hidden></span>
-          <span class="update-check" id="update-check">
-            <button class="arrange-button" id="update-check-button" type="button" title="Check for updates now">Check</button>
-            <span class="update-check-status" id="update-check-status" role="status" aria-live="polite"></span>
-          </span>
+          <span class="update-check" id="update-check"></span>
           <span class="react-island" id="app-foot-pm"></span>
         </div>
         </footer>
@@ -498,14 +495,7 @@
          bottom-right corner. Transient alerts and the persistent update CTA
          mount as sibling lanes so neither fixed surface can cover the other. -->
     <div id="operator-notice-stack" class="operator-notice-stack">
-      <section class="update-check-detail" id="update-check-detail" aria-label="Update check details" hidden>
-        <p id="update-check-reason" hidden></p>
-        <p class="update-check-failure" id="update-check-failure" hidden></p>
-        <div class="update-check-actions">
-          <button class="arrange-button" id="update-check-retry" type="button" hidden>Retry update</button>
-          <a id="update-check-install" target="_blank" rel="noopener noreferrer" hidden>Manual install</a>
-        </div>
-      </section>
+      <section class="update-check-detail" id="update-check-detail" aria-label="Update check details" hidden></section>
     </div>
 
     <!-- Issue #4538: route bootstrap. `/` loads the Hub, `/p/<repo-hash>`
