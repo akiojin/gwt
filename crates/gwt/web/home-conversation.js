@@ -91,7 +91,14 @@ function withDecisions(state, event) {
   }, projects);
 }
 
-function conversationHistory(previous, conversation) {
+// Issue #5016 AC-15: the most PM messages Home keeps per project as the live
+// conversation grows. Older ones are evicted from the front and come back
+// through "load older". Pages the user loads explicitly raise that project's
+// ceiling (`historyLimit`) so the next eviction does not drop them again; the
+// ceiling resets when the conversation source changes.
+export const HOME_HISTORY_LIMIT = 1000;
+
+export function conversationHistory(previous, conversation) {
   const latest = conversation?.messages || [];
   const sameSource = previous?.conversation?.conversation_id === conversation?.conversation_id;
   const prior = sameSource ? previous?.history || [] : [];
@@ -104,9 +111,16 @@ function conversationHistory(previous, conversation) {
   for (const message of [...older, ...prior.slice(0, Math.max(0, overlap)), ...latest]) {
     messages.set(message.id, message);
   }
+  const all = [...messages].map(([, message]) => message);
+  const priorLimit = (sameSource && previous?.historyLimit) || HOME_HISTORY_LIMIT;
+  const historyLimit = older.length ? Math.max(priorLimit, all.length) : priorLimit;
+  // The latest page is never evicted, whatever its size.
+  const evicted = Math.max(0, Math.min(all.length - historyLimit, all.length - latest.length));
   return {
-    history: [...messages].map(([, message]) => message),
-    hasOlder: Boolean(conversation?.has_older) && (older.length > 0 || overlap < 0 || previous?.hasOlder),
+    history: all.slice(evicted),
+    historyLimit,
+    hasOlder: evicted > 0
+      || (Boolean(conversation?.has_older) && (older.length > 0 || overlap < 0 || previous?.hasOlder)),
   };
 }
 
