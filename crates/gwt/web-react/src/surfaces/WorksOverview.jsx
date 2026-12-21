@@ -25,6 +25,38 @@ function LiveCounts({ store }) {
   return <Counts summary={summary} />;
 }
 
+export function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
+  if (name == null) return null;
+  const props = {
+    className: memberLink ? "work-member work-name" : "work-name",
+    "data-member-id": memberId,
+    "data-identity": identity,
+  };
+  return (
+    <>
+      {onSelect ? (
+        <button key={identity || memberId} {...props} type="button" aria-label={`View ${name} in Agents`}
+          onClick={event => { event.stopPropagation(); onSelect(); }}>{name}</button>
+      ) : <span {...props}>{name}</span>}
+      {pm && <span className="window-role-badge">PM</span>}
+    </>
+  );
+}
+
+function WorkIdentity({ row }) {
+  return (
+    <>
+      <div className="work-name-host"><WorkName {...row.nameProps} /></div>
+      <span className="work-purpose" title={row.title}>{row.purpose}</span>
+      <span className="work-identity">{row.identity}</span>
+      <button type="button" className="work-open" disabled={!row.ready} onClick={row.onOpen}>
+        {row.ready ? "Open terminal" : "Syncing terminal…"}
+      </button>
+      <button type="button" className="work-board" hidden={!row.hasBoard} onClick={row.onBoard}>Board</button>
+    </>
+  );
+}
+
 function WorkStatus({ row }) {
   return (
     <>
@@ -63,6 +95,7 @@ export function WorksOverview({ summaryModel, rows = [] }) {
       {summaryModel ? <LiveCounts store={summaryModel} /> : <Counts />}
       {rows.map(row => (
         <React.Fragment key={row.id}>
+          {createPortal(<WorkIdentity row={row} />, row.whoHost)}
           {createPortal(<WorkStatus row={row} />, row.sideHost)}
           {createPortal(<WorkStats row={row} />, row.statsHost)}
         </React.Fragment>
