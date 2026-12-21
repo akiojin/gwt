@@ -1,4 +1,5 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const summaryCells = [["running", "Running"], ["block", "Blocked"], ["idle", "Idle"], ["error", "Agent errors"]];
@@ -24,11 +25,31 @@ function LiveCounts({ store }) {
   return <Counts summary={summary} />;
 }
 
-export function WorksHeading({ summaryModel }) {
+function WorkStats({ row }) {
+  return (
+    <>
+      <span>Input <b data-stat="input">{row.input}</b> · Cache <b data-stat="cache">{row.cache}</b> · Output <b data-stat="output">{row.output}</b></span>
+      <span>Context remaining <b data-stat="context">{row.context}</b></span>
+      <span>Branch <b data-stat="branch">{row.branch}</b> · Ahead of develop <b data-stat="ahead">{row.ahead}</b></span>
+      <span>Verification <b data-stat="verification">{row.verification}</b></span>
+      <span>Last action <b data-stat="last">{row.last}</b></span>
+      {row.pm && (
+        <>
+          <span>Next <b data-stat="next">{row.next}</b></span>
+          <span>User action <b data-stat="action">{row.action}</b></span>
+        </>
+      )}
+    </>
+  );
+}
+
+// Keep terminal and preview hosts outside React while the list migrates.
+export function WorksOverview({ summaryModel, stats = [] }) {
   return (
     <>
       <h2>Works</h2>
       {summaryModel ? <LiveCounts store={summaryModel} /> : <Counts />}
+      {stats.map(row => createPortal(<WorkStats row={row} />, row.host, row.id))}
     </>
   );
 }

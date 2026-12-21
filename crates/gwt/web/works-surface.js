@@ -95,7 +95,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       <span class="works-full-name"></span><span class="works-full-meta"></span><span class="works-full-usage"></span>
       <button type="button" data-action="previous" aria-label="Previous work">↑</button><button type="button" data-action="next" aria-label="Next work">↓</button></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
-  const heading = mountIsland("works-heading", element.querySelector(".works-heading"), { summaryModel });
+  const overviewIsland = mountIsland("works-overview", element.querySelector(".works-heading"), { summaryModel });
   const entries = new Map();
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
@@ -209,7 +209,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.dataset.windowId = work.data.id;
     row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"><div class="work-name-host"></div><span class="work-purpose"></span><span class="work-identity"></span><button type="button" class="work-open">Open terminal</button><button type="button" class="work-board" hidden>Board</button></div>
       <div class="work-tail"></div><div class="work-side"><svg class="work-spark"></svg><small>Tokens/min · Last 30 minutes</small><span class="work-state"></span><span class="work-elapsed"></span><span class="work-model"></span><span class="work-warnings"></span></div>
-      <div class="work-stats"><span>Input <b data-stat="input"></b> · Cache <b data-stat="cache"></b> · Output <b data-stat="output"></b></span><span>Context remaining <b data-stat="context"></b></span><span>Branch <b data-stat="branch"></b> · Ahead of develop <b data-stat="ahead"></b></span><span>Verification <b data-stat="verification"></b></span><span>Last action <b data-stat="last"></b></span></div></div>`;
+      <div class="work-stats"></div></div>`;
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
     const terminal = document.createElement("div"); terminal.className = "works-terminal terminal-root";
     cache.dataset.windowId = work.data.id;
@@ -227,7 +227,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     });
     row.querySelector(".work-open").addEventListener("click", () => openWork(targetFor(entries.get(work.data.id).work)));
     list.append(row);
-    return { row, terminal, cache, work, cleanup: null, previewMounted: false };
+    return { row, statsHost: row.querySelector(".work-stats"), terminal, cache, work, cleanup: null, previewMounted: false };
   }
   function updateEntry(entry, work, max) {
     entry.work = work;
@@ -244,27 +244,20 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.querySelector(".work-identity").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`;
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
-    for (const [key, label, value] of [["next", "Next", report?.next_trigger], ["action", "User action", report && (report.user_action ?? "None")]]) {
-      let field = row.querySelector(`[data-stat="${key}"]`);
-      if (!work.assignment.is_pm) {
-        field?.parentElement.remove();
-        continue;
-      }
-      if (!field) {
-        const item = document.createElement("span");
-        field = document.createElement("b");
-        field.dataset.stat = key;
-        item.append(label + " ", field);
-        row.querySelector(".work-stats").append(item);
-      }
-      field.textContent = value ?? "—";
-    }
     row.querySelector(".work-state").textContent = labelFor(work.state);
     row.querySelector(".work-elapsed").textContent = seconds(t.elapsed_seconds);
     row.querySelector(".work-model").textContent = work.member?.model || t.model || "—";
     row.querySelector(".work-warnings").textContent = `Warnings ${number(t.warning_count)}`;
-    for (const [key, value] of Object.entries({ input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens), context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—", branch: t.branch || "—", ahead: number(t.ahead_of_develop), verification: t.verification || "—", last: t.last_action || "—" })) row.querySelector(`[data-stat="${key}"]`).textContent = value;
     drawSpark(document, row.querySelector("svg"), t.tokens_per_minute, max);
+    return {
+      id: work.data.id, host: entry.statsHost,
+      input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
+      context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
+      branch: t.branch || "—", ahead: number(t.ahead_of_develop),
+      verification: t.verification || "—", last: t.last_action || "—",
+      pm: work.assignment.is_pm, next: report?.next_trigger ?? "—",
+      action: report ? report.user_action ?? "None" : "—",
+    };
   }
   function syncPreview() {
     if (!previewElement) return;
@@ -398,12 +391,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     }
     const telemetry = getTelemetry() || {}, today = telemetry.today || {};
     const maximum = Math.max(1, ...works.flatMap(work => telemetryFor(work).tokens_per_minute || []).filter(finite));
-    works.forEach((work, index) => {
+    const stats = works.map((work, index) => {
       if (!entries.has(work.data.id)) { entries.set(work.data.id, createEntry(work)); changed = true; }
       const entry = entries.get(work.data.id);
-      updateEntry(entry, work, maximum);
       if (list.children[index] !== entry.row) list.insertBefore(entry.row, list.children[index] || null);
+      return updateEntry(entry, work, maximum);
     });
+    overviewIsland.update({ summaryModel, stats });
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
     element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
@@ -469,6 +463,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); heading.unmount(); setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }
