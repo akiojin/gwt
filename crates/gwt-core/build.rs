@@ -20,8 +20,13 @@ fn main() {
     println!("cargo:rerun-if-changed=../../.claude/commands");
 
     // Validate YAML frontmatter in all SKILL.md files at build time.
-    if skills_dir.is_dir() {
-        validate_skill_frontmatter(&workspace_root, &skills_dir);
+    match fs::metadata(&skills_dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            validate_skill_frontmatter(&workspace_root, &skills_dir);
+        }
+        Ok(_) => {}
+        Err(e) if is_absent(&e) => {}
+        Err(e) => scan_failure(&skills_dir, &e),
     }
 }
 
@@ -75,20 +80,42 @@ fn tracked_skill_markdowns(
 }
 
 fn scanned_skill_markdowns(skills_dir: &std::path::Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(skills_dir) else {
-        return Vec::new();
+    // Skip only what is really absent; fail on anything that cannot be checked.
+    let entries = match fs::read_dir(skills_dir) {
+        Ok(entries) => entries,
+        Err(e) if is_absent(&e) => return Vec::new(),
+        Err(e) => scan_failure(skills_dir, &e),
     };
 
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let ft = entry.file_type().ok()?;
-            // Follow symlinks (Codex skills may be symlinked)
-            if !ft.is_dir() && !ft.is_symlink() {
-                return None;
-            }
-            let skill_md = entry.path().join("SKILL.md");
-            skill_md.exists().then_some(skill_md)
-        })
-        .collect()
+    let mut skill_markdowns = Vec::new();
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| scan_failure(skills_dir, &e));
+        let path = entry.path();
+        let ft = entry
+            .file_type()
+            .unwrap_or_else(|e| scan_failure(&path, &e));
+        // Follow symlinks (Codex skills may be symlinked)
+        if !ft.is_dir() && !ft.is_symlink() {
+            continue;
+        }
+        let skill_md = path.join("SKILL.md");
+        match fs::metadata(&skill_md) {
+            Ok(_) => skill_markdowns.push(skill_md),
+            Err(e) if is_absent(&e) => {}
+            Err(e) => scan_failure(&skill_md, &e),
+        }
+    }
+    skill_markdowns
+}
+
+/// Not found, or a link that does not lead to a directory.
+fn is_absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+fn scan_failure(path: &std::path::Path, error: &std::io::Error) -> ! {
+    panic!("failed to scan {}: {}", path.display(), error)
 }
