@@ -22,6 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 // board-logs-surface.js; source-pattern asserts scan both files so the
 // dispatcher case arms (app.js) and the moved renderers stay covered.
 const appSource = [
+  readFileSync(new URL("../../web-react/src/surfaces/BoardToolbar.jsx", import.meta.url), "utf8"),
   readFileSync(new URL("../../web-react/src/surfaces/BoardComposer.jsx", import.meta.url), "utf8"),
   readFileSync(new URL("../../web-react/src/surfaces/BoardTimeline.jsx", import.meta.url), "utf8"),
   readFileSync(resolve(here, "../app.js"), "utf8"),
@@ -56,8 +57,9 @@ test("Board surface follows external posts only when already near bottom", () =>
 });
 
 test("Board surface exposes clear audience and reply affordances", () => {
-  assert.match(appSource, /board-for-you-filter/);
-  assert.match(appSource, /board-all-filter/);
+  assert.match(appSource, /mountIsland\("board-toolbar"/);
+  assert.match(appSource, /<Filter name="for-you"/);
+  assert.match(appSource, /<Filter name="all"/);
   assert.match(appSource, /board-audience-badge/);
   assert.match(appSource, /board-reply-button/);
   assert.match(appSource, /board-reply-banner/);
@@ -76,8 +78,8 @@ test("Board surface exposes origin Agent focus and resume affordances", () => {
 });
 
 test("Board surface exposes a Workspace audience filter toggle (SPEC-2359 FR-101)", () => {
-  assert.match(appSource, /board-workspace-filter/);
-  assert.match(appSource, /toggle-board-workspace/);
+  assert.match(appSource, /<Filter name="workspace"/);
+  assert.match(appSource, /toggle-board-\$\{name\}/);
   assert.match(appSource, /state\.audienceFilter\s*===\s*"workspace"/);
 });
 
