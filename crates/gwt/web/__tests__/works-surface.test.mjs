@@ -641,6 +641,7 @@ test("Works read-only split preview follows selection and releases its output su
     assert.equal(button.disabled, true);
     assert.equal(button.getAttribute("tabindex"), "-1");
   }
+  const note = host.querySelector(".surface-readonly-note");
   const previewOverview = host.querySelector(".works-overview");
   const listHeading = host.querySelector(".works-heading");
   f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
@@ -659,6 +660,7 @@ test("Works read-only split preview follows selection and releases its output su
     "metadata updates must preserve the subscribed output node");
   assert.equal(f.previewMounts.length, mounts, "retained output must keep its existing subscription");
   f.surface.openWork("one");
+  assert.ok(host.querySelector(".surface-readonly-note") === note, "switching retains the read-only notice");
   assert.equal(previewOverview.querySelector(".works-list"), null, "switching releases the React list");
   assert.equal(listHeading.childElementCount, 0, "switching to the terminal releases the list heading");
   assert.match(host.textContent, /Read-only preview/);
