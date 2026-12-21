@@ -795,12 +795,9 @@ export function createBoardLogsSurface({
         renderLogs(windowId);
       }
 
-      function renderLogs(windowId) {
+      function renderLogs(windowId, mountBody) {
         const state = logStateMap.get(windowId);
-        state?.logsIsland?.update(logWindowProps(state));
-      }
-
-      function logWindowProps(state) {
+        if (!state || (!state.logsIsland && !mountBody)) return;
         const filteredEntries = filteredLogEntries(state);
         const selectedEntry =
           state.entries.find((entry) => entry.id === state.selectedEntryId) ||
@@ -812,7 +809,7 @@ export function createBoardLogsSurface({
           state.selectedEntryId = null;
         }
 
-        return {
+        const props = {
           ...state.controls,
           total: state.entries.length,
           error: state.error,
@@ -827,6 +824,8 @@ export function createBoardLogsSurface({
           normalizeSeverity: normalizeLogSeverity,
           timestampLabel: boardTimestampLabel,
         };
+        if (state.logsIsland) state.logsIsland.update(props);
+        else state.logsIsland = mountIsland("logs-window", mountBody, props);
       }
 
       // SPEC-2959: the known Work lanes available to the Board, derived from
@@ -1423,7 +1422,7 @@ export function createBoardLogsSurface({
         if (state.entries.length === 0 && !state.loading && !state.error) {
           requestLogs(id);
         }
-        state.logsIsland = mountIsland("logs-window", body, logWindowProps(state));
+        renderLogs(id, body);
       }
 
       // The shared model owns each response before request settlement, merging
