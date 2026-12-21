@@ -392,10 +392,14 @@ test("a burst of live log entries renders the timeline once per frame", async ()
   assert.equal(body.querySelectorAll(".logs-entry").length, 0);
   frames.shift()();
   assert.equal(body.querySelectorAll(".logs-entry").length, 50);
+  const previousFirst = body.querySelector(".logs-entry");
   surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
     id: 51, project_scope: "project-alpha", severity: "info", source: "gwt", message: "event 51",
   } });
   assert.equal(frames.length, 1, "a later entry schedules the next frame");
+  frames.shift()();
+  assert.ok(body.querySelectorAll(".logs-entry")[1] === previousFirst,
+    "prepending a log preserves the existing row for the same entry");
 });
 
 // Issue #5016 AC-14: the transport drops live Logs appends under queue

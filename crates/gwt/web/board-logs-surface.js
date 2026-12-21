@@ -811,8 +811,7 @@ export function createBoardLogsSurface({
         const severitySelect = body.querySelector(".logs-severity-select");
         const processKindSelect = body.querySelector(".logs-process-kind-select");
         const searchInput = body.querySelector(".logs-search-input");
-        const timeline = body.querySelector(".logs-timeline");
-        const detailPane = body.querySelector(".logs-detail-pane");
+        const layout = body.querySelector(".logs-layout");
         if (
           !status ||
           !unreadButton ||
@@ -820,8 +819,7 @@ export function createBoardLogsSurface({
           !severitySelect ||
           !processKindSelect ||
           !searchInput ||
-          !timeline ||
-          !detailPane
+          !layout
         ) {
           return;
         }
@@ -859,94 +857,16 @@ export function createBoardLogsSurface({
         processKindSelect.value = state.processKind || "";
         searchInput.value = state.query;
 
-        timeline.innerHTML = "";
-        if (!state.loading && filteredEntries.length === 0) {
-          timeline.appendChild(createNode("div", "logs-empty workspace-empty-state", "No log entries match."));
-        }
-        for (const entry of filteredEntries) {
-          const row = createNode("button", "logs-entry");
-          row.type = "button";
-          if (selectedEntry && selectedEntry.id === entry.id) {
-            row.classList.add("selected");
-            row.setAttribute("aria-current", "true");
-          } else {
-            row.removeAttribute("aria-current");
-          }
-          row.addEventListener("click", () => {
-            state.selectedEntryId = entry.id;
-            if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
-              state.unreadAlerts = 0;
-              state.unreadEntryId = null;
-            }
-            renderLogs(windowId);
-          });
-
-          const header = createNode("div", "logs-entry-header");
-          header.appendChild(
-            createNode(
-              "span",
-              `logs-severity-chip ${normalizeLogSeverity(entry.severity)}`,
-              String(entry.severity || "info").toUpperCase(),
-            ),
-          );
-          header.appendChild(
-            createNode("span", "logs-entry-source", entry.source || "gwt"),
-          );
-          header.appendChild(
-            createNode(
-              "span",
-              "logs-entry-time",
-              boardTimestampLabel(entry.timestamp),
-            ),
-          );
-          row.appendChild(header);
-          row.appendChild(
-            createNode("div", "logs-entry-message", entry.message || "(empty log event)"),
-          );
-          if (entry.detail) {
-            row.appendChild(createNode("div", "logs-entry-detail", entry.detail));
-          }
-          timeline.appendChild(row);
-        }
-
-        detailPane.innerHTML = "";
-        if (!selectedEntry) {
-          detailPane.appendChild(
-            createNode("div", "logs-empty workspace-empty-state", "Select a log entry to inspect details."),
-          );
-          return;
-        }
-
-        detailPane.appendChild(createNode("div", "mock-label", "Log detail"));
-        detailPane.appendChild(
-          createNode(
-            "div",
-            "logs-detail-message",
-            selectedEntry.message || "(empty log event)",
-          ),
-        );
-        detailPane.appendChild(
-          createNode(
-            "div",
-            "logs-detail-meta",
-            `${String(selectedEntry.severity || "info").toUpperCase()} · ${selectedEntry.source || "gwt"} · ${boardTimestampLabel(selectedEntry.timestamp)}`,
-          ),
-        );
-        if (selectedEntry.detail) {
-          detailPane.appendChild(
-            createNode("pre", "logs-detail-block", selectedEntry.detail),
-          );
-        }
-        const fields = selectedEntry.fields || {};
-        if (Object.keys(fields).length > 0) {
-          detailPane.appendChild(
-            createNode(
-              "pre",
-              "logs-detail-block",
-              JSON.stringify(fields, null, 2),
-            ),
-          );
-        }
+        const props = {
+          entries: filteredEntries,
+          selectedEntry,
+          loading: state.loading,
+          normalizeSeverity: normalizeLogSeverity,
+          timestampLabel: boardTimestampLabel,
+          onSelect: state.selectEntry,
+        };
+        if (state.entriesIsland) state.entriesIsland.update(props);
+        else state.entriesIsland = mountIsland("log-entries", layout, props);
       }
 
       // SPEC-2959: the known Work lanes available to the Board, derived from
@@ -1490,9 +1410,18 @@ export function createBoardLogsSurface({
           return;
       }
 
-      // SPEC-3064 Phase 3 (E6c): Logs window mount moved verbatim from
-      // app.js mountWindowBody (surface === "logs" branch).
       function mountLogsWindow(windowData, body) {
+          const state = ensureLogState(windowData.id);
+          state.entriesIsland?.unmount();
+          state.entriesIsland = null;
+          state.selectEntry = (entry) => {
+            state.selectedEntryId = entry.id;
+            if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
+              state.unreadAlerts = 0;
+              state.unreadEntryId = null;
+            }
+            renderLogs(windowData.id);
+          };
           body.innerHTML = `
             <div class="logs-root">
               <div class="workspace-toolbar is-stacked">
@@ -1538,17 +1467,13 @@ export function createBoardLogsSurface({
                   <input class="logs-search-input" type="search" placeholder="Filter message, source, or fields" />
                 </label>
               </div>
-              <div class="logs-layout workspace-split">
-                <div class="logs-timeline"></div>
-                <div class="logs-detail-pane"></div>
-              </div>
+              <div class="logs-layout workspace-split"></div>
             </div>
           `;
           body.addEventListener("mousedown", () => {
             focusWindowLocally(windowData.id);
             sendWindowFocus(windowData.id);
           });
-          const state = ensureLogState(windowData.id);
           body
             .querySelector("[data-action='refresh-logs']")
             .addEventListener("click", (event) => {
