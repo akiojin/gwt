@@ -37,7 +37,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
 
   await page.locator('#op-rail [data-surface="issues"]').click();
   await expect(page.locator('.workspace-window[data-preset="issue"]')).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /Issues:/);
+  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Auto-run:/);
   await capture("issues");
 
   await page.locator('#app-tools [data-surface="settings"]').click();
@@ -249,6 +249,12 @@ test("Issue #6729 keeps only unresolved local errors across launch retry and for
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const alerts = page.locator(".toast-alerts__item");
   const rows = page.locator("#notification-center .notification-center__item");
+  // Errors are grouped by project and Issue. The diagnostic distinguishes successive launches.
+  const expectError = async (window: typeof real, detail: string) => {
+    await expect(alerts).toHaveCount(1);
+    await expect(alerts).toHaveAttribute("data-toast-id", `attention-${snapshot.tabs[1].project_key}-issue-${window.linked_issue_number}`);
+    await expect(alerts).toContainText(detail);
+  };
   const status = (id: string, state: string, detail: string | null, retryable?: boolean) =>
     inject(page, { kind: "terminal_status", id, status: state, detail, retryable });
   await expect(alerts).toHaveCount(0);
@@ -273,25 +279,21 @@ test("Issue #6729 keeps only unresolved local errors across launch retry and for
   successor.runtime_started_at_ms = 2000;
   await inject(page, { kind: "workspace_state", workspace: snapshot });
   await status(successor.id, "error", "Second local launch failed");
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(successor.id);
+  await expectError(successor, "Second local launch failed");
   await expect(rows).toHaveCount(1);
   await status(first.id, "stopped", "Late old window exit");
   await status(first.id, "running", null);
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(successor.id);
+  await expectError(successor, "Second local launch failed");
   await status(successor.id, "error", "Retry scheduled", true);
   await expect(alerts).toHaveCount(0);
   await expect(rows).toHaveCount(0);
   await status(real.id, "error", "Process exited with status 1");
   unprovenSuccessor.runtime_started_at_ms = 3000;
   await inject(page, { kind: "workspace_state", workspace: snapshot });
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(real.id);
+  await expectError(real, "Process exited with status 1");
   await status(successor.id, "error", "Retry attempt failed");
   await status(successor.id, "running", null);
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(real.id);
+  await expectError(real, "Process exited with status 1");
   await expect(rows).toHaveCount(1);
   await expect(page.locator("#op-notifications-button .app-head__count")).toHaveText("1");
 
@@ -306,8 +308,7 @@ test("Issue #6729 keeps only unresolved local errors across launch retry and for
     await status(successor.id, "running", null);
     await status(first.id, "error", "Launch timed out: no window was created within 120s");
     await status(recoveredOld.id, "error", "Retained old local diagnostic");
-    await expect(alerts).toHaveCount(1);
-    await expect(alerts).toContainText(real.id);
+    await expectError(real, "Process exited with status 1");
     await expect(rows).toHaveCount(1);
     expect(errors, "console and page errors").toEqual([]);
     cycles++;

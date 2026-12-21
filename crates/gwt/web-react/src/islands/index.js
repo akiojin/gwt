@@ -1,3 +1,4 @@
+import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
@@ -14,7 +15,7 @@ import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-export { createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
+export { createToastRegion, createIslandContainer, createDetachedIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
 import { TaskHome } from "../surfaces/TaskHome.jsx";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
@@ -36,6 +37,7 @@ import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PmRegistrationRepair } from "../surfaces/PmRegistrationRepair.jsx";
 
 const islands = Object.freeze({
+  "toast-stack": ToastStack,
   "pm-registration-repair": PmRegistrationRepair,
   "custom-agent-env-editor": CustomAgentEnvEditor,
   "hook-center": HookCenter,

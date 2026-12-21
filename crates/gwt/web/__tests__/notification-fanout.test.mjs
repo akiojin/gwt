@@ -14,6 +14,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
+
 import { DEFAULT_COALESCE_KINDS } from "../socket-receive-dispatcher.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { windowCommandErrorPresentation } from "../window-command-error.js";
@@ -152,6 +155,7 @@ test("launch requested repeats share one Issue row until dismissed or cleared", 
   const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(initialization);
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
+  globalThis.window = document.defaultView;
   const center = createNotificationCenter({ document });
   center.mount(document.body);
   const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
@@ -188,6 +192,7 @@ test("launch requested repeats share one Issue row until dismissed or cleared", 
 test("Issue #7520: a renewed steering request updates one counted row per Issue and reason", () => {
   const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
+  globalThis.window = document.defaultView;
   const center = createNotificationCenter({ document });
   center.mount(document.body);
   const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
@@ -217,6 +222,7 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
   const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   let clock = new Date("2026-11-09T00:00:00Z");
+  globalThis.window = document.defaultView;
   const center = createNotificationCenter({ document, now: () => clock });
   center.mount(document.body);
   const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
@@ -228,7 +234,7 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
   assert.equal(center.count(), 1);
   const row = document.querySelector(".notification-center__item");
   assert.equal(row.querySelector(".notification-center__count").textContent, "×5");
-  assert.equal(row.querySelector("time").dateTime, clock.toISOString());
+  assert.equal(row.querySelector("time").getAttribute("dateTime"), clock.toISOString());
   const headline = row.querySelector(".notification-center__message").textContent;
   assert.match(headline, /scan failed.*out of date.*Check/);
   assert.doesNotMatch(headline, /open-pr-readback|34s/);
@@ -263,6 +269,7 @@ test("Issue #3922: every Issues notice names its project, so two project pages s
   const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const page = (projectTab) => {
     const { document } = parseHTML("<!doctype html><html><body></body></html>");
+    globalThis.window = document.defaultView;
     const center = createNotificationCenter({ document });
     center.mount(document.body);
     const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
