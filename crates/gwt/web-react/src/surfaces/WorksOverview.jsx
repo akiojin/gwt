@@ -25,7 +25,7 @@ function LiveCounts({ store }) {
   return <Counts summary={summary} />;
 }
 
-export function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
+function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
   if (name == null) return null;
   const props = {
     className: memberLink ? "work-member work-name" : "work-name",
@@ -39,6 +39,24 @@ export function WorkName({ name, memberId, identity, memberLink, pm, onSelect })
           onClick={event => { event.stopPropagation(); onSelect(); }}>{name}</button>
       ) : <span {...props}>{name}</span>}
       {pm && <span className="window-role-badge">PM</span>}
+    </>
+  );
+}
+
+export function WorkTerminalHeader({ onBack, onStep, nameProps, issue, purpose, state, elapsed,
+  provider, model, available, input, cache, output, context }) {
+  return (
+    <>
+      <button type="button" data-action="back" onClick={onBack}>← Back to Works</button>
+      <span className="works-full-name"><WorkName {...nameProps} /></span>
+      <span className="works-full-meta">
+        {nameProps && `${issue} · ${purpose} · ${state} · ${elapsed} · ${provider} / ${model} · ${available ? "Interactive" : "Input unavailable"}`}
+      </span>
+      <span className="works-full-usage">
+        {nameProps && `${input} input / ${cache} cache / ${output} output · Context ${context}`}
+      </span>
+      <button type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
+      <button type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
     </>
   );
 }

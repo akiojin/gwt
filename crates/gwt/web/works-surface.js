@@ -91,12 +91,11 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       <small class="works-availability" data-availability="today"></small></div>
     <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
     <div class="works-list" role="list" aria-label="Current agent works"></div><p class="works-empty">No local agents are active.</p></div>
-    <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"><button type="button" data-action="back">← Back to Works</button>
-      <span class="works-full-name"></span><span class="works-full-meta"></span><span class="works-full-usage"></span>
-      <button type="button" data-action="previous" aria-label="Previous work">↑</button><button type="button" data-action="next" aria-label="Next work">↓</button></header><div class="works-terminal-host"></div></section>`;
+    <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
   const overviewIsland = mountIsland("works-overview", element.querySelector(".works-heading"), { summaryModel });
-  const fullName = mountIsland("work-name", full.querySelector(".works-full-name"), {});
+  const navigation = { onBack: () => back(), onStep: stepWork };
+  const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
   const entries = new Map();
   let rows = [];
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
@@ -155,11 +154,17 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     for (const other of entries.values()) if (other !== entry) park(other);
     const host = full.querySelector(".works-terminal-host");
     if (entry.terminal.parentElement !== host) host.append(entry.terminal);
-    fullName.update(nameProps(work));
     const t = telemetryFor(work);
     const available = work.ready && work.data.session_id && ["running", "waiting", "idle"].includes(work.state);
-    full.querySelector(".works-full-meta").textContent = `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${purposeFor(work)} · ${labelFor(work.state)} · ${seconds(t.elapsed_seconds)} · ${providerFor(work)} / ${work.member?.model || t.model || "—"} · ${available ? "Interactive" : "Input unavailable"}`;
-    full.querySelector(".works-full-usage").textContent = `${number(t.input_tokens)} input / ${number(t.cache_tokens)} cache / ${number(t.output_tokens)} output · Context ${finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—"}`;
+    fullHeader.update({
+      ...navigation,
+      nameProps: nameProps(work),
+      issue: work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—",
+      purpose: purposeFor(work), state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
+      provider: providerFor(work), model: work.member?.model || t.model || "—", available,
+      input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
+      context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
+    });
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
@@ -412,14 +417,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     // A model update can wrap the header while hidden ResizeObservers pause.
     if (changed || rehost || (header && header.textContent !== previousHeader)) onLayout();
   }
-  element.querySelector('[data-action="back"]').addEventListener("click", () => back());
-  for (const [action, delta] of [["previous", -1], ["next", 1]]) element.querySelector(`[data-action="${action}"]`).addEventListener("click", () => {
+  function stepWork(delta) {
     if (!exactWork(selected)) return;
     const works = currentWorks(windowCatalogModel.read().catalog, activityModel.read(), rosterModel.read(), projectKey, entries).filter(work => work.ready);
     const index = works.findIndex(work => work.assignment.window_id === selected?.window_id && work.assignment.session_id === selected?.session_id && work.assignment.runtime_incarnation === selected?.runtime_incarnation);
     if (index < 0 || !works.length) return;
     openWork(works[(index + delta + works.length) % works.length].assignment);
-  });
+  }
   render(false);
   const unsubscribers = [
     windowCatalogModel.subscribe(state => state.catalog, reconcileNativeAuthority),
@@ -442,6 +446,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); fullName.unmount(); rows = []; setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); fullHeader.unmount(); rows = []; setPreviewHost(null); for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }

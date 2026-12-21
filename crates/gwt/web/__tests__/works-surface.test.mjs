@@ -249,6 +249,7 @@ test("Works review names return the exact live review to Agents without inventin
   f.flush();
   assert.ok(!f.surface.element.querySelector(".works-full button.work-name"));
   f.surface.dispose();
+  assert.equal(f.surface.element.querySelector(".works-full-header").childElementCount, 0, "dispose releases the entire terminal header");
 });
 
 test("Works keeps stable member order after PM when census arrival order changes", async () => {
