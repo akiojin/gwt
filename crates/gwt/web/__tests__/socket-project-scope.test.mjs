@@ -1035,3 +1035,26 @@ test("account login input belongs to its current connection and is never replaye
   assert.equal(context.send(input), "sent");
   assert.deepEqual(sockets.at(-1).sent.at(-1), input);
 });
+
+// SPEC #5016 AC-14: a Hub receive backlog that overflows (or fails) must not
+// silently drop the catalog. It replaces the transport, which re-sends
+// frontend_ready and so re-reads every Hub slice.
+test("Hub dispatcher overflow reconnects the Hub socket instead of dropping state", () => {
+  const { context, sockets } = fixture();
+  context.connectHubSocket();
+  const hub = sockets[0];
+  hub.open();
+  const options = context.dispatcherOptions.at(-1);
+  assert.equal(typeof options.onResync, "function", "the Hub dispatcher has a resync owner");
+  options.onResync("overflow");
+  assert.equal(hub.readyState, 3, "the overflowed Hub transport is replaced");
+  assert.equal(context.reconnectCallbacks.length, 1, "a reconnect is scheduled");
+  context.reconnectCallbacks.shift()();
+  const replacement = sockets.at(-1);
+  assert.notEqual(replacement, hub);
+  replacement.open();
+  assert.ok(replacement.sent.some(message => message.kind === "frontend_ready"), "the new Hub socket re-reads its slices");
+  // A stale dispatcher cannot close the replacement.
+  options.onResync("overflow");
+  assert.equal(replacement.readyState, 1);
+});
