@@ -133,13 +133,24 @@ function WorkStats({ row }) {
   );
 }
 
-function PreviewRow({ row }) {
+function WorkRow({ row, readOnly = false }) {
+  const actions = readOnly ? {} : {
+    ref: row.rowRef,
+    onClick(event) {
+      if (!event.target.closest("button, a, .work-tail")) row.onOpen();
+    },
+    onKeyDown(event) {
+      if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      row.onOpen();
+    },
+  };
   return (
-    <article className="work-row" role="listitem" tabIndex={-1} data-window-id={row.id}
+    <article {...actions} className="work-row" role="listitem" tabIndex={readOnly ? -1 : 0} data-window-id={row.id}
       data-state={row.status} aria-disabled={!row.ready} aria-label={row.label}>
       <div className="work-stripe" aria-hidden="true" />
       <div className="work-body">
-        <div className="work-who"><WorkIdentity row={row} readOnly /></div>
+        <div className="work-who"><WorkIdentity row={row} readOnly={readOnly} /></div>
         <div className="work-tail" />
         <div className="work-side"><WorkStatus row={row} /></div>
         <div className="work-stats"><WorkStats row={row} /></div>
@@ -148,7 +159,7 @@ function PreviewRow({ row }) {
   );
 }
 
-export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable, previewList, previewHost, previewKey }) {
+export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavailable, previewList, previewHost, previewKey }) {
   const empty = (
     <p className="works-empty" hidden={rows.length > 0}>
       {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
@@ -175,19 +186,13 @@ export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable,
       {previewList && createPortal(
         <>
           <div className="works-list" role="list" aria-label="Current agent works">
-            {rows.map(row => <PreviewRow key={row.previewKey} row={row} />)}
+            {rows.map(row => <WorkRow key={row.previewKey} row={row} readOnly />)}
           </div>
           <div className="works-empty-host">{empty}</div>
         </>,
         previewList.overview
       )}
-      {rows.map(row => (
-        <React.Fragment key={row.id}>
-          {createPortal(<WorkIdentity row={row} />, row.whoHost)}
-          {createPortal(<WorkStatus row={row} />, row.sideHost)}
-          {createPortal(<WorkStats row={row} />, row.statsHost)}
-        </React.Fragment>
-      ))}
+      {list && createPortal(rows.map(row => <WorkRow key={row.rowKey} row={row} />), list)}
     </>
   );
 }

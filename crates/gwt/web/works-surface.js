@@ -215,12 +215,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     for (let id = current.id; typeof id === "string" && id && !ids.has(id); id = links?.[id]) ids.add(id);
     onOpenBoard({ ids: [...ids], title: current.title || nameFor(work) });
   }
+  let nextRowKey = 0;
   function createEntry(work) {
-    const row = document.createElement("article"); row.className = "work-row"; row.setAttribute("role", "listitem"); row.tabIndex = 0;
-    row.dataset.windowId = work.data.id;
-    row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"></div>
-      <div class="work-tail"></div><div class="work-side"></div>
-      <div class="work-stats"></div></div>`;
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
     const terminal = document.createElement("div"); terminal.className = "works-terminal terminal-root";
     cache.dataset.windowId = work.data.id;
@@ -228,27 +224,21 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     terminal.dataset.windowId = work.data.id;
     terminal.addEventListener("focusin", () => onFocus(work.data.id));
     terminal.addEventListener("pointerdown", () => onFocus(work.data.id));
-    row.addEventListener("click", event => { if (!event.target.closest("button, a, .work-tail")) openWork(targetFor(entries.get(work.data.id).work)); });
-    row.addEventListener("keydown", event => {
-      if (event.target !== row || !["Enter", " "].includes(event.key)) return;
-      event.preventDefault(); openWork(targetFor(entries.get(work.data.id).work));
-    });
-    list.append(row);
-    return { row, whoHost: row.querySelector(".work-who"), sideHost: row.querySelector(".work-side"), statsHost: row.querySelector(".work-stats"), terminal, cache, work, cleanup: null, previewMounted: false };
+    // A reused window id must not inherit a previous session's output host.
+    const entry = { rowKey: nextRowKey++, terminal, cache, work, cleanup: null, previewMounted: false };
+    entry.rowRef = node => { entry.row = node; };
+    return entry;
   }
   function updateEntry(entry, work, max) {
     entry.work = work;
-    const row = entry.row, t = telemetryFor(work);
-    row.setAttribute("aria-disabled", String(!work.ready));
-    row.dataset.state = work.state;
+    const t = telemetryFor(work);
     const label = `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`;
-    row.setAttribute("aria-label", label);
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
     entry.spark = sparkData(entry.spark, t.tokens_per_minute, max);
     return {
       label, spark: entry.spark, status: work.state, previewKey: outputKey(work, previewLines()),
-      id: work.data.id, whoHost: entry.whoHost, sideHost: entry.sideHost, statsHost: entry.statsHost,
+      id: work.data.id, rowKey: entry.rowKey, rowRef: entry.rowRef,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
       ready: work.ready, hasBoard: Boolean(boardWork(work)),
@@ -397,7 +387,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     updateOverview(renderedActivity);
   }
   function updateOverview(activity) {
-    overviewIsland.update({ summaryModel, rows, emptyHost, ...previewContent, unavailable: activity.count === null });
+    overviewIsland.update({ summaryModel, rows, list, emptyHost, ...previewContent, unavailable: activity.count === null });
   }
   function render(rehost) {
     if (disposed) return;
@@ -411,14 +401,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     let changed = false;
     for (const [id, entry] of entries) if (!ids.has(id) || !works.some(work => work.data.id === id && sameIdentity(work, entry.work))) {
       releaseEntry(entry, "identity-ended");
-      entry.cleanup?.(); entry.row.remove(); entry.cache.remove(); entry.terminal.remove(); entries.delete(id); changed = true;
+      entry.cleanup?.(); entry.cache.remove(); entry.terminal.remove(); entries.delete(id); changed = true;
     }
     const telemetry = getTelemetry() || {}, today = telemetry.today || {};
     const maximum = Math.max(1, ...works.flatMap(work => telemetryFor(work).tokens_per_minute || []).filter(finite));
-    rows = works.map((work, index) => {
+    rows = works.map(work => {
       if (!entries.has(work.data.id)) { entries.set(work.data.id, createEntry(work)); changed = true; }
       const entry = entries.get(work.data.id);
-      if (list.children[index] !== entry.row) list.insertBefore(entry.row, list.children[index] || null);
       return updateEntry(entry, work, maximum);
     });
     updateOverview(activity);

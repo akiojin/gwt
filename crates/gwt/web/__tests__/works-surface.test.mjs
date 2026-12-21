@@ -188,11 +188,7 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(surface.element.querySelector('[data-count="running"]').textContent, "5", "an unavailable census does not hide the server summary");
   surface.dispose();
   assert.equal(surface.element.querySelectorAll(".works-empty").length, 0, "dispose releases the empty state");
-  for (const row of rows) {
-    assert.equal(row.querySelector(".work-who").childElementCount, 0, "removed rows release their identity and controls");
-    assert.equal(row.querySelector(".work-side").textContent, "", "removed rows release their React status labels");
-    assert.equal(row.querySelector(".work-stats").childElementCount, 0, "removed rows release their React statistics");
-  }
+  for (const row of rows) assert.equal(row.parentNode, null, "removed rows release their entire subtree from the list");
   assert.equal(surface.element.querySelector(".works-heading").childElementCount, 0, "dispose unmounts the Works heading");
 });
 
@@ -261,7 +257,15 @@ test("Works keeps stable member order after PM when census arrival order changes
   f.windowCatalogModel.update(() => ({ catalog: catalog([...windows, two], 2) }));
   f.activityModel.update(() => ({ agents: [{ window_id: "two", session_id: "s2", runtime_incarnation: 3 }, ...live], count: 3 })); f.flush();
   assert.deepEqual([...f.surface.element.querySelectorAll(".work-row")].map(row => row.dataset.windowId), ["pm", "one", "two"]);
+  const list = f.surface.element.querySelector(".works-list");
+  const one = list.children[1], tail = one.querySelector(".work-tail"), output = tail.querySelector("pre");
+  const mounts = f.previewMounts.length;
+  f.rosterModel.update(state => ({ ...state, members: [...state.members].reverse() })); f.flush();
+  assert.deepEqual([...list.children].map(row => row.dataset.windowId), ["pm", "two", "one"]);
+  assert.ok(output && list.children[2] === one && one.querySelector(".work-tail") === tail && tail.querySelector("pre") === output);
+  assert.equal(f.previewMounts.length, mounts);
   f.surface.dispose();
+  assert.equal(list.childElementCount, 0, "unmount releases entire rows including output hosts");
 });
 
 test("Works retains live rows across partial catalogs without granting terminal access", async () => {
@@ -608,7 +612,7 @@ test("Works reuses unchanged sparklines but redraws changed buckets and shared s
   assert.equal(row("one").querySelectorAll("circle").length, 29);
   assert.equal(preview.dataset.knownCount, "29");
   f.surface.dispose();
-  assert.equal(side.querySelector("svg"), null);
+  assert.equal(f.surface.element.querySelectorAll(".work-spark").length, 0);
   assert.equal(host.childElementCount, 0);
 });
 
