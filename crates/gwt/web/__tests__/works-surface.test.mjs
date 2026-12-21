@@ -586,16 +586,30 @@ test("Works reuses unchanged sparklines but redraws changed buckets and shared s
     { clears: 0, nodes: 0, mounts: 0, layouts: 0, pending: 0 }, "same data must not rebuild the SVG trees");
   const row = id => f.surface.element.querySelector(`[data-window-id="${id}"] svg`);
   const beforeOne = row("one").innerHTML, beforePm = row("pm").innerHTML;
+  const host = f.document.createElement("aside");
+  f.surface.setPreviewHost(host);
+  const preview = host.querySelector('[data-window-id="one"] svg');
+  const previewPoint = preview.querySelector("circle");
+  const side = row("one").parentElement;
+  const point = row("one").querySelector("circle");
+  const fleet = f.surface.element.querySelector(".works-fleet svg").innerHTML;
   telemetry.by_window.one.tokens_per_minute[0] = 2;
   f.surface.sync(false);
   assert.notEqual(row("one").innerHTML, beforeOne, "changed measurements redraw");
   assert.notEqual(row("pm").innerHTML, beforePm, "an unchanged row follows the shared scale");
-  assert.equal(clears, 2, "the fleet graph is independent of the row scale");
+  assert.equal(f.surface.element.querySelector(".works-fleet svg").innerHTML, fleet, "the fleet graph is independent of the row scale");
+  assert.ok(row("one").querySelector("circle") === point, "update the measured minute in place");
+  assert.equal(clears, 0);
+  assert.ok(preview.querySelector("circle") === previewPoint);
+  assert.equal(preview.innerHTML, row("one").innerHTML);
   telemetry.by_window.one.tokens_per_minute[0] = null;
   f.surface.sync(false);
   assert.equal(row("one").dataset.knownCount, "29", "missing buckets remain visible as gaps");
   assert.equal(row("one").querySelectorAll("circle").length, 29);
+  assert.equal(preview.dataset.knownCount, "29");
   f.surface.dispose();
+  assert.equal(side.querySelector("svg"), null);
+  assert.equal(host.childElementCount, 0);
 });
 
 test("Works does not reclaim a terminal while its surface is hidden", async () => {

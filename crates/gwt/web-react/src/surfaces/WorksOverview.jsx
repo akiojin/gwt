@@ -91,9 +91,21 @@ function WorkIdentity({ row, readOnly }) {
   );
 }
 
+const WorkSpark = React.memo(function WorkSpark({ data }) {
+  return (
+    <svg className="work-spark" viewBox="0 0 300 56" preserveAspectRatio="none"
+      role="img" aria-label={data.label} data-known-count={data.knownCount}>
+      {data.marks.map(mark => mark.points
+        ? <polyline key={`line-${mark.end}`} points={mark.points} className="works-spark-line" />
+        : <circle key={mark.index} cx={mark.x} cy={mark.y} r="1.5" />)}
+    </svg>
+  );
+});
+
 function WorkStatus({ row }) {
   return (
     <>
+      <WorkSpark data={row.spark} />
       <small>Tokens/min · Last 30 minutes</small>
       <span className="work-state">{row.state}</span>
       <span className="work-elapsed">{row.elapsed}</span>
@@ -129,7 +141,7 @@ function PreviewRow({ row }) {
       <div className="work-body">
         <div className="work-who"><WorkIdentity row={row} readOnly /></div>
         <div className="work-tail" />
-        <div className="work-side"><svg className="work-spark" ref={row.renderSpark} /><WorkStatus row={row} /></div>
+        <div className="work-side"><WorkStatus row={row} /></div>
         <div className="work-stats"><WorkStats row={row} /></div>
       </div>
     </article>

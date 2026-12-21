@@ -48,38 +48,48 @@ function currentWorks(catalog, activity, roster, projectKey, entries) {
   return works.sort((a, b) => Number(!!b.assignment.is_pm) - Number(!!a.assignment.is_pm) || order(a) - order(b));
 }
 
-const sparkStates = new WeakMap();
-function drawSpark(document, svg, input, maximum, minutes = 30, label = "Tokens per minute") {
+function sparkData(previous, input, maximum, minutes = 30, label = "Tokens per minute") {
   const values = Array.from({ length: minutes }, (_, index) => finite(input?.[index]) ? Math.max(0, input[index]) : null);
   const known = values.filter(finite);
   const max = Math.max(1, maximum || 0, ...known);
-  const previous = sparkStates.get(svg);
-  if (previous?.maximum === max && previous.values.every((value, index) => value === values[index])) return;
+  if (previous?.max === max && previous.values.every((value, index) => value === values[index])) return previous;
+  const marks = [];
+  let points = [];
+  const finishLine = () => {
+    if (!points.length) return;
+    marks.push({ points: points.join(" "), end: marks.at(-1).index });
+    points = [];
+  };
+  values.forEach((value, index) => {
+    if (value === null) { finishLine(); return; }
+    const x = (index * 300 / (minutes - 1)).toFixed(1), y = (53 - value * 49 / max).toFixed(1);
+    points.push(`${x},${y}`);
+    marks.push({ index, x, y });
+  });
+  finishLine();
+  return { values, max, marks, knownCount: known.length,
+    label: `${label}, last ${minutes} minutes: ${known.length} measured minutes, ${minutes - known.length} unavailable` };
+}
+
+function drawFleet(document, svg, data) {
   svg.replaceChildren();
   svg.setAttribute("viewBox", "0 0 300 56");
   svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `${label}, last ${minutes} minutes: ${known.length} measured minutes, ${minutes - known.length} unavailable`);
-  svg.dataset.knownCount = String(known.length);
-  let points = [];
-  const append = () => {
-    if (!points.length) return;
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-    line.setAttribute("points", points.join(" "));
-    line.setAttribute("class", "works-spark-line");
-    svg.append(line); points = [];
-  };
-  values.forEach((value, index) => {
-    if (value === null) { append(); return; }
-    const x = (index * 300 / (minutes - 1)).toFixed(1), y = (53 - value * 49 / max).toFixed(1);
-    points.push(`${x},${y}`);
-    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    dot.setAttribute("cx", x);
-    dot.setAttribute("cy", y); dot.setAttribute("r", "1.5");
-    svg.append(dot);
-  });
-  append();
-  sparkStates.set(svg, { values, maximum: max });
+  svg.setAttribute("aria-label", data.label);
+  svg.dataset.knownCount = String(data.knownCount);
+  for (const mark of data.marks) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", mark.points ? "polyline" : "circle");
+    if (mark.points) {
+      node.setAttribute("points", mark.points);
+      node.setAttribute("class", "works-spark-line");
+    } else {
+      node.setAttribute("cx", mark.x);
+      node.setAttribute("cy", mark.y);
+      node.setAttribute("r", "1.5");
+    }
+    svg.append(node);
+  }
 }
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
@@ -95,6 +105,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
   const emptyHost = overview.querySelector(".works-empty-host");
   const heading = overview.querySelector(".works-heading");
+  let fleetSpark;
   const overviewIsland = mountIsland("works-overview", heading, { summaryModel });
   const navigation = { onBack: () => back(), onStep: stepWork };
   const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
@@ -208,7 +219,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     const row = document.createElement("article"); row.className = "work-row"; row.setAttribute("role", "listitem"); row.tabIndex = 0;
     row.dataset.windowId = work.data.id;
     row.innerHTML = `<div class="work-stripe" aria-hidden="true"></div><div class="work-body"><div class="work-who"></div>
-      <div class="work-tail"></div><div class="work-side"><svg class="work-spark"></svg></div>
+      <div class="work-tail"></div><div class="work-side"></div>
       <div class="work-stats"></div></div>`;
     const cache = document.createElement("div"); cache.className = "work-runtime-cache"; cache.setAttribute("inert", ""); cache.setAttribute("aria-hidden", "true");
     const terminal = document.createElement("div"); terminal.className = "works-terminal terminal-root";
@@ -234,10 +245,9 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     row.setAttribute("aria-label", label);
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
-    const renderSpark = svg => { if (svg) drawSpark(document, svg, t.tokens_per_minute, max); };
-    renderSpark(row.querySelector("svg"));
+    entry.spark = sparkData(entry.spark, t.tokens_per_minute, max);
     return {
-      label, renderSpark, status: work.state, previewKey: outputKey(work, previewLines()),
+      label, spark: entry.spark, status: work.state, previewKey: outputKey(work, previewLines()),
       id: work.data.id, whoHost: entry.whoHost, sideHost: entry.sideHost, statsHost: entry.statsHost,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
@@ -422,8 +432,12 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       note.textContent = status?.detail || "No data: session measurements are not available yet.";
     }
     element.querySelector('[data-metric="fleet-now"]').textContent = number(telemetry.fleet_tokens_per_minute?.at(-1));
-    drawSpark(document, element.querySelector(".works-fleet svg"), telemetry.fleet_tokens_per_minute, undefined,
+    const nextFleet = sparkData(fleetSpark, telemetry.fleet_tokens_per_minute, undefined,
       FLEET_RATE_POINTS, `Fleet tokens per minute, ${FLEET_RATE_WINDOW_MINUTES}-minute average`);
+    if (nextFleet !== fleetSpark) {
+      drawFleet(document, element.querySelector(".works-fleet svg"), nextFleet);
+      fleetSpark = nextFleet;
+    }
     element.dataset.catalogVersion = String(catalog.version);
     if (selected) {
       const entry = entries.get(selected.window_id);
