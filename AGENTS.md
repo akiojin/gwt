@@ -65,7 +65,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 仕様の正本は `specs/<領域>/<仕様ID>.md`（[仕様管理](specs/core/spec-management.md)）。新規仕様は `gwt-register-issue` の `references/spec-file.md` で起草し、登録時チェック後に仕様 PR を出す。別身元の承認は不要で、必須 CI 通過のみで自動マージする。
 - 仕様策定ではユーザーインタビューを必須とし、技術実装・UX・懸念点・トレードオフまで踏み込んだ質問を、仕様が十分に詰まるまで継続する。曖昧さを推測で埋めたまま確定しない。
 - 新規 work は `gwt-register-issue`、既存 Issue は `gwt-execute #N`、調査・議論は `gwt-discussion` から始める。設計の照合には `gwt-arch-review` を使う。
-- TDD: 仕様の受け入れシナリオに基づき、**実装コードより先にテストコードを書き、RED（失敗）を確認してから実装に進む**。仕様が確定するまで実装に入らない。
+- TDD: 仕様の受け入れシナリオに基づき、**実装コードより先にテストコードを書き、RED（失敗）を確認してから実装に進む**。仕様が確定するまで実装に入らない。変えないと約束した振る舞いの部分は RED を求めず、変更前の版で通したテストを同じ期待値のまま通す（`gwt-execute` の behavior-preserving branch）。
 
 ## 進め方
 
