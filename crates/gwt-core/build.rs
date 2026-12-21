@@ -26,14 +26,20 @@ fn main() {
 }
 
 /// Validate that every SKILL.md has syntactically correct YAML frontmatter
-/// with the `name` and `description` that Claude and Codex need to load it.
+/// with non-empty `name` and `description`. gwt ships the same skills to
+/// Claude Code and Codex, and Codex requires both fields.
 ///
 /// gwt does not interpret skill content at runtime — files are treated as
 /// opaque blobs. This validation catches authoring errors at compile time
 /// so that malformed skills never reach worktrees.
 fn validate_skill_frontmatter(workspace_root: &std::path::Path, skills_dir: &std::path::Path) {
     for skill_md in tracked_skill_markdowns(workspace_root, skills_dir) {
-        let content = fs::read_to_string(&skill_md).unwrap_or_default();
+        let content = match fs::read_to_string(&skill_md) {
+            Ok(content) => content,
+            // A tracked file deleted from the worktree is not distributed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("failed to read {}: {}", skill_md.display(), e),
+        };
         if let Err(e) = validate::validate_skill_frontmatter(&content) {
             panic!("YAML frontmatter error in {}: {}", skill_md.display(), e);
         }
@@ -50,21 +56,17 @@ fn tracked_skill_markdowns(
     let git_output = std::process::Command::new("git")
         .arg("-C")
         .arg(workspace_root)
-        .args(["ls-files", "--", ".claude/skills/*/SKILL.md"])
+        .args(["ls-files", "-z", "--", ".claude/skills/*/SKILL.md"])
         .output();
 
     if let Ok(output) = git_output {
         if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(workspace_root.join(trimmed))
-                    }
-                })
+            // `-z` keeps paths verbatim; without it git quotes non-ASCII names.
+            return output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| workspace_root.join(String::from_utf8_lossy(path).as_ref()))
                 .collect();
         }
     }

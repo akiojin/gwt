@@ -28,9 +28,9 @@ fn parse_frontmatter(content: &str) -> Result<Option<serde_yaml::Value>, String>
         .transpose()
 }
 
-/// Validate a SKILL.md frontmatter for loading: it must be valid YAML and set
-/// non-empty `name` and `description` strings, which Claude and Codex need to
-/// load the skill.
+/// Validate a SKILL.md frontmatter under the gwt build rule: it must be valid
+/// YAML and set non-empty `name` and `description` strings. gwt ships the same
+/// skills to Claude Code and Codex, and Codex requires both fields.
 pub fn validate_skill_frontmatter(content: &str) -> Result<(), String> {
     let frontmatter =
         parse_frontmatter(content)?.ok_or_else(|| "missing YAML frontmatter".to_string())?;
