@@ -4,10 +4,18 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+import { mountIsland } from "../react/islands.js";
 import { accountRows } from "../execution-environments.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+
+const cards = new WeakMap();
+function showUsage(surface, container, provider) {
+  const props = surface.getAccountUsage(provider) || {};
+  if (cards.has(container)) cards.get(container).update(props);
+  else cards.set(container, mountIsland("provider-usage", container, props));
+}
 
 // Issue #7648: the account card is drawn on demand into the Execution
 // environments account detail, so each read renders the current snapshot.
@@ -18,7 +26,7 @@ function usageCard(surface, document, provider) {
     container.id = "usage-slot";
     document.body.appendChild(container);
   }
-  surface.renderAccountUsage(container, provider);
+  showUsage(surface, container, provider);
   return container.querySelector(".op-usage-card");
 }
 
@@ -620,7 +628,7 @@ test("Usage snapshot owns its data and batches Workspace refreshes per frame", a
     // A caller changing the received payload must not change model data.
     payload.accounts[0].windows[0].used_percent = 70;
     const slot = document.getElementById("slot");
-    surface.renderAccountUsage(slot, "codex");
+    showUsage(surface, slot, "codex");
     assert.match(slot.textContent, /Weekly\s*10%/);
 
     surface.applyProviderUsageUi({ ...payload, accounts: [] });
@@ -628,7 +636,7 @@ test("Usage snapshot owns its data and batches Workspace refreshes per frame", a
     assert.equal(frames.size, 1, "burst updates share one frame");
     flush();
     assert.equal(workspaceRefreshes, 2);
-    surface.renderAccountUsage(slot, "codex");
+    showUsage(surface, slot, "codex");
     assert.match(slot.textContent, /Weekly\s*70%/);
   } finally {
     flush();

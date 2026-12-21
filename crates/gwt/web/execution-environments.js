@@ -302,7 +302,7 @@ export function createToolNavigation(parent, actions) {
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, usageModel, supportedAgentsModel, renderAccountUsage,
+  document, usageModel, supportedAgentsModel, getAccountUsage,
   toolActions, onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
@@ -423,7 +423,7 @@ export function createExecutionEnvironments({
   const container = createDetachedIslandContainer(document);
   if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));
   const island = mountIsland("execution-environments", container, {
-    store: model, renderAccountUsage, onNavigate: open, toolActions, onOpenToolManagement, onSetUsageCollection,
+    store: model, getAccountUsage, onNavigate: open, toolActions, onOpenToolManagement, onSetUsageCollection,
     onAdd: input => request({ kind: "add_execution_environment", ...input }, { name: "environments", key: null }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),

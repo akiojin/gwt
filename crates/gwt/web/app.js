@@ -2693,7 +2693,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // usage card, and Settings usage link live in
       // /provider-usage-surface.js. app.js keeps the receive() and Settings
       // call sites and wires them through this factory.
-      const { applyProviderUsageUi, renderAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
+      const { applyProviderUsageUi, getAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
         renderWorkspaceWindows: () => workspaceOverviewSurface.renderWindows(),
         // Issue #3862 — name popover session rows by their window title.
         sessionLabel: (sessionId) => {
@@ -6257,7 +6257,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
         toolActions,
-        document, usageModel, supportedAgentsModel, renderAccountUsage, send,
+        document, usageModel, supportedAgentsModel, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
         openLoginTerminal: (element, onData) => {
