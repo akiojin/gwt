@@ -1586,7 +1586,8 @@ mod tests {
         check_step(
             1,
             &[
-                "prior research and project semantic search",
+                "consider prior research and project semantic search via `gwt-search`",
+                "neither running a search nor logging whether you searched is required",
                 "even with no promise",
                 "evidence for the target revision",
                 "no further search or tracing is needed",
@@ -1597,6 +1598,13 @@ mod tests {
                 "safe, authorized, low-cost reads",
                 "defer writes and outbound requests",
                 "distinguish predictions from observations",
+                "do not edit during research",
+                "never automatically rewrite the spec to match the implementation",
+                "handle clear in-scope discrepancies through normal changes and verification",
+                "if authoritative sources disagree on acceptance",
+                "defer only the affected decision to the owner issue",
+                "check existing issues for out-of-scope problems",
+                "file a new issue only if tracking is needed and authorized",
             ],
         );
         check_step(
