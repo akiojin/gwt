@@ -606,6 +606,11 @@ test.describe("Surface rail", () => {
     await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
     await expect(page.locator('.works-surface--preview .work-row[data-window-id="agent-one"] .work-name')).toHaveText("Vireo");
     await expect(page.locator('.works-surface--preview .work-row[data-window-id="agent-one"] .work-purpose')).toHaveAttribute("title", `Vireo — ${purpose}`);
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({
+      kind: "project_agent_aggregate",
+      aggregate: { revision: 100, running_count: 5, block_count: 2, idle_count: 1, error_count: 0, unread: false },
+    }));
+    await expect(page.locator('.works-surface--preview .works-heading [data-count="running"]')).toHaveText("5");
     await page.screenshot({ path: info.outputPath("agent-title-one-line.png") }); expect(errors).toEqual([]);
   });
 

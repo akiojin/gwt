@@ -20,9 +20,14 @@ function Counts({ summary }) {
   );
 }
 
-function LiveCounts({ store }) {
+function OverviewHeading({ summary, previewHost }) {
+  const heading = <><h2>Works</h2><Counts summary={summary} /></>;
+  return <>{heading}{previewHost && createPortal(heading, previewHost)}</>;
+}
+
+function LiveHeading({ store, previewHost }) {
   const summary = useStoreSelector(store, selectSummary, { frame: true });
-  return <Counts summary={summary} />;
+  return <OverviewHeading summary={summary} previewHost={previewHost} />;
 }
 
 function WorkName({ name, memberId, identity, memberLink, pm, onSelect, buttonProps }) {
@@ -116,11 +121,12 @@ function WorkStats({ row }) {
 }
 
 // Keep terminal and preview hosts outside React while the list migrates.
-export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable }) {
+export function WorksOverview({ summaryModel, rows = [], emptyHost, unavailable, previewHost }) {
   return (
     <>
-      <h2>Works</h2>
-      {summaryModel ? <LiveCounts store={summaryModel} /> : <Counts />}
+      {summaryModel
+        ? <LiveHeading store={summaryModel} previewHost={previewHost} />
+        : <OverviewHeading previewHost={previewHost} />}
       {emptyHost && createPortal(
         <p className="works-empty" hidden={rows.length > 0}>
           {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
