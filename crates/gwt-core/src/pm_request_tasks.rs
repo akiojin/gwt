@@ -57,8 +57,22 @@ impl IntakeSource {
         (&self.authority.session_id, &self.authority.turn_id)
     }
 
-    fn matches_captured_prompt(&self) -> bool {
-        self.authority.prompt_sha256 == crate::pm_authorization::digest(self.original.as_bytes())
+    fn validate(&self) -> Result<(), TaskError> {
+        for value in [
+            &self.id,
+            &self.original,
+            &self.authority.session_id,
+            &self.authority.turn_id,
+        ] {
+            require_text(value)?;
+        }
+        if self.authority.prompt_sha256 != crate::pm_authorization::digest(self.original.as_bytes())
+        {
+            return Err(TaskError::Invalid(
+                "source does not match the captured prompt hash".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -301,7 +315,7 @@ impl TaskStore {
                 id != &source.id
                     || source.project_key != self.project_key
                     || !captured_turns.insert(source.human_turn())
-                    || !source.matches_captured_prompt()
+                    || source.validate().is_err()
             })
             || snapshot.unverified_history.iter().any(|(id, source)| {
                 id != &source.id
@@ -365,19 +379,7 @@ impl TaskStore {
             if source.project_key != self.project_key {
                 return Err(TaskError::ForeignProject);
             }
-            for value in [
-                &source.id,
-                &source.original,
-                &source.authority.session_id,
-                &source.authority.turn_id,
-            ] {
-                require_text(value)?;
-            }
-            if !source.matches_captured_prompt() {
-                return Err(TaskError::Invalid(
-                    "source does not match the captured prompt hash".into(),
-                ));
-            }
+            source.validate()?;
         }
         let parent = self
             .path
@@ -1075,6 +1077,29 @@ mod tests {
         );
         assert_eq!(loaded.tasks["child"].parent_id.as_deref(), Some("parent"));
         assert_eq!(loaded.receipts.len(), 2);
+    }
+
+    #[test]
+    fn pending_request_needs_a_nonblank_human_turn_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        apply(&store, "capture", 0, source()).unwrap();
+        let snapshot = store.read().unwrap().unwrap();
+        for field in ["session_id", "turn_id"] {
+            let mut saved = serde_json::to_value(&snapshot).unwrap();
+            saved["sources"]["turn-1"]["authority"][field] = json!("  ");
+            let bytes = serde_json::to_vec(&saved).unwrap();
+            std::fs::write(&store.path, &bytes).unwrap();
+
+            let restarted = self::store(&dir);
+            let action = json!({"kind":"decompose","source_id":"turn-1","root":draft("parent"),"children":[]});
+            assert!(matches!(
+                apply(&restarted, "decompose", 1, action),
+                Err(TaskError::Unreadable(_))
+            ));
+            assert!(matches!(restarted.read(), Err(TaskError::Unreadable(_))));
+            assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+        }
     }
 
     #[test]
