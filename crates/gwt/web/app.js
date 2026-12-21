@@ -5040,6 +5040,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
                     boardStateMap.delete(windowId);
+                    logStateMap.get(windowId)?.entriesIsland?.unmount();
                     logStateMap.delete(windowId);
                     disposeIndexSearchWindow(windowId);
                     clearKnowledgeBridgeState(windowId);
